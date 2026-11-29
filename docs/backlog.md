@@ -220,6 +220,7 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 |---|---|---|
 | Cell and domain | open | |
 | System mail of the cell (send only: invitations, password links, warnings) | built (invitations, warnings), through a mail server of the admin's or the cell's own (E-84) | |
+| Switching on the own mail server checks only addresses that can take mail: the delivery check skips the cell's own domain (the start admin's `admin@<domain>`, which the send-only server never receives) and domains with a null MX, and when none is left it says that a person needs a real mail address instead of blaming port 25 | open | System mail |
 
 ### Distributed cell
 
