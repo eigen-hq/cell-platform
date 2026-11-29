@@ -246,3 +246,39 @@ func TestMoveDuringChallenge(t *testing.T) {
 		t.Errorf("host after the race: %v", got)
 	}
 }
+
+// A cell that stalls its request body must not hold up the other cells.
+func TestStalledBody(t *testing.T) {
+	s := &Server{Zone: "cells.test", Keys: []string{"k"}, Secret: []byte("s"), DNS: fakeDNS{}}
+	h := s.Handler()
+	pr, pw := io.Pipe()
+	req := httptest.NewRequest("POST", "/update", pr)
+	req.Header.Set("X-Api-User", "a-aaaaaa")
+	req.Header.Set("X-Api-Key", s.Token("a-aaaaaa"))
+	stalled := make(chan struct{})
+	go func() {
+		h.ServeHTTP(httptest.NewRecorder(), req)
+		close(stalled)
+	}()
+	if _, err := pw.Write([]byte("{")); err != nil { // returns once the handler reads the body
+		t.Fatal(err)
+	}
+	other := make(chan int)
+	go func() {
+		code, _ := call(t, h, "POST", "/update", map[string]string{"X-Api-User": "b-bbbbbb", "X-Api-Key": s.Token("b-bbbbbb")},
+			map[string]string{"txt": strings.Repeat("a", 43)})
+		other <- code
+	}()
+	select {
+	case code := <-other:
+		if code != 200 {
+			t.Errorf("the other cell's challenge: %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Error("the other cell's challenge waits for the stalled body")
+		pw.CloseWithError(io.ErrUnexpectedEOF)
+		<-other
+	}
+	pw.CloseWithError(io.ErrUnexpectedEOF)
+	<-stalled
+}
