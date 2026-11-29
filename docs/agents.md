@@ -81,6 +81,8 @@ flowchart LR
 
 A question without a change ("which machines are nearly full?") ends after Understood and Causes with its answer.
 
+**Runs today** (E-107): an answered task shows its stages as a row at the top of its page: Understood, Causes (or *What it found*) and Options, each when the answer has it, then Approval and Apply for the change the agent recommends, then Done. Approval shows who approved or declined, or *Not needed*; Apply shows *Queued*, *Running*, *Applied*, *Rolled back* or *Failed*. Done comes when the change applied or you declined it, and at once for an answer without a change. Verify and Watch join when changes carry checks; until then the health check and the rollback are part of Apply. While the agent works, also on your reply, the page shows its progress instead of stages.
+
 **Today** a task ends with an answer in parts (summary, what the agent understood, its causes or findings, its options) and, where needed, one proposed change: the one it recommends (E-100). After approval the change runs the steps of its kind: an update with backup, health check and rollback on failure; a restart without backup and without rollback; an install that does not become healthy stays installed for diagnosis (E-31, E-73).
 
 ### Talking back and forth
@@ -114,16 +116,16 @@ Only admins reply. A reply is refused while the agent works, when the agent that
 
 The platform refuses an answer that names a step the task does not have or a change from another task, and the agent has to correct it. The numbers you see, such as the risk of a change, come from the platform.
 
-*Planned* (backlog: Structured answers, Task page with stages and depth, Answer blocks).
-
-You choose how deep to look:
+You choose how deep to look with **Depth** on the task page (runs today, E-107). It opens at Summary; your pick stays in this browser. A step link on a cause opens Evidence for that task.
 
 | Depth | Shows |
 |---|---|
-| Summary | The answer in a few lines, with its key blocks |
-| Reasoning | Causes, what was ruled out and why, the options compared |
-| Evidence | The steps behind each claim, with the part of the response that matters |
-| Raw | Every message and tool call of the task, with each response as the agent received it |
+| Summary | The answer, what the agent understood, the options with their changes to approve or decline, and the reply box |
+| Reasoning | Adds the causes, each confirmed, suspected or ruled out, and why each option |
+| Evidence | Adds every step, the API calls behind each claim |
+| Raw | Adds what the agent was given and the whole conversation, each tool call with the response as the agent received it |
+
+*Planned* (backlog: Answer blocks): the part of a response that matters next to each step at Evidence, and answers made of the console's own blocks:
 
 Answers are made of the console's own components: an app's state, a usage chart, a log excerpt, the diff of a change, a table of checks. A block names the data it shows, for example "memory of app notes from 09:00 to 10:00 on 27 November", and the console loads that data from the API with your rights. A chart in an answer is therefore the same chart, with the same numbers, as on the app's page. The figures a claim rests on are kept with the answer, so it still shows them after the cell's metrics expire (30 days). A chart without a fixed window is marked *live*.
 
