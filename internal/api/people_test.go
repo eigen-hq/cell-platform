@@ -90,6 +90,50 @@ func (f *fakeIdentity) SecondFactors(context.Context) (map[string]int, error) {
 	return out, nil
 }
 
+func (f *fakeIdentity) LoginPolicy(context.Context) (authentik.LoginPolicy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.policy, nil
+}
+
+func (f *fakeIdentity) SetLoginPolicy(_ context.Context, p authentik.LoginPolicy) (authentik.LoginPolicy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.policy = p
+	return p, nil
+}
+
+// The login policy is for admins; both settings are required and the
+// length has a floor and a ceiling.
+func TestLoginPolicy(t *testing.T) {
+	h := newHarness(t)
+	for _, caller := range []string{"viewer", "agent"} {
+		if code, _ := h.do("GET", "/v0/login-policy", caller, nil); code != 403 {
+			t.Errorf("%s reads: %d", caller, code)
+		}
+		if code, _ := h.do("PUT", "/v0/login-policy", caller, map[string]any{"secondFactorRequired": true, "passwordMinLength": 12}); code != 403 {
+			t.Errorf("%s changes: %d", caller, code)
+		}
+	}
+	for _, bad := range []map[string]any{
+		{"secondFactorRequired": true},
+		{"passwordMinLength": 12},
+		{"secondFactorRequired": true, "passwordMinLength": 7},
+		{"secondFactorRequired": true, "passwordMinLength": 129},
+	} {
+		if code, _ := h.do("PUT", "/v0/login-policy", "admin", bad); code != 400 {
+			t.Errorf("%v: %d, want 400", bad, code)
+		}
+	}
+	if code, body := h.do("PUT", "/v0/login-policy", "admin", map[string]any{"secondFactorRequired": true, "passwordMinLength": 16}); code != 200 {
+		t.Fatalf("change: %d %v", code, body)
+	}
+	code, body := h.do("GET", "/v0/login-policy", "admin", nil)
+	if want := map[string]any{"secondFactorRequired": true, "passwordMinLength": 16.0}; code != 200 || fmt.Sprint(body) != fmt.Sprint(want) {
+		t.Fatalf("read back: %d %v", code, body)
+	}
+}
+
 // The security overview names active admins, people without a second
 // factor and accounts unused for 90 days; locked accounts and machine
 // accounts are left out of the people findings.

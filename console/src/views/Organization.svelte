@@ -27,6 +27,7 @@
   type Models = components["schemas"]["Models"];
   type Usage = components["schemas"]["ModelsUsage"]["accounts"];
   type Security = components["schemas"]["Security"];
+  type LoginPolicy = components["schemas"]["LoginPolicy"];
 
   const ADMINS = "cell-admins";
   const AGENTS = "cell-agents";
@@ -56,16 +57,18 @@
     loadSecurity();
   }
 
-  // Admins, people without a second factor and unused accounts; a failure
-  // stays in its own panel.
+  // Admins, people without a second factor and unused accounts, and the
+  // sign-in rules; a failure stays in its own panel.
   let security = $state<Security | null>(null);
+  let policy = $state<LoginPolicy | null>(null);
   let securityFailed = $state("");
   const securityGuard = newest();
   async function loadSecurity() {
     try {
-      const answer = await securityGuard(api.GET("/v0/security"));
+      const answer = await securityGuard(Promise.all([api.GET("/v0/security"), api.GET("/v0/login-policy")]));
       if (answer === STALE) return;
-      security = must(answer);
+      security = must(answer[0]);
+      policy = must(answer[1]);
       securityFailed = "";
     } catch (e) {
       securityFailed = e instanceof Error ? e.message : String(e);
@@ -346,6 +349,34 @@
     }
   }
 
+  // Sign-in rules: a second factor for everyone, and how long new passwords are.
+  let editingPolicy = $state(false);
+  let policyForm = $state<LoginPolicy>({ secondFactorRequired: false, passwordMinLength: 12 });
+  let policyNote = $state<{ text: string; bad?: boolean } | null>(null);
+  let savingPolicy = $state(false);
+  function editPolicy() {
+    if (!policy) return;
+    policyForm = { ...policy };
+    policyNote = null;
+    editingPolicy = true;
+  }
+  async function savePolicy(e: SubmitEvent) {
+    e.preventDefault();
+    if (savingPolicy) return;
+    savingPolicy = true;
+    policyNote = null;
+    try {
+      const before = policy;
+      policy = must(await api.PUT("/v0/login-policy", { body: { ...policyForm } }));
+      editingPolicy = false;
+      policyNote = { text: policy.secondFactorRequired && !before?.secondFactorRequired ? "People without a second factor set one up at their next sign-in." : `Saved. New passwords need ${policy.passwordMinLength} characters.` };
+    } catch (err) {
+      policyNote = { text: msg(err), bad: true };
+    } finally {
+      savingPolicy = false;
+    }
+  }
+
   // System mail: invites and warnings to the admins go out through this server.
   let editingMail = $state(false);
   let mailForm = $state({ host: "", port: "", username: "", password: "", from: "", tls: false });
@@ -462,7 +493,9 @@
     security
       ? [
           { key: "admins", icon: "key" as const, warn: false, names: security.admins, title: `${plural(security.admins.length, "account")} can change everything`, none: "No admin yet", why: "Members of cell-admins and superusers of the identity. Keep this list short." },
-          { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} sign in with a password alone`, none: "Everyone signs in with a second factor", why: "A stolen password is enough to sign in as them. A reset link sets up a second factor." },
+          policy?.secondFactorRequired
+            ? { key: "factor", icon: "shield" as const, warn: false, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} set up a second factor at the next sign-in`, none: "Everyone signs in with a second factor", why: "The sign-in rules require one: nobody gets in with a password alone." }
+            : { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} sign in with a password alone`, none: "Everyone signs in with a second factor", why: "A stolen password is enough to sign in as them. Require a second factor in the sign-in rules, or send a reset link." },
           { key: "dormant", icon: "clock" as const, warn: security.dormant.length > 0, names: security.dormant, title: `${plural(security.dormant.length, "account")} unused for ${security.dormantAfterDays} days`, none: `Every account was used in the last ${security.dormantAfterDays} days`, why: "Nobody signed in as them. Lock or remove the ones nobody needs." },
         ]
       : [],
@@ -482,8 +515,16 @@
   <section class="sec" aria-labelledby="h-security">
     <div class="sec-head">
       <h2 id="h-security">Security</h2>
+      <span>who can sign in, and how</span>
+      {#if policy}<span class="end"><Button kind="outline" size="sm" onclick={editPolicy}>Sign-in rules</Button></span>{/if}
     </div>
     {#if securityFailed}<p class="fail" role="alert">{securityFailed}</p>{/if}
+    {#if policyNote && !editingPolicy}<p class="note" class:fail={policyNote.bad} role="status">{policyNote.text}</p>{/if}
+    {#if policy}
+      <div class="panel">
+        <p class="line"><Tile icon="lock" tone={policy.secondFactorRequired ? "ok" : "neutral"} size={28} /><span>{policy.secondFactorRequired ? "Everyone signs in with a password and a second factor." : "A second factor is up to each person."} New passwords need at least {policy.passwordMinLength} characters.</span></p>
+      </div>
+    {/if}
     {#if security}
       <ul class="list">
         {#each findings as f (f.key)}
@@ -689,7 +730,7 @@
         <label class="field">Username<input bind:value={person.username} required pattern="[a-z0-9][a-z0-9._\-]{'{1,62}'}" autocomplete="off" /></label>
         <label class="field">Name<input bind:value={person.name} required autocomplete="off" /></label>
         <label class="field">Email<input type="email" bind:value={person.email} autocomplete="off" /></label>
-        <label class="field">First password<input type="password" bind:value={person.password} autocomplete="new-password" placeholder="empty: send an invite" /></label>
+        <label class="field">First password<input type="password" bind:value={person.password} minlength={policy?.passwordMinLength} autocomplete="new-password" placeholder="empty: send an invite" /></label>
         <fieldset>
           <legend>Groups</legend>
           {#each teams as g (g.name)}
@@ -741,6 +782,20 @@
         {#if groupNote?.bad}<p class="fail" role="alert">{groupNote.text}</p>{/if}
         <label class="field">Name<input bind:value={newGroup} placeholder="e.g. studio" pattern="[a-z0-9][a-z0-9._\-]{'{1,62}'}" required autocomplete="off" /><small>lowercase, digits, . _ -</small></label>
         <div class="buttons"><Button type="submit">Add group</Button><Button kind="plain" onclick={() => (creatingGroup = false)}>Cancel</Button></div>
+      </form>
+    </Drawer>
+  {/if}
+
+  {#if editingPolicy}
+    <Drawer title="Sign-in rules" subtitle="For people. Agents and apps sign in with tokens of their own." onclose={() => { editingPolicy = false; policyNote = null; }}>
+      <form class="form" onsubmit={savePolicy}>
+        {#if policyNote?.bad}<p class="fail" role="alert">{policyNote.text}</p>{/if}
+        <label class="pick"><input type="checkbox" bind:checked={policyForm.secondFactorRequired} />Everyone needs a second factor</label>
+        <label class="field">Password length<input type="number" min="8" max="128" step="1" required bind:value={policyForm.passwordMinLength} /><small>characters at least, for every new password; passwords already set stay until they change</small></label>
+        <div class="buttons">
+          <Button type="submit" disabled={savingPolicy}>Save</Button>
+          <Button kind="plain" onclick={() => { editingPolicy = false; policyNote = null; }}>Cancel</Button>
+        </div>
       </form>
     </Drawer>
   {/if}

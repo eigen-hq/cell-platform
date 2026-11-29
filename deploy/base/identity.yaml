@@ -181,6 +181,40 @@ data:
     metadata:
       name: cell invite
     entries:
+      # The password rules of every new password: the invite's and the
+      # password change's. Made once: the API changes the length (and the
+      # message, which authentik shows as it is), and a new version of this
+      # file must not undo that.
+      - model: authentik_policies_password.passwordpolicy
+        state: created
+        id: password-rules
+        identifiers:
+          name: cell-password-rules
+        attrs:
+          password_field: password
+          check_static_rules: true
+          check_zxcvbn: true
+          zxcvbn_score_threshold: 2
+          # It would send a hash prefix of each password out of the cell.
+          check_have_i_been_pwned: false
+          length_min: 12
+          error_message: Use at least 12 characters.
+      # The password change of the default sign-in checks them too. Its own
+      # blueprint first, so this one applies over it.
+      # ponytail: an authentik upgrade that changes that blueprint applies it
+      # again and binds its own 8-character rule until this file changes;
+      # check after upgrades, or rebind from the API if that bites.
+      - model: authentik_blueprints.metaapplyblueprint
+        attrs:
+          identifiers:
+            name: Default - Password change flow
+          required: true
+      - model: authentik_stages_prompt.promptstage
+        identifiers:
+          name: default-password-change-prompt
+        attrs:
+          validation_policies:
+            - !KeyOf password-rules
       - model: authentik_flows.flow
         id: flow
         identifiers:
@@ -238,7 +272,8 @@ data:
           fields:
             - !KeyOf password
             - !KeyOf password-repeat
-          validation_policies: []
+          validation_policies:
+            - !KeyOf password-rules
       - model: authentik_stages_user_write.userwritestage
         id: write
         identifiers:

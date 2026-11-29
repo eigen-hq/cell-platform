@@ -49,10 +49,11 @@ type fakeIdentity struct {
 	mail   *authentik.Mail
 	// factors counts the second factors of each person.
 	factors map[string]int
+	policy  authentik.LoginPolicy
 }
 
 func newFakeIdentity() *fakeIdentity {
-	return &fakeIdentity{users: map[string]authentik.User{}, groups: map[string][]string{GroupAdmins: {"akadmin"}}}
+	return &fakeIdentity{users: map[string]authentik.User{}, groups: map[string][]string{GroupAdmins: {"akadmin"}}, policy: authentik.LoginPolicy{PasswordMinLength: 12}}
 }
 
 func (f *fakeIdentity) ListUsers(context.Context) ([]authentik.User, error) {

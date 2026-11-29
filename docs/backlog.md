@@ -151,7 +151,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Change a person's name and mail address (admins, console and API; not superusers or service accounts) | built, not yet verified on a cell | |
 | Person changes with approval | open | |
 | Account help: reset link, second factor, sign-out, lock (E-109) | built, not yet verified on a cell | |
-| Login policy | open | |
+| Login policy: second factor required, password length (E-111) | built, not yet verified on a cell | |
 
 ### Agents
 

@@ -293,8 +293,13 @@ func (c *Client) grantsSuperuser(ctx context.Context, g map[string]any) (bool, e
 }
 
 // CreateUser creates a person (active, in the given groups) and sets an
-// initial password if one is given.
+// initial password if one is given; the password rules apply to it.
 func (c *Client) CreateUser(ctx context.Context, u User, password string) (User, error) {
+	if password != "" {
+		if err := c.checkPassword(ctx, password); err != nil {
+			return User{}, err
+		}
+	}
 	groups := []any{}
 	for _, g := range u.Groups {
 		obj, err := c.memberGroup(ctx, g)

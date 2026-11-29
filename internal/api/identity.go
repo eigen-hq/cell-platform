@@ -30,7 +30,7 @@ func identityError(err error) error {
 	if errors.Is(err, authentik.ErrSuperuser) {
 		return errorf(http.StatusForbidden, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrInvalidName) || errors.Is(err, authentik.ErrNotPerson) {
+	if errors.Is(err, authentik.ErrInvalidName) || errors.Is(err, authentik.ErrNotPerson) || errors.Is(err, authentik.ErrWeakPassword) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
 	if errors.Is(err, authentik.ErrReserved) || errors.Is(err, authentik.ErrLocked) {
@@ -239,6 +239,38 @@ func (s *Server) security(w http.ResponseWriter, r *http.Request, _ *Caller) err
 		sort.Strings(l)
 	}
 	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getLoginPolicy(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	p, err := s.Identity.LoginPolicy(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, p)
+	return nil
+}
+
+// setLoginPolicy takes both settings; a field left out would read as off.
+func (s *Server) setLoginPolicy(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		SecondFactorRequired *bool `json:"secondFactorRequired"`
+		PasswordMinLength    *int  `json:"passwordMinLength"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if req.SecondFactorRequired == nil || req.PasswordMinLength == nil {
+		return errorf(http.StatusBadRequest, "secondFactorRequired and passwordMinLength are required")
+	}
+	if n := *req.PasswordMinLength; n < 8 || n > 128 {
+		return errorf(http.StatusBadRequest, "passwordMinLength: 8 to 128")
+	}
+	p, err := s.Identity.SetLoginPolicy(r.Context(), authentik.LoginPolicy{SecondFactorRequired: *req.SecondFactorRequired, PasswordMinLength: *req.PasswordMinLength})
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, p)
 	return nil
 }
 

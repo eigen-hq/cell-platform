@@ -433,6 +433,34 @@ paths:
         "200": {description: The security overview., content: {application/json: {schema: {$ref: "#/components/schemas/Security"}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/login-policy:
+    get:
+      operationId: getLoginPolicy
+      description: |
+        How people sign in: whether everyone needs a second factor, and how
+        many characters a new password needs, read from the identity.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The login policy., content: {application/json: {schema: {$ref: "#/components/schemas/LoginPolicy"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    put:
+      operationId: setLoginPolicy
+      description: |
+        Changes how people sign in. With a second factor required, a person
+        who has none sets one up at their next sign-in before getting in.
+        The length counts for every new password (an invite, a password
+        change, a first password an admin sets); passwords already set stay
+        until they change.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/LoginPolicy"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The new login policy., content: {application/json: {schema: {$ref: "#/components/schemas/LoginPolicy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/mail:
     get:
       operationId: getMail
@@ -1232,6 +1260,13 @@ components:
         admins: {type: array, items: {type: string}, description: Usernames that can change everything.}
         noSecondFactor: {type: array, items: {type: string}, description: People without a confirmed second factor.}
         dormant: {type: array, items: {type: string}, description: People unused for dormantAfterDays.}
+    LoginPolicy:
+      type: object
+      additionalProperties: false
+      required: [secondFactorRequired, passwordMinLength]
+      properties:
+        secondFactorRequired: {type: boolean, description: Whether everyone signs in with a second factor.}
+        passwordMinLength: {type: integer, minimum: 8, maximum: 128, description: Characters a new password needs at least.}
     Removed:
       type: object
       additionalProperties: false
