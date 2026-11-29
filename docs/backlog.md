@@ -159,7 +159,7 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Feature | Status | Depends on |
 |---|---|---|
 | Agent tasks with all steps | running | |
-| Free-form tasks for the ops agent from the console (ask box on Home and per app, E-85), acting through the API, with approval | running (asks about the cell verified on the test cell); credentials and cell-level changes open (O-32) | |
+| Free-form tasks for the ops agent from the console (ask box on Home and per app, E-85), acting through the API, with approval | running (asks about the cell verified on the test cell); credentials and cell-level changes open (E-103) | |
 | Neutral model API: the agent's own lean loop and a thin client for one open, stateless model API through the model gateway; no provider SDK in agent code (anthropic-sdk-go goes). Same behaviour as today: scenarios A and B and the agent tests pass against a scripted fake of the new API. Wire API Chat Completions (E-94). First check on the test cell: the gateway's Chat Completions route with tool calls and reasoning against an Anthropic and an OpenAI-compatible provider | built, fake-tested; check on the test cell open | Model gateway |
 | Conversations: a task holds turns of typed items; follow-ups on any task, also a finished one; the agent asks back and the task waits for you; several tasks at once, up to a limit per agent; resume after a restart without acting twice (one owner per run, an idempotency key on every tool call, catch-up before events; checked by scripted crash tests); a token budget per model, with *limit reached* when a task outgrows it; stop, also of child tasks; every step keeps an excerpt of its response, without the cap of 200 | built: turns in the transcript (E-98), follow-ups and questions (E-99), stop of a task (E-101); several tasks at once, resume without acting twice, the token budget, stop of child tasks and the step excerpts open; the 200 steps and 2000 items still count over the whole conversation | Neutral model API, platform database |
 | Live progress: run, step, tool call, text, stage and waiting-for-input on the event stream; the console and the agent stop polling; task content only on the task's own stream, `GET /v0/events` says only that a task changed; the model client streams | open | Conversations |
@@ -171,7 +171,7 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Feature | Status | Depends on |
 |---|---|---|
 | Structured answers: a turn ends in `answer` or `ask`; Understood, Causes (confirmed, ruled out, suspected, each with its evidence steps), Options (change, risk and reversibility from the API, effort, checks that define done, a recommendation with its reason), Receipt; the options of one answer exclude each other and an approval names the revision it saw; the figures a claim rests on are kept with the answer; the API rejects evidence that is not a step of the task and marks claims without evidence | built: `answer` with summary, understood, findings with steps the API checks, options with the change of each; every tool result starts with its step; console view, claims without steps marked (E-100); open: the part of a response behind a claim, risk, effort and checks per option from the API, exclusive options, approval of the revision seen, receipt | Conversations |
-| Credentials and cell-level asks: the agent asks for a credential through a question the API issues and binds to its Secret; the value goes straight there, never into the transcript, events or logs; cell-level proposals (backup target, mail, models) as changes | open | Structured answers, O-32 |
+| Credentials and cell-level asks: the agent asks for a credential through a question the API issues and binds to its Secret; the value goes straight there, never into the transcript, events or logs; cell-level proposals (backup target, mail, models) as changes | open | Structured answers (E-100), E-103 |
 | Task page with stages (Understood, Causes, Options, Approval, Apply, Verify, Watch, Done) and depth (Summary, Reasoning, Evidence, Raw) | open | Structured answers |
 | Answer blocks: an answer shows the console's own components (state, chart with change markers, log excerpt, diff, checks); a block names an allowed reading operation of the API with checked parameters, and the console loads the numbers with the viewer's rights; a block behind a claim has a fixed window, others are marked live | open | Structured answers, impact of every change |
 | Act on an answer: *Correct me* on what the agent understood, *Ask about this* on any block, step or chart | open | Task thread in the console, task page with stages and depth, answer blocks |
@@ -206,7 +206,7 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | Model gateway: one open model API in the cell, any provider or own model behind it; no agent code bound to one provider's SDK | built (E-80); the agent speaks Chat Completions to it (E-94) | |
 | Providers and keys in the console and the API (the customer's own keys), not only at install (`CELL_LLM_API_KEY`) | built (E-80) | Model gateway |
 | Model per task: several providers in the gateway at once (today one entry for all models), which model an agent uses, fallback to another provider | open | Neutral model API, providers and keys |
-| Usage and costs, budget and limits per agent, app or department | built: tokens per account and one hourly token limit for each (E-81); budgets in money, per department and durable usage open (O-31) | Model gateway, platform database |
+| Usage and costs, budget and limits per agent, app or department | built: tokens per account and one hourly token limit for each (E-81); optional budgets in money per agent, app or department and durable usage open (E-102) | Model gateway, platform database |
 | Run open models in the cell | open | Model gateway |
 | Images and files in a task: attachments as parts of a message, shown in the thread and sent to models that read them | open | Conversations |
 | Speech in and out: a spoken request becomes text, an answer can be read aloud; through the gateway's audio routes or a speech model in the cell | open | Images and files in a task |
@@ -240,7 +240,7 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Feature | Status | Depends on |
 |---|---|---|
 | Requests API: new app, feature request, personal trial version, with group of people and data access; status for the requesters | open | O-27 |
-| Events for the office UI (request approved, app ready) | open | O-27 |
+| Events for apps, the office UI one of them (request approved, app ready) | open | O-27 |
 | Shared login (own client per UI) | open | E-52 |
 | Office UI as a catalog app of the cell, on its own domain; no special path in the platform (E-78) | open | Own domain per app, shared login |
 
