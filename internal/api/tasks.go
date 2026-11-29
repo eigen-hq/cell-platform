@@ -18,6 +18,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
 // TaskHeader names the task an agent's call belongs to. Agents work only
@@ -303,6 +304,11 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		}
 		return errorf(http.StatusConflict, "task %s: %v", t.Name, err)
 	}
+	// Read before the claim: without its notes, the task stays pending.
+	notes, err := s.notesFor(r.Context(), t.Spec.App)
+	if err != nil {
+		return err
+	}
 	t.Status.Phase, t.Status.Assignee, t.Status.StartedAt = cellv1.RunRunning, c.Username, &now
 	// The resource version makes two agents claiming at once safe: one wins.
 	if err := s.Kube.Status().Update(r.Context(), t); err != nil {
@@ -311,8 +317,14 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		}
 		return err
 	}
-	writeJSON(w, http.StatusOK, viewTask(t))
+	writeJSON(w, http.StatusOK, claimView{viewTask(t), notes})
 	return nil
+}
+
+// claimView is the claimed task with the notes it reads (E-105).
+type claimView struct {
+	taskView
+	Notes []store.Note `json:"notes"`
 }
 
 type finishTaskRequest struct {

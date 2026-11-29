@@ -406,15 +406,19 @@ func (d *DB) RestoreNote(ctx context.Context, id int64, by string) (Note, error)
 	return out, err
 }
 
-// DeleteNote removes the note id for good, for a note that must not stay
-// even retired (a leaked password, say). A note that replaced it keeps
-// its text.
+// DeleteNote removes the retired note id for good, for a note that must
+// not stay even retired (a leaked password, say); a live note is retired
+// first. A note that replaced it keeps its text.
 func (d *DB) DeleteNote(ctx context.Context, id int64) error {
 	return d.write(ctx, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "delete from notes where id = $1", id)
-		if err == nil && tag.RowsAffected() == 0 {
-			err = fmt.Errorf("%w: %d", ErrNoNote, id)
+		old, err := d.note(ctx, tx, id)
+		if err != nil {
+			return err
 		}
+		if old.RetiredAt == nil {
+			return fmt.Errorf("%w: note %d is live", ErrNoteState, id)
+		}
+		_, err = tx.Exec(ctx, "delete from notes where id = $1", id)
 		return err
 	})
 }
@@ -604,6 +608,9 @@ func (m *Memory) DeleteNote(_ context.Context, id int64) error {
 	i, err := m.find(id)
 	if err != nil {
 		return err
+	}
+	if m.notes[i].RetiredAt == nil {
+		return fmt.Errorf("%w: note %d is live", ErrNoteState, id)
 	}
 	m.notes = slices.Delete(m.notes, i, i+1)
 	m.unlink(id)

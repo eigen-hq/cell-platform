@@ -173,6 +173,7 @@ func run(log *slog.Logger) error {
 			Kube: kube, Pods: clientset.CoreV1(), Identity: identity, Authenticate: tokens.Check,
 			Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join, Log: log,
 			Transcripts: db,
+			Notes:       db,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

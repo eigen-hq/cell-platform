@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
@@ -243,7 +244,19 @@ func testNotes(t *testing.T, s notes) {
 		t.Errorf("restore of a forgotten note in a full scope: %v", err)
 	}
 
+	// Only a retired note can be deleted, checked in the deletion itself:
+	// a restore between an admin's retire and delete keeps the note.
+	if err := s.DeleteNote(ctx, cell.ID); !errors.Is(err, ErrNoteState) {
+		t.Errorf("deletion of a live note: %v", err)
+	}
+	if got := texts([]Scope{CellScope()}, false); !strings.HasPrefix(got, "c1 ") {
+		t.Errorf("a live note went: %q", got)
+	}
+
 	// A deletion is for good; the note that replaced it stays.
+	if _, err := s.RetireNote(ctx, cell.ID, "p", "", nil); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.DeleteNote(ctx, cell.ID); err != nil {
 		t.Fatal(err)
 	}
