@@ -376,6 +376,87 @@ func TestAgentPackagesApp(t *testing.T) {
 	t.Logf("agent packaged memos from its Compose file (first try refused by the dry run); admin approved %s, memos is installed", change)
 }
 
+// Memory across tasks (E-105): what the agent notes in one task is in the
+// prompt of the next; an admin's correction replaces it there, and the agent
+// cannot change a person's note. The notes are about the whole cell and go
+// for good at the end.
+func TestAgentRemembers(t *testing.T) {
+	tc := newTestCell(t)
+	ctx := context.Background()
+	admin := tc.adminAPI(t)
+	tc.pauseAgent(t, "ops")
+	mark := fmt.Sprintf("e2e-%d", time.Now().UnixNano())
+	var ids []string
+	t.Cleanup(func() {
+		// Live notes are forgotten first, then deleted for good.
+		for _, id := range ids {
+			if code, body := admin.call(t, http.MethodDelete, "/v0/notes/"+id, nil); code != http.StatusNoContent && code != http.StatusConflict {
+				t.Errorf("forget note %s: %d %v", id, code, body)
+			}
+			if code, body := admin.call(t, http.MethodPost, "/v0/notes/"+id+"/purge", nil); code != http.StatusNoContent {
+				t.Errorf("delete note %s: %d %v", id, code, body)
+			}
+		}
+	})
+	ask := func(q string) string {
+		return field(admin.do(t, http.MethodPost, "/v0/tasks", map[string]any{"kind": "ask", "input": q}, http.StatusCreated), "name").(string)
+	}
+	var person string
+	a := tc.cellAgent(t, "ops", func(c agenttest.Conversation) (agenttest.Turn, error) {
+		first := strings.Contains(c.Task, mark+" first")
+		switch {
+		case first && c.Turn == 0:
+			if err := check(!strings.Contains(c.System, mark), "a note before it was kept: %q", c.System); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "createNote", Input: map[string]any{"text": mark + ": the backups run at 02:00 (step 1)."}}}}, nil
+		case first:
+			if err := check(len(c.Results) == 1 && strings.Contains(c.Results[0], `"writerKind":"agent"`), "note %q", c.Results); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "Noted when the backups run."}, nil
+		case c.Turn == 0:
+			if err := check(strings.Contains(c.System, mark+": the backups run at 03:00, a person says.") && !strings.Contains(c.System, mark+": the backups run at 02:00"),
+				"the next task's notes: %q", c.System); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "updateNote", Input: map[string]any{"id": person, "text": mark + ": 04:00."}}}}, nil
+		case c.Turn == 1:
+			if err := check(len(c.Results) == 1 && strings.HasPrefix(c.Results[0], "ERROR"), "a change of a person's note: %q", c.Results); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "The backups run at 03:00."}, nil
+		}
+		return agenttest.Turn{}, fmt.Errorf("turn %d of %q", c.Turn, c.Task)
+	})
+	first := ask(mark + " first: when do the backups run?")
+	if err := a.Take(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	var kept any
+	for _, n := range admin.do(t, http.MethodGet, "/v0/notes", nil, http.StatusOK).([]any) {
+		if strings.HasPrefix(field(n, "text").(string), mark) {
+			kept = n
+		}
+	}
+	if kept == nil || field(kept, "writerKind") != "agent" || field(kept, "task") != first || field(kept, "scope", "kind") != "cell" {
+		t.Fatalf("the agent's note: %v", kept)
+	}
+	ids = append(ids, field(kept, "id").(string))
+	fixed := admin.do(t, http.MethodPut, "/v0/notes/"+ids[0], map[string]any{"text": mark + ": the backups run at 03:00, a person says."}, http.StatusOK)
+	person = field(fixed, "id").(string)
+	ids = append(ids, person)
+	next := ask(mark + " next: and now?")
+	if err := a.Take(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	if done := admin.do(t, http.MethodGet, "/v0/tasks/"+next, nil, http.StatusOK); field(done, "phase") != "Succeeded" ||
+		!slices.Equal(calls(done), []string{"PUT /v0/notes/" + person}) {
+		t.Fatalf("task %v", done)
+	}
+	t.Logf("the agent kept a note in %s; an admin corrected it, and %s started with the correction and could not change it", first, next)
+}
+
 // The API's account checks apps with dry runs but cannot create them: the
 // operator installs apps, after approval (E-30).
 func TestAPICannotCreateApps(t *testing.T) {

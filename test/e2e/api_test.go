@@ -117,7 +117,8 @@ func (a *apiClient) login(t *testing.T, client string) string {
 	return tok.AccessToken
 }
 
-// call sends a request to the API and returns status and decoded body.
+// call sends a request to the API and returns status and decoded body; an
+// empty body (204) is nil.
 func (a *apiClient) call(t *testing.T, method, path string, in any) (int, any) {
 	t.Helper()
 	var body io.Reader
@@ -137,6 +138,9 @@ func (a *apiClient) call(t *testing.T, method, path string, in any) (int, any) {
 	}
 	data := readBody(t, resp)
 	var out any
+	if data == "" && resp.StatusCode == http.StatusNoContent {
+		return resp.StatusCode, nil
+	}
 	if err := json.Unmarshal([]byte(data), &out); err != nil {
 		t.Fatalf("%s %s: HTTP %d, not JSON: %.300s", method, path, resp.StatusCode, data)
 	}
