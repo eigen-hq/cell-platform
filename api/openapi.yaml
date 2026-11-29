@@ -1031,6 +1031,11 @@ components:
         subdomain: {type: string}
         groups: {type: array, items: {type: string}, description: Groups who may use the app (empty means everyone).}
         reason: {type: string, description: "Why, for the person who reviews the change: the cause with its evidence and what the change does."}
+        checks:
+          type: array
+          maxItems: 8
+          items: {$ref: "#/components/schemas/Check"}
+          description: "What the app must show once it is healthy with the change. A check that fails within the first 15 minutes fails the change; a later one opens a diagnose task."
     UpdateRequest:
       type: object
       additionalProperties: false
@@ -1038,6 +1043,11 @@ components:
       properties:
         patch: {type: object, additionalProperties: true, description: "JSON merge patch on the app's manifest: null removes a field, a list replaces the whole list."}
         reason: {type: string, description: "Why, for the person who reviews the change: the cause with its evidence and what the change does."}
+        checks:
+          type: array
+          maxItems: 8
+          items: {$ref: "#/components/schemas/Check"}
+          description: "What the app must show once it is healthy with the change. A check that fails within the first 15 minutes fails the change and rolls it back; a later one opens a diagnose task."
     RestoreRequest:
       type: object
       additionalProperties: false
@@ -1049,6 +1059,11 @@ components:
       additionalProperties: false
       properties:
         reason: {type: string, description: "Why, for the person who reviews the change: the cause with its evidence and what the change does."}
+        checks:
+          type: array
+          maxItems: 8
+          items: {$ref: "#/components/schemas/Check"}
+          description: "What the app must show once it is healthy with the change. A check that fails within the first 15 minutes fails the change; a later one opens a diagnose task."
     Access:
       type: object
       additionalProperties: false
@@ -1056,10 +1071,21 @@ components:
       properties:
         groups: {type: array, items: {type: string}}
         reason: {type: string, description: "Why, for the person who reviews the change: the cause with its evidence and what the change does."}
+    Check:
+      type: object
+      additionalProperties: false
+      required: [kind, for]
+      properties:
+        kind:
+          type: string
+          enum: [memoryBelow, cpuBelow, noRestarts]
+          description: "memoryBelow: the app's containers together stay below max bytes; cpuBelow: below max millicores; noRestarts: no container restarts."
+        max: {type: integer, format: int64, minimum: 1, description: "The limit, in bytes or millicores; memoryBelow and cpuBelow only."}
+        for: {type: integer, format: int64, minimum: 60, maximum: 604800, multipleOf: 60, description: "How long the check runs, in seconds of whole minutes, from when the app is healthy with the change and settled."}
     ChangeRequest:
       type: object
       additionalProperties: false
-      required: [name, app, action, requester, reason, risk, patch, approval, phase, createdAt, startedAt, finishedAt]
+      required: [name, app, action, requester, reason, risk, patch, approval, phase, createdAt, startedAt, finishedAt, checks, checkedFrom]
       properties:
         name: {type: string}
         app: {type: string}
@@ -1096,6 +1122,23 @@ components:
         backup: {type: string, description: "Backup taken before the change, or none."}
         restore: {type: string, description: Restore used for a rollback or restore.}
         task: {type: string, description: Task an agent proposed the change in.}
+        checks:
+          type: array
+          description: The change's checks with their results, in order.
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, for, observed, before, at]
+            properties:
+              kind: {type: string, enum: [memoryBelow, cpuBelow, noRestarts]}
+              max: {type: integer, format: int64}
+              for: {type: integer, format: int64}
+              state: {type: string, enum: [Passed, Failed, Inconclusive, Ended], description: "Absent while the check runs. Inconclusive: the metrics store did not answer enough; Ended: a later change of the app, or its removal, came first."}
+              observed: {type: integer, format: int64, nullable: true, description: "Highest value of the check's span: bytes, millicores or restarts."}
+              before: {type: integer, format: int64, nullable: true, description: "Highest value of as long a span before the change (at most a day)."}
+              message: {type: string}
+              at: {type: string, format: date-time, nullable: true}
+        checkedFrom: {type: string, format: date-time, nullable: true, description: When the checks started.}
     Backup:
       type: object
       additionalProperties: false

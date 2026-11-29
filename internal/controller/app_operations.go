@@ -210,7 +210,10 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 	for i := range changes.Items {
 		cr := &changes.Items[i]
 		// Changes to an earlier installation of the same name are history.
-		if cr.Spec.App != app.Name || cr.CreationTimestamp.Before(&app.CreationTimestamp) {
+		// A change that started on this one is its own, also the install
+		// that created it.
+		mine := cr.Status.AppUID == string(app.UID) || (cr.Status.AppUID == "" && !cr.CreationTimestamp.Before(&app.CreationTimestamp))
+		if cr.Spec.App != app.Name || !mine {
 			continue
 		}
 		switch {
@@ -221,6 +224,8 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 			switch {
 			case cr.Spec.Action == "restore":
 				a.phase = cellv1.PhaseRestoring
+			case cr.Spec.Action == actionInstall:
+				a.phase = cellv1.PhaseInstalling
 			case cr.Status.Restore != "":
 				a.phase = cellv1.PhaseRollingBack
 			default:

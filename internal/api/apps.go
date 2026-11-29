@@ -227,6 +227,10 @@ func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest) (changeView, error) {
 		return v, err
 	}
 	v.Patch, v.Message = json.RawMessage("null"), ""
+	// A check's message names pods and containers; viewers see the verdict.
+	for i := range v.Checks {
+		v.Checks[i].Message = ""
+	}
 	if v.Requester.Kind == "Agent" {
 		v.Reason = ""
 	}
@@ -320,6 +324,8 @@ type installRequest struct {
 	Subdomain    string   `json:"subdomain"`
 	Groups       []string `json:"groups"`
 	Reason       string   `json:"reason"`
+	// Checks the app must pass once installed (E-108).
+	Checks []cellv1.Check `json:"checks"`
 }
 
 func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -437,7 +443,7 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 		return err
 	}
 	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: name, Action: "install", Reason: req.Reason, Risk: risk,
-		Patch: &apiextensionsv1.JSON{Raw: raw}})
+		Patch: &apiextensionsv1.JSON{Raw: raw}, Checks: req.Checks})
 }
 
 // subdomainFree refuses a subdomain another app serves. The operator
@@ -458,6 +464,7 @@ func (s *Server) subdomainFree(ctx context.Context, subdomain, app string) error
 type updateRequest struct {
 	Patch  json.RawMessage `json:"patch"`
 	Reason string          `json:"reason"`
+	Checks []cellv1.Check  `json:"checks"`
 }
 
 func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -479,7 +486,7 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 		}
 	}
 	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: app.Name, Action: "update", Reason: req.Reason, Risk: patchRisk(req.Patch),
-		Patch: &apiextensionsv1.JSON{Raw: req.Patch}})
+		Patch: &apiextensionsv1.JSON{Raw: req.Patch}, Checks: req.Checks})
 }
 
 // patchRisk rates an update by what it touches, so the requester cannot
@@ -591,7 +598,8 @@ func (s *Server) restartApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 		return err
 	}
 	var req struct {
-		Reason string `json:"reason"`
+		Reason string         `json:"reason"`
+		Checks []cellv1.Check `json:"checks"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -599,7 +607,8 @@ func (s *Server) restartApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if req.Reason == "" {
 		req.Reason = "restart " + app.Name
 	}
-	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: app.Name, Action: "restart", Reason: req.Reason, Risk: "low"})
+	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: app.Name, Action: "restart", Reason: req.Reason, Risk: "low",
+		Checks: req.Checks})
 }
 
 type accessView struct {
@@ -746,6 +755,20 @@ type changeView struct {
 	Backup     string          `json:"backup,omitempty"`
 	Restore    string          `json:"restore,omitempty"`
 	Task       string          `json:"task,omitempty"`
+	// Checks are the change's checks with their results (E-108).
+	Checks      []checkView `json:"checks"`
+	CheckedFrom *time.Time  `json:"checkedFrom"`
+}
+
+type checkView struct {
+	Kind     string     `json:"kind"`
+	Max      int64      `json:"max,omitempty"`
+	For      int64      `json:"for"`
+	State    string     `json:"state,omitempty"`
+	Observed *int64     `json:"observed"`
+	Before   *int64     `json:"before"`
+	Message  string     `json:"message,omitempty"`
+	At       *time.Time `json:"at"`
 }
 
 type requesterView struct {
@@ -777,6 +800,15 @@ func viewChange(cr *cellv1.ChangeRequest) (changeView, error) {
 		Phase: string(cr.Status.Phase), Message: cr.Status.Message, CreatedAt: cr.CreationTimestamp.Time,
 		StartedAt: timePtr(cr.Status.StartedAt), FinishedAt: timePtr(cr.Status.FinishedAt),
 		Backup: cr.Status.Backup, Restore: cr.Status.Restore, Task: cr.Spec.Task,
+		Checks: []checkView{}, CheckedFrom: timePtr(cr.Status.CheckedFrom),
+	}
+	for i, c := range cr.Spec.Checks {
+		cv := checkView{Kind: c.Kind, Max: c.Max, For: c.For}
+		if i < len(cr.Status.Checks) {
+			res := cr.Status.Checks[i]
+			cv.State, cv.Observed, cv.Before, cv.Message, cv.At = res.State, res.Observed, res.Before, res.Message, timePtr(res.At)
+		}
+		v.Checks = append(v.Checks, cv)
 	}
 	if v.Action == "" {
 		v.Action = "update"
