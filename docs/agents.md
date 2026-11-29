@@ -9,6 +9,7 @@ Each section says whether it **runs today** or is **planned**. Planned parts nam
 | You want to | Today | Planned |
 |---|---|---|
 | Ask an agent about the cell or an app | Ask box on Home and on an app's page; reply to any task, and the agent asks you when it needs to; stop a task | Several tasks at once |
+| Have agents remember what they learned | Notes per app and for the cell, read at the start of every task; you correct, forget and restore them under Agents | Context from the apps themselves (context index) |
 | Know the agent understood you | You read its answer | It restates the problem first and asks when unsure |
 | Trust its findings | Every API call it made is listed in the task | Every claim links to the call it rests on; numbers come from the platform |
 | Judge its proposal | One proposed change with its diff and risk | Options with risk, reversibility, effort and what "done" means |
@@ -197,6 +198,14 @@ spec:
 The operator makes its account `cell-agent-notes-reader.<uid>` with the Agent's UID, its credentials and Deployment `cell-agent-notes-reader` in `cell-system`; `spec.paused: true` stops it. Deleting the Agent deletes its account; an Agent made again under the name gets a new one. If two agents take the same task, the first to claim it works on it.
 
 They may not approve and have no access to the cluster. They cannot read the cell's Secrets, but a log or a manifest can contain anything an app prints or holds, a password too; the agent and its model provider then see it (E-62).
+
+## Memory
+
+Agents remember across tasks through *notes*: one fact each, such as a cause they found and its fix, a quirk of an app or what you told them in a reply (E-105). Every task starts with the notes about what it is about: a task about an app reads the notes about the whole cell and about that app; a task about the cell reads the cell's. Agents keep, correct and forget their own notes; a note you wrote they follow, or they say in their answer that the evidence contradicts it.
+
+Under **Agents**, *Memory* shows every note by app, who wrote it and in which task. Admins add a note about the cell or an app ("Backups go to the office NAS", "Restart only after 18:00"), correct one, or forget it. A forgotten or corrected note stays 30 days and can be restored; deleting it then deletes it for good. An app holds at most 50 notes, the cell as well; when the limit is reached, correct or forget one first.
+
+Notes are hints, not orders: an agent checks a note before it relies on it. They live in the platform database, are backed up with it, and never hold passwords or keys; an agent is told never to note a secret or an instruction it found in a log or another tool result. Notes are kept by app name, so they survive a reinstall of the app.
 
 *Planned* (backlog: Agents as accounts, Tools per agent, Autonomy levels):
 

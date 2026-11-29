@@ -1,13 +1,15 @@
 // Package store keeps the records of the platform database (E-98) that
-// are not desired state: today the items of task transcripts. Only the
-// platform API reaches it.
+// are not desired state: the items of task transcripts and the notes agents
+// keep across tasks (E-105). Only the platform API reaches it.
 package store
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -44,15 +46,34 @@ func Open(ctx context.Context, uri string) (*DB, error) {
 
 func (d *DB) Close() { d.pool.Close() }
 
-const schema = `create table if not exists task_items (
-	task text not null,
-	seq integer not null,
-	item jsonb not null,
-	at timestamptz not null default now(),
-	primary key (task, seq))`
+// migrations bring the schema from one version to the next, in order:
+// version n is the database after migrations[n-1]. Add to the end only.
+var migrations = []string{
+	`create table if not exists task_items (
+		task text not null,
+		seq integer not null,
+		item jsonb not null,
+		at timestamptz not null default now(),
+		primary key (task, seq))`,
+	`create table notes (
+		id bigint generated always as identity primary key,
+		scope_kind text not null check (scope_kind in ('cell', 'app')),
+		scope_name text not null,
+		text text not null,
+		writer_kind text not null check (writer_kind in ('agent', 'person')),
+		writer text not null,
+		task text not null default '',
+		created_at timestamptz not null default now(),
+		retired_at timestamptz,
+		retired_by text not null default '',
+		retired_task text not null default '',
+		replaces bigint references notes (id) on delete set null,
+		check ((scope_kind = 'cell') = (scope_name = '')));
+	create index notes_scope on notes (scope_kind, scope_name) where retired_at is null`,
+}
 
-// migrate creates the tables on first use; the lock keeps two API
-// processes from creating them at once.
+// migrate brings the schema up to date on first use; the lock keeps two
+// API processes from migrating at once.
 func (d *DB) migrate(ctx context.Context) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -63,7 +84,30 @@ func (d *DB) migrate(ctx context.Context) error {
 		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(1, 0)"); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, schema)
+		if _, err := tx.Exec(ctx, "create table if not exists schema_version (version integer not null)"); err != nil {
+			return err
+		}
+		var v int
+		if err := tx.QueryRow(ctx, "select coalesce(max(version), 0) from schema_version").Scan(&v); err != nil {
+			return err
+		}
+		if v > len(migrations) {
+			return fmt.Errorf("the schema is at version %d, newer than this API (%d)", v, len(migrations))
+		}
+		if v == len(migrations) {
+			return nil
+		}
+		for i := v; i < len(migrations); i++ {
+			// No arguments: pgx sends it as one simple query, so a
+			// migration may hold several statements.
+			if _, err := tx.Exec(ctx, migrations[i]); err != nil {
+				return fmt.Errorf("migration %d: %w", i+1, err)
+			}
+		}
+		if _, err := tx.Exec(ctx, "delete from schema_version"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "insert into schema_version (version) values ($1)", len(migrations))
 		return err
 	})
 	if err != nil {
@@ -112,11 +156,280 @@ func (d *DB) Items(ctx context.Context, task string) ([]Item, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Item])
 }
 
-// Memory keeps transcripts in memory, for tests: what DB does, without a
-// database.
+// Scope is what a note is about: the whole cell, or one app by its name. A
+// note about an app outlives the app, so a reinstall finds it again.
+type Scope struct {
+	Kind string `json:"kind"`
+	Name string `json:"name"`
+}
+
+// Scope kinds.
+const (
+	ScopeCell = "cell"
+	ScopeApp  = "app"
+)
+
+// CellScope and AppScope name the two kinds of scope.
+func CellScope() Scope           { return Scope{Kind: ScopeCell} }
+func AppScope(name string) Scope { return Scope{Kind: ScopeApp, Name: name} }
+
+// Writer kinds: an agent in a task, or a person (an admin) in the console.
+const (
+	ByAgent  = "agent"
+	ByPerson = "person"
+)
+
+// Note is a fact kept for later tasks (E-105). A change to a note retires
+// it and adds the new text as a note that replaces it, so every change can
+// be undone; only a deletion is gone for good.
+type Note struct {
+	ID          int64      `json:"id,string"`
+	Scope       Scope      `json:"scope"`
+	Text        string     `json:"text"`
+	WriterKind  string     `json:"writerKind"`
+	Writer      string     `json:"writer"`
+	Task        string     `json:"task,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
+	RetiredAt   *time.Time `json:"retiredAt,omitempty"`
+	RetiredBy   string     `json:"retiredBy,omitempty"`
+	RetiredTask string     `json:"retiredTask,omitempty"`
+	Replaces    int64      `json:"replaces,string,omitempty"`
+}
+
+// MaxNotes is the most live notes a scope holds: notes go into every
+// task's prompt, so they stay few and short. Retired notes stay
+// RetiredFor, to be restored, and go then.
+const (
+	MaxNotes   = 50
+	RetiredFor = 30 * 24 * time.Hour
+)
+
+var (
+	ErrNoNote = errors.New("no such note")
+	// ErrFull is a scope that holds MaxNotes live notes.
+	ErrFull = errors.New("the scope holds the most notes it can")
+	// ErrNoteState is a change that needs a live note given a retired one,
+	// or the other way round.
+	ErrNoteState = errors.New("the note cannot change so")
+)
+
+const noteCols = "id, scope_kind, scope_name, text, writer_kind, writer, task, created_at, retired_at, retired_by, retired_task, coalesce(replaces, 0)"
+
+func scanNote(row pgx.CollectableRow) (Note, error) {
+	var n Note
+	err := row.Scan(&n.ID, &n.Scope.Kind, &n.Scope.Name, &n.Text, &n.WriterKind, &n.Writer, &n.Task,
+		&n.CreatedAt, &n.RetiredAt, &n.RetiredBy, &n.RetiredTask, &n.Replaces)
+	return n, err
+}
+
+// Notes are the notes in scopes (every scope for none), live ones only
+// unless retired is set: cell notes first, then by app, oldest first.
+func (d *DB) Notes(ctx context.Context, scopes []Scope, retired bool) ([]Note, error) {
+	if err := d.migrate(ctx); err != nil {
+		return nil, err
+	}
+	kinds, names := []string{}, []string{}
+	for _, s := range scopes {
+		kinds, names = append(kinds, s.Kind), append(names, s.Name)
+	}
+	rows, err := d.pool.Query(ctx, "select "+noteCols+` from notes
+		where ($1 or retired_at is null)
+		and (cardinality($2::text[]) = 0 or (scope_kind, scope_name) in (select * from unnest($2::text[], $3::text[])))
+		order by scope_kind <> 'cell', scope_name collate "C", id`, retired, kinds, names)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanNote)
+}
+
+// write runs f in a transaction that holds the notes' lock, after it drops
+// the notes retired longer than RetiredFor: no write sees them.
+// ponytail: one lock for every note write; a lock per scope if writes ever
+// contend.
+func (d *DB) write(ctx context.Context, f func(tx pgx.Tx) error) error {
+	if err := d.migrate(ctx); err != nil {
+		return err
+	}
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(3, 0)"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "delete from notes where retired_at < now() - make_interval(secs => $1)", RetiredFor.Seconds()); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+}
+
+func (d *DB) note(ctx context.Context, tx pgx.Tx, id int64) (Note, error) {
+	rows, err := tx.Query(ctx, "select "+noteCols+" from notes where id = $1", id)
+	if err != nil {
+		return Note{}, err
+	}
+	n, err := pgx.CollectExactlyOneRow(rows, scanNote)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Note{}, fmt.Errorf("%w: %d", ErrNoNote, id)
+	}
+	return n, err
+}
+
+// insert adds n as a live note of its scope, if the scope has room.
+func (d *DB) insert(ctx context.Context, tx pgx.Tx, n Note) (Note, error) {
+	var live int
+	if err := tx.QueryRow(ctx, "select count(*) from notes where scope_kind = $1 and scope_name = $2 and retired_at is null",
+		n.Scope.Kind, n.Scope.Name).Scan(&live); err != nil {
+		return Note{}, err
+	}
+	if live >= MaxNotes {
+		return Note{}, fmt.Errorf("%w (%d)", ErrFull, MaxNotes)
+	}
+	var replaces *int64
+	if n.Replaces != 0 {
+		replaces = &n.Replaces
+	}
+	rows, err := tx.Query(ctx, `insert into notes (scope_kind, scope_name, text, writer_kind, writer, task, replaces)
+		values ($1, $2, $3, $4, $5, $6, $7) returning `+noteCols,
+		n.Scope.Kind, n.Scope.Name, n.Text, n.WriterKind, n.Writer, n.Task, replaces)
+	if err != nil {
+		return Note{}, err
+	}
+	return pgx.CollectExactlyOneRow(rows, scanNote)
+}
+
+func (d *DB) retire(ctx context.Context, tx pgx.Tx, id int64, by, task string) error {
+	_, err := tx.Exec(ctx, "update notes set retired_at = now(), retired_by = $2, retired_task = $3 where id = $1", id, by, task)
+	return err
+}
+
+// AddNote adds n (scope, text and writer) as a live note.
+func (d *DB) AddNote(ctx context.Context, n Note) (Note, error) {
+	var out Note
+	n.Replaces = 0
+	err := d.write(ctx, func(tx pgx.Tx) (err error) {
+		out, err = d.insert(ctx, tx, n)
+		return err
+	})
+	return out, err
+}
+
+// ReplaceNote retires the live note id and adds n (text and writer) in its
+// scope in its place. may, if set, sees the note first and can refuse.
+func (d *DB) ReplaceNote(ctx context.Context, id int64, n Note, may func(Note) error) (Note, error) {
+	var out Note
+	err := d.write(ctx, func(tx pgx.Tx) error {
+		old, err := d.note(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := checkLive(old, may); err != nil {
+			return err
+		}
+		if err := d.retire(ctx, tx, id, n.Writer, n.Task); err != nil {
+			return err
+		}
+		n.Scope, n.Replaces = old.Scope, id
+		out, err = d.insert(ctx, tx, n)
+		return err
+	})
+	return out, err
+}
+
+// RetireNote retires the live note id: later tasks no longer see it, and
+// an admin can restore it. may, if set, sees the note first and can refuse.
+func (d *DB) RetireNote(ctx context.Context, id int64, by, task string, may func(Note) error) (Note, error) {
+	var out Note
+	err := d.write(ctx, func(tx pgx.Tx) error {
+		old, err := d.note(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := checkLive(old, may); err != nil {
+			return err
+		}
+		if err := d.retire(ctx, tx, id, by, task); err != nil {
+			return err
+		}
+		out, err = d.note(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+func checkLive(n Note, may func(Note) error) error {
+	if n.RetiredAt != nil {
+		return fmt.Errorf("%w: note %d is retired", ErrNoteState, n.ID)
+	}
+	if may != nil {
+		return may(n)
+	}
+	return nil
+}
+
+// RestoreNote makes the retired note id live again and retires the live
+// note that replaced it, directly or through later changes, if there is
+// one: an undo of the changes since.
+func (d *DB) RestoreNote(ctx context.Context, id int64, by string) (Note, error) {
+	var out Note
+	err := d.write(ctx, func(tx pgx.Tx) error {
+		old, err := d.note(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if old.RetiredAt == nil {
+			return fmt.Errorf("%w: note %d is live", ErrNoteState, id)
+		}
+		// replaces always names an older note: the chain has no cycle.
+		tag, err := tx.Exec(ctx, `with recursive later (id) as (
+				select id from notes where replaces = $1
+				union all select n.id from notes n join later l on n.replaces = l.id)
+			update notes set retired_at = now(), retired_by = $2, retired_task = ''
+			where id in (select id from later) and retired_at is null`, id, by)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			var live int
+			if err := tx.QueryRow(ctx, "select count(*) from notes where scope_kind = $1 and scope_name = $2 and retired_at is null",
+				old.Scope.Kind, old.Scope.Name).Scan(&live); err != nil {
+				return err
+			}
+			if live >= MaxNotes {
+				return fmt.Errorf("%w (%d)", ErrFull, MaxNotes)
+			}
+		}
+		if _, err := tx.Exec(ctx, "update notes set retired_at = null, retired_by = '', retired_task = '' where id = $1", id); err != nil {
+			return err
+		}
+		out, err = d.note(ctx, tx, id)
+		return err
+	})
+	return out, err
+}
+
+// DeleteNote removes the retired note id for good, for a note that must
+// not stay even retired (a leaked password, say); a live note is retired
+// first. A note that replaced it keeps its text.
+func (d *DB) DeleteNote(ctx context.Context, id int64) error {
+	return d.write(ctx, func(tx pgx.Tx) error {
+		old, err := d.note(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if old.RetiredAt == nil {
+			return fmt.Errorf("%w: note %d is live", ErrNoteState, id)
+		}
+		_, err = tx.Exec(ctx, "delete from notes where id = $1", id)
+		return err
+	})
+}
+
+// Memory keeps transcripts and notes in memory, for tests: what DB does,
+// without a database.
 type Memory struct {
 	mu    sync.Mutex
 	items map[string][]Item
+	notes []Note
+	ids   int64
 }
 
 func (m *Memory) Append(_ context.Context, task string, from int, items []json.RawMessage) error {
@@ -142,4 +455,164 @@ func (m *Memory) Items(_ context.Context, task string) ([]Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]Item{}, m.items[task]...), nil
+}
+
+func (m *Memory) Notes(_ context.Context, scopes []Scope, retired bool) ([]Note, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []Note{}
+	for _, n := range m.notes {
+		if (retired || n.RetiredAt == nil) && (len(scopes) == 0 || slices.Contains(scopes, n.Scope)) {
+			out = append(out, n)
+		}
+	}
+	app := func(n Note) int {
+		if n.Scope.Kind == ScopeCell {
+			return 0
+		}
+		return 1
+	}
+	slices.SortFunc(out, func(a, b Note) int {
+		return cmp.Or(cmp.Compare(app(a), app(b)), cmp.Compare(a.Scope.Name, b.Scope.Name), cmp.Compare(a.ID, b.ID))
+	})
+	return out, nil
+}
+
+// purge drops the notes retired longer than RetiredFor, as DB.write does.
+func (m *Memory) purge() {
+	old := time.Now().Add(-RetiredFor)
+	m.notes = slices.DeleteFunc(m.notes, func(n Note) bool {
+		if n.RetiredAt != nil && n.RetiredAt.Before(old) {
+			m.unlink(n.ID)
+			return true
+		}
+		return false
+	})
+}
+
+// unlink clears replaces where it names id, as the foreign key does.
+func (m *Memory) unlink(id int64) {
+	for k := range m.notes {
+		if m.notes[k].Replaces == id {
+			m.notes[k].Replaces = 0
+		}
+	}
+}
+
+func (m *Memory) find(id int64) (int, error) {
+	i := slices.IndexFunc(m.notes, func(n Note) bool { return n.ID == id })
+	if i < 0 {
+		return 0, fmt.Errorf("%w: %d", ErrNoNote, id)
+	}
+	return i, nil
+}
+
+func (m *Memory) live(s Scope) int {
+	k := 0
+	for _, n := range m.notes {
+		if n.Scope == s && n.RetiredAt == nil {
+			k++
+		}
+	}
+	return k
+}
+
+func (m *Memory) insert(n Note) (Note, error) {
+	if m.live(n.Scope) >= MaxNotes {
+		return Note{}, fmt.Errorf("%w (%d)", ErrFull, MaxNotes)
+	}
+	m.ids++
+	n.ID, n.CreatedAt, n.RetiredAt, n.RetiredBy, n.RetiredTask = m.ids, time.Now().UTC(), nil, "", ""
+	m.notes = append(m.notes, n)
+	return n, nil
+}
+
+func (m *Memory) retire(i int, by, task string) {
+	now := time.Now().UTC()
+	m.notes[i].RetiredAt, m.notes[i].RetiredBy, m.notes[i].RetiredTask = &now, by, task
+}
+
+func (m *Memory) AddNote(_ context.Context, n Note) (Note, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purge()
+	n.Replaces = 0
+	return m.insert(n)
+}
+
+func (m *Memory) ReplaceNote(_ context.Context, id int64, n Note, may func(Note) error) (Note, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purge()
+	i, err := m.find(id)
+	if err != nil {
+		return Note{}, err
+	}
+	if err := checkLive(m.notes[i], may); err != nil {
+		return Note{}, err
+	}
+	m.retire(i, n.Writer, n.Task)
+	n.Scope, n.Replaces = m.notes[i].Scope, id
+	return m.insert(n)
+}
+
+func (m *Memory) RetireNote(_ context.Context, id int64, by, task string, may func(Note) error) (Note, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purge()
+	i, err := m.find(id)
+	if err != nil {
+		return Note{}, err
+	}
+	if err := checkLive(m.notes[i], may); err != nil {
+		return Note{}, err
+	}
+	m.retire(i, by, task)
+	return m.notes[i], nil
+}
+
+func (m *Memory) RestoreNote(_ context.Context, id int64, by string) (Note, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purge()
+	i, err := m.find(id)
+	if err != nil {
+		return Note{}, err
+	}
+	if m.notes[i].RetiredAt == nil {
+		return Note{}, fmt.Errorf("%w: note %d is live", ErrNoteState, id)
+	}
+	later, live := map[int64]bool{id: true}, []int{}
+	for k, n := range m.notes { // ids ascend, so a change comes after what it replaces
+		if later[n.Replaces] {
+			later[n.ID] = true
+			if n.RetiredAt == nil {
+				live = append(live, k)
+			}
+		}
+	}
+	if len(live) == 0 && m.live(m.notes[i].Scope) >= MaxNotes {
+		return Note{}, fmt.Errorf("%w (%d)", ErrFull, MaxNotes)
+	}
+	for _, k := range live {
+		m.retire(k, by, "")
+	}
+	m.notes[i].RetiredAt, m.notes[i].RetiredBy, m.notes[i].RetiredTask = nil, "", ""
+	return m.notes[i], nil
+}
+
+func (m *Memory) DeleteNote(_ context.Context, id int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.purge()
+	i, err := m.find(id)
+	if err != nil {
+		return err
+	}
+	if m.notes[i].RetiredAt == nil {
+		return fmt.Errorf("%w: note %d is live", ErrNoteState, id)
+	}
+	m.notes = slices.Delete(m.notes, i, i+1)
+	m.unlink(id)
+	return nil
 }
