@@ -8,7 +8,7 @@
   import type { Change } from "../lib/change";
   import { doneLately, hero, isDown, isUp, lastBackup } from "../lib/home";
   import { follow } from "../lib/live";
-  import { newest, STALE } from "../lib/newest";
+  import { coalesce, newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
   import { agents, task, taskState, type Task } from "../lib/task";
   import { machineName } from "../lib/text";
@@ -64,24 +64,30 @@
     }
   }
 
-  // Live events reload the page's data at once (a burst counts once); the
-  // slow poll covers what the stream does not carry, such as agent tasks.
+  // Live events reload the page's data at once (a burst counts once): of a
+  // task, only a new one or one that moved on, not each of its steps. The
+  // slow poll covers what the stream does not carry, such as the machines.
   let live = $state<{ up: boolean; why?: string; tried?: boolean }>({ up: false });
   $effect(() => {
-    load();
-    const t = setInterval(load, 30000);
+    // One reload at a time, one more after it for what came meanwhile.
+    const reload = coalesce(load);
+    reload.run();
+    const t = setInterval(reload.run, 30000);
     let soon: ReturnType<typeof setTimeout> | undefined;
     const stop = follow(
       (signal) => api.GET("/v0/events", { parseAs: "stream", signal }),
-      () => {
+      (e) => {
+        if (e.kind === "Task" && e.type !== "DELETED" && tasks.some((x) => x.name === e.name && x.phase === e.phase)) return;
         clearTimeout(soon);
-        soon = setTimeout(load, 300);
+        soon = setTimeout(reload.run, 300);
       },
       (up, why) => (live = { up, why, tried: true }),
+      true,
     );
     return () => {
       clearInterval(t);
       clearTimeout(soon);
+      reload.stop();
       stop();
     };
   });

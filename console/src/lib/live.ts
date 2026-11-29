@@ -28,12 +28,14 @@ export const backoff = (tries: number) => Math.min(1000 * 2 ** tries, 30_000);
 /**
  * Follows the stream until stop() is called. open() answers the stream
  * (the API client's GET with parseAs "stream"); onState says whether the
- * stream is up, and why not.
+ * stream is up, and why not. Task events come only with tasks: a running
+ * task moves at each step, which a page without tasks need not hear.
  */
 export function follow(
   open: (signal: AbortSignal) => Promise<{ data?: ReadableStream<Uint8Array> | null; response: Response }>,
   onEvent: (e: CellEvent) => void,
   onState: (up: boolean, why?: string) => void,
+  tasks = false,
 ): () => void {
   const ctrl = new AbortController();
   (async () => {
@@ -51,7 +53,10 @@ export function follow(
           if (done) break;
           const p = parseSSE(buffer + text.decode(value, { stream: true }));
           buffer = p.rest;
-          for (const d of p.data) onEvent(JSON.parse(d) as CellEvent);
+          for (const d of p.data) {
+            const e = JSON.parse(d) as CellEvent;
+            if (tasks || e.kind !== "Task") onEvent(e);
+          }
         }
         onState(false, "The stream ended; reconnecting.");
       } catch (e) {

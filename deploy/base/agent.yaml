@@ -23,4 +23,4 @@ spec:
   # cannot restart, restore or remove an app.
   kinds: [package]
   apps: ["*"]
-  tools: [listCatalog, getCatalogEntry, installApp, getApp]
+  tools: [listCatalog, getCatalogEntry, installApp, getApp, createNote, updateNote, deleteNote]

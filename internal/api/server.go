@@ -86,6 +86,9 @@ type Server struct {
 	// Transcripts keeps what agents and models said in tasks (E-98); nil
 	// answers 503.
 	Transcripts Transcripts
+	// Notes keeps what agents learn across tasks (E-105); nil answers 503,
+	// and tasks start without notes.
+	Notes Notes
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -114,6 +117,8 @@ type Server struct {
 	Metrics string
 	Now     func() time.Time
 	Log     *slog.Logger
+
+	grown grown
 }
 
 // route is one operation of the API; the tests check the table against
@@ -178,6 +183,12 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/tasks/{name}/stop", RoleAdmin, s.stopTask},
 		{"GET", "/v0/tasks/{name}/items", RoleAgent, s.listItems},
 		{"POST", "/v0/tasks/{name}/items", RoleAgent, s.appendItems},
+		{"GET", "/v0/notes", RoleAdmin, s.listNotes},
+		{"POST", "/v0/notes", RoleAgent, s.createNote},
+		{"PUT", "/v0/notes/{id}", RoleAgent, s.updateNote},
+		{"DELETE", "/v0/notes/{id}", RoleAgent, s.deleteNote},
+		{"POST", "/v0/notes/{id}/restore", RoleAdmin, s.restoreNote},
+		{"POST", "/v0/notes/{id}/purge", RoleAdmin, s.purgeNote},
 		{"GET", "/v0/nodes", RoleViewer, s.listNodes},
 		{"GET", "/v0/nodes/{name}/usage", RoleViewer, s.nodeHistory},
 		{"POST", "/v0/nodes/joins", RoleAdmin, s.createJoin},

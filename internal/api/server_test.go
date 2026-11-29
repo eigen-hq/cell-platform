@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -36,6 +37,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/authentik"
+	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
 // --- test doubles -----------------------------------------------------------
@@ -774,6 +776,168 @@ func TestEventStream(t *testing.T) {
 		}
 	}
 	t.Fatal("no event received")
+}
+
+// stream follows the event stream as token; the channel closes when the
+// stream ends. Every event must match openapi.yaml.
+func (h *harness) stream(token string) <-chan map[string]any {
+	h.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	h.t.Cleanup(cancel)
+	req, _ := http.NewRequestWithContext(ctx, "GET", h.srv.URL+"/v0/events", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := h.srv.Client().Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		h.t.Fatalf("stream as %s: %d", token, resp.StatusCode)
+	}
+	doc, _ := openapi3.NewLoader().LoadFromData(h.server.OpenAPI)
+	schema := doc.Components.Schemas["Event"].Value
+	out := make(chan map[string]any, 100)
+	go func() {
+		defer close(out)
+		defer func() { _ = resp.Body.Close() }()
+		lines := bufio.NewScanner(resp.Body)
+		for lines.Scan() {
+			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+				var e map[string]any
+				if err := json.Unmarshal([]byte(data), &e); err != nil {
+					h.t.Error(err)
+					return
+				}
+				if err := schema.VisitJSON(e); err != nil {
+					h.t.Errorf("event does not match openapi.yaml: %v", err)
+				}
+				out <- e
+			}
+		}
+	}()
+	return out
+}
+
+// next is the next event of the stream that is not about an app: the
+// harness's app events are noise here.
+func next(t *testing.T, events <-chan map[string]any) map[string]any {
+	t.Helper()
+	for {
+		select {
+		case e, ok := <-events:
+			if !ok {
+				return nil
+			}
+			if e["kind"] != "App" {
+				return e
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no event")
+		}
+	}
+}
+
+// Live progress (E-106): a task's event says only that it moved, also
+// when its transcript grew; viewers get none, an agent only the tasks it
+// may see and nothing else, and its stream ends when its Agent goes.
+func TestTaskEvents(t *testing.T) {
+	packer := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "packer", UID: "packer-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"package"}, Apps: []string{"*"}, Tools: []string{"*"}}}
+	talk := pendingTask("talk")
+	talk.UID = "talk-1"
+	talk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}
+	h := newHarness(t, packer, talk)
+	h.server.Transcripts = &store.Memory{}
+	admin, viewer, agent := h.stream("admin"), h.stream("viewer"), h.stream("agent-packer")
+
+	if err := h.kube.Create(context.Background(), pendingTask("broken")); err != nil {
+		t.Fatal(err)
+	}
+	if e := next(t, admin); e["kind"] != "Task" || e["name"] != "broken" || e["phase"] != "Pending" || e["app"] != "notes" || e["message"] != nil {
+		t.Errorf("admin, new task: %v", e)
+	}
+	// A step of the harness's agent moves its task.
+	if code, _ := h.do("GET", "/v0/apps", "agent", nil); code != 200 {
+		t.Fatalf("agent step: %d", code)
+	}
+	if e := next(t, admin); e["kind"] != "Task" || e["name"] != agentWork || e["type"] != "MODIFIED" || e["phase"] != "Running" {
+		t.Errorf("admin, step: %v", e)
+	}
+	// So does what it said, which is no step.
+	items := map[string]any{"from": 0, "items": []any{map[string]any{"type": "message", "role": "assistant", "parts": []any{map[string]any{"mediaType": "text/plain", "text": "looking"}}}}}
+	if code, _ := h.do("POST", "/v0/tasks/talk/items", "agent", items); code != 204 {
+		t.Fatalf("transcript: %d", code)
+	}
+	if e := next(t, admin); e["kind"] != "Task" || e["name"] != "talk" || e["type"] != "MODIFIED" {
+		t.Errorf("admin, transcript: %v", e)
+	}
+
+	// The packer takes package tasks only, and hears of no app or change.
+	if err := h.kube.Create(context.Background(), installed("files", "oidc")); err != nil {
+		t.Fatal(err)
+	}
+	pkg := pendingTask("package-files")
+	pkg.Spec.Kind, pkg.Spec.App = "package", "files"
+	if err := h.kube.Create(context.Background(), pkg); err != nil {
+		t.Fatal(err)
+	}
+	if e := <-agent; e["kind"] != "Task" || e["name"] != "package-files" || e["phase"] != "Pending" {
+		t.Errorf("agent: %v", e)
+	}
+	// Viewers read no tasks.
+	for e := range viewer {
+		if e["kind"] == "Task" {
+			t.Errorf("viewer: %v", e)
+		}
+		if e["kind"] == "App" && e["name"] == "files" {
+			break
+		}
+	}
+	// An Agent that goes ends its stream at the next event.
+	if err := h.kube.Delete(context.Background(), packer); err != nil {
+		t.Fatal(err)
+	}
+	pkg2 := pendingTask("package-more")
+	pkg2.Spec.Kind, pkg2.Spec.App = "package", "files"
+	if err := h.kube.Create(context.Background(), pkg2); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case e, ok := <-agent:
+		if ok {
+			t.Errorf("gone agent: %v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the stream of a gone agent stays open")
+	}
+}
+
+// A transcript that grew of a task that cannot be read ends the stream, so
+// the client reads again instead of missing it; a task that is gone does
+// not (its watch tells of it).
+func TestGrownUnread(t *testing.T) {
+	var broken atomic.Bool
+	h := newHarnessWith(t, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*cellv1.Task); ok && broken.Load() {
+			return errors.New("the cluster is away")
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}})
+	admin := h.stream("admin")
+	h.server.grown.send("gone")
+	h.server.grown.send(agentWork)
+	if e := next(t, admin); e["kind"] != "Task" || e["name"] != agentWork {
+		t.Errorf("readable task: %v", e)
+	}
+	broken.Store(true)
+	h.server.grown.send(agentWork)
+	select {
+	case e, ok := <-admin:
+		if ok {
+			t.Errorf("unread task: %v", e)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the stream stays open and the signal is lost")
+	}
 }
 
 // --- tokens -----------------------------------------------------------------

@@ -551,7 +551,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/task"}]
     post:
       operationId: claimTask
-      description: "An agent takes a pending task; 409 if it is not pending (any more) or a reply waits for the agent that holds its conversation."
+      description: "An agent takes a pending task, with the notes the task reads (E-105); 409 if it is not pending (any more) or a reply waits for the agent that holds its conversation. 503 when the notes cannot be read: the task stays pending."
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The task., content: {application/json: {schema: {$ref: "#/components/schemas/Task"}}}}
@@ -643,6 +643,104 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/notes:
+    get:
+      operationId: listNotes
+      description: "Every note of the cell (E-105), live and retired, cell notes first, then by app, oldest first. A retired note stays 30 days, to be restored."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The notes.
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Note"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createNote
+      x-agent: true
+      description: >-
+        Keeps a note for later tasks about the same app (or, in a task about
+        the cell, for every later task). Every later task starts with the
+        notes. Keep one durable fact per note that a later task cannot
+        easily see itself, with its evidence: a cause found, a fix that
+        worked, a quirk of the app, what a person told you. Never a
+        password, key or token. 409 when the app holds 50 notes: change or
+        forget one first.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NoteRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: The note., content: {application/json: {schema: {$ref: "#/components/schemas/Note"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v0/notes/{id}:
+    parameters: [{$ref: "#/components/parameters/note"}]
+    put:
+      operationId: updateNote
+      x-agent: true
+      description: >-
+        Corrects a note an agent kept, when you found it outdated or wrong:
+        the new text replaces it for later tasks. Only notes of agents about
+        what your task is about; a person's note stays as it is. An admin
+        can restore the old text.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/NoteText"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The new note., content: {application/json: {schema: {$ref: "#/components/schemas/Note"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: deleteNote
+      x-agent: true
+      description: >-
+        Forgets a note an agent kept that no longer holds or no longer
+        helps: later tasks no longer read it, and an admin can restore it.
+        Only notes of agents about what your task is about. 409 for a note
+        that is forgotten already.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Forgotten.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v0/notes/{id}/restore:
+    parameters: [{$ref: "#/components/parameters/note"}]
+    post:
+      operationId: restoreNote
+      description: "Undoes a change to a note: the forgotten or replaced note is live again, and the note that replaced it is forgotten. 409 for a live note, or when its scope holds 50 notes."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The note., content: {application/json: {schema: {$ref: "#/components/schemas/Note"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v0/notes/{id}/purge:
+    parameters: [{$ref: "#/components/parameters/note"}]
+    post:
+      operationId: purgeNote
+      description: "Deletes a forgotten or replaced note for good, for a note that must not stay even retired (a leaked password, say). A note that replaced it keeps its text. 409 for a live note: forget it first."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Deleted for good.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/changes:
     get:
       operationId: listChanges
@@ -694,12 +792,17 @@ paths:
       operationId: events
       description: |
         Server-sent events: one JSON `Event` per change of an app, backup,
-        restore or change request. The stream ends when a watch ends;
+        restore, change request or task. A task's event says only that the
+        task moved (its phase, a step, its transcript), never what it
+        holds: read that with `GET /v0/tasks/{name}`. Viewers get no task
+        events and no messages; an agent gets only events of the tasks it
+        may see, and no others. The stream ends when a watch ends;
         reconnect and read the current state again.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: Event stream., content: {text/event-stream: {schema: {type: string}}}}
         "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/nodes:
     get:
       operationId: listNodes
@@ -815,6 +918,12 @@ components:
       in: path
       required: true
       schema: {type: string, maxLength: 253}
+    note:
+      name: id
+      in: path
+      required: true
+      description: The note's id, as the notes at the start of the task name it.
+      schema: {type: string, pattern: "^[1-9][0-9]{0,17}$"}
   responses:
     Error:
       description: An error.
@@ -1049,7 +1158,7 @@ components:
       required: [type, kind, name]
       properties:
         type: {type: string, enum: [ADDED, MODIFIED, DELETED]}
-        kind: {type: string, enum: [App, ChangeRequest, Backup, Restore]}
+        kind: {type: string, enum: [App, ChangeRequest, Backup, Restore, Task]}
         name: {type: string}
         app: {type: string}
         phase: {type: string}
@@ -1161,6 +1270,10 @@ components:
               at: {type: string, format: date-time}
               call: {type: string}
         changes: {type: array, items: {type: string}, description: Changes proposed in the task (single task only).}
+        notes:
+          type: array
+          items: {$ref: "#/components/schemas/Note"}
+          description: "Only in the answer to a claim: the live notes the task reads (E-105), the cell's first, then the app's, oldest first."
     TaskRequest:
       type: object
       additionalProperties: false
@@ -1207,6 +1320,43 @@ components:
         seq: {type: integer, description: "The position, from 0."}
         at: {type: string, format: date-time}
         item: {$ref: "#/components/schemas/TranscriptItem"}
+    Note:
+      type: object
+      additionalProperties: false
+      description: "A fact kept for later tasks (E-105). A change retires a note and adds the new text as a note that replaces it."
+      required: [id, scope, text, writerKind, writer, createdAt]
+      properties:
+        id: {type: string, pattern: "^[1-9][0-9]{0,17}$"}
+        scope:
+          type: object
+          additionalProperties: false
+          description: "What the note is about: the whole cell (name empty) or an app by its name, which a reinstall keeps."
+          required: [kind, name]
+          properties:
+            kind: {type: string, enum: [cell, app]}
+            name: {type: string}
+        text: {type: string, maxLength: 500}
+        writerKind: {type: string, enum: [agent, person], description: "An agent changes only agents' notes."}
+        writer: {type: string, description: The account that wrote the note.}
+        task: {type: string, description: The task an agent wrote the note in.}
+        createdAt: {type: string, format: date-time}
+        retiredAt: {type: string, format: date-time, description: "When the note was forgotten or replaced; absent while it is live."}
+        retiredBy: {type: string}
+        retiredTask: {type: string}
+        replaces: {type: string, pattern: "^[1-9][0-9]{0,17}$", description: The id of the note this one replaced.}
+    NoteText:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {type: string, minLength: 1, maxLength: 500, description: "One fact, with its evidence (a step, a log line, who said it). Plain text."}
+    NoteRequest:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: {type: string, minLength: 1, maxLength: 500, description: "One fact, with its evidence (a step, a log line, who said it). Plain text."}
+        app: {type: string, description: "For people: the app the note is about, empty for the whole cell. An agent's note is about what its task is about; leave it out."}
     AppendTaskItems:
       type: object
       additionalProperties: false

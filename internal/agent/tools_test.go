@@ -22,8 +22,8 @@ func TestOperations(t *testing.T) {
 			t.Errorf("%s: description %q, params %s", op.Name, op.Description, params)
 		}
 	}
-	want := []string{"appEvents", "appLogs", "appUsage", "getApp", "getCatalogEntry", "getChange", "installApp", "listApps",
-		"listBackups", "listCatalog", "listChanges", "listNodes", "listPods", "nodeUsage", "removeApp", "restartApp", "restoreApp", "updateApp"}
+	want := []string{"appEvents", "appLogs", "appUsage", "createNote", "deleteNote", "getApp", "getCatalogEntry", "getChange", "installApp", "listApps",
+		"listBackups", "listCatalog", "listChanges", "listNodes", "listPods", "nodeUsage", "removeApp", "restartApp", "restoreApp", "updateApp", "updateNote"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %q, want %q", names, want)
 	}
@@ -40,6 +40,8 @@ func TestRequest(t *testing.T) {
 		{op: "restartApp", args: `{"name":"notes"}`, path: "/v0/apps/notes/restart", body: `{}`},
 		{op: "removeApp", args: `{"name":"notes","reason":"asked"}`, path: "/v0/apps/notes?reason=asked"},
 		{op: "listApps", path: "/v0/apps"},
+		{op: "updateNote", args: `{"id":"12","text":"t"}`, path: "/v0/notes/12", body: `{"text":"t"}`},
+		{op: "deleteNote", args: `{"id":"12"}`, path: "/v0/notes/12"},
 		{op: "listChanges", args: `{"app":null}`, path: "/v0/changes"},
 		{op: "getApp", args: `{}`, err: `argument "name": a name is required`},
 		{op: "getApp", args: `{"name":""}`, err: `argument "name": a name is required`},

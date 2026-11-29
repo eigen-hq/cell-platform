@@ -72,7 +72,7 @@ A cell is a k3s cluster with everything a customer needs, on one or more machine
 | Object storage | S3 for apps that need it | Open, only on demand |
 | Backup | Daily backup outside the cell, restore | Volume backups and database archive into an S3 bucket |
 | Platform API | The only door for UI, CLI and agents | Own development, thin layer over the resources |
-| Platform database | Records that are not desired state: task conversations, model usage, later memory and the context index | CloudNativePG cluster `cell-db`, reached only by the API, except own apps writing to the context index (planned, E-92); today it holds the transcripts of tasks (E-98) |
+| Platform database | Records that are not desired state: task conversations, notes agents keep across tasks (E-105), model usage, later the context index | CloudNativePG cluster `cell-db`, reached only by the API, except own apps writing to the context index (planned, E-92); today it holds the transcripts of tasks (E-98) |
 | MCP gateway | One endpoint for the tools of all apps, with permission check | agentgateway, configuration by the operator (E-36) |
 | Model gateway | One open model API for agents and apps, any provider behind it | agentgateway in standalone mode, `cell-models` (E-80) |
 | Ops agents | Diagnosis, asks, packaging; later more agents | Own development in Go: an own loop on one open model API, Chat Completions (E-88, E-94), see [Agent harness](#agent-harness) |
@@ -136,7 +136,7 @@ Agents reach their language model only through the cell's model gateway (E-80): 
 
 ## Agent harness
 
-Planned (E-88 to E-90). What runs today is the loop of E-32 on our own Chat Completions client (E-94), without a provider SDK, with the transcript in the platform database (E-98) and replies and questions (E-99): an admin's reply sets the task pending for the same agent, which rebuilds the conversation from the transcript and goes on; the model asks with the tool `ask`, and the task waits as `WaitingForInput`. An admin stops a task: it fails at once, the API refuses its agent's later calls in it, and a reply goes on (E-101). The model ends a task with the tool `answer`, in parts the API checks against the task: findings name the task's steps, which every tool result carries, and options the changes of the task (E-100). How people use it is in `agents.md`; the order of the work is in `backlog.md`.
+Planned (E-88 to E-90). What runs today is the loop of E-32 on our own Chat Completions client (E-94), without a provider SDK, with the transcript in the platform database (E-98) and replies and questions (E-99): an admin's reply sets the task pending for the same agent, which rebuilds the conversation from the transcript and goes on; the model asks with the tool `ask`, and the task waits as `WaitingForInput`. An admin stops a task: it fails at once, the API refuses its agent's later calls in it, and a reply goes on (E-101). Agents remember across tasks with notes in the platform database: the claim hands a task the notes about its app and the cell, and the agent keeps, corrects and forgets them through the API (E-105). The model ends a task with the tool `answer`, in parts the API checks against the task: findings name the task's steps, which every tool result carries, and options the changes of the task (E-100). How people use it is in `agents.md`; the order of the work is in `backlog.md`.
 
 ```mermaid
 flowchart LR
@@ -170,7 +170,7 @@ flowchart LR
 
 **Whose rights.** A task records who asked: a person, an assistant on a person's behalf, another agent, or the operator. Every call in the task gets only the rights that both the agent's account and the requester have, and a child task inherits them, never more. The API checks this on every call, not once at the start, so when a person loses a right, the next call of the task that needs it fails and the task shows why. Who may read a task, its items, attachments and children stays as today (E-63), plus the person who asked.
 
-**Live progress.** The API publishes the agent's progress with the vocabulary of AG-UI: run started and finished, step started and finished, tool call, text delta, stage change, waiting for input. These events carry task content, so they go out only on the stream of their task, with the rights needed to read the task, also on replay. The stream for everyone (`GET /v0/events`, open to viewers) carries only that a task changed, its ID and its stage. The console shows it live; nothing polls.
+**Live progress.** The API publishes the agent's progress with the vocabulary of AG-UI: run started and finished, step started and finished, tool call, text delta, stage change, waiting for input. These events carry task content, so they go out only on the stream of their task, with the rights needed to read the task, also on replay. The cell's stream (`GET /v0/events`) carries only that a task changed: its name, app and phase. Viewers get none, since they read no tasks, and an agent only those of the tasks it may take (E-106). The console shows it live; it polls slowly only against a stream that hangs.
 
 **Answer blocks.** A block in an answer names a component of the console and the query behind it, never the numbers (A2UI messages and a small Svelte renderer, E-92). A query is the ID of a reading operation in `api/openapi.yaml` from a list the console allows, with parameters checked against its schema and the task's scope; never a URL or a method. The console runs it with the viewer's own rights and renders it the same way as on the app's own page. A block that supports a claim has a fixed time window, and the API stores the figures the claim rests on with the answer, so an old answer still shows what it saw after the metrics expire (30 days, E-87); a block without a fixed window is marked *live*. Facts the platform checked (figures, check results, steps) look different from the model's conclusions. An evidence step keeps the part of the response the agent saw; Raw shows every item as the model received it.
 
@@ -193,6 +193,8 @@ The data of third-party apps stays in the apps. Only what is common to all is he
 1. **Identity and organization** (built): accounts, groups and roles for humans and agents.
 2. **Tool directory** (built, minimal): every app names its MCP endpoint in the manifest. The gateway bundles all endpoints and checks the permissions of the calling account on every call.
 3. **Context index** (not built yet): metadata and references to documents, tickets and people across all apps. Apps from our own development can write directly into the database and storage of the platform; third-party apps are indexed.
+
+What agents learn while they operate the cell is a separate record: the notes of E-105, about the cell or one app, in the platform database and reached only through the API. The context index uses the same scopes (the cell, an app by name), so a task will read both through one rule: what it is about decides what it sees.
 
 ## Interface to the UI
 
