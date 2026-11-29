@@ -5,7 +5,7 @@
   // call it made, its answer and the changes it proposed.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { ended, headline, open as isOpen, type Change } from "../lib/change";
+  import { ended, headline, type Change } from "../lib/change";
   import { isUp } from "../lib/home";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
@@ -24,7 +24,7 @@
   type App = components["schemas"]["App"];
   type Entry = components["schemas"]["TranscriptEntry"];
 
-  let { open }: { open?: string; onnavigate: (href: string) => void } = $props();
+  let { open }: { open?: string } = $props();
   let tasks = $state<Task[] | null>(null);
   let apps = $state<App[]>([]);
   let changes = $state<Change[]>([]);

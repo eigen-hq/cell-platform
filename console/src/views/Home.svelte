@@ -26,7 +26,7 @@
   type Node = components["schemas"]["Node"];
 
   // Viewers read the state of the cell only (E-63): no tasks, no asks.
-  let { admin, cell }: { admin: boolean; cell: string; onnavigate?: (href: string) => void } = $props();
+  let { admin, cell }: { admin: boolean; cell: string } = $props();
   let apps = $state<App[] | null>(null);
   let changes = $state<Change[]>([]);
   let tasks = $state<Task[]>([]);

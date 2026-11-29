@@ -166,19 +166,19 @@
       <p class="readonly" role="status"><Icon name="eye" size={14} />You see the state of the cell: apps, changes, backups and machines. People, agents and what runs inside the apps are for admins (cell-admins), as are all changes.</p>
     {/if}
     {#if section === "/apps"}
-      <Apps open={rest} onnavigate={navigate} {admin} />
+      <Apps open={rest} {admin} />
     {:else if section === "/changes"}
-      <Changes open={rest} onnavigate={navigate} {admin} />
+      <Changes open={rest} {admin} />
     {:else if section === "/organization" && admin}
       <Organization open={rest} onnavigate={navigate} />
     {:else if section === "/agents" && admin}
-      <Agents open={rest} onnavigate={navigate} />
+      <Agents open={rest} />
     {:else if section === "/machines"}
       <Machines {cell} {admin} />
     {:else if section === "/backups"}
       <Backups {admin} />
     {:else}
-      <Home {admin} {cell} onnavigate={navigate} />
+      <Home {admin} {cell} />
     {/if}
   </main>
 {/if}
