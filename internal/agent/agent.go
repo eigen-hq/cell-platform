@@ -30,7 +30,8 @@ type Agent struct {
 	// then wait for an agent that has one.
 	Model *Model
 	Log   *slog.Logger
-	// Poll is how often the agent looks for new tasks.
+	// Poll is how often the agent looks for new tasks when the event
+	// stream tells of none (E-106): the stream may be down.
 	Poll time.Duration
 }
 
@@ -103,7 +104,8 @@ type answer struct {
 
 func failed(why string) answer { return answer{Result: why, Failed: true} }
 
-// Run works on tasks until ctx ends.
+// Run works on tasks until ctx ends: as soon as the event stream tells of
+// a pending task, and every Poll.
 func (a *Agent) Run(ctx context.Context) error {
 	if _, err := operations(); err != nil {
 		return err
@@ -113,6 +115,13 @@ func (a *Agent) Run(ctx context.Context) error {
 		<-ctx.Done()
 		return nil
 	}
+	wake := make(chan struct{}, 1)
+	followed := make(chan struct{})
+	go func() {
+		defer close(followed)
+		a.follow(ctx, wake)
+	}()
+	defer func() { <-followed }()
 	waiting := false
 	for {
 		ready, err := a.ready(ctx)
@@ -134,7 +143,38 @@ func (a *Agent) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-wake:
 		case <-time.After(a.Poll):
+		}
+	}
+}
+
+// follow wakes Run when a task is pending (E-106): at each event that says
+// so, and each time the stream opens, for what it missed while it was
+// down. It only wakes: Run alone claims and ends tasks.
+func (a *Agent) follow(ctx context.Context, wake chan<- struct{}) {
+	poke := func() {
+		select {
+		case wake <- struct{}{}:
+		default: // Run looks already
+		}
+	}
+	for tries := 0; ; tries++ {
+		err := a.API.Events(ctx, func() { tries = 0; poke() }, func(e Event) {
+			if e.Kind == "Task" && e.Phase == "Pending" {
+				poke()
+			}
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			a.Log.Warn("event stream: polling until it is back", "error", err)
+		} // else a watch of the API ended, as watches do: open it again
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(min(time.Second<<min(tries, 5), 30*time.Second)):
 		}
 	}
 }

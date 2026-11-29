@@ -14,8 +14,8 @@ test("the pause grows to thirty seconds", () => {
   assert.deepEqual([0, 1, 2, 5, 9].map(backoff), [1000, 2000, 4000, 30000, 30000]);
 });
 
-test("follow reads events split across chunks and reports the stream's state", async () => {
-  const chunks = ['event: app\ndata: {"type":"MODIFIED","kind":"App","na', 'me":"wiki"}\n\n: keepalive\n\n'];
+const chunks = ['event: app\ndata: {"type":"MODIFIED","kind":"App","na', 'me":"wiki"}\n\n: keepalive\n\ndata: {"type":"MODIFIED","kind":"Task","name":"t"}\n\n'];
+async function read(tasks: boolean) {
   const got: CellEvent[] = [];
   const states: boolean[] = [];
   let stop!: () => void;
@@ -27,11 +27,22 @@ test("follow reads events split across chunks and reports the stream's state", a
       }),
       (e) => got.push(e),
       (up) => (states.push(up), !up && done()),
+      tasks,
     );
   });
   stop();
+  return { got, states };
+}
+
+test("follow reads events split across chunks and reports the stream's state", async () => {
+  const { got, states } = await read(false);
   assert.deepEqual(got, [{ type: "MODIFIED", kind: "App", name: "wiki" }]);
   assert.deepEqual(states, [true, false]);
+});
+
+test("task events reach only a page that asks for them", async () => {
+  const { got } = await read(true);
+  assert.deepEqual(got.map((e) => e.kind), ["App", "Task"]);
 });
 
 test("a refused stream is reported, not read", async () => {

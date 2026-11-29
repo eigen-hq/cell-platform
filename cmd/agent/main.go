@@ -37,8 +37,10 @@ func run(log *slog.Logger) error {
 			ClientID: "cell-api", Username: username, Password: password,
 			HTTP: &http.Client{Timeout: 60 * time.Second},
 		},
-		Log:  log,
-		Poll: 10 * time.Second,
+		Log: log,
+		// The event stream wakes the agent for a new task (E-106); the
+		// poll is for when the stream is down.
+		Poll: 30 * time.Second,
 	}
 	if key := os.Getenv("CELL_MODELS_KEY"); key != "" {
 		// The gateway sends the model an admin set (E-80). A turn of the

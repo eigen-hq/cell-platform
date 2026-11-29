@@ -7,7 +7,8 @@
   import type { components } from "../lib/api/schema";
   import { ended, headline, open as isOpen, type Change } from "../lib/change";
   import { isUp } from "../lib/home";
-  import { newest, STALE } from "../lib/newest";
+  import { follow } from "../lib/live";
+  import { coalesce, newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
   import { agents, crew, findingsTitle, findingState, looseChanges, optionKey, task as line, taskState, transcriptHolds, withTranscript, type Task } from "../lib/task";
   import { ago, stamp } from "../lib/time";
@@ -115,25 +116,48 @@
     }
   }
 
-  // The list polls, and so does a task page: a reply reopens even a finished
-  // task (E-99), also one from another admin, and a decision on one of its
-  // changes made elsewhere shows up. The transcript is read again only when
-  // the task moved.
+  // The list and a task page follow the cell's events (E-106): a task that
+  // moved (a step, what its agent said, a reply that reopens it, E-99) or a
+  // change decided elsewhere reloads them at once (a burst counts once), and
+  // so does a stream that is back, for what it missed. The slow poll is for
+  // a stream that hangs. The transcript is read again only when the task
+  // moved.
   $effect(() => {
     const name = open;
-    if (!name) {
-      loadList();
-      const i = setInterval(loadList, 10000);
-      return () => clearInterval(i);
+    if (name) {
+      t = null;
+      taskFailed = "";
+      stopFailed = "";
+      entries = null;
+      entriesFailed = "";
     }
-    t = null;
-    taskFailed = "";
-    stopFailed = "";
-    entries = null;
-    entriesFailed = "";
-    loadTask(name);
-    const i = setInterval(() => loadTask(name), 5000);
-    return () => clearInterval(i);
+    // One reload at a time, one more after it for what came meanwhile.
+    const reload = coalesce(name ? () => loadTask(name) : loadList);
+    const load = reload.run;
+    load();
+    const i = setInterval(load, 30000);
+    let soon: ReturnType<typeof setTimeout> | undefined;
+    const later = () => {
+      clearTimeout(soon);
+      soon = setTimeout(load, 300);
+    };
+    let opened = 0;
+    const stop = follow(
+      (signal) => api.GET("/v0/events", { parseAs: "stream", signal }),
+      (e) => {
+        if (!name || e.kind === "ChangeRequest" || (e.kind === "Task" && e.name === name)) later();
+      },
+      (up) => {
+        if (up && opened++) later();
+      },
+      true,
+    );
+    return () => {
+      clearInterval(i);
+      clearTimeout(soon);
+      reload.stop();
+      stop();
+    };
   });
 
   const title = (app: string) => titles.get(app) ?? app;

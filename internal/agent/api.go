@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 )
@@ -67,6 +69,59 @@ func (c *API) bearer(ctx context.Context) (string, error) {
 	c.token = tok.AccessToken
 	c.expires = time.Now().Add(time.Duration(tok.ExpiresIn)*time.Second - time.Minute)
 	return c.token, nil
+}
+
+// Event is what the event stream tells of a change (GET /v0/events): of a
+// task, only that it moved.
+type Event struct {
+	Type  string `json:"type"`
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	Phase string `json:"phase"`
+}
+
+// Events follows the event stream until it ends or ctx does; up is called
+// once the stream is open.
+func (c *API) Events(ctx context.Context, up func(), on func(Event)) error {
+	token, err := c.bearer(ctx)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.URL+"/v0/events", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	stream := *c.HTTP
+	stream.Timeout = 0 // the stream stays open; ctx ends it
+	resp, err := stream.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusUnauthorized {
+			c.mu.Lock()
+			c.token = "" // log in again at the next try
+			c.mu.Unlock()
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<10))
+		return fmt.Errorf("event stream: HTTP %d: %s", resp.StatusCode, body)
+	}
+	up()
+	lines := bufio.NewScanner(resp.Body)
+	for lines.Scan() {
+		data, ok := strings.CutPrefix(lines.Text(), "data: ")
+		if !ok {
+			continue // event names, keepalives
+		}
+		var e Event
+		if err := json.Unmarshal([]byte(data), &e); err != nil {
+			return fmt.Errorf("event stream: %w", err)
+		}
+		on(e)
+	}
+	return lines.Err()
 }
 
 // Do calls the API on behalf of task ("" outside a task) and returns status
