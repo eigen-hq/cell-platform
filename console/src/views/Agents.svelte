@@ -19,6 +19,7 @@
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import Composer from "./Composer.svelte";
+  import Memory from "./Memory.svelte";
   import Slip from "./Slip.svelte";
 
   type App = components["schemas"]["App"];
@@ -466,6 +467,8 @@
         {/if}
       </ul>
     </section>
+
+    <Memory {tasks} {apps} {title} />
   {:else if !failed}
     <p class="empty plain">Reading the agents</p>
   {/if}
