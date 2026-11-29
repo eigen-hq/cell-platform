@@ -13,7 +13,7 @@ K3D := $(BIN)/k3d-$(K3D_VERSION)
 KUBECTL := $(BIN)/kubectl-$(KUBECTL_VERSION)
 FLUX := $(BIN)/flux-$(FLUX_VERSION)
 
-.PHONY: help tools cell-up cell-down status lint test e2e demo lima vm-test generate dr-test console console-browser release
+.PHONY: help tools cell-up cell-down status lint test e2e demo lima vm-test generate dr-test db-test console console-browser release
 
 help:
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -74,6 +74,13 @@ demo: cell-up ## Target demo on the local cell, step by step (docs/status.md)
 release: ## Sign and publish the tagged release VERSION=vX.Y.Z (key: CELL_RELEASE_KEY)
 	@[ -n "$(VERSION)" ] || { echo "usage: make release VERSION=vX.Y.Z" >&2; exit 1; }
 	deploy/release.sh publish $(VERSION)
+
+db-test: ## Platform database queries against a throwaway Postgres (Docker)
+	@docker rm -f cell-db-test >/dev/null 2>&1 || true
+	docker run -d --rm --name cell-db-test -e POSTGRES_PASSWORD=throwaway -p 127.0.0.1:55432:5432 postgres:$(word 1,$(subst -, ,$(POSTGRES_VERSION))) >/dev/null
+	@trap 'docker rm -f cell-db-test >/dev/null' EXIT; \
+	until docker exec cell-db-test pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; do sleep 1; done; \
+	CELL_TEST_DATABASE='postgres://postgres:throwaway@127.0.0.1:55432/postgres?sslmode=disable' go test -count=1 -run TestDB ./internal/store/
 
 dr-test: ## Restore an app into a freshly recreated local cell (destroys the cell)
 	go test -tags 'e2e dr' -count=1 -timeout 60m -run TestRestoreIntoFreshCell -v ./test/e2e/...
