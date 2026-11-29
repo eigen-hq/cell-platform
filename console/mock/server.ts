@@ -1,0 +1,176 @@
+// `npm run mock`: the console without a cell. A Vite plugin answers the
+// platform API (/v0/*) from the made-up cell in data.ts and signs the page in
+// with a token that is no token, so design work needs no cluster. Reads are
+// complete; of the writes only a decision on a change and starting or
+// stopping a task are played, in memory. Every other write says so.
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Plugin } from "vite";
+import { cell, usage, type Cell } from "./data.ts";
+
+const role = process.env.MOCK_ROLE === "viewer" ? "viewer" : "admin";
+const me = { username: role === "admin" ? "anna" : "paul", role, groups: [role === "admin" ? "cell-admins" : "cell-viewers"] };
+
+// The token the console's login would have stored. It expires never and was
+// "obtained" long ago, so the client neither logs in nor treats it as new.
+const signedIn = `sessionStorage.setItem("cell.tokens", JSON.stringify({ access: "mock", idToken: "", expires: 8.64e15, obtained: 0 }));`;
+
+class Refused extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+let state: Cell | undefined;
+const streams = new Set<ServerResponse>();
+const tell = (e: object) => streams.forEach((s) => s.write(`data: ${JSON.stringify(e)}\n\n`));
+
+function find<T extends { name: string }>(list: T[], name: string, what: string): T {
+  const hit = list.find((x) => x.name === name);
+  if (!hit) throw new Refused(404, `There is no ${what} ${name}.`);
+  return hit;
+}
+
+function answer(c: Cell, method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): unknown {
+  const [, , a, b, d] = path.split("/").map(decodeURIComponent); // /v0/<a>/<b>/<d>
+  const now = new Date().toISOString();
+  // models/usage is the one path whose second part is no name.
+  const key = `${method} ${[a, b && (a === "models" ? b : ":name"), d].filter(Boolean).join("/")}`;
+  switch (key) {
+    case "GET whoami":
+      return me;
+    case "GET apps":
+      return c.apps;
+    case "GET apps/:name":
+      return find(c.apps, b!, "app");
+    case "GET apps/:name/backups":
+      return c.backups.filter((x) => x.app === b);
+    case "GET apps/:name/events":
+      return c.events[b!] ?? [];
+    case "GET apps/:name/pods":
+      return c.pods[b!] ?? [];
+    case "GET apps/:name/logs":
+      return Array.from({ length: 40 }, (_, i) => `${new Date(Date.now() - (40 - i) * 7000).toISOString()} ${i % 9 === 8 ? "WARN  slow request 812 ms GET /index.php/apps/files" : "INFO  request served 200"}`).join("\n");
+    case "GET apps/:name/usage":
+      return usage(Date.now(), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
+    case "GET nodes":
+      return c.nodes;
+    case "GET nodes/:name/usage": {
+      const n = find(c.nodes, b!, "machine");
+      return usage(Date.now(), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);
+    }
+    case "GET changes":
+      return c.changes.filter((x) => !query.get("app") || x.app === query.get("app"));
+    case "GET tasks":
+      return c.tasks;
+    case "GET tasks/:name":
+      return find(c.tasks, b!, "task");
+    case "GET tasks/:name/items":
+      return c.items[b!] ?? [];
+    case "GET catalog":
+      return c.catalog;
+    case "GET notes":
+      return c.notes;
+    case "GET users":
+      return c.users;
+    case "GET groups":
+      return c.groups;
+    case "GET mail":
+      return c.mail;
+    case "GET models":
+      return c.models;
+    case "GET models/usage":
+      return c.modelsUsage;
+    case "GET backup-target":
+      return c.backupTarget;
+
+    case "POST changes/:name/approve":
+    case "POST changes/:name/reject": {
+      const change = find(c.changes, b!, "change");
+      if (change.phase !== "WaitingForApproval") throw new Refused(409, `${b} does not wait for a decision.`);
+      const approved = d === "approve";
+      change.approval = { ...change.approval, decision: approved ? "Approved" : "Rejected", by: me.username, at: now };
+      change.phase = approved ? "Succeeded" : "Rejected";
+      change.startedAt = approved ? now : null;
+      change.finishedAt = now;
+      tell({ type: "MODIFIED", kind: "ChangeRequest", name: change.name, app: change.app, phase: change.phase });
+      return change;
+    }
+    case "POST tasks": {
+      const kind = body.kind as Cell["tasks"][number]["kind"];
+      const task: Cell["tasks"][number] = {
+        name: `${kind}-mock-${c.tasks.length}`,
+        kind,
+        app: typeof body.app === "string" ? body.app : "",
+        input: typeof body.input === "string" ? body.input : "",
+        requester: { kind: "Human", name: me.username },
+        phase: "Running",
+        assignee: kind === "package" ? "packer" : "ops",
+        createdAt: now,
+        startedAt: now,
+        finishedAt: null,
+        result: "",
+        answer: null,
+        reply: null,
+        stopped: null,
+        steps: [{ at: now, call: "GET /v0/apps" }],
+      };
+      c.tasks.unshift(task);
+      tell({ type: "ADDED", kind: "Task", name: task.name, phase: task.phase });
+      return task;
+    }
+    case "POST tasks/:name/stop": {
+      const task = find(c.tasks, b!, "task");
+      task.phase = "Failed";
+      task.finishedAt = now;
+      task.stopped = { by: me.username, at: now };
+      tell({ type: "MODIFIED", kind: "Task", name: task.name, phase: task.phase });
+      return task;
+    }
+  }
+  if (method === "GET") throw new Refused(404, `The mock has no answer for GET ${path}. Add it in console/mock/server.ts.`);
+  throw new Refused(501, `The mock cell plays no ${method} ${path}. Use a real cell (make cell-up) for this.`);
+}
+
+async function json(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+}
+
+export function mock(): Plugin {
+  return {
+    name: "mock-cell",
+    transformIndexHtml: () => [{ tag: "script", children: signedIn, injectTo: "head-prepend" }],
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        const url = new URL(req.url ?? "/", "http://mock");
+        if (!url.pathname.startsWith("/v0/")) return next();
+        // The cell's domain is the one the console was opened on, as on a real cell.
+        state ??= cell(Date.now(), (req.headers.host ?? "localhost").replace(/:\d+$/, "").replace(/^console\./, ""));
+        if (url.pathname === "/v0/events") {
+          res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+          res.write(": connected\n\n");
+          streams.add(res);
+          const beat = setInterval(() => res.write(": keepalive\n\n"), 15_000);
+          req.on("close", () => (clearInterval(beat), streams.delete(res)));
+          return;
+        }
+        const send = (status: number, body: unknown) => {
+          const text = typeof body === "string";
+          res.writeHead(status, { "Content-Type": text ? "text/plain; charset=utf-8" : "application/json" });
+          res.end(text ? body : JSON.stringify(body));
+        };
+        try {
+          const method = req.method ?? "GET";
+          send(method === "POST" && url.pathname === "/v0/tasks" ? 201 : 200, answer(state, method, url.pathname, url.searchParams, method === "GET" ? {} : await json(req)));
+        } catch (e) {
+          if (!(e instanceof Refused)) server.config.logger.error(String(e));
+          send(e instanceof Refused ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });
+        }
+      });
+    },
+  };
+}
