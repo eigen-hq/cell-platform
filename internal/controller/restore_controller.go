@@ -204,7 +204,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	switch rs.Status.Step {
 	case stepLookup:
-		resolved, done, err := r.lookup(ctx, &rs, &app, target)
+		resolved, done, err := r.lookup(ctx, &rs, &app)
 		if err != nil {
 			if done {
 				return fail(err.Error())
@@ -254,7 +254,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return fail("volume " + c + " of the backup does not exist in the app")
 		}
 		if len(claims) > 0 {
-			job := resticJob(&app, target, r.ResticImage, jobName("restore", rs.Name), restoreScript, claims, false,
+			job := resticJob(&app, r.ResticImage, jobName("restore", rs.Name), restoreScript, claims, false,
 				corev1.EnvVar{Name: "SNAPSHOT", Value: rs.Status.Resolved.VolumesSnapshot},
 				corev1.EnvVar{Name: "CLAIMS", Value: strings.Join(claims, " ")})
 			job.Labels = runLabels(job.Labels, labelRestore, rs.Name)
@@ -325,7 +325,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 // lookup resolves the backup: a completed Backup of this cell, or the
 // newest matching restic snapshot in the bucket (also from other cells).
-func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app *cellv1.App, target *backupTarget) (*cellv1.ResolvedBackup, bool, error) {
+func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app *cellv1.App) (*cellv1.ResolvedBackup, bool, error) {
 	name := rs.Spec.Backup
 	if name == "" {
 		name = "latest"
@@ -341,7 +341,7 @@ func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app 
 			return nil, false, err
 		}
 	}
-	job := resticJob(app, target, r.ResticImage, jobName("lookup", rs.Name), lookupScript, nil, true,
+	job := resticJob(app, r.ResticImage, jobName("lookup", rs.Name), lookupScript, nil, true,
 		corev1.EnvVar{Name: "BACKUP", Value: name})
 	job.Labels = runLabels(job.Labels, labelRestore, rs.Name)
 	if ok, err := ensureChild(ctx, r, job, string(rs.UID)); err != nil || !ok {

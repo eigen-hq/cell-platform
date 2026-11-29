@@ -200,7 +200,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if d := b.Status.Database; d != nil {
 		dbServer, dbBackup = d.ServerName, d.BackupID
 	}
-	job := resticJob(&app, target, r.ResticImage, jobName("backup", b.Name), backupScript, claims, true,
+	job := resticJob(&app, r.ResticImage, jobName("backup", b.Name), backupScript, claims, true,
 		corev1.EnvVar{Name: "BACKUP", Value: b.Name},
 		corev1.EnvVar{Name: "DB_SERVER", Value: dbServer},
 		corev1.EnvVar{Name: "DB_BACKUP", Value: dbBackup},

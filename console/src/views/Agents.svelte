@@ -6,7 +6,7 @@
   import { tick } from "svelte";
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { ended, headline, open as isOpen, type Change } from "../lib/change";
+  import { ended, headline, type Change } from "../lib/change";
   import { isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
@@ -47,7 +47,7 @@
   type App = components["schemas"]["App"];
   type Entry = components["schemas"]["TranscriptEntry"];
 
-  let { open }: { open?: string; onnavigate: (href: string) => void } = $props();
+  let { open }: { open?: string } = $props();
   let tasks = $state<Task[] | null>(null);
   let apps = $state<App[]>([]);
   let changes = $state<Change[]>([]);

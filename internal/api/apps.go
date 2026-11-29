@@ -221,10 +221,10 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 	return v, err
 }
 
-func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest) (changeView, error) {
-	v, err := viewChange(cr)
-	if err != nil || !forViewer(c) {
-		return v, err
+func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest) changeView {
+	v := viewChange(cr)
+	if !forViewer(c) {
+		return v
 	}
 	v.Patch, v.Message = json.RawMessage("null"), ""
 	// A check's message names pods and containers; viewers see the verdict.
@@ -234,7 +234,7 @@ func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest) (changeView, error) {
 	if v.Requester.Kind == "Agent" {
 		v.Reason = ""
 	}
-	return v, nil
+	return v
 }
 
 func (s *Server) listApps(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -302,11 +302,7 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 		}
 		return err
 	}
-	v, err := viewChange(cr)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusAccepted, v)
+	writeJSON(w, http.StatusAccepted, viewChange(cr))
 	return nil
 }
 
@@ -790,7 +786,7 @@ func timePtr(t *metav1.Time) *time.Time {
 	return &t.Time
 }
 
-func viewChange(cr *cellv1.ChangeRequest) (changeView, error) {
+func viewChange(cr *cellv1.ChangeRequest) changeView {
 	v := changeView{
 		Name: cr.Name, App: cr.Spec.App, Action: cr.Spec.Action, Reason: cr.Spec.Reason, Risk: cr.Spec.Risk,
 		Requester: requesterView{Kind: cr.Spec.Requester.Kind, Name: cr.Spec.Requester.Name},
@@ -816,7 +812,7 @@ func viewChange(cr *cellv1.ChangeRequest) (changeView, error) {
 	if cr.Spec.Patch != nil {
 		v.Patch = cr.Spec.Patch.Raw
 	}
-	return v, nil
+	return v
 }
 
 func (s *Server) listChanges(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -833,11 +829,7 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request, c *Caller) 
 		if app != "" && list.Items[i].Spec.App != app {
 			continue
 		}
-		v, err := viewChangeFor(c, &list.Items[i])
-		if err != nil {
-			return err
-		}
-		out = append(out, v)
+		out = append(out, viewChangeFor(c, &list.Items[i]))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	writeJSON(w, http.StatusOK, out)
@@ -882,11 +874,7 @@ func (s *Server) getChange(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err := agentApp(r.Context(), c, &app); err != nil {
 		return err
 	}
-	v, err := viewChangeFor(c, cr)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, v)
+	writeJSON(w, http.StatusOK, viewChangeFor(c, cr))
 	return nil
 }
 
@@ -914,11 +902,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 		}
 		return err
 	}
-	v, err := viewChange(cr)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, v)
+	writeJSON(w, http.StatusOK, viewChange(cr))
 	return nil
 }
 

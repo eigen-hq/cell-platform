@@ -21,7 +21,7 @@
   type Change = components["schemas"]["ChangeRequest"];
   type Node = components["schemas"]["Node"];
 
-  let { open, admin }: { open?: string; onnavigate: (href: string) => void; admin: boolean } = $props();
+  let { open, admin }: { open?: string; admin: boolean } = $props();
   let apps = $state<App[] | null>(null);
   let nodes = $state<Node[]>([]);
   let catalog = $state<Entry[]>([]);

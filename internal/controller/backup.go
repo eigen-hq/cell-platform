@@ -197,7 +197,7 @@ restic() { command restic "$@" & child=$!; wait "$child"; }
 // resticJob runs a restic script in the app namespace with the given
 // volumes mounted at /data/<claim>. Its result is the container's
 // termination message (stdout redirected there by the script).
-func resticJob(app *cellv1.App, t *backupTarget, image, name, script string, claims []string, readOnly bool, env ...corev1.EnvVar) *batchv1.Job {
+func resticJob(app *cellv1.App, image, name, script string, claims []string, readOnly bool, env ...corev1.EnvVar) *batchv1.Job {
 	secret := func(key string) corev1.EnvVar {
 		return corev1.EnvVar{Name: key, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: backupSecret}, Key: key}}}

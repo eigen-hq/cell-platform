@@ -7,6 +7,9 @@
 
   let { title, subtitle = "", onclose, children }: { title: string; subtitle?: string; onclose: () => void; children: Snippet } = $props();
   let dialog: HTMLDialogElement;
+  // Only a press that starts on the backdrop closes: a text selection
+  // dragged out of the panel ends in a click on the dialog too.
+  let pressed = false;
 
   $effect(() => {
     dialog.showModal();
@@ -18,7 +21,8 @@
   bind:this={dialog}
   aria-label={title}
   oncancel={(e) => { e.preventDefault(); onclose(); }}
-  onclick={(e) => e.target === dialog && onclose()}
+  onpointerdown={(e) => (pressed = e.target === dialog)}
+  onclick={(e) => pressed && e.target === dialog && onclose()}
 >
   <div class="inner">
     <header>
@@ -55,10 +59,13 @@
   dialog::backdrop {
     background: color-mix(in srgb, var(--color-ink) 28%, transparent);
   }
-  /* One column no content can widen past the panel. */
+  /* One column no content can widen past the panel. It fills the panel, so
+     a click below a short form lands here and not on the dialog. */
   .inner {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    min-height: 100%;
     gap: 24px;
     padding: 26px 28px 40px;
   }

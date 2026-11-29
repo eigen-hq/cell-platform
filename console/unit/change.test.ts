@@ -1,7 +1,7 @@
 // Unit checks of plain helpers, run by node (npm run check).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { backupOf, checkLine, checkState, ended, groupsOf, headline, onFail, open, people, reading, safety, steps, tally, trail, unsettled, withChange, type Change } from "../src/lib/change.ts";
+import { backupOf, checkLine, checkState, ended, groupsOf, headline, onFail, open, people, reading, safety, steps, tally, trail, withChange, type Change } from "../src/lib/change.ts";
 
 const base = { name: "c", app: "forgejo", requester: { kind: "Human", name: "a" }, reason: "", risk: "medium", approval: { required: true, at: null }, phase: "WaitingForApproval", createdAt: "", startedAt: null, finishedAt: null } as const;
 
@@ -53,12 +53,6 @@ test("an accepted change counts before the next reload", () => {
   const list = withChange([{ ...base, name: "old", phase: "Succeeded" }] as never[], restart);
   assert.ok(list.some((c) => open(c) && c.action === "restart"));
   assert.equal(withChange(list, { ...base, name: "r", action: "restart", phase: "Running" } as never).filter((c) => c.name === "r").length, 1);
-});
-
-test("a task page keeps polling for a change it has not read yet", () => {
-  assert.equal(unsettled([null]), true);
-  assert.equal(unsettled([{ ...base, phase: "Succeeded" } as never]), false);
-  assert.equal(unsettled([{ ...base, phase: "Succeeded" } as never, base as never]), true);
 });
 
 test("checks read in plain units and say what a failure does", () => {
