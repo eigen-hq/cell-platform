@@ -65,7 +65,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Enforce data access per app: which people, which data | open | |
 | Reachability per app (public, behind login, company network only) | open | O-05 |
 | Support tiers (built-in, integrated, generic, custom-built, adapted) | open | |
-| Services of the cell (login, ingress, databases, storage, tool gateway, system mail) | databases (Postgres), volumes and a cache (`needs.cache`, E-108) built; object storage and mail for apps open | |
+| Services of the cell (login, ingress, databases, storage, tool gateway, system mail) | open | |
 | Apps of several containers: the other services of a Compose file (worker, scheduler, web server in front) in the app's pod, packaged by the agent | built, unit-tested (E-109); waits for the daily run | |
 | A cache of the app's own (Valkey, memory only) | built, unit-tested (E-108); waits for the daily run | |
 | Mail for apps: an SMTP login of the app's own with the sender bound to the app, never the cell's credential or an open relay | decided (E-110), open | System mail |
