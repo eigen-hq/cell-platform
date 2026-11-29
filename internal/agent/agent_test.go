@@ -473,6 +473,37 @@ func TestLostClaim(t *testing.T) {
 	}
 }
 
+// The event stream wakes the agent for a task asked after it started
+// (E-106): it does not wait for its poll.
+func TestWakes(t *testing.T) {
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		return agenttest.Turn{Text: "Nothing to do."}, nil
+	}, board.DeepCopy())
+	c.agent.Poll = time.Hour
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel) // before the cell closes: its stream holds the server
+	done := make(chan error, 1)
+	go func() { done <- c.agent.Run(ctx) }()
+	time.Sleep(200 * time.Millisecond) // the first look found nothing
+	if err := c.kube.Create(context.Background(), askTask("Anything to do?")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if got, _ := c.task(t, "board-ask-1"); got.Status.Phase == cellv1.RunSucceeded {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the agent did not take the new task")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Without a model provider the agent claims no task: it would only fail.
 func TestNoProvider(t *testing.T) {
 	pending := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
