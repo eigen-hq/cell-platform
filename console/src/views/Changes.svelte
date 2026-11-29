@@ -518,8 +518,22 @@
     .by {
       display: none;
     }
+    /* On a phone the day stands above its first change, not beside every one. */
+    .log a {
+      flex-wrap: wrap;
+      height: auto;
+      min-height: 46px;
+      padding-block: 8px;
+      row-gap: 6px;
+    }
     .d {
-      width: 84px;
+      width: 100%;
+    }
+    .d:empty {
+      display: none;
+    }
+    .how {
+      width: auto;
     }
     .sheet {
       padding: 18px;

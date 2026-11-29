@@ -664,5 +664,20 @@
     .hist time {
       width: auto;
     }
+    /* A night on a phone: the day and the count; the logos wait inside. */
+    summary {
+      padding: 10px 16px;
+    }
+    summary strong {
+      width: auto;
+      flex: 1;
+      white-space: nowrap;
+    }
+    .stack {
+      display: none;
+    }
+    .sum {
+      white-space: nowrap;
+    }
   }
 </style>
