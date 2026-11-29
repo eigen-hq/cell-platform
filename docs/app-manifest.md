@@ -85,7 +85,7 @@ spec:
 | `backup.schedule` | `none`, `hourly`, `daily` (default), `weekly`. Apps with a database or volumes are backed up, the first time right after installation. Retention is 30 days |
 | `architectures` | `amd64`, `arm64`: the CPU architectures the app's images run on. With one, the app's pods (for charts: Deployments, StatefulSets and Jobs) run only on machines of it. Empty: every machine |
 
-Not implemented yet and therefore not in the schema: backup hooks (O-10), `update` (O-09), `provisioning`, MCP server as a separate container (O-19), object storage, SMTP.
+Not implemented yet and therefore not in the schema: backup hooks (O-10), `update` (O-09), `provisioning`, MCP server as a separate container (O-19), object storage, SMTP (E-110).
 
 ## Login modes
 
@@ -165,4 +165,4 @@ Deleting an `App` removes workload, ingress and login client. The data stays as 
 
 - **App-specific steps after installation**: as files in the manifest (`source.image.files`), mostly as a start hook of the image that runs idempotently on every start (Nextcloud: install `user_oidc` and create the provider). For charts, through their own mechanisms (Forgejo creates the OAuth source in the init container).
 - **Placeholders or a translation layer**: placeholders are enough for all three apps. Two small additions were needed: `secretKeys` (charts expect their own key names) and placeholders in `access.service` (the service name depends on the release name).
-- **Apps made of several containers without a chart**: still open; until such an app comes, the way is a Helm chart. Candidate for packaging by the agent.
+- **Apps made of several containers without a chart**: `source.image.containers` runs them in the app's pod (E-109); the agent packages such Compose files.

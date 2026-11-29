@@ -29,7 +29,7 @@ The manifest is the spec of an App:
 - `mcp`: `path` of the app's own MCP endpoint (streamable HTTP on `access.port`), only if its documentation names one. The cell's MCP gateway then offers the app's tools.
 - Other placeholders: `{{ .app.name }}`, `{{ .app.version }}`, `{{ .access.url }}`, `{{ .access.host }}`, `{{ .cell.domain }}`.
 
-Leave out what the platform does: published ports, networks, restart policies, reverse proxies, TLS, `depends_on` (the database and the cache answer before the app starts; the containers of the pod start together). A database other than Postgres (MariaDB, MySQL, MongoDB) cannot be packaged yet: say so. If installApp answers with errors, fix the manifest and try again.
+Leave out what the platform does: published ports, networks, restart policies, reverse proxies, TLS, `depends_on` (the database and the cache answer before the app starts; the containers of the pod start together). A database other than Postgres (MariaDB, MySQL, MongoDB) cannot be packaged yet: say so. The cell cannot give an app a mail login yet: leave SMTP settings out, and say that the app sends no mail. If installApp answers with errors, fix the manifest and try again.
 
 ## Ask tasks
 
