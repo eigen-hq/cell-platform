@@ -49,6 +49,7 @@
 </script>
 
 <article class="slip" aria-label={headline(c, title)}>
+  <div class="in">
   <div class="who">
     {#if agent}<Tile icon={agentIcon(c.requester.name)} tone="agent" size={30} />{:else}<Avatar name={who} size={30} />{/if}
     <span>
@@ -92,16 +93,22 @@
       </p>
     </div>
   {/if}
+  </div>
 </article>
 
 <style>
+  /* The slip sizes itself by the room it gets (a list row, an option box),
+     not by the window. */
   .slip {
+    container-type: inline-size;
+    background: var(--color-surface);
+  }
+  .in {
     display: grid;
     grid-template-columns: 200px minmax(0, 1fr) auto;
     align-items: center;
     gap: 14px 24px;
     padding: 20px 22px;
-    background: var(--color-surface);
   }
   .who,
   .what {
@@ -220,8 +227,8 @@
     font-size: 12.5px;
     color: var(--color-muted);
   }
-  @media (max-width: 860px) {
-    .slip {
+  @container (max-width: 760px) {
+    .in {
       grid-template-columns: minmax(0, 1fr);
     }
     .fail,
