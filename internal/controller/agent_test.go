@@ -321,7 +321,7 @@ func TestAgentTaskFinishedMeanwhile(t *testing.T) {
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-gone.g-1"}}
 	base := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(task).WithStatusSubresource(&cellv1.Task{}).Build()
 	finished := false
-	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+	c := interceptor.NewClient(base, interceptor.Funcs{
 		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
 			if !finished {
 				finished = true
@@ -390,7 +390,7 @@ func TestAgentTasksAfterListFailure(t *testing.T) {
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-gone.g-1"}}
 	base := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(task).WithStatusSubresource(&cellv1.Task{}).Build()
 	lists := 0
-	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{
+	c := interceptor.NewClient(base, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, l client.ObjectList, opts ...client.ListOption) error {
 			if lists++; lists == 1 {
 				return errors.New("connection refused")
