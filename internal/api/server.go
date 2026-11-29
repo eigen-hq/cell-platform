@@ -78,7 +78,8 @@ type Identity interface {
 	SetLoginPolicy(ctx context.Context, p authentik.LoginPolicy) (authentik.LoginPolicy, error)
 	CreateAppPassword(ctx context.Context, username string) (string, error)
 	ListGroups(ctx context.Context) ([]authentik.Group, error)
-	CreateGroup(ctx context.Context, name string) (authentik.Group, error)
+	CreateGroup(ctx context.Context, g authentik.Group) (authentik.Group, error)
+	SetGroupStructure(ctx context.Context, name, kind, parent string) (authentik.Group, error)
 	ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (authentik.Group, error)
 	GetMail(ctx context.Context) (*authentik.Mail, error)
 	InviteUser(ctx context.Context, username string, valid time.Duration) (authentik.Invite, error)
@@ -180,6 +181,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/models/usage", RoleAdmin, s.modelsUsage},
 		{"GET", "/v0/groups", RoleAdmin, s.listGroups},
 		{"POST", "/v0/groups", RoleAdmin, s.createGroup},
+		{"PATCH", "/v0/groups/{name}", RoleAdmin, s.setGroupStructure},
 		{"PATCH", "/v0/groups/{name}/members", RoleAdmin, s.changeGroupMembers},
 		{"GET", "/v0/changes", RoleViewer, s.listChanges},
 		{"GET", "/v0/changes/{name}", RoleViewer, s.getChange},

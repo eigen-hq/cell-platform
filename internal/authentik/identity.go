@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -59,6 +60,11 @@ type User struct {
 type Group struct {
 	Name    string
 	Members []string
+	// Kind is KindDepartment, KindTeam or empty for a plain group.
+	Kind string
+	// Parent is the group whose apps this one may use: a team's department.
+	// The platform sets one at most; of more set in authentik, the first.
+	Parent string
 }
 
 // list reads every page of a list endpoint.
@@ -478,11 +484,18 @@ func (c *Client) ListGroups(ctx context.Context) ([]Group, error) {
 	if err != nil {
 		return nil, err
 	}
+	byPK := map[string]string{}
+	for _, o := range objs {
+		byPK[fmt.Sprint(o["pk"])] = fmt.Sprint(o["name"])
+	}
 	var groups []Group
 	for _, o := range objs {
-		g := Group{Name: fmt.Sprint(o["name"])}
+		g := Group{Name: fmt.Sprint(o["name"]), Kind: kindOf(o)}
 		if internalGroup(g.Name) {
 			continue
+		}
+		if ps, _ := o["parents"].([]any); len(ps) > 0 && !internalGroup(byPK[fmt.Sprint(ps[0])]) {
+			g.Parent = byPK[fmt.Sprint(ps[0])]
 		}
 		for _, u := range names(o["users_obj"], "username") {
 			if !internalUser(u) {
@@ -496,19 +509,30 @@ func (c *Client) ListGroups(ctx context.Context) ([]Group, error) {
 
 // CreateGroup refuses control characters (Python's strip in authentik
 // removes some that Go keeps) and trims the name as authentik does, so the
-// reserved-name check sees the name authentik stores.
-func (c *Client) CreateGroup(ctx context.Context, name string) (Group, error) {
-	if strings.ContainsFunc(name, unicode.IsControl) {
-		return Group{}, fmt.Errorf("group %q: %w", name, ErrInvalidName)
+// reserved-name check sees the name authentik stores. A kind and parent
+// make it a department or team in the same call.
+func (c *Client) CreateGroup(ctx context.Context, g Group) (Group, error) {
+	if strings.ContainsFunc(g.Name, unicode.IsControl) {
+		return Group{}, fmt.Errorf("group %q: %w", g.Name, ErrInvalidName)
 	}
-	name = strings.TrimSpace(name)
+	name := strings.TrimSpace(g.Name)
 	if internalGroup(name) {
 		return Group{}, fmt.Errorf("group %q: %w", name, ErrReserved)
 	}
-	if err := c.do(ctx, http.MethodPost, "core/groups/", map[string]any{"name": name}, nil); err != nil {
+	obj := map[string]any{"name": name}
+	if g.Kind != "" || g.Parent != "" {
+		structureMu.Lock()
+		defer structureMu.Unlock()
+		fields, err := c.structure(ctx, name, nil, g.Kind, g.Parent)
+		if err != nil {
+			return Group{}, err
+		}
+		maps.Copy(obj, fields)
+	}
+	if err := c.do(ctx, http.MethodPost, "core/groups/", obj, nil); err != nil {
 		return Group{}, err
 	}
-	return Group{Name: name}, nil
+	return Group{Name: name, Kind: g.Kind, Parent: g.Parent}, nil
 }
 
 // SetGroupMembers makes exactly the given users members of the group.
@@ -549,22 +573,13 @@ func (c *Client) ChangeGroupMembers(ctx context.Context, group string, add, remo
 			}
 		}
 	}
-	groups, err := c.ListGroups(ctx)
-	if err != nil {
-		return Group{}, err
-	}
-	for _, g := range groups {
-		if g.Name == group {
-			return g, nil
-		}
-	}
-	return Group{}, fmt.Errorf("group %q: %w", group, ErrNotFound)
+	return c.group(ctx, group)
 }
 
 // EnsureGroup creates a group if missing and adds the given users to it.
 func (c *Client) EnsureGroup(ctx context.Context, name string, members ...string) error {
 	if _, err := c.groupObj(ctx, name); errors.Is(err, ErrNotFound) {
-		if _, err := c.CreateGroup(ctx, name); err != nil {
+		if _, err := c.CreateGroup(ctx, Group{Name: name}); err != nil {
 			return err
 		}
 	} else if err != nil {
@@ -607,8 +622,9 @@ func (c *Client) EnsureGroup(ctx context.Context, name string, members ...string
 // issues JWTs to users who log in with username and app password
 // (client credentials grant). Its issuer is <authentik>/application/o/<slug>/.
 // A tokenValidity (authentik's format, e.g. "minutes=5") sets how long its
-// access tokens last; empty keeps authentik's default.
-func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity string) error {
+// access tokens last; empty keeps authentik's default. allGroups puts
+// inherited groups in the token, not only direct ones.
+func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity string, allGroups bool) error {
 	authz, invalidation, err := c.flows(ctx)
 	if err != nil {
 		return err
@@ -624,6 +640,14 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 			return err
 		}
 		mappings = append(mappings, pk)
+	}
+	if allGroups {
+		pk, err := c.ensure(ctx, "propertymappings/provider/scope/", "pk", url.Values{"name": {allGroupsMapping}},
+			map[string]any{"name": allGroupsMapping, "scope_name": "profile", "expression": allGroupsExpression})
+		if err != nil {
+			return err
+		}
+		mappings[len(mappings)-1] = pk
 	}
 	provider := map[string]any{
 		"name":               slug,

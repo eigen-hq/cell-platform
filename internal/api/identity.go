@@ -33,7 +33,7 @@ func identityError(err error) error {
 	if errors.Is(err, authentik.ErrInvalidName) || errors.Is(err, authentik.ErrNotPerson) || errors.Is(err, authentik.ErrWeakPassword) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrReserved) || errors.Is(err, authentik.ErrLocked) {
+	if errors.Is(err, authentik.ErrReserved) || errors.Is(err, authentik.ErrLocked) || errors.Is(err, authentik.ErrStructure) {
 		return errorf(http.StatusConflict, "%v", err)
 	}
 	return err
@@ -286,6 +286,8 @@ func (s *Server) createUserToken(w http.ResponseWriter, r *http.Request, _ *Call
 type groupView struct {
 	Name    string   `json:"name"`
 	Members []string `json:"members"`
+	Kind    string   `json:"kind"`
+	Parent  string   `json:"parent,omitempty"`
 }
 
 func viewGroup(g authentik.Group) groupView {
@@ -294,7 +296,26 @@ func viewGroup(g authentik.Group) groupView {
 		members = []string{}
 	}
 	sort.Strings(members)
-	return groupView{Name: g.Name, Members: members}
+	kind := g.Kind
+	if kind == "" {
+		kind = "group"
+	}
+	return groupView{Name: g.Name, Members: members, Kind: kind, Parent: g.Parent}
+}
+
+// groupKind checks a kind and parent from a request: a team has its
+// department as parent, nothing else has one. "group" is a plain group.
+func groupKind(kind, parent string) (string, error) {
+	if (kind == authentik.KindTeam) != (parent != "") {
+		return "", errorf(http.StatusBadRequest, "a team has its department as parent, nothing else has one")
+	}
+	switch kind {
+	case authentik.KindDepartment, authentik.KindTeam:
+		return kind, nil
+	case "", "group":
+		return "", nil
+	}
+	return "", errorf(http.StatusBadRequest, "kind: department, team or group")
 }
 
 func (s *Server) listGroups(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -313,7 +334,9 @@ func (s *Server) listGroups(w http.ResponseWriter, r *http.Request, _ *Caller) e
 
 func (s *Server) createGroup(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	var req struct {
-		Name string `json:"name"`
+		Name   string `json:"name"`
+		Kind   string `json:"kind"`
+		Parent string `json:"parent"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -321,11 +344,39 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if strings.TrimSpace(req.Name) == "" {
 		return errorf(http.StatusBadRequest, "name is required")
 	}
-	g, err := s.Identity.CreateGroup(r.Context(), req.Name)
+	kind, err := groupKind(req.Kind, req.Parent)
+	if err != nil {
+		return err
+	}
+	g, err := s.Identity.CreateGroup(r.Context(), authentik.Group{Name: req.Name, Kind: kind, Parent: req.Parent})
 	if err != nil {
 		return identityError(err)
 	}
 	writeJSON(w, http.StatusCreated, viewGroup(g))
+	return nil
+}
+
+// setGroupStructure makes a group a department, a team or a plain group.
+func (s *Server) setGroupStructure(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		Kind   *string `json:"kind"`
+		Parent string  `json:"parent"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if req.Kind == nil {
+		return errorf(http.StatusBadRequest, "kind is required")
+	}
+	kind, err := groupKind(*req.Kind, req.Parent)
+	if err != nil {
+		return err
+	}
+	g, err := s.Identity.SetGroupStructure(r.Context(), r.PathValue("name"), kind, req.Parent)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, viewGroup(g))
 	return nil
 }
 

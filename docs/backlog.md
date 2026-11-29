@@ -145,7 +145,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 |---|---|---|
 | Accounts and groups, members, app password | running | |
 | Access per app through groups | running | |
-| Departments and teams as structure of the identity service | open | |
+| Departments and teams as structure of the identity service (E-112) | built, not yet verified on a cell | |
 | Invite a person: a mail with a link, the person sets password and second factor; no credentials sent by hand | built, not yet verified on a cell | System mail |
 | Remove a person (admins; not themselves, superusers or service accounts) | built, not yet verified on a cell | |
 | Change a person's name and mail address (admins, console and API; not superusers or service accounts) | built, not yet verified on a cell | |

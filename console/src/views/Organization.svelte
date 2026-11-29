@@ -1,9 +1,9 @@
 <script lang="ts">
   // The security overview, people, groups and agent accounts, the system
   // mail and the model provider. Apps are attached to groups; everyone in a group gets them.
-  // Groups are flat today (departments and teams are still open in the
-  // backlog). One group opens under /organization/<group> to change its
-  // members; every other form opens in a drawer.
+  // A department holds teams, and a team also gets its department's apps.
+  // One group opens under /organization/<group> to change its members and
+  // its kind; every other form opens in a drawer.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { authMode } from "../lib/phase";
@@ -18,7 +18,8 @@
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import { resultRow } from "../lib/row";
-  import GroupDrawer from "./GroupDrawer.svelte";
+  import Segmented from "../lib/ui/Segmented.svelte";
+  import GroupDrawer, { KINDS, kindHint } from "./GroupDrawer.svelte";
 
   type User = components["schemas"]["User"];
   type Group = components["schemas"]["Group"];
@@ -128,7 +129,7 @@
   let adding = $state(false);
   let person = $state({ username: "", name: "", email: "", password: "", groups: [] as string[] });
   let personNote = $state<{ text: string; bad?: boolean } | null>(null);
-  let newGroup = $state("");
+  let newGroup = $state({ name: "", kind: "group" as Group["kind"], parent: "" });
   let creatingGroup = $state(false);
   let groupNote = $state<{ text: string; bad?: boolean } | null>(null);
   // A credential on screen: an app password or an invite link, shown once.
@@ -169,10 +170,11 @@
   async function addGroup(e: SubmitEvent) {
     e.preventDefault();
     groupNote = null;
+    const { name, kind, parent } = newGroup;
     try {
-      must(await api.POST("/v0/groups", { body: { name: newGroup.trim() } }));
-      groupNote = { text: `Group ${newGroup.trim()} is there. Open it to add people.` };
-      newGroup = "";
+      must(await api.POST("/v0/groups", { body: { name: name.trim(), kind, parent: kind === "team" ? parent : undefined } }));
+      groupNote = { text: `${KINDS.find(([k]) => k === kind)?.[1]} ${name.trim()} is there. Open it to add people.` };
+      newGroup = { name: "", kind: "group", parent: "" };
       creatingGroup = false;
       await load();
     } catch (err) {
@@ -459,6 +461,17 @@
   let row = $derived(resultRow(about, people));
   let agentAccounts = $derived((users ?? []).filter(isAgent));
   let teams = $derived(groups.filter((g) => g.name !== AGENTS));
+  let departments = $derived(teams.filter((g) => g.kind === "department"));
+  // Departments, each followed by its teams, then the other groups.
+  let tree = $derived.by(() => {
+    const out = departments.flatMap((d) => [d, ...teams.filter((g) => g.kind === "team" && g.parent === d.name)]);
+    const placed = new Set(out.map((g) => g.name));
+    return [...out, ...teams.filter((g) => !placed.has(g.name))];
+  });
+  const teamsOf = (g: Group) => teams.filter((t) => t.parent === g.name).map((t) => t.name);
+  // A department's members leave out the people in its teams.
+  const groupLine = (g: Group, n: number) =>
+    g.kind === "department" ? `${plural(teamsOf(g).length, "team")}, ${plural(n, "person", "people")} of its own` : plural(n, "person", "people");
   // Apps by the group they are attached to; "" holds the apps for everyone.
   let byGroup = $derived.by(() => {
     const m = new Map<string, App[]>();
@@ -468,6 +481,8 @@
     }
     return m;
   });
+  // The apps a group gets through its parent, a team's department.
+  const inherited = (g: Group) => (g.parent ? (byGroup.get(g.parent) ?? []).filter((a) => !a.groups.includes(g.name)) : []);
   let admins = $derived(new Set(groups.find((g) => g.name === ADMINS)?.members ?? []).size);
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   let lede = $derived(
@@ -612,15 +627,16 @@
           </span>
         </div>
       </li>
-      {#each teams as g (g.name)}
+      {#each tree as g (g.name)}
         {@const members = [...new Set(g.members)]}
-        <li>
+        <li class:sub={g.kind === "team" && departments.some((d) => d.name === g.parent)}>
           <a class="group row" href={itemPath("/organization", g.name)}>
-            <Tile icon={g.name === ADMINS ? "key" : "users"} size={30} />
-            <span class="who"><strong>{g.name}</strong><small>{plural(members.length, "person", "people")}</small></span>
+            <Tile icon={g.name === ADMINS ? "key" : g.kind === "department" ? "building" : "users"} size={30} />
+            <span class="who"><strong>{g.name}</strong><small>{groupLine(g, members.length)}</small></span>
             <span class="faces">{#each members.slice(0, 4) as m (m)}<Avatar name={name(m)} size={22} />{/each}{#if members.length > 4}<small>+{members.length - 4}</small>{/if}</span>
             <span class="apps">
               {#each byGroup.get(g.name) ?? [] as a (a.name)}<Logo app={a} title={title(a)} size={24} />{/each}
+              {#each inherited(g) as a (a.name)}<span class="from" title="{title(a)}, from {g.parent}"><Logo app={a} title={title(a)} size={24} /></span>{/each}
               {#if g.name === ADMINS}<Tag>runs the console</Tag>{/if}
             </span>
           </a>
@@ -780,7 +796,16 @@
     <Drawer title="New group" subtitle="Open it afterwards to add people." onclose={() => (creatingGroup = false)}>
       <form class="form" onsubmit={addGroup}>
         {#if groupNote?.bad}<p class="fail" role="alert">{groupNote.text}</p>{/if}
-        <label class="field">Name<input bind:value={newGroup} placeholder="e.g. studio" pattern="[a-z0-9][a-z0-9._\-]{'{1,62}'}" required autocomplete="off" /><small>lowercase, digits, . _ -</small></label>
+        <label class="field">Name<input bind:value={newGroup.name} placeholder="e.g. studio" pattern="[a-z0-9][a-z0-9._\-]{'{1,62}'}" required autocomplete="off" /><small>lowercase, digits, . _ -</small></label>
+        <div class="field">Kind<span><Segmented label="Kind" options={KINDS} bind:value={newGroup.kind} /></span><small>{kindHint[newGroup.kind]}</small></div>
+        {#if newGroup.kind === "team"}
+          <label class="field">Department
+            <select bind:value={newGroup.parent} required>
+              <option value="" disabled>{departments.length ? "Pick one" : "No department yet"}</option>
+              {#each departments as d (d.name)}<option value={d.name}>{d.name}</option>{/each}
+            </select>
+          </label>
+        {/if}
         <div class="buttons"><Button type="submit">Add group</Button><Button kind="plain" onclick={() => (creatingGroup = false)}>Cancel</Button></div>
       </form>
     </Drawer>
@@ -841,6 +866,9 @@
       group={current}
       {people}
       apps={(byGroup.get(current.name) ?? []).map(title)}
+      inherited={inherited(current).map(title)}
+      departments={departments.map((d) => d.name).filter((d) => d !== current.name)}
+      teams={teamsOf(current)}
       onclose={() => onnavigate("/organization")}
       onchange={(g) => {
         // The save's answer counts at once, even if the reload fails.
@@ -971,6 +999,15 @@
   .group .apps {
     flex: 0 1 280px;
     justify-content: flex-end;
+  }
+  /* A team sits under its department. */
+  .sub .group {
+    padding-left: 56px;
+  }
+  /* An app a team gets from its department. */
+  .from {
+    display: inline-flex;
+    opacity: 0.5;
   }
   .panel {
     padding: 18px 20px;

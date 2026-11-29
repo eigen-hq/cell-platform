@@ -322,6 +322,9 @@ metadata:
   namespace: cell-system
 spec:
   replicas: 1
+  # One API process at a time, also during an update: it guards changes to
+  # the departments and teams with a lock of its own.
+  strategy: {type: Recreate}
   selector:
     matchLabels:
       app.kubernetes.io/name: cell-api
