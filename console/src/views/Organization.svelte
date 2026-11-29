@@ -494,7 +494,7 @@
       ? [
           { key: "admins", icon: "key" as const, warn: false, names: security.admins, title: `${plural(security.admins.length, "account")} can change everything`, none: "No admin yet", why: "Members of cell-admins and superusers of the identity. Keep this list short." },
           policy?.secondFactorRequired
-            ? { key: "factor", icon: "shield" as const, warn: false, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} set up a second factor at the next sign-in`, none: "Everyone signs in with a second factor", why: "The sign-in rules require one: nobody gets in with a password alone." }
+            ? { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} without a second factor yet`, none: "Everyone signs in with a second factor", why: "Their next sign-in sets one up, so whoever has their password could set it up instead. Ask them to sign in soon, and lock accounts nobody uses." }
             : { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} sign in with a password alone`, none: "Everyone signs in with a second factor", why: "A stolen password is enough to sign in as them. Require a second factor in the sign-in rules, or send a reset link." },
           { key: "dormant", icon: "clock" as const, warn: security.dormant.length > 0, names: security.dormant, title: `${plural(security.dormant.length, "account")} unused for ${security.dormantAfterDays} days`, none: `Every account was used in the last ${security.dormantAfterDays} days`, why: "Nobody signed in as them. Lock or remove the ones nobody needs." },
         ]
@@ -522,7 +522,7 @@
     {#if policyNote && !editingPolicy}<p class="note" class:fail={policyNote.bad} role="status">{policyNote.text}</p>{/if}
     {#if policy}
       <div class="panel">
-        <p class="line"><Tile icon="lock" tone={policy.secondFactorRequired ? "ok" : "neutral"} size={28} /><span>{policy.secondFactorRequired ? "Everyone signs in with a password and a second factor." : "A second factor is up to each person."} New passwords need at least {policy.passwordMinLength} characters.</span></p>
+        <p class="line"><Tile icon="lock" tone={policy.secondFactorRequired ? "ok" : "neutral"} size={28} /><span>{policy.secondFactorRequired ? "A second factor is required: whoever has none sets one up at the next sign-in." : "A second factor is up to each person."} New passwords need at least {policy.passwordMinLength} characters.</span></p>
       </div>
     {/if}
     {#if security}
