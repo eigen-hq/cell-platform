@@ -13,6 +13,7 @@
   import type { IconName } from "./lib/ui/icons";
   import Notice from "./lib/ui/Notice.svelte";
   import Agents from "./views/Agents.svelte";
+  import Audit from "./views/Audit.svelte";
   import Apps from "./views/Apps.svelte";
   import Backups from "./views/Backups.svelte";
   import Changes from "./views/Changes.svelte";
@@ -153,6 +154,7 @@
             <p class="who"><strong>{me.username}</strong><span>{admin ? "Admin, runs the cell" : "Viewer, reads the cell"}</span></p>
             {#if admin}
               <a href="/organization"><Icon name="users" />Organization</a>
+              <a href="/audit"><Icon name="logs" />Audit log</a>
             {/if}
             <button onclick={() => tone.toggle()}><Icon name={tone.current === "night" ? "sun" : "moon"} />{tone.current === "night" ? "Paper tone" : "Night tone"}</button>
             <button onclick={() => leave(signOut)}><Icon name="out" />Sign out</button>
@@ -171,6 +173,8 @@
       <Changes open={rest} {admin} />
     {:else if section === "/organization" && admin}
       <Organization open={rest} onnavigate={navigate} />
+    {:else if section === "/audit" && admin}
+      <Audit />
     {:else if section === "/agents" && admin}
       <Agents open={rest} />
     {:else if section === "/machines"}

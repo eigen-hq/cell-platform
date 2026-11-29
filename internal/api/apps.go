@@ -292,12 +292,14 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 		spec.Risk = "medium"
 	}
 	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: spec.App + "-" + spec.Action + "-"}, Spec: spec}
+	affects(ctx, "app/"+spec.App)
 	if err := s.Kube.Create(ctx, cr); err != nil {
 		if apierrors.IsInvalid(err) {
 			return errorf(http.StatusBadRequest, "%v", err)
 		}
 		return err
 	}
+	affects(ctx, "change/"+cr.Name)
 	writeJSON(w, http.StatusAccepted, viewChange(cr))
 	return nil
 }
@@ -717,6 +719,7 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, c *Caller)
 		}
 		return err
 	}
+	affects(r.Context(), "backup/"+b.Name)
 	writeJSON(w, http.StatusCreated, viewBackup(b))
 	return nil
 }
@@ -870,6 +873,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 		}
 		return err
 	}
+	affects(r.Context(), "app/"+cr.Spec.App)
+	actionDetail(r.Context(), cr.Spec.Action)
 	writeJSON(w, http.StatusOK, viewChange(cr))
 	return nil
 }

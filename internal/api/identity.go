@@ -87,6 +87,10 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if req.Username == "" || req.Name == "" {
 		return errorf(http.StatusBadRequest, "username and name are required")
 	}
+	affects(r.Context(), "user/"+req.Username)
+	for _, g := range req.Groups {
+		affects(r.Context(), "group/"+g)
+	}
 	u, err := s.Identity.CreateUser(r.Context(), authentik.User{Username: req.Username, Name: req.Name, Email: req.Email, Groups: req.Groups}, req.Password)
 	if err != nil {
 		return identityError(err)
@@ -348,6 +352,10 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if err != nil {
 		return err
 	}
+	affects(r.Context(), "group/"+req.Name)
+	if req.Parent != "" {
+		affects(r.Context(), "group/"+req.Parent)
+	}
 	g, err := s.Identity.CreateGroup(r.Context(), authentik.Group{Name: req.Name, Kind: kind, Parent: req.Parent})
 	if err != nil {
 		return identityError(err)
@@ -372,10 +380,14 @@ func (s *Server) setGroupStructure(w http.ResponseWriter, r *http.Request, _ *Ca
 	if err != nil {
 		return err
 	}
+	if req.Parent != "" {
+		affects(r.Context(), "group/"+req.Parent)
+	}
 	g, err := s.Identity.SetGroupStructure(r.Context(), r.PathValue("name"), kind, req.Parent)
 	if err != nil {
 		return identityError(err)
 	}
+	actionDetail(r.Context(), strings.TrimSpace(kind+" "+req.Parent))
 	writeJSON(w, http.StatusOK, viewGroup(g))
 	return nil
 }
@@ -398,10 +410,21 @@ func (s *Server) changeGroupMembers(w http.ResponseWriter, r *http.Request, _ *C
 			return errorf(http.StatusBadRequest, "%s is both added and removed", u)
 		}
 	}
+	for _, u := range append(slices.Clone(req.Add), req.Remove...) {
+		affects(r.Context(), "user/"+u)
+	}
 	g, err := s.Identity.ChangeGroupMembers(r.Context(), r.PathValue("name"), req.Add, req.Remove)
 	if err != nil {
 		return identityError(err)
 	}
+	done := []string{}
+	if len(req.Add) > 0 {
+		done = append(done, "added "+strings.Join(req.Add, ", "))
+	}
+	if len(req.Remove) > 0 {
+		done = append(done, "removed "+strings.Join(req.Remove, ", "))
+	}
+	actionDetail(r.Context(), strings.Join(done, "; "))
 	writeJSON(w, http.StatusOK, viewGroup(g))
 	return nil
 }

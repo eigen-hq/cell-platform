@@ -98,6 +98,9 @@ type Server struct {
 	// Notes keeps what agents learn across tasks (E-105); nil answers 503,
 	// and tasks start without notes.
 	Notes Notes
+	// Actions records every changing call and what the operator ran; nil
+	// records nothing.
+	Actions Actions
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -172,6 +175,7 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v0/users/{name}/sessions", RoleAdmin, s.endSessions},
 		{"DELETE", "/v0/users/{name}/authenticators", RoleAdmin, s.resetSecondFactor},
 		{"GET", "/v0/security", RoleAdmin, s.security},
+		{"GET", "/v0/actions", RoleAdmin, s.listActions},
 		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},
 		{"PUT", "/v0/login-policy", RoleAdmin, s.setLoginPolicy},
 		{"GET", "/v0/mail", RoleAdmin, s.getMail},
@@ -287,6 +291,10 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 					return
 				}
 			}
+		}
+		if rt.method != http.MethodGet && s.Actions != nil && !unrecorded[rt.method+" "+rt.path] {
+			s.act(rt, w, r, c)
+			return
 		}
 		if err := rt.handle(w, r, c); err != nil {
 			s.fail(w, r, err)

@@ -1,6 +1,7 @@
 // Package store keeps the records of the platform database (E-98) that
-// are not desired state: the items of task transcripts and the notes agents
-// keep across tasks (E-105). Only the platform API reaches it.
+// are not desired state: the items of task transcripts, the notes agents
+// keep across tasks (E-105) and the record of every action (E-113). Only
+// the platform API reaches it.
 package store
 
 import (
@@ -70,6 +71,20 @@ var migrations = []string{
 		replaces bigint references notes (id) on delete set null,
 		check ((scope_kind = 'cell') = (scope_name = '')));
 	create index notes_scope on notes (scope_kind, scope_name) where retired_at is null`,
+	`create table actions (
+		id bigint generated always as identity primary key,
+		key text unique,
+		actor_kind text not null check (actor_kind in ('person', 'agent', 'operator')),
+		actor text not null,
+		action text not null,
+		targets text[] not null,
+		task text not null default '',
+		detail text not null default '',
+		outcome text not null default '' check (outcome in ('', 'succeeded', 'accepted', 'failed', 'rolledBack')),
+		started_at timestamptz not null,
+		ended_at timestamptz,
+		check ((outcome = '') = (ended_at is null)));
+	create index actions_started on actions (started_at desc, id desc)`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
@@ -426,10 +441,11 @@ func (d *DB) DeleteNote(ctx context.Context, id int64) error {
 // Memory keeps transcripts and notes in memory, for tests: what DB does,
 // without a database.
 type Memory struct {
-	mu    sync.Mutex
-	items map[string][]Item
-	notes []Note
-	ids   int64
+	mu      sync.Mutex
+	items   map[string][]Item
+	notes   []Note
+	actions []Action
+	ids     int64
 }
 
 func (m *Memory) Append(_ context.Context, task string, from int, items []json.RawMessage) error {

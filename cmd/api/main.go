@@ -167,14 +167,17 @@ func run(log *slog.Logger) error {
 		join = &cellapi.Join{Server: server, APIHost: cellCfg.Host("api"), CAHash: hex.EncodeToString(sum[:]), Script: deploy.NodeScript}
 	}
 
+	platform := &cellapi.Server{
+		Kube: kube, Pods: clientset.CoreV1(), Identity: identity, Authenticate: tokens.Check,
+		Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join, Log: log,
+		Transcripts: db,
+		Notes:       db,
+		Actions:     db,
+	}
+	go platform.RecordRuns(ctx, 30*time.Second)
 	srv := &http.Server{
-		Addr: ":8080",
-		Handler: (&cellapi.Server{
-			Kube: kube, Pods: clientset.CoreV1(), Identity: identity, Authenticate: tokens.Check,
-			Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join, Log: log,
-			Transcripts: db,
-			Notes:       db,
-		}).Handler(),
+		Addr:              ":8080",
+		Handler:           platform.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {

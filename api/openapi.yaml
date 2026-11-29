@@ -433,6 +433,30 @@ paths:
         "200": {description: The security overview., content: {application/json: {schema: {$ref: "#/components/schemas/Security"}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/actions:
+    get:
+      operationId: listActions
+      description: |
+        The action record, newest first: every changing call of a person or
+        an agent to this API (but an agent's bookkeeping of its own task),
+        and what the operator ran on its own or after an approval (changes,
+        their rollbacks, scheduled and manual backups). A call is recorded
+        before it runs; one that cannot be recorded does not run. It holds
+        no request body, so never a password or key. Refused calls (no
+        token, too low a role) are not in it. Pages follow on with `before`
+        set to the page's `next`.
+      parameters:
+        - {name: since, in: query, description: "Actions that started at or after this time.", schema: {type: string, format: date-time}}
+        - {name: until, in: query, description: "Actions that started before this time.", schema: {type: string, format: date-time}}
+        - {name: before, in: query, description: "The next of the page before.", schema: {type: string, pattern: "^[1-9][0-9]{0,17}$"}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 200}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: A page of actions., content: {application/json: {schema: {$ref: "#/components/schemas/ActionPage"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/login-policy:
     get:
       operationId: getLoginPolicy
@@ -1513,6 +1537,29 @@ components:
         seq: {type: integer, description: "The position, from 0."}
         at: {type: string, format: date-time}
         item: {$ref: "#/components/schemas/TranscriptItem"}
+    Action:
+      type: object
+      additionalProperties: false
+      description: One action of a person, an agent or the operator.
+      required: [id, actorKind, actor, action, targets, startedAt]
+      properties:
+        id: {type: string, pattern: "^[1-9][0-9]{0,17}$"}
+        actorKind: {type: string, enum: [person, agent, operator]}
+        actor: {type: string, description: "The account, or cell-operator."}
+        action: {type: string, description: "The API operation (createUser), or what the operator ran (update, restart, backup)."}
+        targets: {type: array, items: {type: string}, description: "What it acted on, as kind/name (app/wiki, user/alice), or cell for the cell's settings."}
+        task: {type: string, description: The task an agent or a change acted in.}
+        detail: {type: string, description: "What it did in a few words, or why it failed."}
+        outcome: {type: string, enum: [succeeded, accepted, failed, rolledBack], description: "Accepted is a proposed change that waits for an approval. Absent while it runs, or if the API stopped before it ended."}
+        startedAt: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time}
+    ActionPage:
+      type: object
+      additionalProperties: false
+      required: [actions]
+      properties:
+        actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
+        next: {type: string, description: "The before of the next page; absent on the last."}
     Note:
       type: object
       additionalProperties: false

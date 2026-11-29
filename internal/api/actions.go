@@ -1,0 +1,261 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/store"
+)
+
+// Actions keeps the record of what people, agents and the operator do in
+// the cell, in the platform database.
+type Actions interface {
+	StartAction(ctx context.Context, a store.Action) (int64, error)
+	EndAction(ctx context.Context, id int64, at time.Time, outcome, detail string, targets []string) error
+	RecordAction(ctx context.Context, a store.Action) (bool, error)
+	Actions(ctx context.Context, f store.ActionFilter) ([]store.Action, error)
+}
+
+// unrecorded are the changing calls that leave no action record: an
+// agent's bookkeeping of its task, which the task holds already.
+var unrecorded = map[string]bool{
+	"POST /v0/tasks/{name}/claim": true, "POST /v0/tasks/{name}/finish": true, "POST /v0/tasks/{name}/items": true,
+}
+
+// operator is the actor of what the operator runs.
+const operator = "cell-operator"
+
+type actionKey struct{}
+
+// actionNote is what a handler adds to its call's action record.
+type actionNote struct {
+	targets []string
+	detail  string
+}
+
+// affects names what a call acts on beyond its path, as kind/name: the
+// user a POST /v0/users creates, say. Never a secret.
+func affects(ctx context.Context, targets ...string) {
+	if n, ok := ctx.Value(actionKey{}).(*actionNote); ok {
+		n.targets = append(n.targets, targets...)
+	}
+}
+
+// actionDetail says in a few words what a call did, for its action record.
+func actionDetail(ctx context.Context, detail string) {
+	if n, ok := ctx.Value(actionKey{}).(*actionNote); ok {
+		n.detail = detail
+	}
+}
+
+// pathTargets are what a route's path names: /v0/apps/{name}/restart is
+// app/<name>.
+func pathTargets(path string, r *http.Request) []string {
+	out := []string{}
+	parts := strings.Split(path, "/")
+	for i, p := range parts {
+		if i > 0 && strings.HasPrefix(p, "{") {
+			out = append(out, strings.TrimSuffix(parts[i-1], "s")+"/"+r.PathValue(strings.Trim(p, "{}")))
+		}
+	}
+	return out
+}
+
+// statusWriter keeps the status of the answer.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// act runs a changing call between the start and the end of its action
+// record. A call whose record cannot start does not run: nothing changes
+// in the cell without a record.
+func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller) {
+	op := rt.method + " " + rt.path
+	if ops, err := operations(); err == nil && ops[op].ID != "" {
+		op = ops[op].ID
+	}
+	a := store.Action{ActorKind: store.ByPerson, Actor: c.Username, Action: op, Targets: pathTargets(rt.path, r),
+		Task: taskOf(r.Context()).Name, StartedAt: s.now()}
+	if c.Role == RoleAgent {
+		a.ActorKind = store.ByAgent
+	}
+	id, err := s.Actions.StartAction(r.Context(), a)
+	if err != nil {
+		s.fail(w, r, errorf(http.StatusServiceUnavailable, "the action record cannot be written, so nothing changed: %v", err))
+		return
+	}
+	note := &actionNote{}
+	r = r.WithContext(context.WithValue(r.Context(), actionKey{}, note))
+	sw := &statusWriter{ResponseWriter: w}
+	err = rt.handle(sw, r, c)
+	if err != nil {
+		s.fail(sw, r, err)
+	}
+	outcome, detail := store.Succeeded, note.detail
+	switch {
+	case err != nil:
+		outcome, detail = store.Failed, err.Error()
+	case sw.status >= 400:
+		outcome, detail = store.Failed, "HTTP "+strconv.Itoa(sw.status)
+	case sw.status == http.StatusAccepted:
+		outcome = store.Accepted
+	}
+	if len(detail) > 1000 {
+		detail = strings.ToValidUTF8(detail[:1000], "")
+	}
+	if len(a.Targets) == 0 && len(note.targets) == 0 {
+		note.targets = []string{"cell"}
+	}
+	// The call is over even if its caller left: close the record anyway.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if err := s.Actions.EndAction(ctx, id, s.now(), outcome, detail, note.targets); err != nil {
+		s.log().Error("action record not ended", "id", id, "action", op, "actor", c.Username, "outcome", outcome, "error", err)
+	}
+}
+
+type actionPage struct {
+	Actions []store.Action `json:"actions"`
+	// Next is the before of the next page; none on the last.
+	Next string `json:"next,omitempty"`
+}
+
+func (s *Server) listActions(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	if s.Actions == nil {
+		return errorf(http.StatusServiceUnavailable, "the cell has no platform database")
+	}
+	q := r.URL.Query()
+	f := store.ActionFilter{Limit: 200}
+	for k, t := range map[string]*time.Time{"since": &f.Since, "until": &f.Until} {
+		if v := q.Get(k); v != "" {
+			at, err := time.Parse(time.RFC3339, v)
+			if err != nil {
+				return errorf(http.StatusBadRequest, "%s: %v", k, err)
+			}
+			*t = at
+		}
+	}
+	if v := q.Get("before"); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || id < 1 {
+			return errorf(http.StatusBadRequest, "before: %q is no action id", v)
+		}
+		f.Before = id
+	}
+	if v := q.Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 1000 {
+			return errorf(http.StatusBadRequest, "limit: 1 to 1000")
+		}
+		f.Limit = n
+	}
+	f.Limit++ // one more says whether there is a next page
+	list, err := s.Actions.Actions(r.Context(), f)
+	if err != nil {
+		return errorf(http.StatusServiceUnavailable, "action record: %v", err)
+	}
+	page := actionPage{Actions: list}
+	if len(list) == f.Limit {
+		page.Actions = list[:len(list)-1]
+		page.Next = strconv.FormatInt(page.Actions[len(page.Actions)-1].ID, 10)
+	}
+	writeJSON(w, http.StatusOK, page)
+	return nil
+}
+
+// RecordRuns records what the operator ran (approved changes, their
+// rollbacks, scheduled and manual backups) once each has ended, every
+// interval until ctx ends. A run is recorded by its key, so a restart of
+// the API records nothing twice.
+// ponytail: lists every change and backup each round; a watch when there
+// are thousands.
+func (s *Server) RecordRuns(ctx context.Context, every time.Duration) {
+	seen := map[string]bool{}
+	for {
+		if err := s.recordRuns(ctx, seen); err != nil && ctx.Err() == nil {
+			s.log().Error("recording the operator's runs", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+var runOutcome = map[cellv1.RunPhase]string{
+	cellv1.RunSucceeded: store.Succeeded, cellv1.RunCompleted: store.Succeeded,
+	cellv1.RunFailed: store.Failed, cellv1.RunRolledBack: store.RolledBack,
+}
+
+func runTimes(created metav1.Time, started, ended *metav1.Time) (time.Time, *time.Time) {
+	start := created.Time
+	if started != nil {
+		start = started.Time
+	}
+	end := start
+	if ended != nil {
+		end = ended.Time
+	}
+	return start.UTC(), new(end.UTC())
+}
+
+func (s *Server) recordRuns(ctx context.Context, seen map[string]bool) error {
+	var changes cellv1.ChangeRequestList
+	var backups cellv1.BackupList
+	if err := errors.Join(s.Kube.List(ctx, &changes), s.Kube.List(ctx, &backups)); err != nil {
+		return err
+	}
+	runs := []store.Action{}
+	for _, c := range changes.Items {
+		if outcome := runOutcome[c.Status.Phase]; outcome != "" && c.Status.Phase != cellv1.RunCompleted {
+			start, end := runTimes(c.CreationTimestamp, c.Status.StartedAt, c.Status.FinishedAt)
+			runs = append(runs, store.Action{Key: "change/" + string(c.UID), ActorKind: store.ByOperator, Actor: operator,
+				Action: c.Spec.Action, Targets: []string{"app/" + c.Spec.App, "change/" + c.Name}, Task: c.Spec.Task,
+				Detail: c.Status.Message, Outcome: outcome, StartedAt: start, EndedAt: end})
+		}
+	}
+	for _, b := range backups.Items {
+		// A change's own backup is part of the change's record.
+		if outcome := runOutcome[b.Status.Phase]; outcome != "" && b.Spec.Reason != "pre-change" {
+			start, end := runTimes(b.CreationTimestamp, b.Status.StartedAt, b.Status.CompletedAt)
+			runs = append(runs, store.Action{Key: "backup/" + string(b.UID), ActorKind: store.ByOperator, Actor: operator,
+				Action: "backup", Targets: []string{"app/" + b.Spec.App, "backup/" + b.Name},
+				Detail: strings.TrimSpace(b.Spec.Reason + " " + b.Status.Message), Outcome: outcome, StartedAt: start, EndedAt: end})
+		}
+	}
+	for _, a := range runs {
+		if seen[a.Key] {
+			continue
+		}
+		if _, err := s.Actions.RecordAction(ctx, a); err != nil {
+			return err
+		}
+		seen[a.Key] = true
+	}
+	return nil
+}

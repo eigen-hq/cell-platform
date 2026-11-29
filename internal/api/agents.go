@@ -17,27 +17,30 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
-// agentOps maps "METHOD /path" of every operation api/openapi.yaml marks
-// x-agent to its operationId: the agents' tools (E-96), the only calls an
-// agent makes in a task (E-97).
-var agentOps = sync.OnceValues(func() (map[string]string, error) {
+// operation is one operation of api/openapi.yaml. Those marked x-agent are
+// the agents' tools (E-96), the only calls an agent makes in a task (E-97);
+// the id names any call in the action record.
+type operation struct {
+	ID    string `json:"operationId"`
+	Agent bool   `json:"x-agent"`
+}
+
+// operations maps "METHOD /path" of every operation to it.
+var operations = sync.OnceValues(func() (map[string]operation, error) {
 	var doc struct {
 		Paths map[string]map[string]json.RawMessage `json:"paths"`
 	}
 	if err := yaml.Unmarshal(apidoc.OpenAPI, &doc); err != nil {
 		return nil, fmt.Errorf("openapi.yaml: %w", err)
 	}
-	ops := map[string]string{}
+	ops := map[string]operation{}
 	for path, item := range doc.Paths {
 		for method, raw := range item {
-			var op struct {
-				ID    string `json:"operationId"`
-				Agent bool   `json:"x-agent"`
-			}
-			if method == "parameters" || json.Unmarshal(raw, &op) != nil || !op.Agent {
+			var op operation
+			if method == "parameters" || json.Unmarshal(raw, &op) != nil {
 				continue
 			}
-			ops[strings.ToUpper(method)+" "+path] = op.ID
+			ops[strings.ToUpper(method)+" "+path] = op
 		}
 	}
 	return ops, nil
@@ -91,11 +94,11 @@ func mayTake(a *cellv1.Agent, kind, app string) error {
 
 // mayCall refuses an operation that is not one of the agent's tools.
 func mayCall(a *cellv1.Agent, method, path string) error {
-	ops, err := agentOps()
+	ops, err := operations()
 	if err != nil {
 		return err
 	}
-	if id := ops[method+" "+path]; !a.Spec.MayCall(id) {
+	if op := ops[method+" "+path]; !op.Agent || !a.Spec.MayCall(op.ID) {
 		return errorf(http.StatusForbidden, "%s %s is not a tool of agent %s", method, path, a.Name)
 	}
 	return nil
