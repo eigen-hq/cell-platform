@@ -185,11 +185,25 @@ func TestNotes(t *testing.T) {
 	if code, _ := put("agent", field(body, "id").(string), "z"); code != 403 {
 		t.Errorf("agent changes an admin's correction: %d", code)
 	}
+	// Only the purge deletes for good, and only a retired note: a forget
+	// sent twice (a stale screen) keeps it.
+	if code, _ := h.do("POST", "/v0/notes/"+cellNote+"/purge", "admin", nil); code != 409 {
+		t.Errorf("purge a live note: %d", code)
+	}
 	if code, _ := h.do("DELETE", "/v0/notes/"+cellNote, "admin", nil); code != 204 {
 		t.Errorf("admin forgets: %d", code)
 	}
-	if code, _ := h.do("DELETE", "/v0/notes/"+cellNote, "admin", nil); code != 204 {
+	if code, _ := h.do("DELETE", "/v0/notes/"+cellNote, "admin", nil); code != 409 {
+		t.Errorf("admin forgets twice: %d", code)
+	}
+	if code, _ := h.do("POST", "/v0/notes/"+cellNote+"/purge", "agent", nil); code != 403 {
+		t.Errorf("agent purges: %d", code)
+	}
+	if code, _ := h.do("POST", "/v0/notes/"+cellNote+"/purge", "admin", nil); code != 204 {
 		t.Errorf("admin deletes for good: %d", code)
+	}
+	if code, _ := h.do("POST", "/v0/notes/"+cellNote+"/purge", "admin", nil); code != 404 {
+		t.Errorf("purge twice: %d", code)
 	}
 	if code, _ := h.do("POST", "/v0/notes/"+cellNote+"/restore", "admin", nil); code != 404 {
 		t.Errorf("restore a deleted note: %d", code)

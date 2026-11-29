@@ -198,8 +198,8 @@ func (s *Server) updateNote(w http.ResponseWriter, r *http.Request, c *Caller) e
 	return nil
 }
 
-// deleteNote retires a live note: later tasks no longer read it. An admin
-// deletes a retired note for good.
+// deleteNote retires a live note: later tasks no longer read it, and an
+// admin can restore it. A retired note is 409: only purgeNote deletes.
 func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	ns, err := s.notes()
 	if err != nil {
@@ -209,21 +209,32 @@ func (s *Server) deleteNote(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if err != nil {
 		return err
 	}
+	var task string
+	var may func(store.Note) error
 	if agentOf(r.Context()) != nil {
-		task := taskOf(r.Context())
-		if _, err := ns.RetireNote(r.Context(), id, c.Username, task.Name, agentMay(task)); err != nil {
-			return noteError(err)
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return nil
+		t := taskOf(r.Context())
+		task, may = t.Name, agentMay(t)
 	}
-	// The deletion checks again that the note is retired: a restore in
-	// between keeps it (409).
-	_, err = ns.RetireNote(r.Context(), id, c.Username, "", nil)
-	if errors.Is(err, store.ErrNoteState) {
-		err = ns.DeleteNote(r.Context(), id)
+	if _, err := ns.RetireNote(r.Context(), id, c.Username, task, may); err != nil {
+		return noteError(err)
 	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// purgeNote deletes a retired note for good. It is an operation of its own,
+// so a forget sent twice never deletes; the store checks in the deletion
+// that the note is retired, so a restore in between keeps it (409).
+func (s *Server) purgeNote(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	ns, err := s.notes()
 	if err != nil {
+		return err
+	}
+	id, err := noteID(r)
+	if err != nil {
+		return err
+	}
+	if err := ns.DeleteNote(r.Context(), id); err != nil {
 		return noteError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)

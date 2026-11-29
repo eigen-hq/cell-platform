@@ -705,11 +705,11 @@ paths:
       description: >-
         Forgets a note an agent kept that no longer holds or no longer
         helps: later tasks no longer read it, and an admin can restore it.
-        Only notes of agents about what your task is about. An admin who
-        deletes a forgotten note deletes it for good.
+        Only notes of agents about what your task is about. 409 for a note
+        that is forgotten already.
       responses:
         default: {$ref: "#/components/responses/Error"}
-        "204": {description: Forgotten (or deleted for good).}
+        "204": {description: Forgotten.}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
@@ -723,6 +723,19 @@ paths:
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The note., content: {application/json: {schema: {$ref: "#/components/schemas/Note"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v0/notes/{id}/purge:
+    parameters: [{$ref: "#/components/parameters/note"}]
+    post:
+      operationId: purgeNote
+      description: "Deletes a forgotten or replaced note for good, for a note that must not stay even retired (a leaked password, say). A note that replaced it keeps its text. 409 for a live note: forget it first."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Deleted for good.}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
