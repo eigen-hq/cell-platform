@@ -60,9 +60,10 @@ func TestUpdateUser(t *testing.T) {
 
 // accountAPI adds what the generic fake lacks: second factors, sessions,
 // OAuth tokens and new passwords, whose filters it ignores like a server
-// that drops them. It logs each delete and password, in order. The first
+// that drops them. It logs each delete and password, in order, and refuses
+// every call whose path contains *fail. The first
 // token deleted for alice rotates: her client gets a new pair meanwhile.
-func accountAPI(api *fakeAPI, deleted *[]string, failPassword *bool) http.Handler {
+func accountAPI(api *fakeAPI, deleted *[]string, fail *string) http.Handler {
 	tokens := map[string][]map[string]any{}
 	for _, kind := range []string{"oauth2/access_tokens/", "oauth2/refresh_tokens/"} {
 		tokens[kind] = []map[string]any{{"pk": 1, "user": map[string]any{"pk": 9}}, {"pk": 2, "user": map[string]any{"pk": 10}}}
@@ -70,11 +71,15 @@ func accountAPI(api *fakeAPI, deleted *[]string, failPassword *bool) http.Handle
 	rotated := false
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := strings.TrimPrefix(r.URL.Path, "/api/v3/")
+		if *fail != "" && strings.Contains(path, *fail) {
+			http.Error(w, `{"detail":"no"}`, http.StatusBadRequest)
+			return
+		}
 		switch {
 		case r.Method == http.MethodPost && strings.HasSuffix(path, "/set_password/"):
 			var body map[string]string
 			_ = json.NewDecoder(r.Body).Decode(&body)
-			if *failPassword || len(body["password"]) < 20 {
+			if len(body["password"]) < 20 {
 				http.Error(w, `{"detail":"no"}`, http.StatusBadRequest)
 				return
 			}
@@ -126,8 +131,8 @@ func TestAccountHelp(t *testing.T) {
 		{"pk": "app-1", "identifier": "app-1", "intent": "app_password", "user": 9, "user__username": "alice"},
 	}
 	var deleted []string
-	failPassword := true
-	srv := httptest.NewServer(accountAPI(api, &deleted, &failPassword))
+	fail := "set_password"
+	srv := httptest.NewServer(accountAPI(api, &deleted, &fail))
 	defer srv.Close()
 	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client(), PublicURL: "https://auth.example.test"}
 	ctx := context.Background()
@@ -147,17 +152,34 @@ func TestAccountHelp(t *testing.T) {
 		t.Fatalf("refused calls deleted %v", deleted)
 	}
 
+	// Sessions end first; the pair rotated meanwhile goes too, and another
+	// person's tokens stay.
+	n, err := c.EndSessions(ctx, "alice")
+	if err != nil || n != 2 ||
+		strings.Join(deleted, " ") != "core/authenticated_sessions/bulk_delete/?user_pks=9 oauth2/refresh_tokens/1/ oauth2/access_tokens/1/ oauth2/access_tokens/6/ oauth2/refresh_tokens/6/" {
+		t.Fatalf("sessions: %d %v %v", n, err, deleted)
+	}
+	deleted = nil
+
 	// The password ends before the devices: a failure in between must not
 	// leave the password alone to sign in.
 	if _, err := c.ResetSecondFactor(ctx, "alice"); err == nil || len(deleted) > 0 {
 		t.Fatalf("a failed new password: %v, deleted %v", err, deleted)
 	}
-	failPassword = false
+	fail = ""
 	if n, err := c.ResetSecondFactor(ctx, "bob"); err != nil || n != 0 || len(deleted) > 0 {
 		t.Fatalf("a person without a second factor keeps the password: %d %v %v", n, err, deleted)
 	}
-	n, err := c.ResetSecondFactor(ctx, "alice")
-	if err != nil || n != 2 || strings.Join(deleted, " ") != "core/users/9/set_password/ authenticators/admin/totp/3/ authenticators/admin/static/4/" {
+	// Whoever holds the lost device may be signed in: the sessions end
+	// too, before a device goes, so a failed sign-out leaves the devices
+	// and the retry runs every step again.
+	fail = "bulk_delete"
+	if _, err := c.ResetSecondFactor(ctx, "alice"); err == nil || strings.Join(deleted, " ") != "core/users/9/set_password/" {
+		t.Fatalf("a failed sign-out: %v, deleted %v", err, deleted)
+	}
+	fail, deleted = "", nil
+	n, err = c.ResetSecondFactor(ctx, "alice")
+	if err != nil || n != 2 || strings.Join(deleted, " ") != "core/users/9/set_password/ core/authenticated_sessions/bulk_delete/?user_pks=9 authenticators/admin/totp/3/ authenticators/admin/static/4/" {
 		t.Fatalf("second factor reset: %d %v %v", n, err, deleted)
 	}
 	// The sign-in takes an app password as the password: they go too.
@@ -166,13 +188,6 @@ func TestAccountHelp(t *testing.T) {
 	}
 	api.objects["core/tokens/"] = []map[string]any{
 		{"pk": "app-2", "identifier": "app-2", "intent": "app_password", "user": 9, "user__username": "alice"},
-	}
-	deleted = nil
-	// Sessions end first; the pair rotated meanwhile goes too, and another
-	// person's tokens stay.
-	if n, err = c.EndSessions(ctx, "alice"); err != nil || n != 2 ||
-		strings.Join(deleted, " ") != "core/authenticated_sessions/bulk_delete/?user_pks=9 oauth2/refresh_tokens/1/ oauth2/access_tokens/1/ oauth2/access_tokens/6/ oauth2/refresh_tokens/6/" {
-		t.Fatalf("sessions: %d %v %v", n, err, deleted)
 	}
 
 	u, err := c.LockUser(ctx, "alice")

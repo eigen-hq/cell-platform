@@ -288,7 +288,7 @@
       } else {
         // The password ended with the devices: a reset link is the way back.
         const n = must(await api.DELETE("/v0/users/{name}/authenticators", path)).removed;
-        const done = `${plural(n, "second-factor device")} of ${who} removed, the password and app passwords ended`;
+        const done = `${plural(n, "second-factor device")} of ${who} removed, the password, app passwords and sessions ended`;
         if (!n) personNote = { text: `${who} had no second factor; nothing changed.` };
         else if (!u.active) personNote = { text: `${done}. Unlock ${who}, then send a reset link.` };
         else await issueInvite(u, `${done}. `);
@@ -663,12 +663,12 @@
           <p class="ask">Lock {who}? They cannot sign in, and their sessions, app passwords and open invite end. Unlocking later does not bring the app passwords back.</p>
           <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "lock")}>Lock</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
         {:else if confirming === "factor"}
-          <p class="ask">Remove every second factor of {who}? Their password and app passwords end too, and the reset link the cell makes next is the only way back in: it asks for a new second factor first.</p>
+          <p class="ask">Remove every second factor of {who}? Their password, app passwords and sessions end too, and the reset link the cell makes next is the only way back in: it asks for a new second factor first.</p>
           <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "factor")}>Remove</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
         {:else}
           <ul>
             <li><span><strong>Forgot the password</strong><small>A link to set a new one, mailed or shown to hand over. It replaces an open invite.</small></span><Button kind="outline" size="sm" disabled={minting || !u.active} onclick={() => resetLink(u)}>Reset link</Button></li>
-            <li><span><strong>Lost the second factor</strong><small>Removes their devices and ends the password and app passwords; a reset link sets up both anew.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => (confirming = "factor")}>Reset second factor</Button></li>
+            <li><span><strong>Lost the second factor</strong><small>Removes their devices and ends the password, app passwords and sessions; a reset link sets up both anew.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => (confirming = "factor")}>Reset second factor</Button></li>
             <li><span><strong>Signed in somewhere else</strong><small>Ends every session and app token the cell gave out. App passwords stay.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "sessions")}>Sign out everywhere</Button></li>
             {#if u.active}
               <li><span><strong>Left or not to be trusted</strong><small>Stops every sign-in until an admin unlocks the account.</small></span><Button kind="warn" size="sm" disabled={minting} onclick={() => (confirming = "lock")}>Lock</Button></li>

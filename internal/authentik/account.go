@@ -114,7 +114,10 @@ var deviceKinds = map[string]string{
 // apps, security keys, recovery codes) and returns how many it deleted. The
 // normal sign-in skips the second factor of someone who has none and also
 // takes an app password as the password, so both end first: the password
-// becomes a random one nobody knows and the app passwords go. The way back
+// becomes a random one nobody knows and the app passwords go. Whoever holds
+// the lost device may be signed in, so the sessions end too. All of it
+// happens while the devices are still there: a failed step leaves them, so
+// a retry runs every step again instead of stopping at "no device". The way back
 // in is a reset link, whose flow sets up a new second factor before the
 // password.
 // A person without a device keeps their password; nothing got weaker. A
@@ -145,6 +148,9 @@ func (c *Client) ResetSecondFactor(ctx context.Context, username string) (int, e
 		return 0, err
 	}
 	if err := c.RevokeAppPasswords(ctx, username); err != nil {
+		return 0, err
+	}
+	if _, err := c.endSessions(ctx, u["pk"]); err != nil {
 		return 0, err
 	}
 	for _, p := range paths {
