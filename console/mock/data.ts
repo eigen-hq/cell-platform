@@ -130,7 +130,8 @@ export function cell(now: number, domain: string): Cell {
   ];
 
   const backups = apps.flatMap((a) =>
-    [0, 1, 2, 3].map((d): S["Backup"] => ({
+    // A night each for two weeks; Outline came nine days ago.
+    Array.from({ length: a.name === "outline" ? 9 : 14 }, (_, d): S["Backup"] => ({
       name: `${a.name}-nightly-${d}`,
       app: a.name,
       reason: "nightly",
