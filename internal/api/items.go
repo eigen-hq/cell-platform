@@ -158,6 +158,7 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 		}
 		return err
 	}
+	s.grown.send(t.Name)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

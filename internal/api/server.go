@@ -117,6 +117,8 @@ type Server struct {
 	Metrics string
 	Now     func() time.Time
 	Log     *slog.Logger
+
+	grown grown
 }
 
 // route is one operation of the API; the tests check the table against

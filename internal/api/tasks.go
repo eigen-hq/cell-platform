@@ -35,10 +35,10 @@ const StepHeader = "X-Cell-Step"
 const maxSteps = 200
 
 // taskFree are the calls an agent makes outside a task: finding, claiming
-// and finishing tasks, recording their transcripts, and whether there is a
-// model to work with.
+// and finishing tasks, hearing of new ones, recording their transcripts,
+// and whether there is a model to work with.
 var taskFree = map[string]bool{
-	"GET /v0/whoami": true, "GET /v0/tasks": true, "GET /v0/tasks/{name}": true,
+	"GET /v0/whoami": true, "GET /v0/tasks": true, "GET /v0/tasks/{name}": true, "GET /v0/events": true,
 	"POST /v0/tasks/{name}/claim": true, "POST /v0/tasks/{name}/finish": true, "GET /v0/models": true,
 	"GET /v0/tasks/{name}/items": true, "POST /v0/tasks/{name}/items": true,
 }
