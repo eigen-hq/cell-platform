@@ -117,7 +117,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 |---|---|---|
 | Change history with originator and result | running | |
 | Audit log with export | export of the change history (CSV) running; audit log open | |
-| Security overview: second factor, orphaned accounts, admins | open | |
+| Security overview: second factor, orphaned accounts, admins (E-110) | built, not yet verified on a cell | |
 | What goes to the model provider | open | E-48 |
 | Who can open what, what leaves the cell | open | Data access per app |
 | Escalation to human support (only with consent, time-limited, logged) | open | |

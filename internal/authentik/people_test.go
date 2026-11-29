@@ -204,3 +204,30 @@ func TestAccountHelp(t *testing.T) {
 		t.Fatalf("unlock: %+v %v", u, err)
 	}
 }
+
+// Only finished second factors of people count: an unconfirmed device was
+// never set up, an endpoint device vouches for a machine.
+func TestSecondFactors(t *testing.T) {
+	api := peopleAPI()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v3/authenticators/admin/all/" {
+			api.ServeHTTP(w, r)
+			return
+		}
+		devices := []map[string]any{}
+		if r.URL.Query().Get("user") == "9" {
+			devices = []map[string]any{
+				{"pk": "3", "meta_model_name": "authentik_stages_authenticator_totp.totpdevice", "confirmed": true},
+				{"pk": "4", "meta_model_name": "authentik_stages_authenticator_totp.totpdevice", "confirmed": false},
+				{"pk": "5", "meta_model_name": "authentik_endpoints.EndpointDevice", "confirmed": true},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(devices)
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
+	got, err := c.SecondFactors(context.Background())
+	if err != nil || fmt.Sprint(got) != "map[alice:1 root:0]" {
+		t.Fatalf("second factors: %v %v", got, err)
+	}
+}

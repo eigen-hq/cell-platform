@@ -50,6 +50,10 @@ type User struct {
 	Active bool
 	// LastLogin is when the person last signed in; nil for never.
 	LastLogin *time.Time
+	// Joined is when the account was made.
+	Joined time.Time
+	// Superuser accounts can change everything in the identity.
+	Superuser bool
 }
 
 type Group struct {
@@ -130,13 +134,20 @@ func (c *Client) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func userFrom(o map[string]any) (User, error) {
-	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true}
+	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true, Superuser: o["is_superuser"] == true}
 	if s, _ := o["last_login"].(string); s != "" {
 		t, err := time.Parse(time.RFC3339Nano, s)
 		if err != nil {
 			return User{}, fmt.Errorf("authentik: last login of %q: %w", u.Username, err)
 		}
 		u.LastLogin = &t
+	}
+	if s, _ := o["date_joined"].(string); s != "" {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			return User{}, fmt.Errorf("authentik: join date of %q: %w", u.Username, err)
+		}
+		u.Joined = t
 	}
 	for _, g := range names(o["groups_obj"], "name") {
 		if !internalGroup(g) {

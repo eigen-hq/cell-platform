@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 )
@@ -77,6 +78,52 @@ func (f *fakeIdentity) ResetSecondFactor(_ context.Context, username string) (in
 	defer f.mu.Unlock()
 	_, err := f.fakePerson(username)
 	return 2, err
+}
+
+func (f *fakeIdentity) SecondFactors(context.Context) (map[string]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]int{}
+	for name := range f.users {
+		out[name] = f.factors[name]
+	}
+	return out, nil
+}
+
+// The security overview names active admins, people without a second
+// factor and accounts unused for 90 days; locked accounts and machine
+// accounts are left out of the people findings.
+func TestSecurity(t *testing.T) {
+	h := newHarness(t)
+	for _, u := range []string{"alice", "bob", "carol", "dave"} {
+		h.do("POST", "/v0/users", "admin", map[string]any{"username": u, "name": u})
+	}
+	f := h.server.Identity.(*fakeIdentity)
+	now := h.server.now()
+	recent, old := now.Add(-24*time.Hour), now.Add(-100*24*time.Hour)
+	f.mu.Lock()
+	f.factors = map[string]int{"alice": 1, "dave": 2, "root": 1}
+	for name, set := range map[string]func(*authentik.User){
+		"alice": func(u *authentik.User) { u.Groups, u.Joined, u.LastLogin = []string{GroupAdmins}, old, &recent },
+		"bob":   func(u *authentik.User) { u.Joined, u.LastLogin = old, &old },
+		"carol": func(u *authentik.User) { u.Joined, u.Active = old, false },
+		"dave":  func(u *authentik.User) { u.Joined = recent },
+	} {
+		u := f.users[name]
+		set(&u)
+		f.users[name] = u
+	}
+	f.users["root"] = authentik.User{Username: "root", Active: true, Superuser: true, Joined: recent}
+	f.mu.Unlock()
+
+	if code, _ := h.do("GET", "/v0/security", "viewer", nil); code != 403 {
+		t.Errorf("viewer: %d, want 403", code)
+	}
+	code, body := h.do("GET", "/v0/security", "admin", nil)
+	want := map[string]any{"dormantAfterDays": 90.0, "admins": []any{"alice", "root"}, "noSecondFactor": []any{"bob"}, "dormant": []any{"bob"}}
+	if code != 200 || fmt.Sprint(body) != fmt.Sprint(want) {
+		t.Fatalf("security: %d %v, want %v", code, body, want)
+	}
 }
 
 // Account help is for admins, never on oneself, and a locked person gets

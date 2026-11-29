@@ -161,6 +161,39 @@ func (c *Client) ResetSecondFactor(ctx context.Context, username string) (int, e
 	return len(paths), nil
 }
 
+// SecondFactors counts the confirmed second factors of each person, by
+// username. Service accounts and hidden accounts are left out: they sign
+// in with tokens, not with a second factor.
+// ponytail: one call per person; a cell with hundreds of people would
+// want them in parallel.
+func (c *Client) SecondFactors(ctx context.Context) (map[string]int, error) {
+	users, err := c.list(ctx, "core/users/", nil)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, u := range users {
+		name := fmt.Sprint(u["username"])
+		if internalUser(name) || strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+			continue
+		}
+		var devices []map[string]any
+		if err := c.do(ctx, http.MethodGet, "authenticators/admin/all/?"+url.Values{"user": {fmt.Sprint(u["pk"])}}.Encode(), nil, &devices); err != nil {
+			return nil, err
+		}
+		n := 0
+		for _, d := range devices {
+			// An endpoint device vouches for a machine, not for the person;
+			// an unconfirmed one was never finished.
+			if d["confirmed"] == true && !strings.HasSuffix(strings.ToLower(fmt.Sprint(d["meta_model_name"])), ".endpointdevice") {
+				n++
+			}
+		}
+		out[name] = n
+	}
+	return out, nil
+}
+
 // deleteGone deletes an object; one that is gone already counts as done.
 func (c *Client) deleteGone(ctx context.Context, path string) error {
 	err := c.do(ctx, http.MethodDelete, path, nil, nil)

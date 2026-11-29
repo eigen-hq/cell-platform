@@ -73,6 +73,7 @@ type Identity interface {
 	UnlockUser(ctx context.Context, username string) (authentik.User, error)
 	EndSessions(ctx context.Context, username string) (int, error)
 	ResetSecondFactor(ctx context.Context, username string) (int, error)
+	SecondFactors(ctx context.Context) (map[string]int, error)
 	CreateAppPassword(ctx context.Context, username string) (string, error)
 	ListGroups(ctx context.Context) ([]authentik.Group, error)
 	CreateGroup(ctx context.Context, name string) (authentik.Group, error)
@@ -167,6 +168,7 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/users/{name}/unlock", RoleAdmin, s.unlockUser},
 		{"DELETE", "/v0/users/{name}/sessions", RoleAdmin, s.endSessions},
 		{"DELETE", "/v0/users/{name}/authenticators", RoleAdmin, s.resetSecondFactor},
+		{"GET", "/v0/security", RoleAdmin, s.security},
 		{"GET", "/v0/mail", RoleAdmin, s.getMail},
 		{"PUT", "/v0/mail", RoleAdmin, s.setMail},
 		{"GET", "/v0/models", RoleAgent, s.getModels},

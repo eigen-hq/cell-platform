@@ -408,9 +408,8 @@ paths:
         lost theirs. The normal sign-in skips a second factor nobody has,
         and takes an app password as the password, so the password, the
         app passwords and the sessions end too: the way back in is a reset
-        link (`POST
-        /v0/users/{name}/invite`), whose flow sets up a new second factor
-        first. Someone without a device keeps their password. Not on
+        link (`POST /v0/users/{name}/invite`), whose flow sets up a new
+        second factor first. Someone without a device keeps their password. Not on
         oneself.
       responses:
         default: {$ref: "#/components/responses/Error"}
@@ -419,6 +418,21 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/security:
+    get:
+      operationId: getSecurity
+      description: |
+        The security overview: the accounts that can change everything
+        (members of cell-admins and identity superusers), the people who
+        sign in with a password alone, and the people nobody signed in as
+        for `dormantAfterDays` (counted from when the account was made, if
+        never). Locked accounts are left out; service accounts sign in with
+        tokens and only count as admins.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The security overview., content: {application/json: {schema: {$ref: "#/components/schemas/Security"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/mail:
     get:
       operationId: getMail
@@ -1209,6 +1223,15 @@ components:
       required: [ended]
       properties:
         ended: {type: integer, description: Sessions of the identity that ended.}
+    Security:
+      type: object
+      additionalProperties: false
+      required: [dormantAfterDays, admins, noSecondFactor, dormant]
+      properties:
+        dormantAfterDays: {type: integer, description: How long an account goes unused before it counts as dormant.}
+        admins: {type: array, items: {type: string}, description: Usernames that can change everything.}
+        noSecondFactor: {type: array, items: {type: string}, description: People without a confirmed second factor.}
+        dormant: {type: array, items: {type: string}, description: People unused for dormantAfterDays.}
     Removed:
       type: object
       additionalProperties: false

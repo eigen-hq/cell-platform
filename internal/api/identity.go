@@ -189,6 +189,59 @@ func (s *Server) resetSecondFactor(w http.ResponseWriter, r *http.Request, c *Ca
 	return nil
 }
 
+// dormantAfter is how long an account goes unused before the security
+// overview names it.
+const dormantAfter = 90 * 24 * time.Hour
+
+type securityView struct {
+	DormantAfterDays int      `json:"dormantAfterDays"`
+	Admins           []string `json:"admins"`
+	NoSecondFactor   []string `json:"noSecondFactor"`
+	Dormant          []string `json:"dormant"`
+}
+
+// security names who can change everything, which people sign in with a
+// password alone, and which accounts nobody uses. Locked accounts sign in
+// nowhere and are left out.
+func (s *Server) security(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	users, err := s.Identity.ListUsers(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	factors, err := s.Identity.SecondFactors(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	out := securityView{DormantAfterDays: int(dormantAfter.Hours() / 24), Admins: []string{}, NoSecondFactor: []string{}, Dormant: []string{}}
+	for _, u := range users {
+		if !u.Active {
+			continue
+		}
+		if u.Superuser || slices.Contains(u.Groups, GroupAdmins) {
+			out.Admins = append(out.Admins, u.Username)
+		}
+		n, person := factors[u.Username]
+		if !person {
+			continue
+		}
+		if n == 0 {
+			out.NoSecondFactor = append(out.NoSecondFactor, u.Username)
+		}
+		last := u.Joined
+		if u.LastLogin != nil && u.LastLogin.After(last) {
+			last = *u.LastLogin
+		}
+		if s.now().Sub(last) > dormantAfter {
+			out.Dormant = append(out.Dormant, u.Username)
+		}
+	}
+	for _, l := range [][]string{out.Admins, out.NoSecondFactor, out.Dormant} {
+		sort.Strings(l)
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
 func (s *Server) createUserToken(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	token, err := s.Identity.CreateAppPassword(r.Context(), r.PathValue("name"))
 	if err != nil {

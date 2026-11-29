@@ -47,6 +47,8 @@ type fakeIdentity struct {
 	users  map[string]authentik.User
 	groups map[string][]string
 	mail   *authentik.Mail
+	// factors counts the second factors of each person.
+	factors map[string]int
 }
 
 func newFakeIdentity() *fakeIdentity {

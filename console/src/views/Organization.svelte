@@ -1,6 +1,6 @@
 <script lang="ts">
-  // People, groups and agent accounts, the system mail and the model
-  // provider. Apps are attached to groups; everyone in a group gets them.
+  // The security overview, people, groups and agent accounts, the system
+  // mail and the model provider. Apps are attached to groups; everyone in a group gets them.
   // Groups are flat today (departments and teams are still open in the
   // backlog). One group opens under /organization/<group> to change its
   // members; every other form opens in a drawer.
@@ -26,6 +26,7 @@
   type Mail = components["schemas"]["Mail"];
   type Models = components["schemas"]["Models"];
   type Usage = components["schemas"]["ModelsUsage"]["accounts"];
+  type Security = components["schemas"]["Security"];
 
   const ADMINS = "cell-admins";
   const AGENTS = "cell-agents";
@@ -51,6 +52,23 @@
       failed = "";
     } catch (e) {
       failed = e instanceof Error ? e.message : String(e);
+    }
+    loadSecurity();
+  }
+
+  // Admins, people without a second factor and unused accounts; a failure
+  // stays in its own panel.
+  let security = $state<Security | null>(null);
+  let securityFailed = $state("");
+  const securityGuard = newest();
+  async function loadSecurity() {
+    try {
+      const answer = await securityGuard(api.GET("/v0/security"));
+      if (answer === STALE) return;
+      security = must(answer);
+      securityFailed = "";
+    } catch (e) {
+      securityFailed = e instanceof Error ? e.message : String(e);
     }
   }
 
@@ -438,6 +456,17 @@
   const name = (u: string) => users?.find((x) => x.username === u)?.name || u;
   const title = (a: App) => a.title || a.name;
   let current = $derived(teams.find((g) => g.name === open));
+  let noFactor = $derived(new Set(security?.noSecondFactor ?? []));
+  let dormant = $derived(new Set(security?.dormant ?? []));
+  let findings = $derived(
+    security
+      ? [
+          { key: "admins", icon: "key" as const, warn: false, names: security.admins, title: `${plural(security.admins.length, "account")} can change everything`, none: "No admin yet", why: "Members of cell-admins and superusers of the identity. Keep this list short." },
+          { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} sign in with a password alone`, none: "Everyone signs in with a second factor", why: "A stolen password is enough to sign in as them. A reset link sets up a second factor." },
+          { key: "dormant", icon: "clock" as const, warn: security.dormant.length > 0, names: security.dormant, title: `${plural(security.dormant.length, "account")} unused for ${security.dormantAfterDays} days`, none: `Every account was used in the last ${security.dormantAfterDays} days`, why: "Nobody signed in as them. Lock or remove the ones nobody needs." },
+        ]
+      : [],
+  );
 </script>
 
 <!-- A failed poll keeps what is on screen, open edits included. -->
@@ -449,6 +478,31 @@
       <p>{lede}</p>
     </div>
   </header>
+
+  <section class="sec" aria-labelledby="h-security">
+    <div class="sec-head">
+      <h2 id="h-security">Security</h2>
+    </div>
+    {#if securityFailed}<p class="fail" role="alert">{securityFailed}</p>{/if}
+    {#if security}
+      <ul class="list">
+        {#each findings as f (f.key)}
+          <li>
+            <div class="finding">
+              <Tile icon={f.icon} tone={f.warn ? "warn" : f.names.length ? "neutral" : "ok"} size={30} />
+              <span class="who"><strong>{f.names.length ? f.title : f.none}</strong><small>{f.why}</small></span>
+              <span class="in">
+                {#each f.names as n (n)}
+                  {@const u = users?.find((x) => x.username === n)}
+                  {#if u}<Button kind="plain" size="sm" onclick={() => editPerson(u)}>{u.name || n}</Button>{:else}<Tag>{n}</Tag>{/if}
+                {/each}
+              </span>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
 
   <section class="sec" aria-labelledby="h-people">
     <div class="sec-head">
@@ -477,7 +531,7 @@
           <div class="person row">
             <Avatar name={u.name || u.username} size={30} />
             <span class="who"><strong>{u.name || u.username}</strong><small>{u.username}{u.email ? `, ${u.email}` : ""}</small></span>
-            <span class="in">{#if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
+            <span class="in">{#if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
             <span class="acts">
               {#if removing === u.username}
                 <small>Remove {u.name || u.username} for good?</small>
@@ -778,7 +832,8 @@
   }
   .person,
   .group,
-  .agent {
+  .agent,
+  .finding {
     display: flex;
     align-items: center;
     gap: 14px;
