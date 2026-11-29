@@ -94,6 +94,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |
 | Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82); other events and channels open | System mail |
 | Capacity: when the cell needs to grow | open | Metrics |
+| Disk warning per machine: a warning to IT well before Longhorn stops scheduling at 75 % use, with what takes the space (images, volumes, logs, outside the cell); both disk leaks so far showed only after volumes faulted | open | Metrics (disk history), warnings and notifications |
 | Memory and CPU limits per app: set in the manifest, changed as a change with approval, shown next to the use | open | Metrics |
 
 ### Backups and data
@@ -251,8 +252,9 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Cell across two servers without a private network (node traffic over public addresses, firewall per server) | running, not yet verified (E-61) | Add machine |
 | Machines of mixed CPU architecture: place apps only where their images run | open | |
 | Update of the platform to a release tag | running (E-59) | |
+| A platform update reaches every machine: a changed `node.sh` (k3s config, registry mirror, kubelet drop-ins such as the image GC of E-104) runs on the joined machines too, not only on the server | open: a joined machine gets it only when the join command runs again on it (`slider-1` got E-104 by hand, 2026-11-29) | Update of the platform, add a machine |
 | Short install address `get.eigen-platform.com` | running (E-59) | |
-| Prebuilt platform images from a public registry instead of building on the server | open | Image registry in the cell |
+| Prebuilt platform images from a public registry instead of building on the server | open; until then the server keeps the build images (2.3 GB in Docker on the test cell) and builds with Docker's legacy builder, which Docker deprecates for BuildKit | Image registry in the cell |
 
 ### The platform's own development on a cell
 
@@ -263,6 +265,7 @@ The platform's own development and releases run on a cell, as the first real use
 | Git hosting and CI as apps of the cell (Forgejo with Forgejo Actions) | open | |
 | Image registry in the cell (Forgejo's container registry; Zot or Harbor if it falls short) | open | |
 | Releases, install address and platform images served from the cell | open | Git hosting, image registry |
+| Test runs keep their caches bounded on the cell's disk: the end-to-end runs on the test cell leave npm, Playwright and Go build caches under `/root` (3.5 GB on 2026-11-29, 2 GB of it from recent runs) | open | |
 
 ## Belongs to the office UI
 
