@@ -68,7 +68,9 @@ spec:
 | `digests` | Map of version to the sha256 digest of the multi-arch image index. Only the entry of the current `version` applies: images get `@<digest>` appended, chart values use `{{ .app.digest }}` (empty without an entry). A version-only update therefore never keeps the digest of the old version; it runs by tag until `digests` has an entry for the new version (patch both together to stay pinned) |
 | `source.helm` | `repo` (`https://…` or `oci://…`), `chart`, `version`, `values` with placeholders |
 | `source.image` | `repository`, `tag` (default: `version`; the image gets `@<digest>` from `digests` for the current version), `command`, `args`, `env` (as in Kubernetes, including `valueFrom`), `files` |
-| `source.image.files` | Files that go into the container read-only (`path`, `content`, `executable`). This is how app-specific steps run after installation, for example as a start hook of the image |
+| `source.image.files` | Files that go into every container read-only (`path`, `content`, `executable`). This is how app-specific steps run after installation, for example as a start hook of the image |
+| `source.image.resources` | Requests and limits of the app's container, as in Kubernetes. Empty: no limits |
+| `source.image.containers` | More containers in the app's pod, at most 8: the other services of a Compose file (a worker, a scheduler, a web server in front). Each has `name`, `repository` and `tag` (empty repository: the app's image, its digest and its `env`, a variable of the container replacing one of the same name), `command`, `args`, `env`, `mounts` (`volume` from `needs.volumes`, `path`) and `resources`. They share the pod: they reach each other at `localhost` or by their name (the app's own container as `app`), start, stop, update and restore together, and see the cell CA and `files`. Two of them cannot listen on the same port. The Service sends `access.port` to whichever container listens on it |
 | `needs.database` | `engine: postgres`, `size`. One CloudNativePG database per app |
 | `needs.volumes` | `name`, `size`, `mountPath` (image apps), at most 16. Charts create their volumes themselves. As with the database, the size cannot be changed yet, because a rollback cannot shrink a volume |
 | `needs.secrets` | Names of generated secrets (key `password`), created once, kept across reinstalls |
@@ -80,6 +82,7 @@ spec:
 | `health` | `path` (default `/`) and `timeoutSeconds` (default 300), see Status. Also the deadline within which an update must become healthy. An app that passes its own check and waits only for the login proxy gets 10 minutes more (E-75) |
 | `mcp` | `path` of the MCP endpoint of the app (Streamable HTTP on `access.port`). Once the app has been healthy, the MCP gateway of the cell offers its tools, with the app name in front (`notes_memo_list_memos`), only to accounts that may use the app (`access.groups`). The status shows the internal address (`mcpEndpoint`) |
 | `backup.schedule` | `none`, `hourly`, `daily` (default), `weekly`. Apps with a database or volumes are backed up, the first time right after installation. Retention is 30 days |
+| `architectures` | `amd64`, `arm64`: the CPU architectures the app's images run on. With one, the app's pods (for charts: Deployments, StatefulSets and Jobs) run only on machines of it. Empty: every machine |
 
 Not implemented yet and therefore not in the schema: backup hooks (O-10), `update` (O-09), `provisioning`, MCP server as a separate container (O-19), object storage, SMTP.
 
