@@ -189,6 +189,22 @@ spec:
               needs:
                 description: Needs are shared services the platform provides.
                 properties:
+                  cache:
+                    description: |-
+                      Cache gives the app a Valkey (Redis protocol) of its own; templates
+                      see {{ .cache.host }}, {{ .cache.port }} and {{ .cache.secretName }}.
+                    properties:
+                      memory:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        default: 256Mi
+                        description: |-
+                          Memory the cache holds at most; beyond it writes fail (nothing is
+                          evicted, so a job queue loses nothing silently).
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    type: object
                   database:
                     properties:
                       engine:

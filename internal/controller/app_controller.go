@@ -397,6 +397,12 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 			"name": dbName(app), "user": dbName(app), "secretName": dbCredentials,
 		}
 	}
+	if ready, msg, err := r.ensureCache(ctx, app); err != nil || !ready {
+		return false, "cache: " + msg, err
+	}
+	if app.Spec.Needs.Cache != nil {
+		data["cache"] = map[string]any{"host": cacheName + "." + ns + ".svc.cluster.local", "port": fmt.Sprint(cachePort), "secretName": cacheName}
+	}
 
 	if err := r.ensureLogin(ctx, app, cfg, host, data); err != nil {
 		r.condition(app, condLogin, false, "Error", err.Error())
@@ -566,6 +572,45 @@ func (r *AppReconciler) ensureDatabase(ctx context.Context, app *cellv1.App, tar
 	return readyCondition(cluster)
 }
 
+// ensureCache runs the app's cache until it answers, or removes one the app
+// no longer needs (its password stays, like generated secrets).
+func (r *AppReconciler) ensureCache(ctx context.Context, app *cellv1.App) (bool, string, error) {
+	ns := Namespace(app.Name)
+	if app.Spec.Needs.Cache == nil {
+		// Each pass deletes both, so nothing is left whatever went wrong
+		// before. ponytail: two deletes per pass that mostly find nothing.
+		key := metav1.ObjectMeta{Namespace: ns, Name: cacheName}
+		for _, o := range []client.Object{&corev1.Service{ObjectMeta: key}, &appsv1.Deployment{ObjectMeta: key}} {
+			if err := r.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
+				return false, "", err
+			}
+		}
+		return true, "", nil
+	}
+	if _, err := r.ensureSecret(ctx, ns, cacheName, corev1.SecretTypeOpaque, map[string]string{"password": token()}); err != nil {
+		return false, "", err
+	}
+	applied, err := r.apply(ctx, cacheWorkload(app)...)
+	if err != nil {
+		return false, "", err
+	}
+	var d appsv1.Deployment
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(findKind(applied, "Deployment").Object, &d); err != nil {
+		return false, "", err
+	}
+	if !rolledOut(&d) {
+		return false, "starting", nil
+	}
+	return true, "", nil
+}
+
+// rolledOut reports whether every pod of d runs its current template and is
+// available, with no pod of an older one left.
+func rolledOut(d *appsv1.Deployment) bool {
+	s := d.Status
+	return s.ObservedGeneration >= d.Generation && s.UpdatedReplicas >= 1 && s.AvailableReplicas >= s.UpdatedReplicas && s.Replicas <= s.UpdatedReplicas
+}
+
 // ensureLogin registers the app with the identity once per spec generation.
 func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg cell.Config, host string, data map[string]any) error {
 	ns := Namespace(app.Name)
@@ -677,8 +722,7 @@ func (r *AppReconciler) ensureWorkload(ctx context.Context, app *cellv1.App, cfg
 		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(findKind(applied, "Deployment").Object, &d); err != nil {
 			return false, "", err
 		}
-		s := d.Status
-		if s.ObservedGeneration < d.Generation || s.UpdatedReplicas < 1 || s.AvailableReplicas < s.UpdatedReplicas || s.Replicas > s.UpdatedReplicas {
+		if s := d.Status; !rolledOut(&d) {
 			return false, fmt.Sprintf("deployment rolling out: %d updated, %d available", s.UpdatedReplicas, s.AvailableReplicas), nil
 		}
 		return true, "", nil
@@ -946,6 +990,8 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		obj(gvkHelmRelease, ns, app.Name),
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: app.Name}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: app.Name}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cacheName}},
+		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cacheName}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: filesConfig}},
 		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: app.Name}},
 		obj(gvkMiddleware, ns, authMiddle),

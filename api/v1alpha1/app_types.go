@@ -171,6 +171,18 @@ type Needs struct {
 	// Models gives the app the cell's model gateway with a key of its own
 	// (E-81); templates see {{ .models.url }} and {{ .models.secretName }}.
 	Models bool `json:"models,omitempty"`
+	// Cache gives the app a Valkey (Redis protocol) of its own; templates
+	// see {{ .cache.host }}, {{ .cache.port }} and {{ .cache.secretName }}.
+	Cache *Cache `json:"cache,omitempty"`
+}
+
+// Cache holds its data in memory only: it starts empty after every restart
+// and is never backed up, fit for a cache or a job queue the app refills.
+type Cache struct {
+	// Memory the cache holds at most; beyond it writes fail (nothing is
+	// evicted, so a job queue loses nothing silently).
+	// +kubebuilder:default="256Mi"
+	Memory resource.Quantity `json:"memory,omitempty"`
 }
 
 // +kubebuilder:validation:XValidation:rule="self.size == oldSelf.size",message="resizing the database is not supported yet"

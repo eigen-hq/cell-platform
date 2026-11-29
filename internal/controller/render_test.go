@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -319,5 +320,56 @@ func TestMergeEnv(t *testing.T) {
 	got = mergeEnv(nil, []corev1.EnvVar{v("A", "$$(B)"), v("B", "$(A)"), v("C", "$$$(B)")})
 	if got[0].Name != "A" || got[1].Name != "B" || got[2].Name != "C" {
 		t.Errorf("escaped reference moved a variable: %v", got)
+	}
+}
+
+func TestCacheWorkload(t *testing.T) {
+	app := &cellv1.App{Spec: cellv1.AppSpec{Needs: cellv1.Needs{Cache: &cellv1.Cache{}}}}
+	app.Name = "x"
+	objs := cacheWorkload(app)
+	dep, svc := objs[0].(*appsv1.Deployment), objs[1].(*corev1.Service)
+	if dep.Spec.Strategy.Type != appsv1.RecreateDeploymentStrategyType {
+		t.Errorf("strategy %q lets two caches run at once", dep.Spec.Strategy.Type)
+	}
+	pods := dep.Spec.Template.Labels
+	if _, ok := pods[cellv1.LabelApp]; ok {
+		t.Errorf("cache pods carry %s, so the app's Service would select them: %v", cellv1.LabelApp, pods)
+	}
+	if !maps.Equal(svc.Spec.Selector, pods) || !maps.Equal(dep.Spec.Selector.MatchLabels, pods) {
+		t.Errorf("selectors %v, %v do not match the pods %v", svc.Spec.Selector, dep.Spec.Selector.MatchLabels, pods)
+	}
+	c := dep.Spec.Template.Spec.Containers[0]
+	args := strings.Join(c.Args, " ")
+	// 256Mi by default, three quarters of it for data.
+	for _, want := range []string{"--maxmemory 201326592 ", "--maxmemory-policy noeviction", "--appendonly no", "--requirepass $(PASSWORD)"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args %q lack %q", args, want)
+		}
+	}
+	if i := slices.Index(c.Args, "--save"); i < 0 || c.Args[i+1] != "" {
+		t.Errorf("snapshots are not off: %q", c.Args)
+	}
+	if m := c.Resources.Limits.Memory().String(); m != "256Mi" {
+		t.Errorf("memory limit %s, want 256Mi", m)
+	}
+}
+
+func TestRolledOut(t *testing.T) {
+	d := &appsv1.Deployment{}
+	d.Generation = 2
+	for _, c := range []struct {
+		s    appsv1.DeploymentStatus
+		want bool
+	}{
+		{appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}, true},
+		// The old pod still counts as available while the new one is not there.
+		{appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 0, AvailableReplicas: 1}, false},
+		{appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 2, UpdatedReplicas: 1, AvailableReplicas: 2}, false},
+		{appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}, false},
+	} {
+		d.Status = c.s
+		if got := rolledOut(d); got != c.want {
+			t.Errorf("%+v: rolled out %v, want %v", c.s, got, c.want)
+		}
 	}
 }

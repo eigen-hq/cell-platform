@@ -13,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -39,6 +40,8 @@ const (
 	hibernateKey  = "cnpg.io/hibernation"
 	helmDeployer  = "helm-deployer"
 	appNetwork    = "cell-ingress"
+	cacheName     = "cell-cache"
+	cachePort     = 6379
 )
 
 // Namespace of an app.
@@ -381,6 +384,56 @@ func mergeEnv(defaults []corev1.EnvVar, lists ...[]corev1.EnvVar) []corev1.EnvVa
 		visit(i)
 	}
 	return out
+}
+
+// CacheImage is the Valkey image of every app cache, set once at start from
+// VALKEY_IMAGE (pinned by digest, E-76).
+var CacheImage string
+
+// cacheWorkload is the app's Valkey: a Deployment and Service cell-cache,
+// its password in the Secret cell-cache. The pods carry no app label, so the
+// app's Service never selects them.
+func cacheWorkload(app *cellv1.App) []client.Object {
+	mem := app.Spec.Needs.Cache.Memory
+	if mem.IsZero() {
+		mem = resource.MustParse("256Mi")
+	}
+	pods := map[string]string{cellv1.GroupVersion.Group + "/cache": app.Name}
+	port := intstr.FromInt32(cachePort)
+	return []client.Object{
+		&appsv1.Deployment{
+			ObjectMeta: meta(app, cacheName),
+			Spec: appsv1.DeploymentSpec{
+				Replicas: ptr(int32(1)),
+				Selector: &metav1.LabelSelector{MatchLabels: pods},
+				// Never two caches at once: a queue or a lock would split.
+				Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: pods},
+					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), Containers: []corev1.Container{{
+						Name:  "valkey",
+						Image: CacheImage,
+						// Memory only: no snapshots, no append log. A quarter of
+						// the limit stays free for the server itself.
+						Args: []string{"--requirepass", "$(PASSWORD)", "--maxmemory", fmt.Sprint(mem.Value() * 3 / 4),
+							"--maxmemory-policy", "noeviction", "--save", "", "--appendonly", "no"},
+						Env: []corev1.EnvVar{{Name: "PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{Name: cacheName}, Key: "password"}}}},
+						Ports:          []corev1.ContainerPort{{Name: "valkey", ContainerPort: cachePort}},
+						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: port}}},
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceMemory: mem},
+							Limits:   corev1.ResourceList{corev1.ResourceMemory: mem},
+						},
+					}}},
+				},
+			},
+		},
+		&corev1.Service{
+			ObjectMeta: meta(app, cacheName),
+			Spec:       corev1.ServiceSpec{Selector: pods, Ports: []corev1.ServicePort{{Name: "valkey", Port: cachePort, TargetPort: port}}},
+		},
+	}
 }
 
 // archSelector keeps the app's pods on machines its images run on.
