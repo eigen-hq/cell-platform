@@ -77,7 +77,7 @@
     const stop = follow(
       (signal) => api.GET("/v0/events", { parseAs: "stream", signal }),
       (e) => {
-        if (e.kind === "Task" && tasks.some((x) => x.name === e.name && x.phase === e.phase)) return;
+        if (e.kind === "Task" && e.type !== "DELETED" && tasks.some((x) => x.name === e.name && x.phase === e.phase)) return;
         clearTimeout(soon);
         soon = setTimeout(reload.run, 300);
       },
