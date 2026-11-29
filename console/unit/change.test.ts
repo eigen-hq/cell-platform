@@ -1,7 +1,7 @@
 // Unit checks of plain helpers, run by node (npm run check).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { backupOf, ended, groupsOf, headline, open, people, safety, trail, withChange } from "../src/lib/change.ts";
+import { backupOf, checkLine, checkState, ended, groupsOf, headline, onFail, open, people, reading, safety, steps, tally, trail, withChange, type Change } from "../src/lib/change.ts";
 
 const base = { name: "c", app: "forgejo", requester: { kind: "Human", name: "a" }, reason: "", risk: "medium", approval: { required: true, at: null }, phase: "WaitingForApproval", createdAt: "", startedAt: null, finishedAt: null } as const;
 
@@ -53,4 +53,46 @@ test("an accepted change counts before the next reload", () => {
   const list = withChange([{ ...base, name: "old", phase: "Succeeded" }] as never[], restart);
   assert.ok(list.some((c) => open(c) && c.action === "restart"));
   assert.equal(withChange(list, { ...base, name: "r", action: "restart", phase: "Running" } as never).filter((c) => c.name === "r").length, 1);
+});
+
+test("checks read in plain units and say what a failure does", () => {
+  const mem = { kind: "memoryBelow", max: 2 ** 30, for: 600, observed: 2 * 2 ** 30, before: 805306368, at: null } as const;
+  const cpu = { kind: "cpuBelow", max: 500, for: 300, observed: null, before: null, at: null } as const;
+  const rst = { kind: "noRestarts", for: 86400, observed: 1, before: null, at: null } as const;
+  assert.equal(checkLine(mem), "Memory below 1 GB for 10 min");
+  assert.equal(checkLine(cpu), "Processor below 0.5 cores for 5 min");
+  assert.equal(checkLine(rst), "No restarts for 1 d");
+  assert.equal(reading(mem), "Peak 2 GB, 768 MB before");
+  assert.equal(reading(rst), "1 restart");
+  assert.equal(reading(cpu), "");
+  const update = { ...base, action: "update", patch: { version: "2" }, checks: [mem], checkedFrom: null } as unknown as Change;
+  assert.deepEqual(steps(update), ["Backup", "Apply the change", "Health check", "Checks", "Done"]);
+  assert.equal(onFail(update), "A check that fails within 15 minutes rolls the change back");
+  assert.match(onFail({ ...update, action: "restart", checks: [rst] }), /fails the restart and opens a diagnose task; later, a failure opens a diagnose task/);
+  assert.equal(onFail({ ...update, action: "remove" }), "");
+  assert.equal(onFail({ ...update, checks: [] }), "");
+  assert.equal(tally([{ ...mem, state: "Passed" }, { ...cpu, state: "Inconclusive" }, { ...rst, state: "Passed" }]), "2 passed, 1 inconclusive");
+});
+
+test("a failed check shows in the trail, not the health check", () => {
+  const ran = (phase: string, state?: string, checkedFrom: string | null = "t") =>
+    ({ ...base, action: "update", patch: { version: "2" }, phase, checkedFrom, checks: [{ kind: "noRestarts", for: 600, state, observed: null, before: null, at: null }] }) as unknown as Change;
+  const at = (c: Change) => trail(c).map((s) => `${s.step}:${s.state}`);
+  assert.deepEqual(at(ran("RolledBack", "Failed")), ["Backup:done", "Apply the change:done", "Health check:done", "Checks:failed", "Rolled back:done"]);
+  // The health check failed: the checks never ran.
+  assert.deepEqual(at(ran("RolledBack", undefined, null)), ["Backup:done", "Apply the change:done", "Health check:failed", "Rolled back:done"]);
+  assert.deepEqual(at({ ...ran("Failed", "Failed"), action: "install" }), ["Check the manifest:done", "Install:done", "Health check:done", "Checks:failed"]);
+  assert.deepEqual(at(ran("Running")), ["Backup:done", "Apply the change:done", "Health check:done", "Checks:open", "Done:open"]);
+  assert.deepEqual(at(ran("Running", undefined, null)).map((s) => s.split(":")[1]), ["open", "open", "open", "open", "open"]);
+  assert.equal(checkState(ran("Running"), ran("Running").checks[0]!).label, "Checking");
+  assert.equal(checkState(ran("Succeeded"), ran("Succeeded").checks[0]!).label, "Watching");
+  assert.equal(checkState(ran("RolledBack", undefined, null), ran("RolledBack").checks[0]!).label, "Did not run");
+  assert.equal(checkState(ran("WaitingForApproval", undefined, null), ran("Running").checks[0]!).label, "To come");
+  // An update going back after a failed check: no check runs on.
+  const back = { ...ran("Running", "Failed"), restore: "c-rollback" } as Change;
+  assert.deepEqual(at(back), ["Backup:done", "Apply the change:done", "Health check:done", "Checks:failed", "Rolling back:open"]);
+  assert.equal(checkState(back, { ...back.checks[0]!, state: undefined }).label, "Did not run");
+  // A change that changed nothing: its checks never started.
+  assert.deepEqual(at(ran("Succeeded", undefined, null)), ["Backup:done", "Apply the change:done", "Health check:done", "Checks:skipped", "Done:done"]);
+  assert.equal(checkState(ran("Succeeded", undefined, null), ran("Succeeded").checks[0]!).label, "Did not run");
 });

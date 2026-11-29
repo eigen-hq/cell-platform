@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync"
 	"time"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
@@ -35,6 +36,11 @@ type ChangeReconciler struct {
 	// Reader reads the backup gateway's lock past the cache.
 	Reader client.Reader
 	Now    func() time.Time
+	// Metrics is the metrics store the checks ask (cell.MetricsURL if
+	// empty).
+	Metrics string
+	// passes holds each change's last pass over the store.
+	passes sync.Map
 }
 
 func (r *ChangeReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -108,7 +114,14 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: time.Second}, r.Update(ctx, &cr)
 	}
 	if finished(cr.Status.Phase) {
-		return ctrl.Result{}, release()
+		if err := release(); err != nil {
+			return ctrl.Result{}, err
+		}
+		if cr.Status.Phase == cellv1.RunSucceeded && watching(&cr) != "" {
+			return r.watch(ctx, &cr)
+		}
+		r.passes.Delete(passKey(&cr))
+		return ctrl.Result{}, nil
 	}
 	set := func(phase cellv1.RunPhase, msg string, after time.Duration) (ctrl.Result, error) {
 		if cr.Status.Phase == phase && cr.Status.Message == msg {
@@ -213,7 +226,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return end(cellv1.RunFailed, "app "+app.Name+" was removed while the change ran")
 	}
 	if action == actionInstall {
-		return r.installed(&cr, &app, set, end)
+		return r.installed(ctx, &cr, &app, set, end)
 	}
 	if action == actionRestart {
 		return r.restart(ctx, &cr, &app, set, end)
@@ -297,10 +310,20 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: wait}, r.Status().Update(ctx, &cr)
 	}
 
-	// 3. Health check, or rollback once the app had its time.
+	// 3. Health check and checks, or rollback once the app had its time.
 	if cr.Status.Restore == "" {
-		if appReadyAt(&app, cr.Status.AppliedGeneration) {
-			return end(cellv1.RunSucceeded, "app healthy with the change")
+		rollback := func(why string) (ctrl.Result, error) {
+			// Record the decision first: a restart from here on resumes the
+			// rollback instead of mistaking the reverted app for success.
+			cr.Status.Restore = "none"
+			if cr.Status.Backup != "none" {
+				cr.Status.Restore = cr.Name + "-rollback"
+			}
+			cr.Status.Message = why + ", rolling back"
+			return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
+		}
+		if cr.Status.CheckedFrom != nil || appReadyAt(&app, cr.Status.AppliedGeneration) {
+			return r.verify(ctx, &cr, &app, cr.Status.AppliedGeneration, "app healthy with the change", rollback, set, end)
 		}
 		timeout := healthDeadline(&app, cr.Status.AppliedGeneration)
 		if r.now().Sub(cr.Status.AppliedAt.Time) < timeout {
@@ -310,14 +333,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if c := apimeta.FindStatusCondition(app.Status.Conditions, condReady); c != nil {
 			reason = c.Message
 		}
-		// Record the decision first: a restart from here on resumes the
-		// rollback instead of mistaking the reverted app for success.
-		cr.Status.Restore = "none"
-		if cr.Status.Backup != "none" {
-			cr.Status.Restore = cr.Name + "-rollback"
-		}
-		cr.Status.Message = fmt.Sprintf("unhealthy after %s (%s), rolling back", timeout, reason)
-		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
+		return rollback(fmt.Sprintf("unhealthy after %s (%s)", timeout, reason))
 	}
 
 	// 4. Rollback: previous spec, then the data of the backup.
@@ -454,9 +470,11 @@ func (r *ChangeReconciler) install(ctx context.Context, cr *cellv1.ChangeRequest
 
 // installed ends an install with the app's first health check. An app that
 // does not become healthy stays installed for diagnosis.
-func (r *ChangeReconciler) installed(cr *cellv1.ChangeRequest, app *cellv1.App, set setFunc, end endFunc) (ctrl.Result, error) {
-	if appReadyAt(app, cr.Status.AppliedGeneration) {
-		return end(cellv1.RunSucceeded, "app installed and healthy")
+func (r *ChangeReconciler) installed(ctx context.Context, cr *cellv1.ChangeRequest, app *cellv1.App, set setFunc, end endFunc) (ctrl.Result, error) {
+	if cr.Status.CheckedFrom != nil || appReadyAt(app, cr.Status.AppliedGeneration) {
+		return r.verify(ctx, cr, app, cr.Status.AppliedGeneration, "app installed and healthy", func(why string) (ctrl.Result, error) {
+			return end(cellv1.RunFailed, why+"; the app stays installed for diagnosis")
+		}, set, end)
 	}
 	timeout := healthDeadline(app, cr.Status.AppliedGeneration)
 	if r.now().Sub(cr.Status.AppliedAt.Time) < timeout {
@@ -565,6 +583,20 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 		cr.Status.Backup, cr.Status.AppliedAt = "none", ptr(metav1.NewTime(r.now()))
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, cr)
 	}
+	// A restart that failed a check changed neither spec nor data, so the
+	// app is not marked as needing attention for it: the agent is asked
+	// here.
+	verify := func() (ctrl.Result, error) {
+		return r.verify(ctx, cr, app, app.Generation, "app restarted and healthy", func(why string) (ctrl.Result, error) {
+			if err := openDiagnose(ctx, r, app.Name, "change "+cr.Name+": "+why, cr.Spec.Reason); err != nil {
+				return ctrl.Result{}, err
+			}
+			return end(cellv1.RunFailed, why+"; spec and data are unchanged, nothing to roll back")
+		}, set, end)
+	}
+	if cr.Status.CheckedFrom != nil {
+		return verify()
+	}
 	// The recorded time and the change's name mark the restart: a pass after
 	// an operator restart patches nothing twice and finds its own rollout,
 	// and two restarts in the same second still differ.
@@ -617,7 +649,7 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, cr)
 	}
 	if done && app.Status.RestartChecked == string(cr.UID) && appReadyAt(app, app.Generation) {
-		return end(cellv1.RunSucceeded, "app restarted and healthy")
+		return verify()
 	}
 	timeout := time.Duration(app.Spec.Health.TimeoutSeconds) * time.Second
 	if timeout == 0 {

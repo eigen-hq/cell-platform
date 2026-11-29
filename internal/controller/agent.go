@@ -302,22 +302,28 @@ func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activ
 		}
 	}
 	for _, cause := range causes {
-		id := fnv.New32a()
-		_, _ = id.Write([]byte(cause))
-		task := &cellv1.Task{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-diagnose-%08x", app.Name, id.Sum32())},
-			Spec: cellv1.TaskSpec{Kind: "diagnose", App: app.Name, Input: "Cause: " + cause + "\n\n" + strings.Join(seen, "\n"),
-				Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
-		}
-		if err := r.Get(ctx, client.ObjectKeyFromObject(task), &cellv1.Task{}); !apierrors.IsNotFound(err) {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if err := r.Create(ctx, task); err != nil && !apierrors.IsAlreadyExists(err) {
+		if err := openDiagnose(ctx, r, app.Name, cause, strings.Join(seen, "\n")); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// openDiagnose opens one diagnose task per app and cause; detail follows
+// the cause in the task's input.
+func openDiagnose(ctx context.Context, c client.Client, app, cause, detail string) error {
+	id := fnv.New32a()
+	_, _ = id.Write([]byte(cause))
+	task := &cellv1.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-diagnose-%08x", app, id.Sum32())},
+		Spec: cellv1.TaskSpec{Kind: "diagnose", App: app, Input: "Cause: " + cause + "\n\n" + detail,
+			Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(task), &cellv1.Task{}); !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := c.Create(ctx, task); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
 	}
 	return nil
 }
