@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -45,6 +46,10 @@ func (e *Error) Duplicate() bool {
 type User struct {
 	Username, Name, Email string
 	Groups                []string
+	// Active is false for a locked account.
+	Active bool
+	// LastLogin is when the person last signed in; nil for never.
+	LastLogin *time.Time
 }
 
 type Group struct {
@@ -113,21 +118,32 @@ func (c *Client) ListUsers(ctx context.Context) ([]User, error) {
 	}
 	var users []User
 	for _, o := range objs {
-		if u := userFrom(o); !internalUser(u.Username) {
+		u, err := userFrom(o)
+		if err != nil {
+			return nil, err
+		}
+		if !internalUser(u.Username) {
 			users = append(users, u)
 		}
 	}
 	return users, nil
 }
 
-func userFrom(o map[string]any) User {
-	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"])}
+func userFrom(o map[string]any) (User, error) {
+	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true}
+	if s, _ := o["last_login"].(string); s != "" {
+		t, err := time.Parse(time.RFC3339Nano, s)
+		if err != nil {
+			return User{}, fmt.Errorf("authentik: last login of %q: %w", u.Username, err)
+		}
+		u.LastLogin = &t
+	}
 	for _, g := range names(o["groups_obj"], "name") {
 		if !internalGroup(g) {
 			u.Groups = append(u.Groups, g)
 		}
 	}
-	return u
+	return u, nil
 }
 
 // person finds a person's account for a change made on their behalf.
@@ -176,7 +192,7 @@ func (c *Client) UpdateUser(ctx context.Context, username string, name, email *s
 	if err := c.do(ctx, http.MethodPatch, fmt.Sprintf("core/users/%v/", u["pk"]), body, &out); err != nil {
 		return User{}, err
 	}
-	return userFrom(out), nil
+	return userFrom(out)
 }
 
 // userPK finds a user by name. Hidden accounts count as missing, so no app
@@ -287,6 +303,7 @@ func (c *Client) CreateUser(ctx context.Context, u User, password string) (User,
 			return User{}, err
 		}
 	}
+	u.Active = true
 	return u, nil
 }
 

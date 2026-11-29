@@ -2,10 +2,15 @@ package authentik
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func peopleAPI() *fakeAPI {
@@ -14,7 +19,7 @@ func peopleAPI() *fakeAPI {
 		{"pk": 1, "username": "root", "is_superuser": true},
 		{"pk": 2, "username": "cell-agent-ops", "type": "service_account"},
 		{"pk": 7, "username": PlatformAccount, "is_superuser": true},
-		{"pk": 9, "username": "alice", "name": "Alice", "email": "a@example.org", "type": "internal"},
+		{"pk": 9, "uid": "u9", "username": "alice", "name": "Alice", "email": "a@example.org", "type": "internal", "is_active": true},
 	}
 	return api
 }
@@ -44,11 +49,143 @@ func TestUpdateUser(t *testing.T) {
 	}
 	name = " Alice Brown "
 	u, err := c.UpdateUser(ctx, "alice", &name, nil)
-	if err != nil || u.Name != "Alice Brown" || u.Email != "a@example.org" {
+	if err != nil || u.Name != "Alice Brown" || u.Email != "a@example.org" || !u.Active {
 		t.Fatalf("name change: %+v %v", u, err)
 	}
 	mail := "alice@example.org"
 	if u, err = c.UpdateUser(ctx, "alice", nil, &mail); err != nil || u.Name != "Alice Brown" || u.Email != mail {
 		t.Fatalf("mail change: %+v %v", u, err)
+	}
+}
+
+// accountAPI adds what the generic fake lacks: second factors, sessions,
+// OAuth tokens and new passwords, whose filters it ignores like a server
+// that drops them. It logs each delete and password, in order. The first
+// token deleted for alice rotates: her client gets a new pair meanwhile.
+func accountAPI(api *fakeAPI, deleted *[]string, failPassword *bool) http.Handler {
+	tokens := map[string][]map[string]any{}
+	for _, kind := range []string{"oauth2/access_tokens/", "oauth2/refresh_tokens/"} {
+		tokens[kind] = []map[string]any{{"pk": 1, "user": map[string]any{"pk": 9}}, {"pk": 2, "user": map[string]any{"pk": 10}}}
+	}
+	rotated := false
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/v3/")
+		switch {
+		case r.Method == http.MethodPost && strings.HasSuffix(path, "/set_password/"):
+			var body map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if *failPassword || len(body["password"]) < 20 {
+				http.Error(w, `{"detail":"no"}`, http.StatusBadRequest)
+				return
+			}
+			*deleted = append(*deleted, path)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodGet && path == "authenticators/admin/all/":
+			if r.URL.Query().Get("user") != "9" {
+				_ = json.NewEncoder(w).Encode([]any{})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"pk": "3", "meta_model_name": "authentik_stages_authenticator_totp.totpdevice"},
+				{"pk": "4", "meta_model_name": "authentik_stages_authenticator_static.staticdevice"},
+			})
+		case r.Method == http.MethodGet && strings.HasPrefix(path, "oauth2/"):
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": tokens[path]})
+		case r.Method == http.MethodDelete && strings.HasPrefix(path, "oauth2/"):
+			trimmed := strings.TrimSuffix(path, "/")
+			i := strings.LastIndex(trimmed, "/")
+			kind, id := trimmed[:i+1], trimmed[i+1:]
+			tokens[kind] = slices.DeleteFunc(tokens[kind], func(t map[string]any) bool { return fmt.Sprint(t["pk"]) == id })
+			if !rotated {
+				rotated = true
+				for _, k := range []string{"oauth2/access_tokens/", "oauth2/refresh_tokens/"} {
+					tokens[k] = append(tokens[k], map[string]any{"pk": 6, "user": map[string]any{"pk": 9}})
+				}
+			}
+			*deleted = append(*deleted, path)
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodDelete && path == "core/authenticated_sessions/bulk_delete/":
+			*deleted = append(*deleted, path+"?"+r.URL.RawQuery)
+			_ = json.NewEncoder(w).Encode(map[string]int{"deleted": 2})
+		case r.Method == http.MethodDelete && strings.HasPrefix(path, "authenticators/"):
+			*deleted = append(*deleted, path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			api.ServeHTTP(w, r)
+		}
+	})
+}
+
+// Lock ends everything signed in and refuses an invite; unlock restores
+// sign-in. The guards hold for every call.
+func TestAccountHelp(t *testing.T) {
+	api := peopleAPI()
+	alice := api.objects["core/users/"][3]
+	api.objects["core/users/"] = append(api.objects["core/users/"], map[string]any{"pk": 10, "uid": "u10", "username": "bob", "type": "internal", "is_active": true})
+	api.objects["core/tokens/"] = []map[string]any{
+		{"pk": "app-1", "identifier": "app-1", "intent": "app_password", "user": 9, "user__username": "alice"},
+	}
+	var deleted []string
+	failPassword := true
+	srv := httptest.NewServer(accountAPI(api, &deleted, &failPassword))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client(), PublicURL: "https://auth.example.test"}
+	ctx := context.Background()
+
+	for user, want := range map[string]error{"root": ErrSuperuser, "cell-agent-ops": ErrNotPerson, PlatformAccount: ErrNotFound} {
+		if _, err := c.LockUser(ctx, user); !errors.Is(err, want) {
+			t.Errorf("locking %s: %v", user, err)
+		}
+		if _, err := c.ResetSecondFactor(ctx, user); !errors.Is(err, want) {
+			t.Errorf("second factor of %s: %v", user, err)
+		}
+		if _, err := c.EndSessions(ctx, user); !errors.Is(err, want) {
+			t.Errorf("sessions of %s: %v", user, err)
+		}
+	}
+	if len(deleted) > 0 {
+		t.Fatalf("refused calls deleted %v", deleted)
+	}
+
+	// The password ends before the devices: a failure in between must not
+	// leave the password alone to sign in.
+	if _, err := c.ResetSecondFactor(ctx, "alice"); err == nil || len(deleted) > 0 {
+		t.Fatalf("a failed new password: %v, deleted %v", err, deleted)
+	}
+	failPassword = false
+	if n, err := c.ResetSecondFactor(ctx, "bob"); err != nil || n != 0 || len(deleted) > 0 {
+		t.Fatalf("a person without a second factor keeps the password: %d %v %v", n, err, deleted)
+	}
+	n, err := c.ResetSecondFactor(ctx, "alice")
+	if err != nil || n != 2 || strings.Join(deleted, " ") != "core/users/9/set_password/ authenticators/admin/totp/3/ authenticators/admin/static/4/" {
+		t.Fatalf("second factor reset: %d %v %v", n, err, deleted)
+	}
+	// The sign-in takes an app password as the password: they go too.
+	if len(api.objects["core/tokens/"]) != 0 {
+		t.Fatalf("app passwords survive the second factor reset: %v", api.objects["core/tokens/"])
+	}
+	api.objects["core/tokens/"] = []map[string]any{
+		{"pk": "app-2", "identifier": "app-2", "intent": "app_password", "user": 9, "user__username": "alice"},
+	}
+	deleted = nil
+	// Sessions end first; the pair rotated meanwhile goes too, and another
+	// person's tokens stay.
+	if n, err = c.EndSessions(ctx, "alice"); err != nil || n != 2 ||
+		strings.Join(deleted, " ") != "core/authenticated_sessions/bulk_delete/?user_pks=9 oauth2/refresh_tokens/1/ oauth2/access_tokens/1/ oauth2/access_tokens/6/ oauth2/refresh_tokens/6/" {
+		t.Fatalf("sessions: %d %v %v", n, err, deleted)
+	}
+
+	u, err := c.LockUser(ctx, "alice")
+	if err != nil || u.Active || alice["is_active"] != false {
+		t.Fatalf("lock: %+v %v", u, err)
+	}
+	if len(api.objects["core/tokens/"]) != 0 {
+		t.Errorf("app passwords survive the lock: %v", api.objects["core/tokens/"])
+	}
+	if _, err := c.InviteUser(ctx, "alice", time.Hour); !errors.Is(err, ErrLocked) {
+		t.Errorf("invite of a locked person: %v", err)
+	}
+	if u, err = c.UnlockUser(ctx, "alice"); err != nil || !u.Active {
+		t.Fatalf("unlock: %+v %v", u, err)
 	}
 }

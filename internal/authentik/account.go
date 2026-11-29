@@ -1,0 +1,166 @@
+package authentik
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+)
+
+// Account help for a person. Every call goes through person(): hidden
+// accounts count as missing, machine accounts and superusers are refused.
+
+// ErrLocked is returned for an invite of a locked person: the link would
+// not sign them in.
+var ErrLocked = errors.New("the account is locked; unlock it first")
+
+// LockUser stops a person signing in and ends what is signed in already:
+// sessions, tokens, app passwords and an open invite link. It is safe to
+// repeat. An unlocked person signs in with the same password and second
+// factor again; app passwords are made anew.
+func (c *Client) LockUser(ctx context.Context, username string) (User, error) {
+	u, err := c.person(ctx, username)
+	if err != nil {
+		return User{}, err
+	}
+	var out map[string]any
+	if err := c.do(ctx, http.MethodPatch, fmt.Sprintf("core/users/%v/", u["pk"]), map[string]any{"is_active": false}, &out); err != nil {
+		return User{}, err
+	}
+	if err := c.revokeInvite(ctx, u["uid"]); err != nil {
+		return User{}, err
+	}
+	if err := c.RevokeAppPasswords(ctx, username); err != nil {
+		return User{}, err
+	}
+	if _, err := c.endSessions(ctx, u["pk"]); err != nil {
+		return User{}, err
+	}
+	return userFrom(out)
+}
+
+// UnlockUser lets a locked person sign in again.
+func (c *Client) UnlockUser(ctx context.Context, username string) (User, error) {
+	u, err := c.person(ctx, username)
+	if err != nil {
+		return User{}, err
+	}
+	var out map[string]any
+	if err := c.do(ctx, http.MethodPatch, fmt.Sprintf("core/users/%v/", u["pk"]), map[string]any{"is_active": true}, &out); err != nil {
+		return User{}, err
+	}
+	return userFrom(out)
+}
+
+// EndSessions signs a person out everywhere: their sessions with the
+// identity and the tokens apps and the console got for them. Apps keep
+// their own sessions until those expire. It returns how many sessions
+// ended.
+func (c *Client) EndSessions(ctx context.Context, username string) (int, error) {
+	u, err := c.person(ctx, username)
+	if err != nil {
+		return 0, err
+	}
+	return c.endSessions(ctx, u["pk"])
+}
+
+func (c *Client) endSessions(ctx context.Context, pk any) (int, error) {
+	// Sessions end first, so none of them mints a token again. A refresh
+	// token can still rotate while its siblings are deleted, so the tokens
+	// are drained until a pass finds none.
+	var res struct {
+		Deleted int `json:"deleted"`
+	}
+	if err := c.do(ctx, http.MethodDelete, "core/authenticated_sessions/bulk_delete/?"+url.Values{"user_pks": {fmt.Sprint(pk)}}.Encode(), nil, &res); err != nil {
+		return 0, err
+	}
+	for range 5 {
+		found := false
+		for _, kind := range []string{"oauth2/refresh_tokens/", "oauth2/access_tokens/"} {
+			tokens, err := c.list(ctx, kind, url.Values{"user": {fmt.Sprint(pk)}})
+			if err != nil {
+				return 0, err
+			}
+			// The filter is only a hint (see find): a token is deleted
+			// only if it belongs to that user.
+			for _, t := range tokens {
+				owner, _ := t["user"].(map[string]any)
+				if owner == nil || fmt.Sprint(owner["pk"]) != fmt.Sprint(pk) {
+					continue
+				}
+				found = true
+				if err := c.deleteGone(ctx, fmt.Sprintf("%s%v/", kind, t["pk"])); err != nil {
+					return 0, err
+				}
+			}
+		}
+		if !found {
+			return res.Deleted, nil
+		}
+	}
+	return 0, fmt.Errorf("user %v: new tokens keep appearing during sign-out; try again", pk)
+}
+
+// deviceKinds maps authentik's device models to their admin endpoints.
+var deviceKinds = map[string]string{
+	"duodevice": "duo", "emaildevice": "email", "endpointdevice": "endpoint", "smsdevice": "sms",
+	"staticdevice": "static", "totpdevice": "totp", "webauthndevice": "webauthn",
+}
+
+// ResetSecondFactor deletes every second factor of a person (authenticator
+// apps, security keys, recovery codes) and returns how many it deleted. The
+// normal sign-in skips the second factor of someone who has none and also
+// takes an app password as the password, so both end first: the password
+// becomes a random one nobody knows and the app passwords go. The way back
+// in is a reset link, whose flow sets up a new second factor before the
+// password.
+// A person without a device keeps their password; nothing got weaker. A
+// device of a kind this adapter does not know is an error with nothing
+// changed: the person would keep a factor the admin believes gone.
+func (c *Client) ResetSecondFactor(ctx context.Context, username string) (int, error) {
+	u, err := c.person(ctx, username)
+	if err != nil {
+		return 0, err
+	}
+	var devices []map[string]any
+	if err := c.do(ctx, http.MethodGet, "authenticators/admin/all/?"+url.Values{"user": {fmt.Sprint(u["pk"])}}.Encode(), nil, &devices); err != nil {
+		return 0, err
+	}
+	var paths []string
+	for _, d := range devices {
+		model := strings.ToLower(fmt.Sprint(d["meta_model_name"]))
+		kind, ok := deviceKinds[model[strings.LastIndex(model, ".")+1:]]
+		if !ok {
+			return 0, fmt.Errorf("authentik: second factor %v of %q has the unknown kind %q; nothing deleted", d["pk"], username, model)
+		}
+		paths = append(paths, fmt.Sprintf("authenticators/admin/%s/%v/", kind, d["pk"]))
+	}
+	if len(paths) == 0 {
+		return 0, nil
+	}
+	if err := c.do(ctx, http.MethodPost, fmt.Sprintf("core/users/%v/set_password/", u["pk"]), map[string]any{"password": rand.Text()}, nil); err != nil {
+		return 0, err
+	}
+	if err := c.RevokeAppPasswords(ctx, username); err != nil {
+		return 0, err
+	}
+	for _, p := range paths {
+		if err := c.deleteGone(ctx, p); err != nil {
+			return 0, err
+		}
+	}
+	return len(paths), nil
+}
+
+// deleteGone deletes an object; one that is gone already counts as done.
+func (c *Client) deleteGone(ctx context.Context, path string) error {
+	err := c.do(ctx, http.MethodDelete, path, nil, nil)
+	var ak *Error
+	if errors.As(err, &ak) && ak.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
+}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 )
@@ -32,17 +33,19 @@ func identityError(err error) error {
 	if errors.Is(err, authentik.ErrInvalidName) || errors.Is(err, authentik.ErrNotPerson) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrReserved) {
+	if errors.Is(err, authentik.ErrReserved) || errors.Is(err, authentik.ErrLocked) {
 		return errorf(http.StatusConflict, "%v", err)
 	}
 	return err
 }
 
 type userView struct {
-	Username string   `json:"username"`
-	Name     string   `json:"name"`
-	Email    string   `json:"email,omitempty"`
-	Groups   []string `json:"groups"`
+	Username  string     `json:"username"`
+	Name      string     `json:"name"`
+	Email     string     `json:"email,omitempty"`
+	Groups    []string   `json:"groups"`
+	Active    bool       `json:"active"`
+	LastLogin *time.Time `json:"lastLogin,omitempty"`
 }
 
 func viewUser(u authentik.User) userView {
@@ -51,7 +54,7 @@ func viewUser(u authentik.User) userView {
 		groups = []string{}
 	}
 	sort.Strings(groups)
-	return userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups}
+	return userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups, Active: u.Active, LastLogin: u.LastLogin}
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -126,6 +129,63 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 		return identityError(err)
 	}
 	writeJSON(w, http.StatusOK, viewUser(u))
+	return nil
+}
+
+// Account help. An admin cannot lock themself out or take away their own
+// second factor; another admin can.
+func notYourself(name string, c *Caller, what string) error {
+	if name == c.Username {
+		return errorf(http.StatusBadRequest, "you cannot %s yourself; another admin can", what)
+	}
+	return nil
+}
+
+func (s *Server) lockUser(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	name := r.PathValue("name")
+	if err := notYourself(name, c, "lock"); err != nil {
+		return err
+	}
+	u, err := s.Identity.LockUser(r.Context(), name)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, viewUser(u))
+	return nil
+}
+
+func (s *Server) unlockUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	u, err := s.Identity.UnlockUser(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, viewUser(u))
+	return nil
+}
+
+func (s *Server) endSessions(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	name := r.PathValue("name")
+	if err := notYourself(name, c, "sign out"); err != nil {
+		return err
+	}
+	n, err := s.Identity.EndSessions(r.Context(), name)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"ended": n})
+	return nil
+}
+
+func (s *Server) resetSecondFactor(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	name := r.PathValue("name")
+	if err := notYourself(name, c, "reset the second factor of"); err != nil {
+		return err
+	}
+	n, err := s.Identity.ResetSecondFactor(r.Context(), name)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"removed": n})
 	return nil
 }
 

@@ -81,6 +81,9 @@ func (c *Client) InviteUser(ctx context.Context, username string, valid time.Dur
 	if err != nil {
 		return Invite{}, err
 	}
+	if u["is_active"] != true {
+		return Invite{}, fmt.Errorf("user %q: %w", username, ErrLocked)
+	}
 	if err := c.ensureInviteFlow(ctx); err != nil {
 		return Invite{}, err
 	}

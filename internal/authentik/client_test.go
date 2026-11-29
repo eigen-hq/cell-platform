@@ -606,7 +606,7 @@ func TestSuperuserRightsStayInAuthentik(t *testing.T) {
 // refused without the link in the error.
 func TestInviteReplacesTheLastLink(t *testing.T) {
 	api := newFakeAPI()
-	api.objects["core/users/"] = []map[string]any{{"pk": 1, "uid": "u1", "username": "alice", "type": "internal"}}
+	api.objects["core/users/"] = []map[string]any{{"pk": 1, "uid": "u1", "username": "alice", "type": "internal", "is_active": true}}
 	api.objects["flows/instances/"] = append(api.objects["flows/instances/"], map[string]any{"pk": "flow-invite", "slug": InviteFlow})
 	api.objects["core/brands/"] = []map[string]any{{"pk": "b-1", "brand_uuid": "b-1", "default": true}}
 	api.objects["stages/email/"] = []map[string]any{}

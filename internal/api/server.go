@@ -69,6 +69,10 @@ type Identity interface {
 	CreateUser(ctx context.Context, u authentik.User, password string) (authentik.User, error)
 	RemoveUser(ctx context.Context, username string) error
 	UpdateUser(ctx context.Context, username string, name, email *string) (authentik.User, error)
+	LockUser(ctx context.Context, username string) (authentik.User, error)
+	UnlockUser(ctx context.Context, username string) (authentik.User, error)
+	EndSessions(ctx context.Context, username string) (int, error)
+	ResetSecondFactor(ctx context.Context, username string) (int, error)
 	CreateAppPassword(ctx context.Context, username string) (string, error)
 	ListGroups(ctx context.Context) ([]authentik.Group, error)
 	CreateGroup(ctx context.Context, name string) (authentik.Group, error)
@@ -159,6 +163,10 @@ func (s *Server) routes() []route {
 		{"PATCH", "/v0/users/{name}", RoleAdmin, s.updateUser},
 		{"POST", "/v0/users/{name}/tokens", RoleAdmin, s.createUserToken},
 		{"POST", "/v0/users/{name}/invite", RoleAdmin, s.inviteUser},
+		{"POST", "/v0/users/{name}/lock", RoleAdmin, s.lockUser},
+		{"POST", "/v0/users/{name}/unlock", RoleAdmin, s.unlockUser},
+		{"DELETE", "/v0/users/{name}/sessions", RoleAdmin, s.endSessions},
+		{"DELETE", "/v0/users/{name}/authenticators", RoleAdmin, s.resetSecondFactor},
 		{"GET", "/v0/mail", RoleAdmin, s.getMail},
 		{"PUT", "/v0/mail", RoleAdmin, s.setMail},
 		{"GET", "/v0/models", RoleAgent, s.getModels},

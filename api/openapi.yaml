@@ -344,10 +344,76 @@ paths:
         and an address on file the cell mails it; otherwise the answer
         holds it to hand over. Until it expires the link signs in as that
         person, also more than once; a new invite replaces it. Superusers
-        and service accounts get none.
+        and service accounts get none. An invite is also the reset link
+        of someone who lost their password; a locked account gets none
+        (409) until it is unlocked.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: Invited., content: {application/json: {schema: {$ref: "#/components/schemas/Invite"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/lock:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: lockUser
+      description: |
+        Locks a person out: no sign-in, and their open invite, app
+        passwords, tokens and identity sessions end. Apps keep their own
+        sessions until those run out, and a token already checked keeps
+        working until the API's short cache of it runs out. Admins cannot
+        lock themselves; superusers and service accounts are refused.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Locked., content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/unlock:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: unlockUser
+      description: Lets a locked person sign in again. App passwords stay revoked.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Unlocked., content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/sessions:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    delete:
+      operationId: endSessions
+      description: |
+        Signs a person out everywhere the identity knows of: its sessions
+        and the tokens apps got from it. App passwords stay. Apps keep
+        their own sessions until those run out. Not on oneself.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Signed out., content: {application/json: {schema: {$ref: "#/components/schemas/Ended"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/authenticators:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    delete:
+      operationId: resetSecondFactor
+      description: |
+        Removes all of a person's second-factor devices, for someone who
+        lost theirs. The normal sign-in skips a second factor nobody has,
+        and takes an app password as the password, so the password and
+        the app passwords end too: the way back in is a reset link (`POST
+        /v0/users/{name}/invite`), whose flow sets up a new second factor
+        first. Someone without a device keeps their password. Not on
+        oneself.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Removed., content: {application/json: {schema: {$ref: "#/components/schemas/Removed"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -1128,12 +1194,26 @@ components:
     User:
       type: object
       additionalProperties: false
-      required: [username, name, groups]
+      required: [username, name, groups, active]
       properties:
         username: {type: string}
         name: {type: string}
         email: {type: string}
         groups: {type: array, items: {type: string}}
+        active: {type: boolean, description: False while the account is locked.}
+        lastLogin: {type: string, format: date-time, description: Left out if the person never signed in.}
+    Ended:
+      type: object
+      additionalProperties: false
+      required: [ended]
+      properties:
+        ended: {type: integer, description: Sessions of the identity that ended.}
+    Removed:
+      type: object
+      additionalProperties: false
+      required: [removed]
+      properties:
+        removed: {type: integer, description: Second-factor devices removed.}
     UserRequest:
       type: object
       additionalProperties: false

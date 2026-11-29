@@ -69,6 +69,7 @@ func (f *fakeIdentity) CreateUser(_ context.Context, u authentik.User, _ string)
 	if _, ok := f.users[u.Username]; ok {
 		return u, &authentik.Error{Status: http.StatusBadRequest, Body: `{"username":["user with this username already exists."]}`}
 	}
+	u.Active = true
 	f.users[u.Username] = u
 	return u, nil
 }
@@ -154,6 +155,9 @@ func (f *fakeIdentity) InviteUser(_ context.Context, username string, valid time
 	u, ok := f.users[username]
 	if !ok {
 		return authentik.Invite{}, fmt.Errorf("user %q: %w", username, authentik.ErrNotFound)
+	}
+	if !u.Active {
+		return authentik.Invite{}, fmt.Errorf("user %q: %w", username, authentik.ErrLocked)
 	}
 	inv := authentik.Invite{Expires: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(valid)}
 	if f.mail != nil && u.Email != "" {

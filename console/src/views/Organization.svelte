@@ -188,7 +188,8 @@
       minting = false;
     }
   }
-  async function issueInvite(u: User) {
+  // An invite says in front of its note what came before it, if anything.
+  async function issueInvite(u: User, before = "") {
     token = null;
     tokenError = "";
     personNote = null;
@@ -196,10 +197,13 @@
     try {
       const inv = must(await api.POST("/v0/users/{name}/invite", { params: { path: { name: u.username } } }));
       const until = new Date(inv.expires).toLocaleDateString();
-      if (inv.mailed) personNote = { text: `Invite mailed to ${u.email}. The link works until ${until}.` };
-      else if (inv.link) token = { title: `Invite link for ${u.name || u.username}`, text: `valid until ${until}. Hand it over yourself: it signs in as that person, so send it only to them.`, value: inv.link };
-      else throw new Error("the invite came back without a link");
+      if (inv.mailed) personNote = { text: `${before}Invite mailed to ${u.email}. The link works until ${until}.` };
+      else if (inv.link) {
+        if (before) personNote = { text: `${before}The reset link below is the way back in.` };
+        token = { title: `Invite link for ${u.name || u.username}`, text: `valid until ${until}. Hand it over yourself: it signs in as that person, so send it only to them.`, value: inv.link };
+      } else throw new Error("the invite came back without a link");
     } catch (err) {
+      if (before) personNote = { text: `${before}Send a reset link: it is the way back in.`, bad: true };
       tokenError = `${u.username}: ${msg(err)}`;
     }
   }
@@ -220,6 +224,7 @@
     editing = u;
     edit = { name: u.name, email: u.email ?? "" };
     editError = "";
+    confirming = null;
   }
   function closeEdit() {
     editTurns.close();
@@ -254,6 +259,50 @@
     } finally {
       minting = false;
     }
+  }
+
+  // Account help from the Edit drawer. The drawer closes and the outcome
+  // shows in the person's row. Lock and second-factor reset ask once more.
+  type Help = "lock" | "unlock" | "sessions" | "factor";
+  let confirming = $state<Help | null>(null);
+  async function help(u: User, what: Help) {
+    if (minting) return;
+    closeEdit();
+    minting = true;
+    token = null;
+    tokenError = "";
+    personNote = null;
+    about = u.username;
+    const who = u.name || u.username;
+    const path = { params: { path: { name: u.username } } };
+    try {
+      if (what === "lock") {
+        must(await api.POST("/v0/users/{name}/lock", path));
+        personNote = { text: `${who} is locked: no sign-in, and their sessions, app passwords and open invite ended.` };
+      } else if (what === "unlock") {
+        must(await api.POST("/v0/users/{name}/unlock", path));
+        personNote = { text: `${who} can sign in again. Their old app passwords stay revoked.` };
+      } else if (what === "sessions") {
+        must(await api.DELETE("/v0/users/{name}/sessions", path));
+        personNote = { text: `${who} is signed out of the cell. Apps keep their own sessions until those run out.` };
+      } else {
+        // The password ended with the devices: a reset link is the way back.
+        const n = must(await api.DELETE("/v0/users/{name}/authenticators", path)).removed;
+        const done = `${plural(n, "second-factor device")} of ${who} removed, the password and app passwords ended`;
+        if (!n) personNote = { text: `${who} had no second factor; nothing changed.` };
+        else if (!u.active) personNote = { text: `${done}. Unlock ${who}, then send a reset link.` };
+        else await issueInvite(u, `${done}. `);
+      }
+      await load();
+    } catch (err) {
+      tokenError = `${u.username}: ${msg(err)}`;
+    } finally {
+      minting = false;
+    }
+  }
+  function resetLink(u: User) {
+    closeEdit();
+    invite(u);
   }
 
   // Removing a person asks once more in their row; it cannot be undone.
@@ -428,7 +477,7 @@
           <div class="person row">
             <Avatar name={u.name || u.username} size={30} />
             <span class="who"><strong>{u.name || u.username}</strong><small>{u.username}{u.email ? `, ${u.email}` : ""}</small></span>
-            <span class="in">{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
+            <span class="in">{#if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
             <span class="acts">
               {#if removing === u.username}
                 <small>Remove {u.name || u.username} for good?</small>
@@ -606,6 +655,29 @@
         <label class="field">Email<input type="email" bind:value={edit.email} autocomplete="off" placeholder="empty: invites show the link" /></label>
         <div class="buttons"><Button type="submit" disabled={minting}>Save</Button><Button kind="plain" onclick={closeEdit}>Cancel</Button></div>
       </form>
+      {@const u = editing}
+      {@const who = u.name || u.username}
+      <section class="help" aria-labelledby="h-help">
+        <h3 id="h-help">Account help</h3>
+        {#if confirming === "lock"}
+          <p class="ask">Lock {who}? They cannot sign in, and their sessions, app passwords and open invite end. Unlocking later does not bring the app passwords back.</p>
+          <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "lock")}>Lock</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
+        {:else if confirming === "factor"}
+          <p class="ask">Remove every second factor of {who}? Their password and app passwords end too, and the reset link the cell makes next is the only way back in: it asks for a new second factor first.</p>
+          <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "factor")}>Remove</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
+        {:else}
+          <ul>
+            <li><span><strong>Forgot the password</strong><small>A link to set a new one, mailed or shown to hand over. It replaces an open invite.</small></span><Button kind="outline" size="sm" disabled={minting || !u.active} onclick={() => resetLink(u)}>Reset link</Button></li>
+            <li><span><strong>Lost the second factor</strong><small>Removes their devices and ends the password and app passwords; a reset link sets up both anew.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => (confirming = "factor")}>Reset second factor</Button></li>
+            <li><span><strong>Signed in somewhere else</strong><small>Ends every session and app token the cell gave out. App passwords stay.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "sessions")}>Sign out everywhere</Button></li>
+            {#if u.active}
+              <li><span><strong>Left or not to be trusted</strong><small>Stops every sign-in until an admin unlocks the account.</small></span><Button kind="warn" size="sm" disabled={minting} onclick={() => (confirming = "lock")}>Lock</Button></li>
+            {:else}
+              <li><span><strong>Locked</strong><small>Cannot sign in. Unlock to let them back in; send a reset link after.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "unlock")}>Unlock</Button></li>
+            {/if}
+          </ul>
+        {/if}
+      </section>
     </Drawer>
   {/if}
 
@@ -907,6 +979,48 @@
     display: flex;
     gap: 8px;
     margin-top: 4px;
+  }
+  .help {
+    margin-top: 28px;
+    padding-top: 20px;
+    border-top: 1px solid var(--color-line);
+  }
+  .help h3 {
+    margin: 0 0 12px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .help ul {
+    display: grid;
+    gap: 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .help li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .help li > span {
+    flex: 1;
+    min-width: 0;
+  }
+  .help strong,
+  .help small {
+    display: block;
+  }
+  .help strong {
+    font-weight: 500;
+    font-size: 13.5px;
+  }
+  .help small {
+    font-size: 12.5px;
+    color: var(--color-text);
+  }
+  .help .ask {
+    margin: 0 0 8px;
+    color: var(--color-warn-text);
   }
   @media (max-width: 860px) {
     .person {

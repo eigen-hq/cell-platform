@@ -45,6 +45,86 @@ func (f *fakeIdentity) UpdateUser(_ context.Context, username string, name, emai
 	return u, nil
 }
 
+func (f *fakeIdentity) setActive(username string, active bool) (authentik.User, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	u, err := f.fakePerson(username)
+	if err != nil {
+		return u, err
+	}
+	u.Active = active
+	f.users[username] = u
+	return u, nil
+}
+
+func (f *fakeIdentity) LockUser(_ context.Context, username string) (authentik.User, error) {
+	return f.setActive(username, false)
+}
+
+func (f *fakeIdentity) UnlockUser(_ context.Context, username string) (authentik.User, error) {
+	return f.setActive(username, true)
+}
+
+func (f *fakeIdentity) EndSessions(_ context.Context, username string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, err := f.fakePerson(username)
+	return 3, err
+}
+
+func (f *fakeIdentity) ResetSecondFactor(_ context.Context, username string) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, err := f.fakePerson(username)
+	return 2, err
+}
+
+// Account help is for admins, never on oneself, and a locked person gets
+// no reset link.
+func TestAccountHelp(t *testing.T) {
+	h := newHarness(t)
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "alice", "name": "Alice"})
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "admin-user", "name": "Admin"})
+	for _, a := range []struct{ method, path string }{
+		{"POST", "lock"}, {"POST", "unlock"}, {"DELETE", "sessions"}, {"DELETE", "authenticators"},
+	} {
+		for _, c := range []struct {
+			user, caller string
+			want         int
+		}{
+			{"alice", "viewer", 403},
+			{"alice", "agent", 403},
+			{"akadmin", "admin", 403},
+			{"cell-agent-ops", "admin", 400},
+			{"bob", "admin", 404},
+		} {
+			if code, body := h.do(a.method, "/v0/users/"+c.user+"/"+a.path, c.caller, nil); code != c.want {
+				t.Errorf("%s %s of %s: %d %v, want %d", c.caller, a.path, c.user, code, body, c.want)
+			}
+		}
+		if a.path != "unlock" {
+			if code, _ := h.do(a.method, "/v0/users/admin-user/"+a.path, "admin", nil); code != 400 {
+				t.Errorf("%s on oneself: %d, want 400", a.path, code)
+			}
+		}
+	}
+	if code, body := h.do("DELETE", "/v0/users/alice/sessions", "admin", nil); code != 200 || field(body, "ended") != 3.0 {
+		t.Errorf("end sessions: %d %v", code, body)
+	}
+	if code, body := h.do("DELETE", "/v0/users/alice/authenticators", "admin", nil); code != 200 || field(body, "removed") != 2.0 {
+		t.Errorf("second factor reset: %d %v", code, body)
+	}
+	if code, body := h.do("POST", "/v0/users/alice/lock", "admin", nil); code != 200 || field(body, "active") != false {
+		t.Fatalf("lock: %d %v", code, body)
+	}
+	if code, body := h.do("POST", "/v0/users/alice/invite", "admin", nil); code != 409 {
+		t.Errorf("reset link for a locked person: %d %v, want 409", code, body)
+	}
+	if code, body := h.do("POST", "/v0/users/alice/unlock", "admin", nil); code != 200 || field(body, "active") != true {
+		t.Fatalf("unlock: %d %v", code, body)
+	}
+}
+
 func TestUpdateUser(t *testing.T) {
 	h := newHarness(t)
 	h.do("POST", "/v0/users", "admin", map[string]any{"username": "alice", "name": "Alice", "email": "a@example.org"})
