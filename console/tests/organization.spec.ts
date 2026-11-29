@@ -24,6 +24,25 @@ test("the admin sees the groups and people and opens a group", async ({ page, ba
   await expect(page.getByRole("dialog").getByLabel("Username")).toBeVisible();
   await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByLabel("Username")).toBeHidden();
+
+  // Only the backdrop closes a drawer: not a click below a short form, not a
+  // text selection dragged out of the panel. Nothing is submitted.
+  await page.getByRole("button", { name: "New group" }).click();
+  const panel = page.getByRole("dialog");
+  const name = panel.getByLabel("Name");
+  await name.fill("draft");
+  const b = (await panel.boundingBox())!;
+  const backdrop = { x: b.x / 2, y: b.y + b.height / 2 };
+  await page.mouse.click(b.x + b.width / 2, b.y + b.height - 8);
+  await expect(name).toHaveValue("draft");
+  const n = (await name.boundingBox())!;
+  await page.mouse.move(n.x + 8, n.y + n.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(backdrop.x, backdrop.y);
+  await page.mouse.up();
+  await expect(name).toHaveValue("draft");
+  await page.mouse.click(backdrop.x, backdrop.y);
+  await expect(panel).toBeHidden();
   expect(errors).toEqual([]);
 });
 
