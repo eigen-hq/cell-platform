@@ -14,8 +14,9 @@ import (
 )
 
 // What an admin looks at when an app is in trouble: its pods, their logs
-// and the events in its namespace. Read-only. Viewers see pods and events,
-// but not the logs: those can hold anything an app prints (E-62).
+// and the events in its namespace. Read-only. Only admins and agents read
+// these (pods, logs, events, usage): logs, container messages and events can
+// carry anything an app prints (E-62, E-63). Viewers see only the cell's state.
 
 type exitView struct {
 	Reason   string    `json:"reason"`
