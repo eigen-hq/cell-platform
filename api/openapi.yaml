@@ -306,6 +306,23 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+    patch:
+      operationId: updateUser
+      description: |
+        Changes a person's name or mail address; a field left out stays,
+        an empty address takes it away (invites then hand the link over).
+        Superusers (managed in the identity itself) and service accounts
+        (the platform's) are refused.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UserChange"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Changed., content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /v0/users/{name}/tokens:
     parameters: [{$ref: "#/components/parameters/name"}]
     post:
@@ -1127,6 +1144,12 @@ components:
         email: {type: string}
         password: {type: string, description: Initial password for web logins.}
         groups: {type: array, items: {type: string}}
+    UserChange:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1}
+        email: {type: string}
     Token:
       type: object
       additionalProperties: false

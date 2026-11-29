@@ -29,7 +29,7 @@ func identityError(err error) error {
 	if errors.Is(err, authentik.ErrSuperuser) {
 		return errorf(http.StatusForbidden, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrInvalidName) {
+	if errors.Is(err, authentik.ErrInvalidName) || errors.Is(err, authentik.ErrNotPerson) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
 	if errors.Is(err, authentik.ErrReserved) {
@@ -105,6 +105,27 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 		return identityError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// updateUser changes a person's name or mail address; a field left out
+// stays, an empty address takes it away.
+func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		Name  *string `json:"name"`
+		Email *string `json:"email"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if req.Name == nil && req.Email == nil {
+		return errorf(http.StatusBadRequest, "change the name or the mail address")
+	}
+	u, err := s.Identity.UpdateUser(r.Context(), r.PathValue("name"), req.Name, req.Email)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, viewUser(u))
 	return nil
 }
 

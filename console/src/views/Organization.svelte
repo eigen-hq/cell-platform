@@ -8,7 +8,7 @@
   import type { components } from "../lib/api/schema";
   import { authMode } from "../lib/phase";
   import { itemPath } from "../lib/route";
-  import { newest, STALE } from "../lib/newest";
+  import { newest, STALE, turns } from "../lib/newest";
   import { replaced } from "../lib/draft";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
@@ -204,6 +204,58 @@
     }
   }
 
+  // A person's name and address change in a drawer; only what changed is
+  // sent, so two admins editing one person keep each other's fields.
+  let editing = $state<User | null>(null);
+  let edit = $state({ name: "", email: "" });
+  let editError = $state("");
+  // A save waits in line with the credentials (minting), so its answer
+  // cannot clear one shown after it. A save answered after its drawer was
+  // closed or another person's opened reports in the list instead of
+  // touching the open drawer.
+  const editTurns = turns();
+  let editTurn = 0;
+  function editPerson(u: User) {
+    editTurn = editTurns.open();
+    editing = u;
+    edit = { name: u.name, email: u.email ?? "" };
+    editError = "";
+  }
+  function closeEdit() {
+    editTurns.close();
+    editing = null;
+  }
+  async function savePerson(e: SubmitEvent) {
+    e.preventDefault();
+    const u = editing;
+    const turn = editTurn;
+    if (!u || minting) return;
+    const body: { name?: string; email?: string } = {};
+    if (edit.name.trim() !== u.name) body.name = edit.name.trim();
+    if (edit.email.trim() !== (u.email ?? "")) body.email = edit.email.trim();
+    if (body.name === undefined && body.email === undefined) {
+      closeEdit();
+      return;
+    }
+    minting = true;
+    editError = "";
+    token = null;
+    tokenError = "";
+    personNote = null;
+    about = u.username;
+    try {
+      const saved = must(await api.PATCH("/v0/users/{name}", { params: { path: { name: u.username } }, body }));
+      if (editTurns.current(turn)) closeEdit();
+      personNote = { text: `${saved.name || saved.username} is saved.` };
+      await load();
+    } catch (err) {
+      if (editTurns.current(turn)) editError = msg(err);
+      else personNote = { text: `${u.username} is not saved: ${msg(err)}`, bad: true };
+    } finally {
+      minting = false;
+    }
+  }
+
   // Removing a person asks once more in their row; it cannot be undone.
   let removing = $state<string | null>(null);
   async function remove(u: User) {
@@ -383,6 +435,7 @@
                 <Button kind="warn" size="sm" disabled={minting} onclick={() => remove(u)}>Remove</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = null)}>Keep</Button>
               {:else}
+                <Button kind="plain" size="sm" onclick={() => editPerson(u)}>Edit</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => invite(u)}>Invite</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => appPassword(u)}>App password</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = u.username)}>Remove</Button>
@@ -541,6 +594,17 @@
           {/each}
         </fieldset>
         <div class="buttons"><Button type="submit" disabled={minting}>Add</Button><Button kind="plain" onclick={() => (adding = false)}>Cancel</Button></div>
+      </form>
+    </Drawer>
+  {/if}
+
+  {#if editing}
+    <Drawer title={`Edit ${editing.name || editing.username}`} subtitle={`The username ${editing.username} stays. Invites go to the address on file.`} onclose={closeEdit}>
+      <form class="form" onsubmit={savePerson}>
+        {#if editError}<p class="fail" role="alert">{editError}</p>{/if}
+        <label class="field">Name<input bind:value={edit.name} required autocomplete="off" /></label>
+        <label class="field">Email<input type="email" bind:value={edit.email} autocomplete="off" placeholder="empty: invites show the link" /></label>
+        <div class="buttons"><Button type="submit" disabled={minting}>Save</Button><Button kind="plain" onclick={closeEdit}>Cancel</Button></div>
       </form>
     </Drawer>
   {/if}

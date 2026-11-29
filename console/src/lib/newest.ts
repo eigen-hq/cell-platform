@@ -54,3 +54,14 @@ export function coalesce(load: () => Promise<void>) {
     },
   };
 }
+
+/**
+ * Numbers the forms opened one after another in one place (a drawer):
+ * open() starts a form and close() ends it. A save answered after its
+ * form was closed or replaced is not current and must leave the open
+ * form alone.
+ */
+export function turns() {
+  let n = 0;
+  return { open: () => ++n, close: () => void ++n, current: (t: number) => t === n };
+}

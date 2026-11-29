@@ -27,8 +27,9 @@ const (
 	inviteTemplate = "cell-invite.html"
 )
 
-// ErrNotPerson is returned for an invite to a machine account.
-var ErrNotPerson = errors.New("only people get invites, not service accounts")
+// ErrNotPerson is returned for an invite or account change of a machine
+// account.
+var ErrNotPerson = errors.New("only people's accounts, not service accounts")
 
 // Mail is the SMTP server the cell sends through; authentik never returns
 // its password.
@@ -76,21 +77,9 @@ type Invite struct {
 // replaces the person's last one. Superusers and machine accounts get none:
 // the link signs in as that account.
 func (c *Client) InviteUser(ctx context.Context, username string, valid time.Duration) (Invite, error) {
-	if internalUser(username) {
-		return Invite{}, fmt.Errorf("user %q: %w", username, ErrNotFound)
-	}
-	u, err := c.find(ctx, "core/users/", url.Values{"username": {username}})
+	u, err := c.person(ctx, username)
 	if err != nil {
 		return Invite{}, err
-	}
-	if u == nil {
-		return Invite{}, fmt.Errorf("user %q: %w", username, ErrNotFound)
-	}
-	if strings.Contains(fmt.Sprint(u["type"]), "service_account") {
-		return Invite{}, fmt.Errorf("user %q: %w", username, ErrNotPerson)
-	}
-	if u["is_superuser"] == true {
-		return Invite{}, fmt.Errorf("invite for %q: %w", username, ErrSuperuser)
 	}
 	if err := c.ensureInviteFlow(ctx); err != nil {
 		return Invite{}, err

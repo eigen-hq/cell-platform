@@ -31,7 +31,8 @@ var ErrReserved = errors.New("the name is reserved for the platform")
 // platform and its agents log in with them.
 var ErrServiceAccount = errors.New("service accounts belong to the platform and stay")
 
-// ErrInvalidName is returned for a name with control characters.
+// ErrInvalidName is returned for an empty name or one with control
+// characters.
 var ErrInvalidName = errors.New("the name holds control characters")
 
 // Duplicate reports whether a 400 answer means "already exists" (authentik
@@ -112,17 +113,70 @@ func (c *Client) ListUsers(ctx context.Context) ([]User, error) {
 	}
 	var users []User
 	for _, o := range objs {
-		u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"])}
-		for _, g := range names(o["groups_obj"], "name") {
-			if !internalGroup(g) {
-				u.Groups = append(u.Groups, g)
-			}
-		}
-		if !internalUser(u.Username) {
+		if u := userFrom(o); !internalUser(u.Username) {
 			users = append(users, u)
 		}
 	}
 	return users, nil
+}
+
+func userFrom(o map[string]any) User {
+	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"])}
+	for _, g := range names(o["groups_obj"], "name") {
+		if !internalGroup(g) {
+			u.Groups = append(u.Groups, g)
+		}
+	}
+	return u
+}
+
+// person finds a person's account for a change made on their behalf.
+// Hidden accounts count as missing. Machine accounts and superusers are
+// refused: a new address, a reset link or a removed second factor would
+// hand them over.
+func (c *Client) person(ctx context.Context, username string) (map[string]any, error) {
+	if internalUser(username) {
+		return nil, fmt.Errorf("user %q: %w", username, ErrNotFound)
+	}
+	u, err := c.find(ctx, "core/users/", url.Values{"username": {username}})
+	if err != nil {
+		return nil, err
+	}
+	if u == nil {
+		return nil, fmt.Errorf("user %q: %w", username, ErrNotFound)
+	}
+	if strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+		return nil, fmt.Errorf("user %q: %w", username, ErrNotPerson)
+	}
+	if u["is_superuser"] == true {
+		return nil, fmt.Errorf("user %q: %w", username, ErrSuperuser)
+	}
+	return u, nil
+}
+
+// UpdateUser changes a person's name or mail address; a nil field stays.
+// An empty address takes it away, so invites hand the link over instead.
+func (c *Client) UpdateUser(ctx context.Context, username string, name, email *string) (User, error) {
+	u, err := c.person(ctx, username)
+	if err != nil {
+		return User{}, err
+	}
+	body := map[string]any{}
+	if name != nil {
+		n := strings.TrimSpace(*name)
+		if n == "" || strings.ContainsFunc(n, unicode.IsControl) {
+			return User{}, fmt.Errorf("name %q: %w", *name, ErrInvalidName)
+		}
+		body["name"] = n
+	}
+	if email != nil {
+		body["email"] = strings.TrimSpace(*email)
+	}
+	var out map[string]any
+	if err := c.do(ctx, http.MethodPatch, fmt.Sprintf("core/users/%v/", u["pk"]), body, &out); err != nil {
+		return User{}, err
+	}
+	return userFrom(out), nil
 }
 
 // userPK finds a user by name. Hidden accounts count as missing, so no app

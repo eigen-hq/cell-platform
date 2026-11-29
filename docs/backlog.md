@@ -148,7 +148,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Departments and teams as structure of the identity service | open | |
 | Invite a person: a mail with a link, the person sets password and second factor; no credentials sent by hand | built, not yet verified on a cell | System mail |
 | Remove a person (admins; not themselves, superusers or service accounts) | built, not yet verified on a cell | |
-| Change a person's name and mail address (admins, console and API); today the address is set only when the person is added | open | |
+| Change a person's name and mail address (admins, console and API; not superusers or service accounts) | built, not yet verified on a cell | |
 | Person changes with approval | open | |
 | Account help: password, second factor, lock, sessions | open | |
 | Login policy | open | |
