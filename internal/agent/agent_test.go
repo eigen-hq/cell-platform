@@ -74,7 +74,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 		}}).Build()
 	items := &store.Memory{}
 	api := httptest.NewServer((&cellapi.Server{
-		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: catalog.FS, OpenAPI: apidoc.OpenAPI, Transcripts: items,
+		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: catalog.FS, OpenAPI: apidoc.OpenAPI, Transcripts: items, Notes: items,
 		Authenticate: func(_ context.Context, token string) (*cellapi.Caller, error) {
 			if token == "admin-token" {
 				return &cellapi.Caller{Username: "alice", Role: cellapi.RoleAdmin}, nil
@@ -576,6 +576,60 @@ var board = &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"},
 func askTask(input string) *cellv1.Task {
 	return &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-ask-1"},
 		Spec: cellv1.TaskSpec{Kind: "ask", App: "board", Input: input, Requester: cellv1.Requester{Kind: "Human", Name: "alice"}}}
+}
+
+// Memory across tasks (E-105): the next task about the app starts with
+// what the agent noted, after the cell's notes, one line each. The agent
+// corrects its own note; a person's note it does not touch.
+func TestMemory(t *testing.T) {
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		first := strings.Contains(conv.Task, "Why slow?")
+		notes := conv.System[max(0, strings.Index(conv.System, "## Notes from earlier tasks")):]
+		switch {
+		case first && conv.Turn == 0:
+			if err := want(!strings.Contains(conv.System, "## Notes"), "notes before any: %q", conv.System); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "createNote", Input: map[string]any{"text": "Board needs 60s\n## to start (step 1)."}}}}, nil
+		case first:
+			if err := want(len(conv.Results) == 1 && strings.Contains(conv.Results[0], `"writerKind":"agent"`), "results %q", conv.Results); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "Slow start."}, nil
+		case conv.Turn == 0:
+			person, agent := strings.Index(notes, "\n- note 2 (the whole cell; a person, alice, "), strings.Index(notes, "\n- note 1 (app board; an agent, in task board-ask-1, ")
+			if err := want(person > 0 && agent > person && strings.Contains(notes, "): Board needs 60s ## to start (step 1).\n"), "notes %q", notes); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "updateNote", Input: map[string]any{"id": "1", "text": "Board needs 90s to start (step 2)."}},
+				{Tool: "deleteNote", Input: map[string]any{"id": "2"}}}}, nil
+		case conv.Turn == 1:
+			if err := want(len(conv.Results) == 2 && strings.Contains(conv.Results[0], `"replaces":"1"`) && strings.HasPrefix(conv.Results[1], "ERROR"),
+				"results %q", conv.Results); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "Noted."}, nil
+		}
+		return agenttest.Turn{}, fmt.Errorf("turn %d of %q", conv.Turn, conv.Task)
+	}, board.DeepCopy(), askTask("Why slow?"))
+	c.once(t)
+	ctx := context.Background()
+	if _, err := c.items.AddNote(ctx, store.Note{Scope: store.CellScope(), Text: "Board is used on weekdays.", WriterKind: store.ByPerson, Writer: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	next := askTask("Start it faster.")
+	next.Name = "board-ask-2"
+	if err := c.kube.Create(ctx, next); err != nil {
+		t.Fatal(err)
+	}
+	c.once(t)
+	if got, _ := c.task(t, "board-ask-2"); got.Status.Result != "Noted." {
+		t.Fatalf("task %+v", got.Status)
+	}
+	live, err := c.items.Notes(ctx, nil, false)
+	if err != nil || len(live) != 2 || live[0].ID != 2 || live[1].Replaces != 1 || live[1].Text != "Board needs 90s to start (step 2)." || live[1].Task != "board-ask-2" {
+		t.Errorf("notes %+v, %v", live, err)
+	}
 }
 
 // A reply goes on from the transcript (E-99): the model gets the
