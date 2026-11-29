@@ -3,6 +3,7 @@
   // and the work board (running tasks first, then finished ones). One task
   // opens as its own page under /agents/<task>: what it was asked, every API
   // call it made, its answer and the changes it proposed.
+  import { tick } from "svelte";
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { ended, headline, open as isOpen, type Change } from "../lib/change";
@@ -10,13 +11,33 @@
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
-  import { agents, crew, findingsTitle, findingState, looseChanges, optionKey, task as line, taskState, transcriptHolds, withTranscript, type Task } from "../lib/task";
+  import {
+    agents,
+    crew,
+    depthFor,
+    depthOf,
+    depths,
+    findingsTitle,
+    findingState,
+    looseChanges,
+    optionKey,
+    reaches,
+    stages,
+    task as line,
+    taskState,
+    transcriptHolds,
+    withTranscript,
+    type Depth,
+    type Stage,
+    type Task,
+  } from "../lib/task";
   import { ago, stamp } from "../lib/time";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import { agentIcon, type IconName } from "../lib/ui/icons";
   import Logo from "../lib/ui/Logo.svelte";
+  import Segmented from "../lib/ui/Segmented.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import Composer from "./Composer.svelte";
@@ -197,10 +218,24 @@
   // The task page: the changes the task proposed that no option names, as
   // the API has them now.
   let names = $derived(t ? looseChanges(t) : []);
-  // The step a finding points at, marked in the list of steps.
-  let hit = $state(0);
-  const toStep = (n: number) => {
-    hit = n;
+  // Where the answered task stands (E-107).
+  let spine = $derived(t ? stages(t, changes) : []);
+  const stageWord: Record<Stage["state"], string> = { done: "done", current: "now", failed: "failed", skipped: "skipped", todo: "to come" };
+  // How deep the page looks (E-107). A person's pick is kept in this
+  // browser. A jump from a cause to its step marks the step and opens
+  // Evidence for that task only: the view stays when another task opens.
+  const DEPTH = "cell.depth";
+  let kept = $state<Depth>(depthOf(localStorage.getItem(DEPTH)));
+  let jump = $state<{ task: string; step: number } | null>(null);
+  let depth = $derived(depthFor(kept, jump?.task ?? "", open ?? ""));
+  const pick = (d: Depth) => {
+    kept = d;
+    jump = null;
+    localStorage.setItem(DEPTH, d);
+  };
+  const toStep = async (task: string, n: number) => {
+    jump = { task, step: n };
+    await tick();
     document.getElementById(`step-${n}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
   const took = (x: Task) => {
@@ -285,6 +320,18 @@
           </div>
           {#if stopFailed}<p class="fail" role="alert">{stopFailed}</p>{/if}
 
+          {#if spine.length}
+            <ol class="spine" aria-label="Stages">
+              {#each spine as g (g.key)}
+                <li class="{g.state} k-{g.key}" aria-current={g.state === "current" ? "step" : undefined}>
+                  <span class="seg" aria-hidden="true"></span>
+                  <span class="sl">{g.label}<span class="vh">, {stageWord[g.state]}</span></span>
+                  {#if g.note}<span class="sn" title={g.note}>{g.note}</span>{/if}
+                </li>
+              {/each}
+            </ol>
+          {/if}
+
           {#if answer.first}
             <p class="lead">{answer.first}</p>
             {#if answer.rest}<p class="more">{answer.rest}</p>{/if}
@@ -293,7 +340,9 @@
           {/if}
           {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}</p>{/if}
 
-          {#if ans?.findings?.length}
+          <div class="depth"><span aria-hidden="true">Depth</span><Segmented label="Depth" options={depths} value={depth} onpick={pick} /></div>
+
+          {#if reaches(depth, "reasoning") && ans?.findings?.length}
             <h3>{findingsTitle(t.kind)} <span>{ans.findings.length}</span></h3>
             <ul class="findings">
               {#each ans.findings as f, i (i)}
@@ -302,7 +351,7 @@
                   <span class="claim">{f.claim}</span>
                   <span class="refs">
                     {#each f.steps ?? [] as n, j (j)}
-                      <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => toStep(n)}>step {n}</button>
+                      <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
                     {:else}
                       {#if f.status !== "suspected"}<span class="none">No evidence named</span>{/if}
                     {/each}
@@ -318,7 +367,7 @@
               {#each ans.options as o, i (optionKey(o, i))}
                 <li class:rec={o.recommended}>
                   <div class="ot"><span class="on mono">{i + 1}</span><strong>{o.title}</strong>{#if o.recommended}<Tag tone="agent">Recommended</Tag>{/if}</div>
-                  {#if o.why}<p class="why">{o.why}</p>{/if}
+                  {#if o.why && reaches(depth, "reasoning")}<p class="why">{o.why}</p>{/if}
                   {#if o.change}<div class="oc">{@render changeRow(o.change)}</div>{/if}
                 </li>
               {/each}
@@ -351,25 +400,30 @@
             </ul>
           {/if}
 
-          <div class="given">
-            <h3>What it was given</h3>
-            <!-- a request is prose; a Compose file keeps its lines -->
-            <pre class="mono" class:wrap={t.kind !== "package"}>{t.input || "nothing"}</pre>
-          </div>
+          {#if reaches(depth, "raw")}
+            <div class="given">
+              <h3>What it was given</h3>
+              <!-- a request is prose; a Compose file keeps its lines -->
+              <pre class="mono" class:wrap={t.kind !== "package"}>{t.input || "nothing"}</pre>
+            </div>
+          {/if}
 
+          {#if reaches(depth, "evidence")}
           <div class="steps">
             <h3>Every step <span>{plural(t.steps.length, "API call")}, recorded before they were served</span></h3>
             {#if t.steps.length}
               <ol>
                 {#each t.steps as st, i (i)}
-                  <li id="step-{i + 1}" class:hit={hit === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code></li>
+                  <li id="step-{i + 1}" class:hit={jump?.task === t.name && jump.step === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code></li>
                 {/each}
               </ol>
             {:else}
               <p class="more">No calls yet.</p>
             {/if}
           </div>
+          {/if}
 
+          {#if reaches(depth, "raw")}
           <div class="talk">
             <h3>The conversation <span>{entries ? plural(talk.length, "entry", "entries") + ", with the model" : ""}</span></h3>
             {#if entriesFailed}
@@ -396,6 +450,7 @@
               </ol>
             {/if}
           </div>
+          {/if}
         </section>
       </div>
 
@@ -784,6 +839,77 @@
   }
   .card h3 span {
     font-weight: 400;
+    color: var(--color-muted);
+  }
+  /* The stages as a ledger: one segment each, colored by where it stands. */
+  .spine {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 4px;
+    margin: 18px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .spine li {
+    flex: 1 1 0;
+    min-width: 92px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-inline-size: 0;
+  }
+  .spine .seg {
+    height: 4px;
+    margin-bottom: 5px;
+    border-radius: 2px;
+    background: var(--color-track);
+  }
+  .spine .done .seg {
+    background: var(--color-text);
+  }
+  .spine .k-done.done .seg {
+    background: var(--color-ok);
+  }
+  .spine .current .seg {
+    background: var(--color-ink);
+  }
+  /* A person decides: needs a look. A change that failed or went back is
+     no fault of the person and never red. */
+  .spine .k-approval.current .seg,
+  .spine .failed .seg {
+    background: var(--color-warn);
+  }
+  .spine .skipped .seg {
+    background: none;
+    border-top: 1px dashed var(--color-line-strong);
+    border-radius: 0;
+  }
+  .spine .sl {
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .spine .todo .sl,
+  .spine .skipped .sl {
+    color: var(--color-muted);
+    font-weight: 400;
+  }
+  .spine .sn {
+    font-size: 12px;
+    color: var(--color-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .spine .k-approval.current .sn,
+  .spine .failed .sn {
+    color: var(--color-warn-text);
+  }
+  .depth {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 20px;
+    font-size: 12.5px;
     color: var(--color-muted);
   }
   .understood {

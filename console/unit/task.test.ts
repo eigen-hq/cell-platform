@@ -1,7 +1,8 @@
 // Unit checks of plain helpers, run by node (npm run check).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { findingsTitle, looseChanges, optionKey, taskState, transcriptHolds, withTranscript, type Task } from "../src/lib/task.ts";
+import type { Change } from "../src/lib/change.ts";
+import { depthFor, depthOf, findingsTitle, looseChanges, optionKey, reaches, stages, taskState, transcriptHolds, withTranscript, type Task } from "../src/lib/task.ts";
 
 test("the transcript is read only after the task", async () => {
   const order: string[] = [];
@@ -76,4 +77,69 @@ test("an option whose change a follow-up replaced is a new row", () => {
   assert.notEqual(optionKey({}, 0), optionKey({ change: "a" }, 0));
   assert.equal(optionKey({ change: "a" }, 1), optionKey({ change: "a" }, 1));
   assert.notEqual(optionKey({}, 0), optionKey({}, 1));
+});
+
+test("an answered task shows its stages, then its change as the platform runs it", () => {
+  const t = {
+    kind: "diagnose",
+    phase: "Succeeded",
+    steps: [],
+    answer: {
+      summary: "s",
+      understood: "u",
+      findings: [{ claim: "a", status: "confirmed" }, { claim: "b", status: "ruledOut" }, { claim: "c", status: "confirmed" }],
+      options: [{ title: "Wait" }, { title: "Go back to 1.2", change: "cr-1", recommended: true }],
+    },
+  } as unknown as Task;
+  const c = (phase: Change["phase"], approval: Partial<Change["approval"]> = {}) =>
+    [{ name: "cr-1", phase, approval: { required: true, at: null, ...approval } }] as unknown as Change[];
+  const at = (changes: Change[]) => stages(t, changes).map((s) => `${s.key}:${s.state}${s.note ? `:${s.note}` : ""}`);
+  assert.deepEqual(at(c("WaitingForApproval")), [
+    "understood:done",
+    "causes:done:2 confirmed, 1 ruled out",
+    "options:done:Go back to 1.2",
+    "approval:current:Waiting for you",
+    "apply:todo",
+    "done:todo",
+  ]);
+  assert.deepEqual(at(c("Pending", { decision: "Approved", by: "alice" })).slice(3), ["approval:done:Approved by alice", "apply:current:Queued", "done:todo"]);
+  assert.deepEqual(at(c("Succeeded", { decision: "Approved", by: "alice" })).slice(3), ["approval:done:Approved by alice", "apply:done:Applied", "done:done"]);
+  // The health check failed and the platform went back: not done.
+  assert.deepEqual(at(c("RolledBack", { decision: "Approved" })).slice(3), ["approval:done:Approved", "apply:failed:Rolled back", "done:todo"]);
+  assert.deepEqual(at(c("Rejected", { decision: "Rejected", by: "bob" })).slice(3), ["approval:done:Declined by bob", "apply:skipped", "done:done"]);
+  assert.deepEqual(at(c("Running", { required: false })).slice(3), ["approval:skipped:Not needed", "apply:current:Running", "done:todo"]);
+  // A change the list does not hold yet is never done.
+  assert.deepEqual(at([]).slice(3), ["approval:todo", "apply:todo", "done:todo"]);
+});
+
+test("a question without a change ends with its answer; a task at work has no stages", () => {
+  const t = { kind: "ask", phase: "Succeeded", steps: [], answer: { summary: "s", understood: "u", findings: [{ claim: "a", status: "suspected" }] } } as unknown as Task;
+  assert.deepEqual(
+    stages(t, []).map((s) => [s.key, s.label, s.state, s.note]),
+    [
+      ["understood", "Understood", "done", ""],
+      ["causes", "What it found", "done", "1 suspected"],
+      ["done", "Done", "done", ""],
+    ],
+  );
+  // A reply reopens the task with its earlier answer: that answer is no stage.
+  for (const phase of ["Pending", "Running", "WaitingForInput", "Failed"]) assert.deepEqual(stages({ ...t, phase } as Task, []), []);
+  assert.deepEqual(stages({ ...t, answer: null }, []), []);
+});
+
+test("the depth reaches what lies above it; an unknown one is Summary", () => {
+  assert.equal(reaches("raw", "evidence"), true);
+  assert.equal(reaches("reasoning", "evidence"), false);
+  assert.equal(reaches("summary", "summary"), true);
+  assert.equal(depthOf("evidence"), "evidence");
+  assert.equal(depthOf(null), "summary");
+  assert.equal(depthOf("deep"), "summary");
+});
+
+test("a jump to a step opens Evidence on its task only", () => {
+  assert.equal(depthFor("reasoning", "task-a", "task-a"), "evidence");
+  // The next task opens at the kept depth: the jump stays with its task.
+  assert.equal(depthFor("reasoning", "task-a", "task-b"), "reasoning");
+  assert.equal(depthFor("raw", "task-a", "task-a"), "raw");
+  assert.equal(depthFor("summary", "", ""), "summary");
 });

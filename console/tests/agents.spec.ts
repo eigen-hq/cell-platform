@@ -18,7 +18,18 @@ test("the admin sees the crew and the work board and opens a task", async ({ pag
     await tasks.first().click();
     await expect(page).toHaveURL(/\/agents\/[a-z0-9-]+$/);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    // The page opens at Summary; Evidence adds every step, Raw the
+    // conversation (E-107), and the pick stays for the next task.
+    const depth = page.getByRole("group", { name: "Depth" });
+    await expect(depth.getByRole("button", { name: "Summary" })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("heading", { name: /^Every step/ })).toHaveCount(0);
+    await depth.getByRole("button", { name: "Evidence" }).click();
     await expect(page.getByRole("heading", { name: /^Every step/ })).toBeVisible();
+    await expect(page.getByRole("heading", { name: /^The conversation/ })).toHaveCount(0);
+    await depth.getByRole("button", { name: "Raw" }).click();
+    await expect(page.getByRole("heading", { name: /^The conversation/ })).toBeVisible();
+    await page.reload();
+    await expect(depth.getByRole("button", { name: "Raw" })).toHaveAttribute("aria-pressed", "true");
     await page.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "Agents" }).click();
     await expect(page).toHaveURL(/\/agents$/);
     await expect(page.getByRole("heading", { name: "Work board" })).toBeVisible();
