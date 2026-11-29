@@ -37,6 +37,10 @@ check "configured sees a changed resource" 0 "$(configured "$applied" configmap/
 check "configured ignores an unchanged one" 1 "$(configured "$applied" deployment.apps/cell-mesh && echo 0 || echo 1)"
 check "configured ignores a new one" 1 "$(configured "$applied" secret/mesh-router-state && echo 0 || echo 1)"
 check "configured matches the whole name" 1 "$(configured "$applied" configmap/cell && echo 0 || echo 1)"
+images=$'IMAGE TAG IMAGE ID SIZE\nr/op v1 sha256:a 39MB\nr/op v2 sha256:b 39MB\nr/op v3 sha256:c 39MB\nr/op <none> sha256:d 39MB\nr/op v0 sha256:c 39MB\nr/opx v1 sha256:e 1MB'
+check "old_images names the repository's other images" "sha256:a sha256:b sha256:d" "$(old_images r/op v3 <<<"$images" | sort | xargs)"
+check "old_images keeps all while the tag is missing" "" "$(old_images r/op v9 <<<"$images")"
+check "old_images tells tag 01 from tag 1" "sha256:b" "$(printf 'r/op 01 sha256:a 1MB\nr/op 1 sha256:b 1MB\n' | old_images r/op 01)"
 export FAKE=value; check "secret_value decodes" "secret-pw" "$(secret_value ns s password)"
 export FAKE=notfound; check "secret_value on missing secret prints nothing" "" "$(secret_value ns s password)"
 export FAKE=down; check "secret_value aborts on API error" "1" "$( (secret_value ns s password >/dev/null 2>&1) && echo 0 || echo 1)"
@@ -60,6 +64,13 @@ addrs=$'2: eth0    inet 192.0.2.10/32 scope global dynamic eth0\n3: enp7s0    in
 check "flannel takes the private interface" enp7s0 "$(node_iface 10.0.0.2 <<<"$addrs")"
 check "flannel takes the public one on a single address" eth0 "$(node_iface 192.0.2.10 <<<"$addrs")"
 check "an address of another machine has no interface" "" "$(node_iface 10.0.0.20 <<<"$addrs")"
+# The kubelet removes unused images before Longhorn stops at 75 % used (E-104).
+source <(sed -n '/^kubelet_images()/p' "$here/node.sh")
+gc=$(kubelet_images 2>/dev/null) || true
+high=$(awk '$1 == "imageGCHighThresholdPercent:" {print $2}' <<<"$gc")
+low=$(awk '$1 == "imageGCLowThresholdPercent:" {print $2}' <<<"$gc")
+check "image GC starts before Longhorn stops" yes "$([ "${high:-100}" -lt 75 ] && [ "${low:-100}" -lt "${high:-0}" ] && echo yes || echo no)"
+check "unused images go after an age" 1 "$(grep -c '^imageMaximumGCAge: [1-9][0-9]*h$' <<<"$gc")"
 mkdir -p "$tmp/net/eth0/device" "$tmp/net/enp7s0/device" "$tmp/net/docker0"
 addrs4=$'2: eth0    inet 192.0.2.10/32 scope global eth0\n3: enp7s0    inet 10.0.0.2/32 scope global enp7s0\n4: docker0    inet 172.17.0.1/16 scope global docker0\n5: tailscale0    inet 100.64.0.1/32 scope global tailscale0'
 check "the private network card is found" 10.0.0.2 "$(private_addrs "$tmp/net" <<<"$addrs4")"

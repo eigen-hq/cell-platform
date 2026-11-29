@@ -134,6 +134,16 @@ if [ "$(cat /etc/rancher/k3s/registries.yaml 2>/dev/null)" != "$mirrors" ]; then
   printf '%s\n' "$mirrors" >/etc/rancher/k3s/registries.yaml
   changed=1
 fi
+# The kubelet keeps unused images until 85 % disk use, Longhorn stops at 75 %
+# (25 % free) and faults volumes: images go earlier, and after a week unused
+# (E-104). The age has no flag, so a drop-in, merged after k3s' own.
+kubelet_images() { printf 'apiVersion: kubelet.config.k8s.io/v1beta1\nkind: KubeletConfiguration\nimageGCHighThresholdPercent: 65\nimageGCLowThresholdPercent: 55\nimageMaximumGCAge: 168h\n'; }
+dropin=/var/lib/rancher/k3s/agent/etc/kubelet.conf.d/50-cell-images.conf
+if [ "$(cat "$dropin" 2>/dev/null)" != "$(kubelet_images)" ]; then
+  mkdir -p "${dropin%/*}"
+  kubelet_images >"$dropin"
+  changed=1
+fi
 # install_k3s <role> <dir> puts the pinned k3s binary into dir and runs
 # k3s' pinned install script, which then only sets up the service (E-65).
 # Both are downloaded and checked first: a failed download leaves the k3s

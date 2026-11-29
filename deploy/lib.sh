@@ -156,6 +156,14 @@ private_addrs() {
   return 0
 }
 
+# old_images prints the IDs of a repository's images other than the one of
+# tag (crictl images --no-trunc on stdin); nothing while tag is missing.
+# The names compare as strings: tag 01 is not tag 1.
+old_images() {
+  awk -v repo="$1" -v tag="$2" '($1 "") == (repo "") {id[$3]; if (($2 "") == (tag "")) keep = $3}
+    END {if (keep != "") for (i in id) if (i != keep) print i}'
+}
+
 # configured tells from the output of kubectl apply whether a resource that
 # existed was changed (programs that read their configuration once need a
 # restart then).

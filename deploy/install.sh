@@ -203,6 +203,10 @@ retry has_image
 
 # The ingress takes the cell's address, which node.sh checked.
 CELL_JOIN_SERVER=$CELL_NODE_IP "$here/bootstrap.sh"
+# k3s pins the images it imports, so the kubelet never removes the platform
+# images of earlier releases (E-104). Only now: until the bootstrap rolled
+# out this one, the pods of the release before ran on theirs.
+k3s crictl images --no-trunc | old_images "${full%:*}" "${full##*:}" | xargs -r k3s crictl rmi >/dev/null
 step_end
 
 ui '\n  %s%s✓ Cell ready%s %sin %s%s\n\n' "$ui_bold" "$ui_ok" "$ui_off" "$ui_dim" "$(duration $(($(date +%s) - start)))" "$ui_off"
