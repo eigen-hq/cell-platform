@@ -102,8 +102,6 @@ type cellResponse struct {
 // register makes a new label for a cell and points it and its wildcard at
 // the cell's address.
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	key, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !s.knownKey(key) {
 		fail(w, http.StatusUnauthorized, "a registration key is needed")
@@ -122,6 +120,8 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "address: an IPv4 address")
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for range 5 {
 		label := req.Name + "-" + s.random(6)
 		taken, err := s.DNS.Get(r.Context(), label, "A")
@@ -145,8 +145,6 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 
 // move points a cell's names at a new address.
 func (s *Server) move(w http.ResponseWriter, r *http.Request) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	label := r.PathValue("label")
 	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !s.authorized(label, token) {
@@ -162,6 +160,8 @@ func (s *Server) move(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "address: an IPv4 address")
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	owned, err := s.DNS.Owned(r.Context(), label, "A")
 	if err != nil {
 		s.internal(w, err)
@@ -195,10 +195,6 @@ func (s *Server) point(ctx context.Context, label, addr string, names []string) 
 // ponytail: a certificate for a host and its wildcard would need two values
 // at once, with their order tracked outside the record set.
 func (s *Server) update(w http.ResponseWriter, r *http.Request) {
-	// A challenge reads the cell's address and writes it to its host: a
-	// move in between must not leave the host on the old one.
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	label := r.Header.Get("X-Api-User")
 	if !s.authorized(label, r.Header.Get("X-Api-Key")) {
 		fail(w, http.StatusUnauthorized, "wrong token for this cell")
@@ -219,6 +215,10 @@ func (s *Server) update(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "txt: an ACME challenge digest")
 		return
 	}
+	// A challenge reads the cell's address and writes it to its host: a
+	// move in between must not leave the host on the old one.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	name := "_acme-challenge." + label
 	if req.Subdomain != "" {
 		name = "_acme-challenge." + req.Subdomain + "." + label

@@ -19,7 +19,7 @@
 
   type App = components["schemas"]["App"];
 
-  let { open, admin }: { open?: string; onnavigate: (href: string) => void; admin: boolean } = $props();
+  let { open, admin }: { open?: string; admin: boolean } = $props();
   let changes = $state<Change[] | null>(null);
   let apps = $state<App[]>([]);
   let titles = $state<Map<string, string>>(new Map());
