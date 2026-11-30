@@ -51,7 +51,7 @@ source "$here/versions.env"
 export BRIDGE_IMAGE=${BRIDGE_IMAGE:-}
 case $CELL_DOMAIN in *.localhost | localhost) [ -n "$BRIDGE_IMAGE" ] || die "BRIDGE_IMAGE must be set for *.localhost cells" ;; esac
 export CELL_JOIN_SERVER=${CELL_JOIN_SERVER:-}
-export CELL_DOMAIN AUTHENTIK_CHART_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION AUTHENTIK_DIGEST POSTFIX_VERSION VICTORIAMETRICS_VERSION VALKEY_VERSION
+export CELL_DOMAIN AUTHENTIK_CHART_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION AUTHENTIK_DIGEST STALWART_VERSION VICTORIAMETRICS_VERSION VALKEY_VERSION
 export CELL_TLS=${CELL_TLS:-selfsigned}
 export CELL_ACME_EMAIL=${CELL_ACME_EMAIL:-}
 export CELL_ACME_SERVER=${CELL_ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
@@ -215,7 +215,7 @@ case $CELL_TLS in
     data_manifest cert-manager cell-names url="$CELL_NAMES_URL" label="$CELL_NAMES_LABEL" token="$CELL_NAMES_TOKEN" | apply_secret >/dev/null
     # ponytail: the operator adds app hosts to the same secret; a write of
     # it racing this one can drop an app's host until its next reconcile.
-    accounts=$(names_accounts_manifest auth api console mcp mesh)
+    accounts=$(names_accounts_manifest auth api console mcp mesh mail)
     apply_secret <<<"$accounts" >/dev/null
     retry apply issuer-names.yaml
     ;;
@@ -358,9 +358,11 @@ fi
 if [ "$mail_ip" = 127.0.0.1 ] || private_ip "$mail_ip"; then
   [ "$CELL_INGRESS_IP" = 127.0.0.1 ] || echo "  No public address of its own (behind NAT): the cell sends mail through a server the admin sets." >&2
 else
-  step "Mail server (Postfix $POSTFIX_VERSION)"
+  step "Mail server (Stalwart $STALWART_VERSION)"
   # The DKIM key is made once and never leaves the cell; the API shows the
-  # DNS records from ConfigMap cell-mail-dns (E-84).
+  # DNS records from ConfigMap cell-mail-dns (E-84). The API sets the server
+  # up with its recovery admin (E-120).
+  ensure_secret cell-system cell-mail-admin Opaque password="$(rand)"
   if [ -z "$(secret_value cell-system cell-mail-dkim key)" ]; then
     key=$(openssl genrsa 2048 2>/dev/null) && [ -n "$key" ] || die "could not make the mail server's DKIM key"
     kubectl -n cell-system create secret generic cell-mail-dkim --from-file=key=<(printf '%s\n' "$key") >/dev/null
@@ -371,6 +373,9 @@ else
   kubectl -n cell-system create configmap cell-mail-dns --from-literal=domain="$CELL_DOMAIN" \
     --from-literal=address="$mail_ip" --from-literal=selector=mail --from-literal=dkim="$dkim" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  # Its public ports (25, 465, 993) are on the address its mail leaves with.
+  export CELL_MAIL_IP=$mail_ip
+  drain_old_mail
   apply mail.yaml
   kubectl -n cell-system rollout status deploy/mail --timeout=5m >/dev/null
 fi

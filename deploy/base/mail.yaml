@@ -1,17 +1,43 @@
-# The cell's own mail server (E-84): Postfix, send-only. It takes mail from
-# the cell's own services only, signs it with the cell's DKIM key (Secret
-# cell-mail-dkim, made by the installer) and delivers it straight to the
-# receivers' mail servers on port 25. No mailboxes, no login, no Ingress.
+# The cell's own mail server (E-84, E-120): Stalwart. It sends the cell's
+# mail, signed with the cell's DKIM key (Secret cell-mail-dkim, made by the
+# installer), receives mail for the cell's domain on port 25 and keeps the
+# people's mailboxes, which mail clients reach on 465 (SMTP) and 993 (IMAP).
+# The API sets it up through its management API (port 8080) with the
+# recovery admin (Secret cell-mail-admin); this file holds only where its
+# store lives.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mail-config
+  namespace: cell-system
+data:
+  config.json: '{"@type":"RocksDb","path":"/var/lib/stalwart/"}'
+---
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: mail-queue
+  name: mail-data
   namespace: cell-system
 spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 1Gi
+      storage: 10Gi
+---
+# The certificate mail clients see; the API hands it to the server once the
+# Secret exists. Self-signed cells get one from their own CA (E-120).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: mail-tls
+  namespace: cell-system
+spec:
+  secretName: mail-tls
+  dnsNames:
+    - mail.${CELL_DOMAIN}
+  issuerRef:
+    name: cell
+    kind: ClusterIssuer
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -20,7 +46,7 @@ metadata:
   namespace: cell-system
 spec:
   replicas: 1
-  # One Postfix per queue: the old one stops before the new one starts.
+  # One server per store: the old one stops before the new one starts.
   strategy:
     type: Recreate
   selector:
@@ -32,56 +58,97 @@ spec:
         app.kubernetes.io/name: mail
     spec:
       automountServiceAccountToken: false
-      # On the server, like the API: receivers check the sending address
-      # against SPF and its name (PTR), and the installer publishes the
-      # server's.
+      # On the server, like the API: the host ports below are on its
+      # address, which SPF, MX and PTR name.
       nodeSelector:
         node-role.kubernetes.io/control-plane: "true"
+      securityContext:
+        runAsUser: 2000
+        runAsGroup: 2000
+        runAsNonRoot: true
+        fsGroup: 2000
+        # The mail ports are below 1024; the server runs as its own user.
+        sysctls:
+          - name: net.ipv4.ip_unprivileged_port_start
+            value: "0"
       containers:
-        - name: postfix
-          image: ghcr.io/bokysan/postfix:${POSTFIX_VERSION}
+        - name: stalwart
+          image: stalwartlabs/stalwart:${STALWART_VERSION}
           env:
-            - name: ALLOWED_SENDER_DOMAINS
-              value: ${CELL_DOMAIN}
-            - name: POSTFIX_myhostname
-              value: mail.${CELL_DOMAIN}
-            # Sign with the cell domain's own key: by default rspamd looks
-            # for the parent domain's (cell.example.com -> example.com).
-            - name: RSPAMD_dkim_signing__use_esld
-              value: "false"
+            - name: MAIL_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cell-mail-admin
+                  key: password
+            - name: STALWART_RECOVERY_ADMIN
+              value: admin:$(MAIL_ADMIN_PASSWORD)
           ports:
+            # From the internet, on the address the cell's mail leaves with.
+            - name: smtp
+              containerPort: 25
+              hostPort: 25
+              hostIP: ${CELL_MAIL_IP}
+            - name: submissions
+              containerPort: 465
+              hostPort: 465
+              hostIP: ${CELL_MAIL_IP}
+            - name: imaps
+              containerPort: 993
+              hostPort: 993
+              hostIP: ${CELL_MAIL_IP}
+            # Inside the cell only: the cell's own services and the API.
             - name: submission
               containerPort: 587
+            - name: manage
+              containerPort: 8080
           readinessProbe:
+            httpGet: {path: /healthz/ready, port: manage}
+            periodSeconds: 10
+          # The server binds a new listener only when it starts: the first
+          # time the API adds the internal one (587), this restarts it.
+          livenessProbe:
             tcpSocket: {port: submission}
-            initialDelaySeconds: 10
+            initialDelaySeconds: 120
+            periodSeconds: 30
+            failureThreshold: 3
           volumeMounts:
-            - name: queue
-              mountPath: /var/spool/postfix
+            - name: config
+              mountPath: /etc/stalwart
+              readOnly: true
+            - name: data
+              mountPath: /var/lib/stalwart
             - name: dkim
-              mountPath: /etc/opendkim/keys
+              mountPath: /etc/stalwart-dkim
+              readOnly: true
+            - name: tls
+              mountPath: /etc/stalwart-tls
               readOnly: true
           resources:
-            requests: {cpu: 10m, memory: 96Mi}
-            limits: {memory: 384Mi}
-          # Postfix starts as root and drops to its own users. No SYS_CHROOT:
-          # the image's master.cf runs no service chrooted (postconf -M);
-          # submission, DKIM signing and delivery were tested with this set.
+            requests: {cpu: 50m, memory: 256Mi}
+            limits: {memory: 1Gi}
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
-              add: [CHOWN, SETUID, SETGID, DAC_OVERRIDE, FOWNER, NET_BIND_SERVICE, KILL]
       volumes:
-        - name: queue
+        - name: config
+          configMap:
+            name: mail-config
+        - name: data
           persistentVolumeClaim:
-            claimName: mail-queue
+            claimName: mail-data
         - name: dkim
           secret:
             secretName: cell-mail-dkim
+            defaultMode: 0440
             items:
               - key: key
-                path: ${CELL_DOMAIN}.private
+                path: key
+        - name: tls
+          secret:
+            secretName: mail-tls
+            defaultMode: 0440
+            optional: true
 ---
 apiVersion: v1
 kind: Service
@@ -95,9 +162,12 @@ spec:
     - name: submission
       port: 587
       targetPort: submission
+    - name: manage
+      port: 8080
+      targetPort: manage
 ---
-# Only the cell's own services send: Postfix relays for any address in its
-# networks, and apps run in the same pod network.
+# Anyone reaches the public ports; only cell-system reaches the plain
+# submission port, which sends without a login, and the management API.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -110,8 +180,16 @@ spec:
   policyTypes: [Ingress]
   ingress:
     - from:
+        - ipBlock: {cidr: 0.0.0.0/0}
+        - ipBlock: {cidr: ::/0}
+      ports:
+        - port: 25
+        - port: 465
+        - port: 993
+    - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: cell-system
       ports:
         - port: 587
+        - port: 8080

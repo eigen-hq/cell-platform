@@ -21,6 +21,12 @@ case "$FAKE:$*" in
   value:*get*) printf '%s' "$(printf 'secret-pw' | base64)" ;;
   oldtarget:*rclone*) ;;
   oldtarget:*get*) printf '%s' "$(printf 'v' | base64)" ;;
+  stalwart:*get*) echo 1 stalwart ;;
+  postfix:*get* | queued:*get* | busy:*get*) echo 1 postfix ;;
+  drained:*get*) echo 0 postfix ;;
+  busy:*comm*) [ -e "$FAKE_LOG.busy" ] && echo 0 || { touch "$FAKE_LOG.busy"; echo 1; } ;;
+  *comm*) echo 0 ;;
+  queued:*"postqueue -j"*) printf '{"queue_id":"A"}\n{"queue_id":"B"}\n' ;;
 esac
 EOF
 chmod +x "$tmp/kubectl"
@@ -43,6 +49,23 @@ check "old_images keeps all while the tag is missing" "" "$(old_images r/op v9 <
 check "old_images tells tag 01 from tag 1" "sha256:b" "$(printf 'r/op 01 sha256:a 1MB\nr/op 1 sha256:b 1MB\n' | old_images r/op 01)"
 export FAKE=value; check "secret_value decodes" "secret-pw" "$(secret_value ns s password)"
 export FAKE=notfound; check "secret_value on missing secret prints nothing" "" "$(secret_value ns s password)"
+drained() { (RETRY_ATTEMPTS=2 RETRY_DELAY=0 drain_old_mail) >/dev/null 2>&1 && echo ok || echo stopped; }
+# The cutover's steps in the order kubectl saw them.
+cutover() { sed -n 's/.*master_service_disable=inet.*/close/p; s/.*master_service_disable= .*/reopen/p; s/.*postqueue -f.*/flush/p; s/.*comm.*/sessions/p; s/.*postqueue -j.*/queue/p; s/.* scale .*/stop/p; s/.* wait .*/gone/p' "$FAKE_LOG" | xargs; }
+for c in "notfound|a cell without a mail server drains nothing|ok " \
+  "stalwart|Stalwart has no old queue to drain|ok " \
+  "drained|a Postfix an earlier run stopped is left as it is|ok " \
+  "postfix|Postfix stops taking mail, sends its queue and is stopped|ok close flush sessions queue stop gone" \
+  "busy|a sender still connected is waited for before the last queue check|ok close flush sessions queue sessions queue stop gone" \
+  "queued|a Postfix queue with mail stops the upgrade and Postfix takes mail again|stopped close flush sessions queue sessions queue reopen" \
+  "down|drain_old_mail aborts on API error|stopped "; do
+  IFS='|' read -r FAKE what want <<<"$c"
+  export FAKE
+  : >"$FAKE_LOG"
+  rm -f "$FAKE_LOG.busy"
+  got=$(drained)
+  check "$what" "$want" "$got $(cutover)"
+done
 export FAKE=down; check "secret_value aborts on API error" "1" "$( (secret_value ns s password >/dev/null 2>&1) && echo 0 || echo 1)"
 
 # node.sh's port check (node.sh runs on its own, so the function comes from there)

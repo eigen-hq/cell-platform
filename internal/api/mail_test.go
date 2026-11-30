@@ -166,7 +166,7 @@ func TestOwnMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.server.DNS = fakeDNS{"example.org": {"v=spf1 ip4:192.0.2.1 -all"}, "mail._domainkey.example.org": {"v=DKIM1; k=rsa; p=OTHER"},
-		"ptr:192.0.2.1": {"mail.example.org."}, "host:mail.example.org": {"192.0.2.9"}}
+		"ptr:192.0.2.1": {"mail.example.org."}, "host:mail.example.org": {"192.0.2.9"}, "mx:example.org": {"Mail.example.org."}}
 	code, body := h.do("GET", "/v0/mail", "admin", nil)
 	own, _ := field(body, "ownServer").(map[string]any)
 	if code != 200 || field(body, "own") != false || own == nil || own["from"] != "cell@example.org" {
@@ -175,9 +175,9 @@ func TestOwnMail(t *testing.T) {
 	set := map[string]bool{}
 	for _, r := range own["records"].([]any) {
 		r := r.(map[string]any)
-		set[r["name"].(string)] = r["set"].(bool)
+		set[r["type"].(string)+" "+r["name"].(string)] = r["set"].(bool)
 	}
-	if !set["example.org"] || set["mail._domainkey.example.org"] || set["_dmarc.example.org"] || set["mail.example.org"] || !set["192.0.2.1"] {
+	if !set["TXT example.org"] || set["TXT mail._domainkey.example.org"] || set["TXT _dmarc.example.org"] || set["A mail.example.org"] || !set["PTR 192.0.2.1"] || !set["MX example.org"] {
 		t.Errorf("records: %v", set)
 	}
 

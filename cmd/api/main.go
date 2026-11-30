@@ -28,6 +28,7 @@ import (
 	cellapi "github.com/eigen-hq/cell-platform/internal/api"
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/stalwart"
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
@@ -180,6 +181,13 @@ func run(log *slog.Logger) error {
 		Actions:     db,
 	}
 	go platform.RecordRuns(ctx, 30*time.Second)
+	// The own mail server (E-120): the API sets it up and keeps it so; its
+	// certificate comes later and renews in place.
+	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {
+		mail := &stalwart.Client{URL: env("MAIL_URL", "http://mail.cell-system.svc.cluster.local:8080"), Password: pw, Domain: domain, HTTP: hc}
+		platform.Mailboxes = mail
+		go keepMail(ctx, log, mail)
+	}
 	srv := &http.Server{
 		Addr:              ":8080",
 		Handler:           platform.Handler(),
@@ -211,6 +219,23 @@ func retry(ctx context.Context, log *slog.Logger, what string, f func() error) e
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// keepMail sets the mail server up every 30 seconds until it is, then
+// every 10 minutes.
+func keepMail(ctx context.Context, log *slog.Logger, mail *stalwart.Client) {
+	for {
+		wait := 10 * time.Minute
+		if err := mail.Setup(ctx); err != nil {
+			log.Info("mail server setup", "error", err)
+			wait = 30 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
 		}
 	}
 }
