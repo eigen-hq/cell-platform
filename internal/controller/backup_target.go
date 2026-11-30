@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -507,6 +509,28 @@ func setKey(data map[string][]byte, k string, v []byte) {
 
 var errHostKey = errors.New("host key read")
 
+// refuseOwnAddresses keeps the host-key scan, which runs in the operator,
+// off the operator's own ports (loopback) and the cloud metadata service
+// (link-local). It sees the address after DNS, so a name that resolves there
+// is refused too. Private networks stay open: a NAS lives there.
+func refuseOwnAddresses(_, address string, _ syscall.RawConn) error {
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+	ip, err := netip.ParseAddr(host)
+	if err != nil {
+		return err
+	}
+	if ip = ip.Unmap(); ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return fmt.Errorf("%s is an address of the cell itself or link-local", ip)
+	}
+	return nil
+}
+
+// scanControl guards every dial of scanHostKeys; a test swaps it.
+var scanControl = refuseOwnAddresses
+
 // scanHostKeys reads the SSH host keys of host:port in known_hosts form,
 // one connection per kind of key. It ends each after the server's key: it
 // never logs in.
@@ -514,7 +538,7 @@ func scanHostKeys(ctx context.Context, host string, port int) ([]byte, error) {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	var lines []string
 	for _, algo := range []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA} {
-		d := net.Dialer{Timeout: 10 * time.Second}
+		d := net.Dialer{Timeout: 10 * time.Second, Control: scanControl}
 		conn, err := d.DialContext(ctx, "tcp", addr)
 		if err != nil {
 			return nil, fmt.Errorf("reading the SSH host keys: %w", err)

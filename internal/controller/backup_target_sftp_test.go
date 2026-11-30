@@ -171,6 +171,22 @@ func TestScanHostKeys(t *testing.T) {
 		}
 	}()
 	port := l.Addr().(*net.TCPAddr).Port
+	// The guard refuses loopback, the cell's own: the test server lives there.
+	if _, err := scanHostKeys(context.Background(), "127.0.0.1", port); err == nil || !strings.Contains(err.Error(), "of the cell itself") {
+		t.Fatalf("loopback: %v", err)
+	}
+	for _, refused := range []string{"[::1]:22", "[::ffff:127.0.0.1]:22", "169.254.169.254:22", "[fe80::1]:22", "0.0.0.0:22", "224.0.0.1:22"} {
+		if refuseOwnAddresses("tcp", refused, nil) == nil {
+			t.Errorf("%s passed", refused)
+		}
+	}
+	for _, open := range []string{"10.0.0.5:22", "192.168.1.5:23", "203.0.113.5:23", "[2001:db8::1]:22"} {
+		if err := refuseOwnAddresses("tcp", open, nil); err != nil {
+			t.Errorf("%s: %v", open, err)
+		}
+	}
+	scanControl = nil
+	defer func() { scanControl = refuseOwnAddresses }()
 	out, err := scanHostKeys(context.Background(), "127.0.0.1", port)
 	if err != nil {
 		t.Fatal(err)
