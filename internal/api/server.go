@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -137,6 +138,9 @@ type Server struct {
 	CheckDelivery func(ctx context.Context, domains []string) error
 	// DNS looks up the own mail server's records; nil means the system's.
 	DNS Resolver
+	// Mailboxes keeps people's mailboxes on the own mail server (E-120);
+	// nil answers 409.
+	Mailboxes Mailboxes
 	// CheckModels checks a model provider's key before it is taken; nil
 	// means a real request to the provider.
 	CheckModels func(ctx context.Context, p cell.ModelProvider) error
@@ -150,6 +154,11 @@ type Server struct {
 	Log     *slog.Logger
 
 	grown grown
+	// mailMu keeps a new mail password and a person's lock, removal or
+	// second-factor reset apart, so none is made after its revocation.
+	// ponytail: one lock for all people in the one API replica; per person
+	// or in the store if either grows.
+	mailMu sync.Mutex
 }
 
 // route is one operation of the API; the tests check the table against
@@ -193,6 +202,11 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/users/{name}/unlock", RoleAdmin, s.unlockUser},
 		{"DELETE", "/v0/users/{name}/sessions", RoleAdmin, s.endSessions},
 		{"DELETE", "/v0/users/{name}/authenticators", RoleAdmin, s.resetSecondFactor},
+		{"GET", "/v0/mailboxes", RoleAdmin, s.listMailboxes},
+		{"POST", "/v0/users/{name}/mailbox", RoleAdmin, s.createMailbox},
+		{"DELETE", "/v0/users/{name}/mailbox", RoleAdmin, s.removeMailbox},
+		{"POST", "/v0/users/{name}/mailbox/passwords", RoleAdmin, s.createMailPassword},
+		{"DELETE", "/v0/users/{name}/mailbox/passwords/{id}", RoleAdmin, s.removeMailPassword},
 		{"GET", "/v0/security", RoleAdmin, s.security},
 		{"GET", "/v0/actions", RoleAdmin, s.listActions},
 		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},

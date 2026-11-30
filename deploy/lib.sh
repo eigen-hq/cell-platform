@@ -419,6 +419,50 @@ ensure_secret() {
   secret_manifest "$@" | kubectl create -f - >/dev/null
 }
 
+# drain_old_mail hands the cell from the Postfix mail server of before E-120
+# to Stalwart, which takes no queue over. Postfix stops listening, so no new
+# mail reaches it; once no sender is connected any more and its queue is
+# empty, it is stopped. While mail is still waiting it takes mail again and
+# the run aborts.
+drain_old_mail() {
+  local out replicas names n sessions
+  if ! out=$(kubectl -n cell-system get deploy/mail -o 'jsonpath={.spec.replicas} {.spec.template.spec.containers[*].name}' 2>&1); then
+    [[ $out == *NotFound* ]] && return 0
+    die "read deployment cell-system/mail: $out"
+  fi
+  read -r replicas names <<<"$out"
+  # Only an earlier run scales Postfix to 0, after its queue was empty.
+  [[ " $names " == *" postfix "* && $replicas != 0 ]] || return 0
+  # The reload also ends the sessions of connected senders: mail Postfix has
+  # not accepted yet stays with its sender, which gets an error.
+  old_postfix sh -c 'postconf -e master_service_disable=inet && postfix reload' >/dev/null ||
+    die "the old mail server (Postfix) did not stop taking mail"
+  old_postfix postqueue -f >/dev/null || { reopen_old_mail; die "the old mail server (Postfix) did not start sending its queue"; }
+  for n in $(seq "${RETRY_ATTEMPTS:-12}"); do
+    # Sessions first: with none left, nothing reaches the queue after its check.
+    if ! sessions=$(old_postfix sh -c 'grep -sx smtpd /proc/[0-9]*/comm | wc -l') || ! out=$(old_postfix postqueue -j); then
+      reopen_old_mail
+      die "could not read the old mail server's senders or queue"
+    fi
+    if [ "$sessions" -eq 0 ] && [ -z "$out" ]; then
+      kubectl -n cell-system scale deploy/mail --replicas=0 >/dev/null || die "could not stop the old mail server"
+      kubectl -n cell-system wait --for=delete pod -l app.kubernetes.io/name=mail --timeout=2m >/dev/null ||
+        die "the old mail server did not stop"
+      return 0
+    fi
+    [ "$n" -lt "${RETRY_ATTEMPTS:-12}" ] && sleep "${RETRY_DELAY:-5}"
+  done
+  reopen_old_mail
+  die "the old mail server (Postfix) still holds $(grep -c . <<<"$out") messages it could not send, with $((sessions)) senders connected. Run the installer again later, or see them with: kubectl -n cell-system exec deploy/mail -c postfix -- postqueue -p; and drop them with: kubectl -n cell-system exec deploy/mail -c postfix -- postsuper -d ALL"
+}
+
+old_postfix() { kubectl -n cell-system exec deploy/mail -c postfix -- "$@"; }
+
+reopen_old_mail() {
+  old_postfix sh -c 'postconf -e master_service_disable= && postfix reload' >/dev/null ||
+    echo "  The old mail server (Postfix) does not take mail until its pod restarts." >&2
+}
+
 # build_image builds an image unless it exists, imports it into the k3d cell
 # unless it is there, and prints its reference. The tag is a hash of the
 # sources, so unchanged code is a no-op. Every failure is returned: callers

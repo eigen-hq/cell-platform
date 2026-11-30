@@ -19,6 +19,7 @@ export type Cell = {
   pods: Record<string, S["Pod"][]>;
   events: Record<string, S["AppEvent"][]>;
   mail: S["Mail"];
+  mailboxes: S["Mailboxes"];
   models: S["Models"];
   modelsUsage: S["ModelsUsage"];
   backupTarget: S["BackupTarget"];
@@ -373,11 +374,23 @@ export function cell(now: number, domain: string): Cell {
         from: `cell@${domain}`,
         records: [
           { type: "A", name: `mail.${domain}`, value: "203.0.113.11", set: true },
+          { type: "MX", name: domain, value: `10 mail.${domain}`, set: true },
           { type: "TXT", name: domain, value: "v=spf1 a:mail." + domain + " -all", set: true },
           { type: "TXT", name: `cell._domainkey.${domain}`, value: "v=DKIM1; k=rsa; p=MIIBIjANBgkq...", set: true },
           { type: "PTR", name: "203.0.113.11", value: `mail.${domain}`, set: false },
         ],
       },
+    },
+    mailboxes: {
+      domain,
+      host: `mail.${domain}`,
+      imapPort: 993,
+      smtpPort: 465,
+      mailboxes: [
+        { name: "anna", address: `anna@${domain}`, description: "Anna Weber", created: at(60 * DAY), used: 412 * 1024 ** 2, person: "active", passwords: [{ id: "1", description: "Phone", created: at(60 * DAY) }, { id: "2", description: "Laptop", created: at(12 * DAY) }] },
+        { name: "mira", address: `mira@${domain}`, description: "Mira Schulz", created: at(2 * DAY), used: 0, person: "active", passwords: [] },
+        { name: "tom", address: `tom@${domain}`, description: "Tom Brandt", created: at(90 * DAY), used: 1.7 * GB, person: "locked", passwords: [] },
+      ],
     },
     models: { configured: true, provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", tokensPerHour: 2_000_000 },
     modelsUsage: { accounts: [{ account: "ops", inputTokens: 412_300, outputTokens: 38_900 }, { account: "packer", inputTokens: 96_100, outputTokens: 21_400 }] },

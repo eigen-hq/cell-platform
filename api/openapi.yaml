@@ -302,7 +302,8 @@ paths:
       operationId: removeUser
       description: |
         Removes a person from the cell: their account, sessions, app
-        passwords and an open invite end. A token already checked keeps
+        passwords, mail passwords and an open invite end. Their mailbox
+        stays, with its mail, until `DELETE /v0/users/{name}/mailbox`. A token already checked keeps
         working until the API's short cache of it runs out. Admins cannot
         remove themselves (another admin can), superusers (managed in the
         identity itself) or service accounts (the platform's).
@@ -370,7 +371,8 @@ paths:
       operationId: lockUser
       description: |
         Locks a person out: no sign-in, and their open invite, app
-        passwords, tokens and identity sessions end. Apps keep their own
+        passwords, mail passwords, tokens and identity sessions end; their
+        mail stays. Apps keep their own
         sessions until those run out, and a token already checked keeps
         working until the API's short cache of it runs out. Admins cannot
         lock themselves; superusers and service accounts are refused.
@@ -419,7 +421,8 @@ paths:
         app passwords and the sessions end too: the way back in is a reset
         link (`POST /v0/users/{name}/invite`), which sets a new password;
         with a second factor required, the next sign-in sets up a new one.
-        Someone without a device keeps their password. Not on oneself.
+        Someone without a device keeps their password. Their mailbox's
+        passwords end in any case; the mail stays. Not on oneself.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: Removed., content: {application/json: {schema: {$ref: "#/components/schemas/Removed"}}}}
@@ -427,6 +430,82 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/mailboxes:
+    get:
+      operationId: listMailboxes
+      description: |
+        The people's mailboxes on the cell's own mail server, by name, and
+        the server mail clients use: IMAP and SMTP, both with TLS, the
+        address as login and an app password of the mailbox. 409 on a cell
+        without its own mail server.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The mailboxes., content: {application/json: {schema: {$ref: "#/components/schemas/Mailboxes"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/mailbox:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: createMailbox
+      description: |
+        Gives a person the mailbox `<username>@<cell domain>`, without a
+        password yet. The username must be a plain address (lowercase
+        letters, digits and . _ -); names the mail server needs itself,
+        such as postmaster, are refused. Mail reaches it once the domain's
+        MX record points at the server (`GET /v0/mail`).
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: Created., content: {application/json: {schema: {$ref: "#/components/schemas/Mailbox"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeMailbox
+      description: Removes a mailbox with all its mail. It cannot be undone.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/mailbox/passwords:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: createMailPassword
+      description: |
+        Makes a password for one mail client of the person's mailbox. The
+        answer holds it, once; nothing shows it again. Refused while the
+        person is locked.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/MailPasswordRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: Created., content: {application/json: {schema: {$ref: "#/components/schemas/NewMailPassword"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/mailbox/passwords/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+      - {name: id, in: path, required: true, schema: {type: string, maxLength: 64}}
+    delete:
+      operationId: removeMailPassword
+      description: Ends one password of the mailbox; the mail client using it is out.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/security:
     get:
       operationId: getSecurity
@@ -1371,6 +1450,51 @@ components:
       required: [removed]
       properties:
         removed: {type: integer, description: Second-factor devices removed.}
+    Mailboxes:
+      type: object
+      additionalProperties: false
+      required: [domain, host, imapPort, smtpPort, mailboxes]
+      properties:
+        domain: {type: string, description: "The domain of every address: <username>@<domain>."}
+        host: {type: string, description: "The server mail clients set for IMAP and SMTP."}
+        imapPort: {type: integer, description: "IMAP with TLS."}
+        smtpPort: {type: integer, description: "SMTP with TLS, for sending."}
+        mailboxes: {type: array, items: {$ref: "#/components/schemas/Mailbox"}}
+    Mailbox:
+      type: object
+      additionalProperties: false
+      required: [name, address, description, created, used, passwords, person]
+      properties:
+        name: {type: string, description: "The person's username."}
+        address: {type: string, description: "Also the login of mail clients."}
+        description: {type: string, description: "The person's name when the mailbox was made."}
+        created: {type: string, format: date-time}
+        used: {type: integer, description: "Bytes of mail."}
+        passwords: {type: array, items: {$ref: "#/components/schemas/MailPassword"}}
+        person: {type: string, enum: [active, locked, removed], description: "removed: the person is gone, the mail is left."}
+    MailPassword:
+      type: object
+      additionalProperties: false
+      required: [id, description, created]
+      properties:
+        id: {type: string}
+        description: {type: string, description: "Where it is used, such as Phone."}
+        created: {type: string, format: date-time}
+    NewMailPassword:
+      type: object
+      additionalProperties: false
+      required: [id, description, created, secret]
+      properties:
+        id: {type: string}
+        description: {type: string}
+        created: {type: string, format: date-time}
+        secret: {type: string, description: "The password; shown only here."}
+    MailPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [description]
+      properties:
+        description: {type: string, minLength: 1, maxLength: 100, description: "Where it is used, such as Phone."}
     UserRequest:
       type: object
       additionalProperties: false
@@ -1786,13 +1910,13 @@ components:
             from: {type: string, description: "Its sender."}
             records:
               type: array
-              description: The DNS records receivers check before they take its mail.
+              description: The DNS records receivers check before they take its mail, and MX, which brings mail for the domain to it.
               items:
                 type: object
                 additionalProperties: false
                 required: [type, name, value, set]
                 properties:
-                  type: {type: string, enum: [TXT, A, AAAA, PTR]}
+                  type: {type: string, enum: [TXT, A, AAAA, PTR, MX]}
                   name: {type: string, description: "The name, for PTR the address (set at the hosting provider)."}
                   value: {type: string}
                   set: {type: boolean, description: "DNS answers with it now."}
