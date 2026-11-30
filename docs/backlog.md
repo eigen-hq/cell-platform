@@ -48,7 +48,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Try on a copy: before it proposes a risky change, an agent applies it to a restored copy of the app and runs the checks there | open | Restore as a copy, checks on a change |
 | Approval policy: what the platform can undo applies itself, a person decides the rest (E-95) | decided, open | Autonomy levels |
 | Update policy | open | O-09 |
-| Roles in the console: managers approve for their department, auditors read only | built | E-114 |
+| Roles in the console: managers approve for their department, auditors read only | built | E-115 |
 
 ### Apps in operation
 
@@ -87,7 +87,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Diagnosis by the ops agent | running | |
 | Metrics: CPU, RAM, disk per app and cell, history | CPU and memory per container and machine, now and over 1 h, 24 h or 7 d, running (E-87); disk history open | Metrics component |
 | Availability and response times per app: two probes per app (blackbox_exporter, read by the collector), one through the public address for what people reach, the login included, and one inside the cell straight to the app's service for the app itself; requests, errors and durations per app from the ingress | open | Metrics |
-| Action record: every action in the cell (changes, restores, restarts, rollbacks, machines joining or leaving, cell settings), by people, agents or the operator, with actor, start and end, targets, what it affected, outcome and task; in the platform database | built (E-113): every changing API call and the operator's runs; machines joining or leaving open; not yet verified on a cell | Platform database |
+| Action record: every action in the cell (changes, restores, restarts, rollbacks, machines joining or leaving, cell settings), by people, agents or the operator, with actor, start and end, targets, what it affected, outcome and task; in the platform database | built (E-114): every changing API call and the operator's runs; machines joining or leaving open; not yet verified on a cell | Platform database |
 | Impact of every change: every action record (by people, agents or the operator) is a marker on every chart it touches; each shows the key figures of what it affected 1 hour, 1 day and 1 week before and after, with the other actions in the same window; computed by the API, no model | open | Action record, metrics, availability and response times per app |
 | Trends: what shifted in the cell over a period, next to the changes around it | open | Impact of every change |
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
@@ -116,8 +116,8 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Feature | Status | Depends on |
 |---|---|---|
 | Change history with originator and result | running | |
-| Audit log with export | built (E-113): console audit log per period with CSV export; not yet verified on a cell | Action record |
-| Security overview: second factor, orphaned accounts, admins (E-110) | built, not yet verified on a cell | |
+| Audit log with export | built (E-114): console audit log per period with CSV export; not yet verified on a cell | Action record |
+| Security overview: second factor, orphaned accounts, admins (E-111) | built, not yet verified on a cell | |
 | What goes to the model provider | open | E-48 |
 | Who can open what, what leaves the cell | open | Data access per app |
 | Escalation to human support (only with consent, time-limited, logged) | open | |
@@ -145,13 +145,13 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 |---|---|---|
 | Accounts and groups, members, app password | running | |
 | Access per app through groups | running | |
-| Departments and teams as structure of the identity service (E-112) | built, not yet verified on a cell | |
+| Departments and teams as structure of the identity service (E-113) | built, not yet verified on a cell | |
 | Invite a person: a mail with a link, the person sets password and second factor; no credentials sent by hand | built, not yet verified on a cell | System mail |
 | Remove a person (admins; not themselves, superusers or service accounts) | built, not yet verified on a cell | |
 | Change a person's name and mail address (admins, console and API; not superusers or service accounts) | built, not yet verified on a cell | |
 | Person changes with approval | open | |
-| Account help: reset link, second factor, sign-out, lock (E-109) | built, not yet verified on a cell | |
-| Login policy: second factor required, password length (E-111) | built, not yet verified on a cell | |
+| Account help: reset link, second factor, sign-out, lock (E-110) | built, not yet verified on a cell | |
+| Login policy: second factor required, password length (E-112) | built, not yet verified on a cell | |
 
 ### Agents
 

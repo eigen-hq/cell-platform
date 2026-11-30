@@ -1,6 +1,6 @@
 // Package store keeps the records of the platform database (E-98) that
 // are not desired state: the items of task transcripts, the notes agents
-// keep across tasks (E-105) and the record of every action (E-113). Only
+// keep across tasks (E-105) and the record of every action (E-114). Only
 // the platform API reaches it.
 package store
 
