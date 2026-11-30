@@ -128,8 +128,12 @@ spec:
             limits: {memory: 1Gi}
           securityContext:
             allowPrivilegeEscalation: false
+            # The image's binary carries this file capability; without it
+            # in the bounding set the kernel refuses to start it. The
+            # sysctl above is what lets it bind the mail ports.
             capabilities:
               drop: [ALL]
+              add: [NET_BIND_SERVICE]
       volumes:
         - name: config
           configMap:
@@ -181,7 +185,7 @@ spec:
   ingress:
     - from:
         - ipBlock: {cidr: 0.0.0.0/0}
-        - ipBlock: {cidr: ::/0}
+        - ipBlock: {cidr: "::/0"}
       ports:
         - port: 25
         - port: 465

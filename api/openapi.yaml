@@ -452,8 +452,9 @@ paths:
         Gives a person the mailbox `<username>@<cell domain>`, without a
         password yet. The username must be a plain address (lowercase
         letters, digits and . _ -); names the mail server needs itself,
-        such as postmaster, are refused. Mail reaches it once the domain's
-        MX record points at the server (`GET /v0/mail`).
+        such as postmaster, are refused, as are superusers and machine
+        accounts. Mail reaches it once the domain's MX record points at the
+        server (`GET /v0/mail`).
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: Created., content: {application/json: {schema: {$ref: "#/components/schemas/Mailbox"}}}}
@@ -480,7 +481,8 @@ paths:
       description: |
         Makes a password for one mail client of the person's mailbox. The
         answer holds it, once; nothing shows it again. Refused while the
-        person is locked.
+        person is locked, and for a mailbox an earlier person of the same
+        username left (listed as removed): remove that mailbox first.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/MailPasswordRequest"}}}
@@ -1471,7 +1473,7 @@ components:
         created: {type: string, format: date-time}
         used: {type: integer, description: "Bytes of mail."}
         passwords: {type: array, items: {$ref: "#/components/schemas/MailPassword"}}
-        person: {type: string, enum: [active, locked, removed], description: "removed: the person is gone, the mail is left."}
+        person: {type: string, enum: [active, locked, removed], description: "removed: the person is gone, the mail is left; also when a later person took over the username."}
     MailPassword:
       type: object
       additionalProperties: false

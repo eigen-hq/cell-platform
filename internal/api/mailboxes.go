@@ -18,7 +18,7 @@ import (
 // Mailboxes is the own mail server's side; *stalwart.Client.
 type Mailboxes interface {
 	List(ctx context.Context) ([]stalwart.Mailbox, error)
-	Create(ctx context.Context, name, description string) (stalwart.Mailbox, error)
+	Create(ctx context.Context, name, description, owner string) (stalwart.Mailbox, error)
 	Remove(ctx context.Context, name string) error
 	AddPassword(ctx context.Context, name, description string) (stalwart.Password, string, error)
 	RemovePassword(ctx context.Context, name, id string) error
@@ -81,20 +81,33 @@ func (s *Server) mailServer(ctx context.Context) (Mailboxes, *ownMail, error) {
 }
 
 // person is the active person of that name: 404 without one, 409 while
-// locked.
+// locked. Superusers and machine accounts get no mailbox, as they get no
+// invite: mail to their address could reset their sign-in.
 func (s *Server) person(ctx context.Context, name string) (authentik.User, error) {
 	users, err := s.Identity.ListUsers(ctx)
 	if err != nil {
 		return authentik.User{}, identityError(err)
 	}
 	i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == name })
-	if i < 0 {
+	switch {
+	case i < 0:
 		return authentik.User{}, errorf(http.StatusNotFound, "no person %q", name)
-	}
-	if !users[i].Active {
+	case users[i].Superuser || users[i].Machine:
+		return authentik.User{}, errorf(http.StatusForbidden, "%s is a superuser or machine account; those get no mailbox", name)
+	case !users[i].Active:
 		return authentik.User{}, errorf(http.StatusConflict, "%s is locked", name)
 	}
 	return users[i], nil
+}
+
+// owner is the person a mailbox was made for. A later person of the same
+// username is not: the mail is the earlier one's.
+func owner(users []authentik.User, m stalwart.Mailbox) (authentik.User, bool) {
+	i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == m.Name && u.UID == m.Owner })
+	if i < 0 || m.Owner == "" {
+		return authentik.User{}, false
+	}
+	return users[i], true
 }
 
 func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -113,8 +126,8 @@ func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller
 	out := mailboxesView{Domain: o.domain, Host: "mail." + o.domain, IMAPPort: imapPort, SMTPPort: smtpPort, Mailboxes: []mailboxView{}}
 	for _, m := range list {
 		v := mailboxView{Mailbox: m, Person: "removed"}
-		if i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == m.Name }); i >= 0 {
-			v.Person = map[bool]string{true: "active", false: "locked"}[users[i].Active]
+		if u, ok := owner(users, m); ok {
+			v.Person = map[bool]string{true: "active", false: "locked"}[u.Active]
 		}
 		out.Mailboxes = append(out.Mailboxes, v)
 	}
@@ -138,7 +151,7 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request, _ *Caller
 	if err != nil {
 		return err
 	}
-	m, err := mb.Create(r.Context(), name, u.Name)
+	m, err := mb.Create(r.Context(), name, u.Name, u.UID)
 	if err != nil {
 		return mailboxError(err)
 	}
@@ -175,8 +188,18 @@ func (s *Server) createMailPassword(w http.ResponseWriter, r *http.Request, _ *C
 	}
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
-	if _, err := s.person(r.Context(), name); err != nil {
+	u, err := s.person(r.Context(), name)
+	if err != nil {
 		return err
+	}
+	list, err := mb.List(r.Context())
+	if err != nil {
+		return mailboxError(err)
+	}
+	if i := slices.IndexFunc(list, func(m stalwart.Mailbox) bool { return m.Name == name }); i >= 0 {
+		if _, ok := owner([]authentik.User{u}, list[i]); !ok {
+			return errorf(http.StatusConflict, "%s@ holds the mail of an earlier person of that name; remove the mailbox first", name)
+		}
 	}
 	p, secret, err := mb.AddPassword(r.Context(), name, req.Description)
 	if err != nil {
