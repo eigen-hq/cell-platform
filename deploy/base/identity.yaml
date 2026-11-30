@@ -337,9 +337,12 @@ data:
           re_evaluate_policies: false
           policy_engine_mode: any
           invalid_response_action: retry
-      # Where it was bound before.
+      # Where it was bound before, removed only while it is there: authentik
+      # deletes one that is gone as an unsaved copy and fails the file.
       - model: authentik_flows.flowstagebinding
         state: absent
+        conditions:
+          - !Find [authentik_flows.flowstagebinding, [target__slug, cell-invite], [stage__name, cell-invite-second-factor], [order, 30]]
         identifiers:
           target: !KeyOf flow
           stage: !KeyOf second-factor

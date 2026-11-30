@@ -45,6 +45,25 @@ func platformToken(t *testing.T, where string, env []corev1.EnvVar, name string)
 	t.Errorf("%s: no %s", where, name)
 }
 
+// A blueprint removes an object only while it is there: authentik deletes
+// one that is already gone as an unsaved copy and fails, and the whole
+// file with it, so what the file declares besides never applies.
+func TestBlueprintsRemoveOnlyWhatIsThere(t *testing.T) {
+	for _, doc := range docs(t, "identity.yaml", "ConfigMap") {
+		var cm corev1.ConfigMap
+		if err := yaml.Unmarshal([]byte(doc), &cm); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range cm.Data {
+			for entry := range strings.SplitSeq(data, "\n  - model: ") {
+				if cm.Name == "identity-blueprints" && strings.Contains(entry, "state: absent") && !strings.Contains(entry, "conditions:\n      - !Find [") {
+					t.Errorf("blueprint %s removes an object it does not find first:\n%s", name, entry)
+				}
+			}
+		}
+	}
+}
+
 // Operator and API talk to authentik with the platform's own account, not
 // the bootstrap token of akadmin (E-77); the installer creates its token, and
 // authentik's worker makes the account from the blueprint with that token.
