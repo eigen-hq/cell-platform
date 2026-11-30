@@ -192,6 +192,23 @@ func TestMailboxes(t *testing.T) {
 	if code, _ := h.do("DELETE", "/v0/users/nobody/mailbox", "admin", nil); code != 404 {
 		t.Errorf("remove no mailbox: %d", code)
 	}
+
+	// An invite goes into no mailbox on the cell but the person's own.
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "bob", "name": "Bob", "email": "Alice@Example.org"})
+	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 409 {
+		t.Errorf("invite into another mailbox: %d", code)
+	}
+	h.do("PATCH", "/v0/users/bob", "admin", map[string]any{"email": "Bob@example.ORG"})
+	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 201 {
+		t.Errorf("invite into the own mailbox: %d", code)
+	}
+	// The API makes only lowercase names, authentik itself also others.
+	f.mu.Lock()
+	f.users["Bob"] = authentik.User{Username: "Bob", Name: "Other Bob", Email: "bob@example.org", Active: true}
+	f.mu.Unlock()
+	if code, _ := h.do("POST", "/v0/users/Bob/invite", "admin", nil); code != 409 {
+		t.Errorf("invite into the mailbox of another case: %d", code)
+	}
 }
 
 // A lock that comes while a mail password is being made waits for it and
@@ -240,5 +257,39 @@ func TestMailPasswordDuringLock(t *testing.T) {
 	}
 	if n := len(mail.boxes["bob"].Passwords); n != 0 {
 		t.Errorf("%d password made during the lock outlived it", n)
+	}
+}
+
+// A change of address that comes while an invite is going out waits for
+// it: the invite goes to the address it was checked for.
+func TestAddressDuringInvite(t *testing.T) {
+	h := newHarness(t)
+	cm := &corev1.ConfigMap{}
+	cm.Namespace, cm.Name = "cell-system", cell.OwnMail
+	cm.Data = map[string]string{"domain": "example.org", "address": "192.0.2.1", "selector": "mail", "dkim": "KEY"}
+	if err := h.server.Kube.Create(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "bob", "name": "Bob", "email": "bob@example.org"})
+	f := h.server.Identity.(*fakeIdentity)
+	f.inviting, f.release = make(chan struct{}), make(chan struct{})
+	invited, changed := make(chan int, 1), make(chan int, 1)
+	go func() {
+		code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil)
+		invited <- code
+	}()
+	<-f.inviting
+	go func() {
+		code, _ := h.do("PATCH", "/v0/users/bob", "admin", map[string]any{"email": "alice@example.org"})
+		changed <- code
+	}()
+	select {
+	case <-changed:
+		t.Error("the address changed while an invite was going out")
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(f.release)
+	if code := <-invited; code != 201 {
+		t.Errorf("invite: %d", code)
 	}
 }
