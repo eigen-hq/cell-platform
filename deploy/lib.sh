@@ -236,7 +236,7 @@ PY
 # s3_env_ok stops the installer before it changes anything when the
 # CELL_BACKUP_S3_* variables name an endpoint it refuses (E-68) or hold
 # what rclone's config parser reads as more than the value, as
-# cell.S3RcloneConf refuses it.
+# cell.TargetRequest.Check refuses it.
 s3_env_ok() {
   local v bad="[\"'\`%\\#;]"
   for v in CELL_BACKUP_S3_ENDPOINT CELL_BACKUP_S3_ACCESS_KEY CELL_BACKUP_S3_SECRET_KEY CELL_BACKUP_S3_REGION; do
