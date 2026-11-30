@@ -95,7 +95,8 @@ var policyMu sync.Mutex
 
 // SetLoginPolicy changes both. A required second factor is set up with the
 // invite's own stages; without them it would lock out everyone who has
-// none, so their absence changes nothing.
+// none, so their absence changes nothing. The stage names them either way:
+// that marks the policy as set, which EnsureLoginPolicy keeps.
 func (c *Client) SetLoginPolicy(ctx context.Context, p LoginPolicy) (LoginPolicy, error) {
 	policyMu.Lock()
 	defer policyMu.Unlock()
@@ -107,17 +108,17 @@ func (c *Client) SetLoginPolicy(ctx context.Context, p LoginPolicy) (LoginPolicy
 	if err != nil {
 		return LoginPolicy{}, err
 	}
-	factor := map[string]any{"not_configured_action": "skip"}
-	if p.SecondFactorRequired {
-		setup := []any{}
-		for _, s := range [][2]string{{"stages/authenticator/totp/", "cell-invite-totp"}, {"stages/authenticator/webauthn/", "cell-invite-webauthn"}} {
-			obj, err := c.named(ctx, s[0], s[1])
-			if err != nil {
-				return LoginPolicy{}, err
-			}
-			setup = append(setup, obj["pk"])
+	setup := []any{}
+	for _, s := range [][2]string{{"stages/authenticator/totp/", "cell-invite-totp"}, {"stages/authenticator/webauthn/", "cell-invite-webauthn"}} {
+		obj, err := c.named(ctx, s[0], s[1])
+		if err != nil {
+			return LoginPolicy{}, err
 		}
-		factor = map[string]any{"not_configured_action": "configure", "configuration_stages": setup}
+		setup = append(setup, obj["pk"])
+	}
+	factor := map[string]any{"not_configured_action": "skip", "configuration_stages": setup}
+	if p.SecondFactorRequired {
+		factor["not_configured_action"] = "configure"
 	}
 	// authentik shows the message as it is when a password breaks a rule.
 	if err := c.do(ctx, http.MethodPatch, fmt.Sprintf("policies/password/%v/", rules["pk"]), map[string]any{
@@ -129,4 +130,23 @@ func (c *Client) SetLoginPolicy(ctx context.Context, p LoginPolicy) (LoginPolicy
 		return LoginPolicy{}, err
 	}
 	return p, nil
+}
+
+// EnsureLoginPolicy requires a second factor on a cell whose policy nobody
+// has set yet: the identity's own sign-in stage names no setup stages until
+// SetLoginPolicy writes them. A policy an admin set, on or off, stays.
+func (c *Client) EnsureLoginPolicy(ctx context.Context) error {
+	stage, err := c.named(ctx, "stages/authenticator/validate/", signInSecondFactor)
+	if err != nil {
+		return err
+	}
+	if setup, _ := stage["configuration_stages"].([]any); len(setup) > 0 {
+		return nil
+	}
+	_, n, err := c.passwordMinLength(ctx)
+	if err != nil {
+		return err
+	}
+	_, err = c.SetLoginPolicy(ctx, LoginPolicy{SecondFactorRequired: true, PasswordMinLength: n})
+	return err
 }

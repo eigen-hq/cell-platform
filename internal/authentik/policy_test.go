@@ -79,6 +79,38 @@ func TestLoginPolicy(t *testing.T) {
 	}
 }
 
+// A cell asks for a second factor until an admin decides otherwise; what an
+// admin decided stays across restarts of the API.
+func TestEnsureLoginPolicy(t *testing.T) {
+	api := newFakeAPI()
+	stage := map[string]any{"pk": "s-mfa", "name": "default-authentication-mfa-validation", "not_configured_action": "skip", "configuration_stages": []any{}}
+	rules := map[string]any{"pk": "p-rules", "name": "cell-password-rules", "length_min": 12}
+	api.objects["stages/authenticator/validate/"] = []map[string]any{stage}
+	api.objects["policies/password/"] = []map[string]any{rules}
+	api.objects["stages/authenticator/totp/"] = []map[string]any{{"pk": "s-totp", "name": "cell-invite-totp"}}
+	api.objects["stages/authenticator/webauthn/"] = []map[string]any{{"pk": "s-webauthn", "name": "cell-invite-webauthn"}}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
+	ctx := context.Background()
+
+	if err := c.EnsureLoginPolicy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := c.LoginPolicy(ctx); err != nil || p != (LoginPolicy{SecondFactorRequired: true, PasswordMinLength: 12}) {
+		t.Fatalf("a new cell: %+v %v", p, err)
+	}
+	if _, err := c.SetLoginPolicy(ctx, LoginPolicy{PasswordMinLength: 12}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.EnsureLoginPolicy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := c.LoginPolicy(ctx); err != nil || p.SecondFactorRequired {
+		t.Fatalf("turned off, then the API restarted: %+v %v", p, err)
+	}
+}
+
 // Two changes at once end as one of them, never a mix: the first is held
 // after its rules are written while the second runs.
 func TestLoginPolicyConcurrent(t *testing.T) {

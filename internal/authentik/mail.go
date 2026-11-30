@@ -20,8 +20,8 @@ import (
 const (
 	// MailStage is the email stage that holds the cell's mail settings.
 	MailStage = "cell-mail"
-	// InviteFlow is the flow an invite link opens: set a password and a
-	// second factor.
+	// InviteFlow is the flow an invite link opens: prove a second factor
+	// if one is set up, then set a password.
 	InviteFlow = "cell-invite"
 	// inviteTemplate is mounted from ConfigMap identity-mail-templates.
 	inviteTemplate = "cell-invite.html"

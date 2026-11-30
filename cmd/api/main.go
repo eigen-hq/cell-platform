@@ -115,6 +115,10 @@ func run(log *slog.Logger) error {
 				return err
 			}
 		}
+		// A new cell asks everyone for a second factor; admins may turn it off.
+		if err := identity.EnsureLoginPolicy(ctx); err != nil {
+			return err
+		}
 		// The console is for the people who run the cell: admins change it,
 		// managers decide for their departments, auditors and viewers read it.
 		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupManagers, cellapi.GroupAuditors, cellapi.GroupViewers}); err != nil {

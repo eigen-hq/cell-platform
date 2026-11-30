@@ -175,7 +175,8 @@ data:
   # Invites (E-79): the API makes a recovery link of the person on this
   # flow (it sets it as the brand's recovery flow). The link brings the
   # person along; without one the flow does not open. The person sets a
-  # password and a second factor, then is signed in.
+  # password, then is signed in; the sign-in asks for a second factor later
+  # when the login policy requires one.
   invite.yaml: |
     version: 1
     metadata:
@@ -296,10 +297,7 @@ data:
           name: cell-invite-second-factor
         attrs:
           device_classes: [totp, webauthn]
-          not_configured_action: configure
-          configuration_stages:
-            - !KeyOf totp
-            - !KeyOf webauthn
+          not_configured_action: skip
       - model: authentik_stages_user_login.userloginstage
         id: login
         identifiers:
@@ -325,8 +323,8 @@ data:
           policy_engine_mode: any
           invalid_response_action: retry
       # The second factor comes first: a person who has one proves it
-      # before the link may replace their password; a new person sets one
-      # up. Behind the password, a re-invite would lock them out.
+      # before the link may replace their password; a new person has none
+      # and goes on. Behind the password, a re-invite would lock them out.
       - model: authentik_flows.flowstagebinding
         identifiers:
           target: !KeyOf flow
@@ -380,7 +378,7 @@ data:
         <table border="0">
           <tr>
             <td align="center" style="max-width: 300px; padding: 20px 0; color: #212124;">
-              {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Use the button below to set your password and a second factor.{% endblocktrans %}
+              {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Use the button below to set your password.{% endblocktrans %}
             </td>
           </tr>
           <tr>
@@ -402,7 +400,7 @@ data:
   cell-invite.txt: |
     {% load i18n %}{% load humanize %}{% autoescape off %}{% blocktrans with name=user.name %}Hi {{ name }},{% endblocktrans %}
 
-    {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Open the link below to set your password and a second factor.{% endblocktrans %}
+    {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Open the link below to set your password.{% endblocktrans %}
     {{ url }}
 
     {% blocktrans with expires=expires|date:"j F Y, H:i e" %}The link is valid until {{ expires }} and signs in as you: do not pass it on. If you did not expect this mail, ignore it.{% endblocktrans %}

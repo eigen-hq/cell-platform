@@ -346,8 +346,10 @@ paths:
     post:
       operationId: inviteUser
       description: |
-        Invites a person: a link with which they set a password and a
-        second factor, valid for 7 days. With mail set (`PUT /v0/mail`)
+        Invites a person: a link with which they set a password, valid
+        for 7 days. Someone who has a second factor proves it first; with
+        a second factor required, someone without one sets it up at the
+        next sign-in. With mail set (`PUT /v0/mail`)
         and an address on file the cell mails it; otherwise the answer
         holds it to hand over. Until it expires the link signs in as that
         person, also more than once; a new invite replaces it. Superusers
@@ -415,9 +417,9 @@ paths:
         lost theirs. The normal sign-in skips a second factor nobody has,
         and takes an app password as the password, so the password, the
         app passwords and the sessions end too: the way back in is a reset
-        link (`POST /v0/users/{name}/invite`), whose flow sets up a new
-        second factor first. Someone without a device keeps their password. Not on
-        oneself.
+        link (`POST /v0/users/{name}/invite`), which sets a new password;
+        with a second factor required, the next sign-in sets up a new one.
+        Someone without a device keeps their password. Not on oneself.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: Removed., content: {application/json: {schema: {$ref: "#/components/schemas/Removed"}}}}

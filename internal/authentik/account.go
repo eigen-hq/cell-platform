@@ -118,8 +118,8 @@ var deviceKinds = map[string]string{
 // the lost device may be signed in, so the sessions end too. All of it
 // happens while the devices are still there: a failed step leaves them, so
 // a retry runs every step again instead of stopping at "no device". The way back
-// in is a reset link, whose flow sets up a new second factor before the
-// password.
+// in is a reset link, which sets a new password; with a second factor
+// required, the next sign-in sets up a new one.
 // A person without a device keeps their password; nothing got weaker. A
 // device of a kind this adapter does not know is an error with nothing
 // changed: the person would keep a factor the admin believes gone.
