@@ -10,6 +10,7 @@
   import { isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
+  import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import {
     agents,
@@ -289,7 +290,7 @@
     <a class="change row" href={itemPath("/changes", n)}>
       {#if c}<Logo app={byName.get(c.app) ?? { name: c.app }} title={title(c.app)} size={24} />{:else}<Tile icon="changes" size={24} />{/if}
       <span class="ct">{c ? headline(c, title(c.app)) : n}</span>
-      {#if e}<Tag tone={e.tone === "ok" ? "ok" : e.tone === "bad" ? "warn" : "neutral"}>{e.label}</Tag>{/if}
+      {#if e}<Tag tone={tagTone(e.tone)}>{e.label}</Tag>{/if}
       <Icon name="right" size={14} stroke={2} />
     </a>
   {/if}
