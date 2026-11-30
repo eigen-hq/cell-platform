@@ -34,6 +34,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Light and dark tone | running | |
 | First setup of a new cell | open | |
 | Platform database: one Postgres (`cell-db`) for records that are not desired state (task conversations, model usage, later memory and the context index); only the API reaches it, except own apps writing to the context index; backed up like an app's database, restored by `make dr-test`; after a restore, conversations whose header is gone come back read-only and no run resumes, and the test proves that no finished change runs again; today's tasks move in once | built: `cell-db` with the transcripts of tasks (E-98); backup, `make dr-test`, model usage and the move of today's tasks open | |
+| Platform database survives an outage: on a cell with two or more machines, `cell-db` runs a standby on another machine with automatic failover, so a lost Postgres pod or machine does not stop changes through the API (each change writes its audit row first); one machine keeps one instance; the API reconnects without a restart; a test kills the primary and a change succeeds afterwards; later, only if outages show up: audit rows held in Kubernetes while the database is down | open | Platform database |
 
 ### Approvals
 
