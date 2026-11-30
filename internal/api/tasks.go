@@ -31,8 +31,7 @@ const TaskHeader = "X-Cell-Task"
 // answer names the steps that show what it found (E-100).
 const StepHeader = "X-Cell-Step"
 
-// maxSteps keeps a runaway agent from growing a task without end.
-const maxSteps = 200
+const maxSteps = cellv1.MaxSteps
 
 // taskFree are the calls an agent makes outside a task: finding, claiming
 // and finishing tasks, hearing of new ones, recording their transcripts,
@@ -140,6 +139,8 @@ type replyView struct {
 	By   string    `json:"by"`
 	At   time.Time `json:"at"`
 	Text string    `json:"text"`
+	// Change: the reply is the platform's news of this change (E-109).
+	Change string `json:"change,omitempty"`
 }
 
 func viewTask(t *cellv1.Task) taskView {
@@ -152,7 +153,7 @@ func viewTask(t *cellv1.Task) taskView {
 		v.Phase = string(cellv1.RunPending)
 	}
 	if r := t.Status.Reply; r != nil {
-		v.Reply = &replyView{By: r.By, At: r.At.Time, Text: r.Text}
+		v.Reply = &replyView{By: r.By, At: r.At.Time, Text: r.Text, Change: r.Change}
 	}
 	if st := t.Status.Stopped; st != nil {
 		v.Stopped = &stopView{By: st.By, At: st.At.Time}
@@ -368,6 +369,11 @@ func (s *Server) finishTask(w http.ResponseWriter, r *http.Request, c *Caller) e
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
 		}
+		// The news of a change is answered with a receipt (E-109); a plain
+		// result would end the task as if the change were seen to.
+		if news := t.Status.Reply; req.Answer == nil && !req.Failed && !req.Waiting && news != nil && news.Change != "" {
+			return errorf(http.StatusBadRequest, "the news of change %s needs an answer with a receipt for it", news.Change)
+		}
 		result := req.Result
 		if req.Answer != nil {
 			if err := s.checkAnswer(r.Context(), t, req.Answer); err != nil {
@@ -377,6 +383,13 @@ func (s *Server) finishTask(w http.ResponseWriter, r *http.Request, c *Caller) e
 				return nil
 			}
 			result = cut(render(req.Answer), maxResult)
+			// checkAnswer let only a receipt for it answer the news.
+			if news := t.Status.Reply; news != nil && news.Change != "" {
+				if t.Status.Received == nil {
+					t.Status.Received = map[string]string{}
+				}
+				t.Status.Received[news.Change] = cell.NewsID(news.Text)
+			}
 		}
 		now := metav1.NewTime(s.now())
 		t.Status.Phase, t.Status.Result, t.Status.Answer, t.Status.FinishedAt = cellv1.RunSucceeded, result, req.Answer, &now
@@ -412,7 +425,8 @@ func cut(s string, n int) string {
 
 // checkAnswer refuses an answer the task cannot keep or the console could
 // not show: too long, steps the task does not have, more than one
-// recommended option, a change of another task (E-100).
+// recommended option, a change of another task (E-100), news of a change
+// left without a receipt, or a receipt the change contradicts (E-109).
 func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.TaskAnswer) error {
 	long := func(what, v string, most int) error {
 		if n := utf8.RuneCountInString(v); n > most {
@@ -476,21 +490,65 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		if changes++; changes > 1 {
 			return bad("at most one option names a change")
 		}
-		// One message for a change that does not exist and one of another
-		// task: an agent learns no names of changes outside its task.
-		var cr cellv1.ChangeRequest
-		err := s.Kube.Get(ctx, client.ObjectKey{Name: o.Change}, &cr)
-		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsInvalid(err) {
+		cr, err := s.taskChange(ctx, t, o.Change)
+		if err != nil {
 			return err
 		}
-		if err != nil || cr.Spec.Task != t.Name {
+		if cr == nil {
 			return bad("option %d names change %q, which this task did not propose", i+1, o.Change)
 		}
 	}
 	if recommended > 1 {
 		return bad("at most one option is recommended")
 	}
+	return s.checkReceipt(ctx, t, a.Receipt)
+}
+
+// checkReceipt refuses a receipt for a change of another task or one that
+// has not ended, "worked" for a change that never applied, and an answer
+// to the news of a change without a receipt for it (E-109).
+func (s *Server) checkReceipt(ctx context.Context, t *cellv1.Task, rc *cellv1.TaskReceipt) error {
+	bad := func(format string, args ...any) error { return errorf(http.StatusBadRequest, format, args...) }
+	if news := t.Status.Reply; news != nil && news.Change != "" && (rc == nil || rc.Change != news.Change) {
+		return bad("the answer to the news of change %s needs a receipt for it", news.Change)
+	}
+	if rc == nil {
+		return nil
+	}
+	switch rc.Outcome {
+	case "worked", "didNotWork", "unclear":
+	default:
+		return bad("the receipt's outcome must be worked, didNotWork or unclear")
+	}
+	cr, err := s.taskChange(ctx, t, rc.Change)
+	if err != nil {
+		return err
+	}
+	if cr == nil {
+		return bad("the receipt names change %q, which this task did not propose", rc.Change)
+	}
+	if cr.Status.FinishedAt == nil {
+		return bad("change %s has not ended yet: a receipt follows its news", rc.Change)
+	}
+	if rc.Outcome == "worked" && cr.Status.Phase != cellv1.RunSucceeded {
+		return bad("change %s ended %s, so it did not work as proposed", rc.Change, cr.Status.Phase)
+	}
 	return nil
+}
+
+// taskChange is change name if task t proposed it, or nil. A change that
+// does not exist and one of another task look the same: an agent learns no
+// names of changes outside its task.
+func (s *Server) taskChange(ctx context.Context, t *cellv1.Task, name string) (*cellv1.ChangeRequest, error) {
+	var cr cellv1.ChangeRequest
+	err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &cr)
+	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsInvalid(err) {
+		return nil, err
+	}
+	if err != nil || cr.Spec.Task != t.Name {
+		return nil, nil
+	}
+	return &cr, nil
 }
 
 // render is an answer as plain text, the task's result.
@@ -532,6 +590,9 @@ func render(a *cellv1.TaskAnswer) string {
 			b.WriteString(" Change: " + o.Change)
 		}
 	}
+	if rc := a.Receipt; rc != nil {
+		fmt.Fprintf(&b, "\n\nReceipt for change %s: %s", rc.Change, rc.Outcome)
+	}
 	return b.String()
 }
 
@@ -570,11 +631,11 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		default:
 			return errorf(http.StatusConflict, "task %s is %s: reply when the agent has answered or asked", t.Name, viewTask(t).Phase)
 		}
-		if len(t.Status.Steps) >= maxSteps {
-			return errorf(http.StatusConflict, "task %s has %d steps, the most a task can have: start a new task", t.Name, maxSteps)
-		}
-		if err := s.holds(r.Context(), t); err != nil {
-			return err
+		if why, err := cell.CannotGoOn(r.Context(), s.Kube, t); err != nil || why != "" {
+			if err != nil {
+				return err
+			}
+			return errorf(http.StatusConflict, "%s: start a new task", why)
 		}
 		key, err := transcriptOf(t)
 		if err != nil {
@@ -626,23 +687,5 @@ func (s *Server) stopTask(w http.ResponseWriter, r *http.Request, c *Caller) err
 		return err
 	}
 	writeJSON(w, http.StatusOK, viewTask(t))
-	return nil
-}
-
-// holds refuses a reply that no agent could take: the task's agent is gone,
-// being deleted, made again (another UID) or no longer takes such tasks.
-func (s *Server) holds(ctx context.Context, t *cellv1.Task) error {
-	name, uid, ok := cell.AgentOf(t.Status.Assignee)
-	if !ok {
-		return errorf(http.StatusConflict, "task %s was not worked on by an agent: start a new task", t.Name)
-	}
-	var a cellv1.Agent
-	err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &a)
-	if client.IgnoreNotFound(err) != nil {
-		return err
-	}
-	if err != nil || string(a.UID) != uid || !a.DeletionTimestamp.IsZero() || !a.Spec.Takes(t.Spec.Kind, t.Spec.App) {
-		return errorf(http.StatusConflict, "agent %s that worked on task %s is gone or no longer takes it: start a new task", name, t.Name)
-	}
 	return nil
 }

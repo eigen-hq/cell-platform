@@ -141,6 +141,25 @@ test("a change with checks adds Verify, and Watch for a check that runs on", () 
   assert.deepEqual(at(c("Succeeded", [long("Failed"), long()])), ["apply:done:Applied", "verify:done:No check failed", "watch:failed:1 failed, watching the rest", "done:todo"]);
 });
 
+test("the answer to a change's news stands on that change, with the agent's verdict on Done", () => {
+  const answer = (outcome: string, options: object[] = []) =>
+    ({ kind: "diagnose", phase: "Succeeded", steps: [], answer: { summary: "s", options, receipt: { change: "cr-1", outcome } } }) as unknown as Task;
+  const c = (phase: Change["phase"]) => [{ name: "cr-1", phase, approval: { required: false, at: null } }] as unknown as Change[];
+  const at = (t: Task, changes: Change[]) => stages(t, changes).map((s) => `${s.key}:${s.state}${s.note ? `:${s.note}` : ""}`);
+  assert.deepEqual(at(answer("worked"), c("Succeeded")), ["approval:skipped:Not needed", "apply:done:Applied", "done:done:Worked"]);
+  // Applied, yet the problem is still there: not done.
+  assert.deepEqual(at(answer("didNotWork"), c("Succeeded")).at(-1), "done:failed:Did not work");
+  assert.deepEqual(at(answer("didNotWork"), c("RolledBack")).at(-1), "done:failed:Did not work");
+  assert.deepEqual(at(answer("unclear"), c("Succeeded")).at(-1), "done:done:Unclear");
+  // An answer that proposes the next change stands on that one, without the verdict.
+  const next = answer("didNotWork", [{ title: "Try 1.3", change: "cr-2", recommended: true }]);
+  assert.deepEqual(at(next, [...c("RolledBack"), { name: "cr-2", phase: "WaitingForApproval", approval: { required: true, at: null } }] as unknown as Change[]).slice(1), [
+    "approval:current:Waiting for you",
+    "apply:todo",
+    "done:todo",
+  ]);
+});
+
 test("a question without a change ends with its answer; a task at work has no stages", () => {
   const t = { kind: "ask", phase: "Succeeded", steps: [], answer: { summary: "s", understood: "u", findings: [{ claim: "a", status: "suspected" }] } } as unknown as Task;
   assert.deepEqual(

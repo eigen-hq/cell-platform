@@ -79,6 +79,13 @@ export const findingsTitle = (kind: Task["kind"]) => (kind === "diagnose" ? "Cau
 /** A finding's status in plain words. */
 export const findingState: Record<Finding["status"], string> = { confirmed: "Confirmed", suspected: "Suspected", ruledOut: "Ruled out" };
 
+/** The agent's verdict on a change it proposed, in plain words (E-109). */
+export const receiptWord: Record<NonNullable<NonNullable<Task["answer"]>["receipt"]>["outcome"], string> = {
+  worked: "Worked",
+  didNotWork: "Did not work",
+  unclear: "Unclear",
+};
+
 /** The key of an option in the list: a later answer that puts another
  * change in its place gets a fresh row, so no half-made decision on the
  * old change carries over to the new one. */
@@ -131,7 +138,8 @@ export function stages(t: Task, changes: Change[]): Stage[] {
   }
   const o = a.options ?? [];
   if (o.length) out.push({ key: "options", label: "Options", state: "done", note: o.find((x) => x.recommended)?.title ?? `${o.length} to choose from` });
-  const name = (o.find((x) => x.recommended && x.change) ?? o.find((x) => x.change))?.change;
+  // The answer to a change's news (E-109) is about that change, unless it proposes another.
+  const name = (o.find((x) => x.recommended && x.change) ?? o.find((x) => x.change))?.change ?? a.receipt?.change;
   if (!name) return [...out, { key: "done", label: "Done", state: "done", note: "" }];
   // A change the list does not hold yet stands nowhere, and is never done.
   const c = changes.find((x) => x.name === name);
@@ -200,7 +208,10 @@ export function stages(t: Task, changes: Change[]): Stage[] {
   }
   // A change still watched is in, not done.
   const settled = (c?.phase === "Succeeded" && !watching) || c?.phase === "Rejected";
-  return [...out, approval, apply, ...checks, { key: "done", label: "Done", state: settled ? "done" : "todo", note: "" }];
+  // The agent's verdict on the change; one that did not work is no done task.
+  const rc = a.receipt?.change === name ? a.receipt.outcome : undefined;
+  const state = rc === "didNotWork" ? "failed" : settled ? "done" : "todo";
+  return [...out, approval, apply, ...checks, { key: "done", label: "Done", state, note: rc ? receiptWord[rc] : "" }];
 }
 
 /** How deep the task page looks (E-107), from the answer alone to every message. */

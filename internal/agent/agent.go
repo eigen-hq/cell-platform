@@ -254,9 +254,12 @@ func (a *Agent) Take(ctx context.Context, name string) error {
 		a.Log.Info("ended elsewhere", "task", t.Name)
 		return nil
 	}
-	if err != nil && ans.Answer != nil {
-		// The answer passed the check but not the finish: the task changed
-		// in between, for example its change was deleted.
+	if err != nil && !ans.Failed {
+		// The platform refused the answer: a plain result to the news of a
+		// change, which needs a receipt (E-109), or an answer that passed
+		// the check but not the finish, as the task changed in between (its
+		// change was deleted, say). The task fails; a change whose news it
+		// held goes to a diagnose task.
 		ans = failed("the platform refused the answer: " + err.Error())
 		err = a.finish(ctx, t.Name, ans)
 	}

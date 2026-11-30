@@ -133,13 +133,22 @@ const backupRetention = 30 * 24 * time.Hour
 
 // activity is what Restores and ChangeRequests currently do to an app.
 type activity struct {
-	phase        cellv1.Phase // set while a change or restore runs
-	paused       bool         // a restore owns the app's workloads and data
-	pausedBy     string       // the running restore, if any
-	restoring    bool         // a restore waits for the app to be configured again
-	reason       string       // why the app is paused
-	failedChange string       // set if the newest finished change failed
-	restarted    string       // UID of the running restart whose new pods rolled out
+	phase     cellv1.Phase // set while a change or restore runs
+	paused    bool         // a restore owns the app's workloads and data
+	pausedBy  string       // the running restore, if any
+	restoring bool         // a restore waits for the app to be configured again
+	reason    string       // why the app is paused
+	// The change whose restore broke the app's data: its task follows it,
+	// or it has not ended yet (E-109); else the change warns IT itself.
+	brokenFollowed bool
+	brokenWarned   string
+	failedChange   string // set if the newest finished change failed
+	followed       bool   // the task that proposed that change follows it (E-109)
+	failedWarned   string // the change warns IT of that failure itself
+	restarted      string // UID of the running restart whose new pods rolled out
+	// The newest change that ran, if it failed and warns IT itself (E-109),
+	// also a restart: health that failed already when it ended is its.
+	failedTask *cellv1.ChangeRequest
 }
 
 func finished(p cellv1.RunPhase) bool {
@@ -205,8 +214,14 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 		a.paused, a.phase = true, cellv1.PhaseNeedsAttention
 		a.reason = fmt.Sprintf("restore %s failed while replacing data (%s); the app stays stopped until a restore succeeds or %s is deleted",
 			rs.Name, rs.Status.Message, rs.Name)
+		for i := range changes.Items {
+			if cr := &changes.Items[i]; rs.Spec.Change != "" && cr.Name == rs.Spec.Change && cr.Spec.Task != "" {
+				a.brokenFollowed = cr.Status.FollowedBy == followTask || cr.Status.FinishedAt == nil
+				a.brokenWarned = warnedFor(cr)
+			}
+		}
 	}
-	var latest *cellv1.ChangeRequest
+	var latest, newest *cellv1.ChangeRequest
 	for i := range changes.Items {
 		cr := &changes.Items[i]
 		// Changes to an earlier installation of the same name are history.
@@ -215,6 +230,10 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 		mine := cr.Status.AppUID == string(app.UID) || (cr.Status.AppUID == "" && !cr.CreationTimestamp.Before(&app.CreationTimestamp))
 		if cr.Spec.App != app.Name || !mine {
 			continue
+		}
+		if cr.Status.Phase != cellv1.RunRejected && finished(cr.Status.Phase) && cr.Status.FinishedAt != nil &&
+			(newest == nil || cr.Status.FinishedAt.After(newest.Status.FinishedAt.Time)) {
+			newest = cr
 		}
 		switch {
 		case cr.Status.Phase == cellv1.RunRunning && a.phase == "":
@@ -240,6 +259,11 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 	}
 	if latest != nil && latest.Status.Phase != cellv1.RunSucceeded {
 		a.failedChange = fmt.Sprintf("change %s: %s (%s)", latest.Name, latest.Status.Phase, latest.Status.Message)
+		a.followed = latest.Status.FollowedBy == followTask
+		a.failedWarned = warnedFor(latest)
+	}
+	if newest != nil && newest.Status.Phase != cellv1.RunSucceeded && warnsItself(newest) {
+		a.failedTask = newest
 	}
 	return a, nil
 }

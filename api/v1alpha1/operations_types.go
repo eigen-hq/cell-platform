@@ -291,6 +291,18 @@ type ChangeRequestStatus struct {
 	CheckedFrom *metav1.Time `json:"checkedFrom,omitempty"`
 	// Checks holds the result of each of spec.checks, in its order.
 	Checks []CheckResult `json:"checks,omitempty"`
+	// FollowedBy is who hears how the change went (E-109): Task, the task
+	// that proposed it, woken with each news; Diagnose, diagnose tasks, as
+	// for a change no task proposed, because its task could not take the
+	// news. Empty for a change no task follows.
+	// +kubebuilder:validation:Enum=Task;Diagnose
+	FollowedBy string `json:"followedBy,omitempty"`
+	// Told is the last news its task heard, as a hash: new news wakes the
+	// task again.
+	Told string `json:"told,omitempty"`
+	// Answered is the last news its task answered with a receipt, as a hash
+	// like told: the operator follows a news until then.
+	Answered string `json:"answered,omitempty"`
 }
 
 // +kubebuilder:object:root=true

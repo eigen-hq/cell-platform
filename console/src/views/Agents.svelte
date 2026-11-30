@@ -22,6 +22,7 @@
     looseChanges,
     optionKey,
     reaches,
+    receiptWord,
     stages,
     task as line,
     taskState,
@@ -339,6 +340,12 @@
             <p class="more">The agent left no answer.</p>
           {/if}
           {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}</p>{/if}
+          {#if ans?.receipt}
+            <p class="understood receipt">
+              <span>How change {ans.receipt.change} went</span>
+              <Tag tone={ans.receipt.outcome === "worked" ? "ok" : ans.receipt.outcome === "didNotWork" ? "warn" : "neutral"}>{receiptWord[ans.receipt.outcome]}</Tag>
+            </p>
+          {/if}
 
           <div class="depth"><span aria-hidden="true">Depth</span><Segmented label="Depth" options={depths} value={depth} onpick={pick} /></div>
 
@@ -443,7 +450,7 @@
                         {#if e.output !== null}<pre class="mono wrap">{e.output || "empty"}</pre>{/if}
                       </details>
                     {:else}
-                      <div class="said"><span class="by">{e.who === "reply" ? `Reply from ${e.by}` : whoSaid[e.who]}</span><p class:wrap={true}>{e.text}</p></div>
+                      <div class="said"><span class="by">{e.who !== "reply" ? whoSaid[e.who] : e.by === "cell-operator" ? "News from the platform" : `Reply from ${e.by}`}</span><p class:wrap={true}>{e.text}</p></div>
                     {/if}
                   </li>
                 {/each}
@@ -920,6 +927,11 @@
   }
   .understood span {
     color: var(--color-muted);
+  }
+  .receipt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .findings,
   .options {

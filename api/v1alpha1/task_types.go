@@ -49,7 +49,8 @@ type TaskStatus struct {
 	// Pending until an agent claims it, Running while it works, then
 	// Succeeded, Failed, or WaitingForInput when the agent asked the person
 	// something. A reply makes it Pending again, for the same agent (E-99).
-	// A stop makes it Failed (E-101).
+	// A stop makes it Failed (E-101). News of a change the task proposed
+	// makes an answered task Pending again too (E-109).
 	Phase      RunPhase     `json:"phase,omitempty"`
 	Assignee   string       `json:"assignee,omitempty"`
 	StartedAt  *metav1.Time `json:"startedAt,omitempty"`
@@ -67,14 +68,23 @@ type TaskStatus struct {
 	// what it understood, what it found with the steps that show it, and
 	// the options with the one it recommends.
 	Answer *TaskAnswer `json:"answer,omitempty"`
-	// Reply is a person's last reply: the answer to the agent's question or
-	// a follow-up. The agent adds it to the task's transcript, which keeps
+	// Reply is the last reply: a person's answer to the agent's question
+	// or follow-up, or the platform's news of a change the task proposed
+	// (E-109). The agent adds it to the task's transcript, which keeps
 	// every reply, and goes on (E-99).
 	Reply *TaskReply `json:"reply,omitempty"`
 	// Stopped tells who stopped the task and when (E-101); a reply clears
 	// it.
 	Stopped *TaskStop `json:"stopped,omitempty"`
+	// Received is, by change, the news a receipt answered (E-109): the API
+	// records it as it accepts the receipt, and a later answer or reply
+	// leaves it.
+	Received map[string]string `json:"received,omitempty"`
 }
+
+// MaxSteps is the most steps a task holds (status.steps MaxItems): it
+// keeps a runaway agent from growing a task without end.
+const MaxSteps = 200
 
 type TaskStop struct {
 	By string      `json:"by"`
@@ -94,6 +104,20 @@ type TaskAnswer struct {
 	Findings []TaskFinding `json:"findings,omitempty"`
 	// +kubebuilder:validation:MaxItems=4
 	Options []TaskOption `json:"options,omitempty"`
+	// Receipt is the agent's verdict on a change the task proposed, once
+	// the change ended (E-109).
+	Receipt *TaskReceipt `json:"receipt,omitempty"`
+}
+
+// TaskReceipt says whether a change did what the agent proposed it for:
+// worked, didNotWork, or unclear while the evidence does not tell yet.
+// The answer's findings carry the evidence.
+type TaskReceipt struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Change string `json:"change"`
+	// +kubebuilder:validation:Enum=worked;didNotWork;unclear
+	Outcome string `json:"outcome"`
 }
 
 // TaskFinding is one thing the agent found, with the steps of the task
@@ -129,6 +153,10 @@ type TaskReply struct {
 	At metav1.Time `json:"at"`
 	// +kubebuilder:validation:MaxLength=16384
 	Text string `json:"text"`
+	// Change is set when the reply is the platform's news of that change
+	// (E-109): the answer to it carries a receipt for it.
+	// +kubebuilder:validation:MaxLength=253
+	Change string `json:"change,omitempty"`
 }
 
 type TaskStep struct {

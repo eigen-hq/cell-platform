@@ -875,3 +875,22 @@ func TestStop(t *testing.T) {
 		t.Errorf("task after the reply %+v", got.Status)
 	}
 }
+
+// A plain answer to the news of a change, without the receipt, fails the
+// task, so its change goes to a diagnose task (E-109).
+func TestPlainAnswerToNewsFails(t *testing.T) {
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		return agenttest.Turn{Text: "Done."}, nil
+	}, board.DeepCopy(), askTask("Update board."))
+	c.once(t)
+	got, _ := c.task(t, "board-ask-1")
+	got.Status.Phase, got.Status.FinishedAt = cellv1.RunPending, nil
+	got.Status.Reply = &cellv1.TaskReply{By: "cell-operator", At: metav1.Now(), Text: "Your change board-fix ended.", Change: "board-fix"}
+	if err := c.kube.Status().Update(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	c.once(t)
+	if got, _ := c.task(t, "board-ask-1"); got.Status.Phase != cellv1.RunFailed || !strings.Contains(got.Status.Result, "needs an answer with a receipt") {
+		t.Errorf("task %+v", got.Status)
+	}
+}
