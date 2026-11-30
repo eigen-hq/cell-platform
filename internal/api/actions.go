@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -63,7 +64,12 @@ func pathTargets(path string, r *http.Request) []string {
 	parts := strings.Split(path, "/")
 	for i, p := range parts {
 		if i > 0 && strings.HasPrefix(p, "{") {
-			out = append(out, strings.TrimSuffix(parts[i-1], "s")+"/"+r.PathValue(strings.Trim(p, "{}")))
+			// A name is at most 253 characters; a longer one is no object's.
+			v := r.PathValue(strings.Trim(p, "{}"))
+			if len(v) > 253 {
+				v = strings.ToValidUTF8(v[:253], "")
+			}
+			out = append(out, strings.TrimSuffix(parts[i-1], "s")+"/"+v)
 		}
 	}
 	return out
@@ -169,6 +175,9 @@ func (s *Server) refuse(rt route, w http.ResponseWriter, r *http.Request, c *Cal
 	a := s.actionOf(rt, r, c)
 	a.Outcome, a.Detail = outcomeOf(err, sw.status, "")
 	a.EndedAt = &a.StartedAt
+	// One row per caller and operation a minute: a caller who repeats a
+	// refused call cannot flood the record.
+	a.Key = fmt.Sprintf("refused/%s/%s/%s/%d", a.ActorKind, a.Actor, a.Action, a.StartedAt.Unix()/60)
 	if len(a.Targets) == 0 {
 		a.Targets = []string{"cell"}
 	}

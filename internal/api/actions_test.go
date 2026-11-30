@@ -50,6 +50,7 @@ func TestActionRecordKeepsRefusals(t *testing.T) {
 		{"GET", "/v0/users", "viewer"},
 		{"POST", "/v0/apps/notes/restart", ""},
 		{"POST", "/v0/apps/notes/restart", "forged"},
+		{"POST", "/v0/apps/wiki/restart", "viewer"}, // a repeat in the same minute
 	} {
 		if code, _ := h.do(call.method, call.path, call.token, map[string]any{}); code != 401 && code != 403 {
 			t.Fatalf("%s %s as %q: %d", call.method, call.path, call.token, code)
@@ -61,7 +62,7 @@ func TestActionRecordKeepsRefusals(t *testing.T) {
 	}
 	agent, none, viewer := all[0], all[1], all[2]
 	for _, a := range all {
-		if a.Outcome != store.Failed || a.Action != "restartApp" || a.EndedAt == nil || a.Key != "" {
+		if a.Outcome != store.Failed || a.Action != "restartApp" || a.EndedAt == nil || !strings.HasPrefix(a.Key, "refused/") {
 			t.Errorf("refusal: %+v", a)
 		}
 	}
