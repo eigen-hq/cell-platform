@@ -10,6 +10,7 @@
   import { isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
+  import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import {
     agents,
@@ -22,6 +23,7 @@
     looseChanges,
     optionKey,
     reaches,
+    receiptWord,
     stages,
     task as line,
     taskState,
@@ -288,7 +290,7 @@
     <a class="change row" href={itemPath("/changes", n)}>
       {#if c}<Logo app={byName.get(c.app) ?? { name: c.app }} title={title(c.app)} size={24} />{:else}<Tile icon="changes" size={24} />{/if}
       <span class="ct">{c ? headline(c, title(c.app)) : n}</span>
-      {#if e}<Tag tone={e.tone === "ok" ? "ok" : e.tone === "bad" ? "warn" : "neutral"}>{e.label}</Tag>{/if}
+      {#if e}<Tag tone={tagTone(e.tone)}>{e.label}</Tag>{/if}
       <Icon name="right" size={14} stroke={2} />
     </a>
   {/if}
@@ -339,6 +341,12 @@
             <p class="more">The agent left no answer.</p>
           {/if}
           {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}</p>{/if}
+          {#if ans?.receipt}
+            <p class="understood receipt">
+              <span>How change {ans.receipt.change} went</span>
+              <Tag tone={ans.receipt.outcome === "worked" ? "ok" : ans.receipt.outcome === "didNotWork" ? "warn" : "neutral"}>{receiptWord[ans.receipt.outcome]}</Tag>
+            </p>
+          {/if}
 
           <div class="depth"><span aria-hidden="true">Depth</span><Segmented label="Depth" options={depths} value={depth} onpick={pick} /></div>
 
@@ -443,7 +451,7 @@
                         {#if e.output !== null}<pre class="mono wrap">{e.output || "empty"}</pre>{/if}
                       </details>
                     {:else}
-                      <div class="said"><span class="by">{e.who === "reply" ? `Reply from ${e.by}` : whoSaid[e.who]}</span><p class:wrap={true}>{e.text}</p></div>
+                      <div class="said"><span class="by">{e.who !== "reply" ? whoSaid[e.who] : e.by === "cell-operator" ? "News from the platform" : `Reply from ${e.by}`}</span><p class:wrap={true}>{e.text}</p></div>
                     {/if}
                   </li>
                 {/each}
@@ -920,6 +928,11 @@
   }
   .understood span {
     color: var(--color-muted);
+  }
+  .receipt {
+    display: flex;
+    align-items: center;
+    gap: 8px;
   }
   .findings,
   .options {

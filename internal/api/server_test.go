@@ -350,6 +350,14 @@ func field(v any, path ...string) any {
 	return v
 }
 
+// nth is entry i of a list in an answer, or nil.
+func nth(v any, i int) any {
+	if l, _ := v.([]any); i < len(l) {
+		return l[i]
+	}
+	return nil
+}
+
 // --- contract ---------------------------------------------------------------
 
 // The OpenAPI file is the contract. Every route is documented, every
@@ -619,6 +627,10 @@ func TestAppChanges(t *testing.T) {
 	if code != 202 || field(body, "action") != "restart" || field(body, "risk") != "low" || field(body, "reason") != "hangs" || field(body, "patch") != nil {
 		t.Errorf("restart: %d %v", code, body)
 	}
+	code, body = h.do("POST", "/v0/apps/notes/restart", "agent", map[string]any{"checks": []any{map[string]any{"kind": "noRestarts", "for": 600}}})
+	if code != 202 || field(nth(field(body, "checks"), 0), "kind") != "noRestarts" || field(nth(field(body, "checks"), 0), "for") != float64(600) || field(nth(field(body, "checks"), 0), "state") != nil {
+		t.Errorf("restart with checks: %d %v", code, body)
+	}
 	if code, body = h.do("POST", "/v0/apps/notes/restart", "admin", map[string]any{}); code != 202 || field(body, "reason") != "restart notes" {
 		t.Errorf("restart as admin: %d %v", code, body)
 	}
@@ -637,7 +649,7 @@ func TestAppChanges(t *testing.T) {
 
 	// The change log, newest first and per app.
 	code, body = h.do("GET", "/v0/changes?app=notes", "viewer", nil)
-	if code != 200 || len(body.([]any)) != 10 {
+	if code != 200 || len(body.([]any)) != 11 {
 		t.Errorf("change log: %d %v", code, body)
 	}
 	if code, body = h.do("GET", "/v0/changes?app=plain", "viewer", nil); code != 200 || len(body.([]any)) != 0 {

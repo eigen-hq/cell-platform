@@ -278,22 +278,13 @@ func agentDeployment(name, image string, paused bool, owner metav1.OwnerReferenc
 
 // askAgent hands an app that needs attention to the ops agent: one
 // diagnose task per cause, each with its own identity. Causes are a
-// failed restore that holds the app, a failed change, and failed health
-// checks for longer than the manifest allows.
+// failed restore that holds the app and a failed change (unless the task
+// that proposed the change follows it, E-109), and failed health checks
+// for longer than the manifest allows (the same, when they failed already
+// as such a change ended).
 func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activity) error {
 	if app.Status.Phase != cellv1.PhaseNeedsAttention {
 		return nil
-	}
-	var causes []string
-	if act.reason != "" {
-		causes = append(causes, act.reason) // the app is stopped: nothing else to ask about
-	} else {
-		if act.failedChange != "" {
-			causes = append(causes, act.failedChange)
-		}
-		if since, long := r.unhealthyTooLong(app); long {
-			causes = append(causes, "health checks fail since "+since.UTC().Format(time.RFC3339))
-		}
 	}
 	var seen []string
 	for _, c := range app.Status.Conditions {
@@ -301,23 +292,56 @@ func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activ
 			seen = append(seen, fmt.Sprintf("%s=False (%s): %s", c.Type, c.Reason, c.Message))
 		}
 	}
-	for _, cause := range causes {
-		id := fnv.New32a()
-		_, _ = id.Write([]byte(cause))
-		task := &cellv1.Task{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-diagnose-%08x", app.Name, id.Sum32())},
-			Spec: cellv1.TaskSpec{Kind: "diagnose", App: app.Name, Input: "Cause: " + cause + "\n\n" + strings.Join(seen, "\n"),
-				Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
+	open := func(cause, warned string) error {
+		return openDiagnose(ctx, r, app.Name, cause, strings.Join(seen, "\n"), warned)
+	}
+	if act.reason != "" {
+		// The app is stopped: nothing else to ask about. A restore a task's
+		// change ran is that task's, as long as it follows the change.
+		if act.brokenFollowed {
+			return nil
 		}
-		if err := r.Get(ctx, client.ObjectKeyFromObject(task), &cellv1.Task{}); !apierrors.IsNotFound(err) {
-			if err != nil {
-				return err
-			}
-			continue
-		}
-		if err := r.Create(ctx, task); err != nil && !apierrors.IsAlreadyExists(err) {
+		return open(act.reason, act.brokenWarned)
+	}
+	if act.failedChange != "" && !act.followed {
+		if err := open(act.failedChange, act.failedWarned); err != nil {
 			return err
 		}
+	}
+	if since, long := r.unhealthyTooLong(app); long {
+		// Health that failed already when a task's change failed is that
+		// change's (E-109); one that failed only later is a new incident.
+		warned := ""
+		if cr := act.failedTask; cr != nil && !since.After(cr.Status.FinishedAt.Time) {
+			if cr.Status.FollowedBy == followTask {
+				return nil
+			}
+			warned = warnedFor(cr)
+		}
+		return open("health checks fail since "+since.UTC().Format(time.RFC3339), warned)
+	}
+	return nil
+}
+
+// openDiagnose opens one diagnose task per app and cause; detail follows
+// the cause in the task's input. warned marks a task IT was already warned
+// of, so it mails nobody.
+func openDiagnose(ctx context.Context, c client.Client, app, cause, detail, warned string) error {
+	id := fnv.New32a()
+	_, _ = id.Write([]byte(cause))
+	task := &cellv1.Task{
+		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-diagnose-%08x", app, id.Sum32())},
+		Spec: cellv1.TaskSpec{Kind: "diagnose", App: app, Input: "Cause: " + cause + "\n\n" + detail,
+			Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
+	}
+	if warned != "" {
+		task.Annotations = map[string]string{WarnedAnnotation: warned}
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(task), &cellv1.Task{}); !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err := c.Create(ctx, task); err != nil && !apierrors.IsAlreadyExists(err) {
+		return err
 	}
 	return nil
 }

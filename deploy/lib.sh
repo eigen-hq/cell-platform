@@ -288,6 +288,12 @@ keep_live_backup_target() {
   conf=$was_conf root=$was_root prefix=$was_prefix BACKUP_LOCAL_VOLUME=$was_volume
 }
 
+# error_kind prints only the kind of the kubectl error in $1, such as
+# "Error from server (AlreadyExists)"; the rest can quote secret values.
+error_kind() {
+  head -n 1 <<<"$1" | grep -oE '^(error|Error from server( \([A-Za-z]+\))?)' || echo "no error kind"
+}
+
 # request_backup_target asks the operator to check the CELL_BACKUP_S3_*
 # target and switch to it under the gateway lock, the path the API takes
 # (E-60, E-69), and waits for the result. Values go through stdin, never
@@ -300,7 +306,7 @@ request_backup_target() {
     bucket="$CELL_BACKUP_S3_BUCKET" prefix="${CELL_BACKUP_PREFIX:-${CELL_BACKUP_S3_PREFIX:-}}" \
     accessKey="$CELL_BACKUP_S3_ACCESS_KEY" secretKey="$CELL_BACKUP_S3_SECRET_KEY" privateNetwork="$private" \
     requester=installer requestedAt="$at" | kubectl create -f - -o 'jsonpath={.metadata.uid}' 2>&1); then
-    kind=$(head -n 1 <<<"$out" | grep -oE '^(error|Error from server( \([A-Za-z]+\))?)' || echo "no error kind")
+    kind=$(error_kind "$out")
     [ "$kind" != "Error from server (AlreadyExists)" ] ||
       die "a backup target is being checked already; wait for its result in the console under Backups, then run again"
     die "asking the operator for the backup target failed ($kind); the rest of the message is withheld, it can hold the keys"
@@ -338,7 +344,7 @@ apply_secret() {
     return 0
   fi
   printf 'applying a Secret failed (exit %s, %s); the rest of the message is withheld, it can hold the values\n' "$rc" \
-    "$(head -n 1 <<<"$out" | grep -oE '^(error|Error from server( \([A-Za-z]+\))?)' || echo "no error kind")" >&2
+    "$(error_kind "$out")" >&2
   return "$rc"
 }
 

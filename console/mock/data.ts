@@ -83,6 +83,8 @@ export function cell(now: number, domain: string): Cell {
       createdAt: at(ago),
       startedAt: phase === "WaitingForApproval" ? null : at(ago - MIN),
       finishedAt: open ? null : at(ago - 4 * MIN),
+      checks: [],
+      checkedFrom: null,
       ...more,
     };
   };
@@ -106,6 +108,11 @@ export function cell(now: number, domain: string): Cell {
       reason: "Security release.",
       approval: { required: true, decision: "Approved", by: "anna", at: at(26 * HOUR - 30_000) },
       backup: "forgejo-pre-update-3fd8",
+      checks: [
+        { kind: "memoryBelow", max: GB, for: 900, state: "Passed", observed: 0.6 * GB, before: 0.58 * GB, at: at(26 * HOUR - 19 * MIN) },
+        { kind: "noRestarts", for: 900, state: "Passed", observed: 0, before: 0, at: at(26 * HOUR - 19 * MIN) },
+      ],
+      checkedFrom: at(26 * HOUR - 4 * MIN),
     }),
     change("paperless-restart-b7aa", "paperless", "restart", "Succeeded", 2 * DAY, { requester: { kind: "Operator", name: "operator" }, reason: "The consumer stopped taking files; a restart clears it." }),
     change("memos-access-51ce", "memos", "update", "Rejected", 3 * DAY, {

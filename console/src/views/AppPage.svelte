@@ -9,7 +9,7 @@
   import { appState, isDown, isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
-  import { audience, authMode } from "../lib/phase";
+  import { audience, authMode, tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import { textOf } from "../lib/text";
   import { ago, stamp } from "../lib/time";
@@ -260,7 +260,6 @@
   const recent = $derived(changes.filter((c) => c.phase !== "WaitingForApproval").slice(0, 8));
   const lastOk = $derived(backups.find((b) => b.phase === "Completed"));
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-  const tagTone = (t: "ok" | "wait" | "bad" | "none") => (t === "ok" ? "ok" : t === "bad" ? "warn" : "neutral");
   const backupTone = (b: Backup) => (b.phase === "Completed" ? "ok" : b.phase === "Failed" ? "warn" : "neutral");
   const backupWord = (b: Backup) => (b.phase === "Completed" ? "Done" : b.phase === "Failed" ? "Failed" : b.phase === "Running" ? "Running" : "Queued");
 </script>
@@ -324,7 +323,7 @@
 
 <section class="facts" aria-label="{title} at a glance">
   <div class="fact">
-    <h2><Tile icon="pulse" tone={s.tone === "ok" ? "ok" : s.tone === "bad" ? "warn" : "neutral"} size={26} />Health</h2>
+    <h2><Tile icon="pulse" tone={tagTone(s.tone)} size={26} />Health</h2>
     <span class="big">{s.label}</span>
     <span class="sub">{isUp(app) ? "The last health check passed." : ready?.message || "The health check does not pass yet."}</span>
   </div>

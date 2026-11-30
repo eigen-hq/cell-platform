@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -20,7 +22,8 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
-// WarnedAnnotation marks a task whose warning went out, with the time.
+// WarnedAnnotation marks a task whose warning went out, with the time, and
+// on a change its task follows, what IT was warned of (E-109).
 const WarnedAnnotation = "cell.internal/warned"
 
 // warnFor is how long after an app needed attention its warning still goes
@@ -29,7 +32,8 @@ const WarnedAnnotation = "cell.internal/warned"
 const warnFor = time.Hour
 
 // WarningReconciler mails the cell's admins when an app needs attention
-// (E-82): once per diagnose task the operator opens, through the cell's
+// (E-82): once per diagnose task the operator opens, and for a change a
+// task proposed (E-109) once for each failure of it, through the cell's
 // mail server. Without one set there is no mail; the console shows it all.
 type WarningReconciler struct {
 	client.Client
@@ -50,8 +54,25 @@ func (r *WarningReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
-	return ctrl.NewControllerManagedBy(mgr).Named("warnings").
-		For(&cellv1.Task{}, builder.WithPredicates(created)).Complete(r)
+	if err := ctrl.NewControllerManagedBy(mgr).Named("warnings").
+		For(&cellv1.Task{}, builder.WithPredicates(created)).Complete(r); err != nil {
+		return err
+	}
+	// A change a task proposed is read again whenever it changes, once it
+	// ended.
+	followed := predicate.NewPredicateFuncs(func(o client.Object) bool {
+		cr, ok := o.(*cellv1.ChangeRequest)
+		return ok && warnsItself(cr)
+	})
+	return ctrl.NewControllerManagedBy(mgr).Named("change-warnings").
+		For(&cellv1.ChangeRequest{}, builder.WithPredicates(followed)).Complete(changeWarnings{r})
+}
+
+func (r *WarningReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
 }
 
 func (r *WarningReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -59,58 +80,147 @@ func (r *WarningReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.Get(ctx, req.NamespacedName, &t); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	now := time.Now()
-	if r.Now != nil {
-		now = r.Now()
-	}
+	now := r.now()
 	if t.Spec.Kind != "diagnose" || t.Spec.Requester.Kind != "Operator" || t.Annotations[WarnedAnnotation] != "" ||
 		now.Sub(t.CreationTimestamp.Time) > warnFor {
 		return ctrl.Result{}, nil
 	}
+	cause, _, _ := strings.Cut(strings.TrimPrefix(t.Spec.Input, "Cause: "), "\n")
+	warned, err := r.mail(ctx, t.Spec.App, cause, "The ops agent", now)
+	if err != nil || warned == "" {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, mark(ctx, r, &t, warned)
+}
+
+// changeWarnings warns of what went wrong with a change a task proposed:
+// its failed end and each check that failed or stayed inconclusive, each
+// once and only within the hour of the failure. It is the one mail for
+// them: the diagnose tasks a fallback opens for the change carry its mark
+// and mail nobody. While the task follows the change, the mail goes out
+// once the task heard the news (status.told), so it waits while the task's
+// agent is at work; after a fallback at once. A failed mail is tried again.
+type changeWarnings struct{ *WarningReconciler }
+
+func (w changeWarnings) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	var cr cellv1.ChangeRequest
+	if err := w.Get(ctx, req.NamespacedName, &cr); err != nil {
+		return ctrl.Result{}, client.IgnoreNotFound(err)
+	}
+	who := "The ops agent"
+	switch cr.Status.FollowedBy {
+	case followTask:
+		if cr.Status.Told != cell.NewsID(news(&cr)) {
+			return ctrl.Result{}, nil
+		}
+		who = "The agent that proposed the change"
+	case followDiagnose:
+	default:
+		return ctrl.Result{}, nil
+	}
+	now := w.now()
+	recent := func(at *metav1.Time) bool { return at != nil && now.Sub(at.Time) <= warnFor }
+	seen := strings.Split(cr.Annotations[WarnedAnnotation], ",")
+	keys, causes := seen, []string(nil)
+	add := func(key, cause string) {
+		if !slices.Contains(seen, key) {
+			keys, causes = append(keys, key), append(causes, cause)
+		}
+	}
+	if p := cr.Status.Phase; (p == cellv1.RunFailed || p == cellv1.RunRolledBack) && recent(cr.Status.FinishedAt) {
+		add(warnEnd, fmt.Sprintf("change %s ended %s (%s)", cr.Name, p, cr.Status.Message))
+	}
+	for i, res := range cr.Status.Checks {
+		at := res.At
+		if at == nil {
+			at = cr.Status.FinishedAt
+		}
+		if (res.State == checkFailed || res.State == checkInconclusive) && i < len(cr.Spec.Checks) && recent(at) {
+			add(warnCheck(i), fmt.Sprintf("check %s of change %s %s: %s", describe(cr.Spec.Checks[i]), cr.Name, strings.ToLower(res.State), res.Message))
+		}
+	}
+	if len(causes) == 0 {
+		return ctrl.Result{}, nil
+	}
+	warned, err := w.mail(ctx, cr.Spec.App, strings.Join(causes, "; "), who, now)
+	if err != nil || warned == "" {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{}, mark(ctx, w, &cr, strings.Trim(strings.Join(keys, ","), ","))
+}
+
+// The keys of a change's mark: its failed end and each check.
+const warnEnd = "end"
+
+func warnCheck(i int) string { return fmt.Sprintf("check-%d", i) }
+
+// warnsItself is whether cr warns IT of its failures itself (E-109): a
+// change a task proposed, once it ended with a follow-up. One that ended
+// before the operator followed changes has none; its diagnose tasks warn.
+func warnsItself(cr *cellv1.ChangeRequest) bool {
+	return cr.Spec.Task != "" && cr.Status.FollowedBy != ""
+}
+
+// warnedFor is the mark of a diagnose task opened for a failure of cr when
+// the change warns of it itself, so the task mails nobody; "" otherwise.
+func warnedFor(cr *cellv1.ChangeRequest) string {
+	if warnsItself(cr) {
+		return "with change " + cr.Name
+	}
+	return ""
+}
+
+// mail warns the admins that app needs attention for cause, and says who
+// looks into it. It returns what the mark records: when it went out, or
+// that nobody has an address; "" when the cell has no mail server.
+func (r *WarningReconciler) mail(ctx context.Context, app, cause, who string, now time.Time) (string, error) {
 	var s corev1.Secret
 	err := r.Reader.Get(ctx, system(cell.MailSettings), &s)
 	if apierrors.IsNotFound(err) {
-		return ctrl.Result{}, nil
+		return "", nil
 	}
 	if err != nil {
-		return ctrl.Result{}, err
+		return "", err
 	}
 	m, err := cell.ReadMail(s.Data)
 	if err != nil {
-		return ctrl.Result{}, err
+		return "", err
 	}
 	to, err := r.Recipients(ctx)
 	if err != nil {
-		return ctrl.Result{}, err
+		return "", err
 	}
-	warned := "nobody: no admin has a mail address"
-	if len(to) > 0 {
-		cfg, err := cell.LoadConfig(ctx, r.Reader)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		cause, _, _ := strings.Cut(strings.TrimPrefix(t.Spec.Input, "Cause: "), "\n")
-		subject := fmt.Sprintf("%s needs attention (%s)", t.Spec.App, cfg.Domain)
-		body := fmt.Sprintf("The app %s in the cell %s needs attention.\n\nCause: %s\n\n"+
-			"The ops agent is looking into it; what it proposes waits for your approval.\n\n"+
-			"Open the app in the console: https://%s/apps/%s\n",
-			t.Spec.App, cfg.Domain, cause, cfg.Host("console"), t.Spec.App)
-		send := r.Send
-		if send == nil {
-			send = func(ctx context.Context, m cell.Mail, to []string, subject, body string) error {
-				return m.Send(ctx, to, subject, body)
-			}
-		}
-		// Sent before it is marked: a mark that fails sends it again, a mail
-		// that fails is tried again.
-		if err := send(ctx, m, to, subject, body); err != nil {
-			return ctrl.Result{}, fmt.Errorf("warning for task %s: %w", t.Name, err)
-		}
-		warned = now.UTC().Format(time.RFC3339)
+	if len(to) == 0 {
+		return "nobody: no admin has a mail address", nil
 	}
+	cfg, err := cell.LoadConfig(ctx, r.Reader)
+	if err != nil {
+		return "", err
+	}
+	subject := fmt.Sprintf("%s needs attention (%s)", app, cfg.Domain)
+	body := fmt.Sprintf("The app %s in the cell %s needs attention.\n\nCause: %s\n\n"+
+		"%s is looking into it; what it proposes waits for your approval.\n\n"+
+		"Open the app in the console: https://%s/apps/%s\n",
+		app, cfg.Domain, cause, who, cfg.Host("console"), app)
+	send := r.Send
+	if send == nil {
+		send = func(ctx context.Context, m cell.Mail, to []string, subject, body string) error {
+			return m.Send(ctx, to, subject, body)
+		}
+	}
+	// Sent before it is marked: a mark that fails sends it again, a mail
+	// that fails is tried again.
+	if err := send(ctx, m, to, subject, body); err != nil {
+		return "", fmt.Errorf("warning about %s: %w", app, err)
+	}
+	return now.UTC().Format(time.RFC3339), nil
+}
+
+// mark records on obj what IT was warned of.
+func mark(ctx context.Context, c client.Client, obj client.Object, warned string) error {
 	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{WarnedAnnotation: warned}}})
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
-	return ctrl.Result{}, r.Patch(ctx, &t, client.RawPatch(types.MergePatchType, patch))
+	return c.Patch(ctx, obj, client.RawPatch(types.MergePatchType, patch))
 }

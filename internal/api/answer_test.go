@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
 // An agent ends a task with its answer in parts (E-100). Each of its calls
@@ -98,6 +100,61 @@ func TestFinishAnswer(t *testing.T) {
 	}
 }
 
+// The answer to the platform's news of a change carries a receipt for it
+// (E-109): a verdict the change does not contradict, on a change of the
+// task that has ended.
+func TestFinishReceipt(t *testing.T) {
+	ended := metav1.Now()
+	change := func(name, task string, phase cellv1.RunPhase, end *metav1.Time) *cellv1.ChangeRequest {
+		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: cellv1.ChangeRequestSpec{App: "notes", Task: task},
+			Status: cellv1.ChangeRequestStatus{Phase: phase, FinishedAt: end}}
+	}
+	told := pendingTask("notes-diagnose-1")
+	told.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount,
+		Reply: &cellv1.TaskReply{By: "cell-operator", Text: "Your change notes-fix ended: RolledBack.", Change: "notes-fix"}}
+	asked := pendingTask("notes-diagnose-3")
+	asked.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, Reply: &cellv1.TaskReply{By: "alice", Text: "And now?"}}
+	h := newHarness(t, installed("notes", "oidc"), told, asked, pendingTask("notes-diagnose-2"),
+		change("notes-fix", told.Name, cellv1.RunRolledBack, &ended), change("notes-open", asked.Name, cellv1.RunRunning, nil),
+		change("foreign", "notes-diagnose-2", cellv1.RunSucceeded, &ended))
+	finish := func(task, answer string, check bool) (int, any) {
+		h.agentTask = task
+		return h.do("POST", "/v0/tasks/"+task+"/finish", "agent", map[string]any{"answer": json.RawMessage(answer), "check": check})
+	}
+	for _, c := range []struct{ task, answer, want string }{
+		{told.Name, `{"summary":"x"}`, "news of change notes-fix needs a receipt for it"},
+		{told.Name, `{"summary":"x","receipt":{"change":"foreign","outcome":"unclear"}}`, "needs a receipt for it"},
+		{told.Name, `{"summary":"x","receipt":{"change":"notes-fix","outcome":"maybe"}}`, "outcome must be"},
+		{told.Name, `{"summary":"x","receipt":{"change":"notes-fix","outcome":"worked"}}`, "ended RolledBack, so it did not work"},
+		{asked.Name, `{"summary":"x","receipt":{"change":"foreign","outcome":"worked"}}`, "this task did not propose"},
+		{asked.Name, `{"summary":"x","receipt":{"change":"notes-open","outcome":"unclear"}}`, "has not ended yet"},
+	} {
+		if code, body := finish(c.task, c.answer, true); code != 400 || !strings.Contains(fmt.Sprint(field(body, "error")), c.want) {
+			t.Errorf("%s %.70s: %d %v, want 400 with %q", c.task, c.answer, code, body, c.want)
+		}
+	}
+	if code, body := finish(asked.Name, `{"summary":"Answered."}`, true); code != 200 {
+		t.Errorf("a person's reply needs no receipt: %d %v", code, body)
+	}
+	// A plain result would end the task as if the change were seen to.
+	h.agentTask = told.Name
+	if code, body := h.do("POST", "/v0/tasks/"+told.Name+"/finish", "agent", map[string]any{"result": "Done."}); code != 400 ||
+		!strings.Contains(fmt.Sprint(field(body, "error")), "needs an answer with a receipt") {
+		t.Errorf("plain finish of news: %d %v", code, body)
+	}
+	code, body := finish(told.Name, `{"summary":"The update rolled back.","receipt":{"change":"notes-fix","outcome":"didNotWork"}}`, false)
+	if code != 200 || field(body, "result") != "The update rolled back.\n\nReceipt for change notes-fix: didNotWork" ||
+		field(body, "reply", "change") != "notes-fix" || field(body, "answer", "receipt", "outcome") != "didNotWork" {
+		t.Errorf("finish with the receipt: %d %v", code, body)
+	}
+	// The task keeps which news the receipt answered, past later answers.
+	var got cellv1.Task
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: told.Name}, &got); err != nil ||
+		got.Status.Received["notes-fix"] != cell.NewsID(told.Status.Reply.Text) {
+		t.Errorf("receipt not recorded: %v %v", got.Status.Received, err)
+	}
+}
+
 func TestCut(t *testing.T) {
 	for _, c := range []struct {
 		in   string
@@ -107,5 +164,30 @@ func TestCut(t *testing.T) {
 		if got := cut(c.in, c.n); got != c.want {
 			t.Errorf("cut(%q, %d) = %q, want %q", c.in, c.n, got, c.want)
 		}
+	}
+}
+
+// Each change's news wakes its task (E-109): after three changes of a task
+// failed or rolled back, its agent proposes no more in it.
+func TestFailedChangesEndProposals(t *testing.T) {
+	ended := func(name string, phase cellv1.RunPhase) *cellv1.ChangeRequest {
+		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: cellv1.ChangeRequestSpec{App: "notes", Task: "notes-diagnose-1"},
+			Status: cellv1.ChangeRequestStatus{Phase: phase}}
+	}
+	task := pendingTask("notes-diagnose-1")
+	task.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}
+	h := newHarness(t, installed("notes", "oidc"), task, ended("a", cellv1.RunRolledBack), ended("b", cellv1.RunFailed), ended("c", cellv1.RunSucceeded))
+	h.agentTask = task.Name
+	propose := func() (int, any) {
+		return h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"patch": map[string]any{"version": "1.2"}, "reason": "try"})
+	}
+	if code, body := propose(); code != 202 {
+		t.Fatalf("two failed changes: %d %v", code, body)
+	}
+	if err := h.kube.Create(context.Background(), ended("d", cellv1.RunRolledBack)); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := propose(); code != 409 || !strings.Contains(fmt.Sprint(field(body, "error")), "3 changes of task notes-diagnose-1 failed or rolled back") {
+		t.Errorf("three failed changes: %d %v", code, body)
 	}
 }
