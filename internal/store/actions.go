@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,10 @@ import (
 // ByOperator is the operator as the actor of an action: it runs approved
 // changes and scheduled backups.
 const ByOperator = "operator"
+
+// ByMachine is a machine as the actor of an action: it joins or leaves
+// the cell.
+const ByMachine = "machine"
 
 // Outcomes of an action; one that has not ended has none.
 const (
@@ -51,7 +56,9 @@ type Action struct {
 type ActionFilter struct {
 	Since, Until time.Time
 	Before       int64
-	Limit        int
+	// KeyPrefix picks only actions whose key starts with it.
+	KeyPrefix string
+	Limit     int
 }
 
 // ErrNoAction is an end of an action that is not there or ended already.
@@ -138,7 +145,8 @@ func (d *DB) Actions(ctx context.Context, f ActionFilter) ([]Action, error) {
 		where ($1::timestamptz is null or started_at >= $1)
 		and ($2::timestamptz is null or started_at < $2)
 		and ($3::bigint = 0 or (started_at, id) < (select started_at, id from actions where id = $3))
-		order by started_at desc, id desc limit $4`, orNil(f.Since), orNil(f.Until), f.Before, f.Limit)
+		and ($5::text = '' or starts_with(key, $5))
+		order by started_at desc, id desc limit $4`, orNil(f.Since), orNil(f.Until), f.Before, f.Limit, f.KeyPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +177,7 @@ func (m *Memory) EndAction(_ context.Context, id int64, at time.Time, outcome, d
 func (m *Memory) RecordAction(_ context.Context, a Action) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if slices.ContainsFunc(m.actions, func(b Action) bool { return b.Key == a.Key }) {
+	if a.Key != "" && slices.ContainsFunc(m.actions, func(b Action) bool { return b.Key == a.Key }) {
 		return false, nil
 	}
 	m.ids++
@@ -195,7 +203,7 @@ func (m *Memory) Actions(_ context.Context, f ActionFilter) ([]Action, error) {
 		if len(out) == f.Limit {
 			break
 		}
-		if (f.Since.IsZero() || !a.StartedAt.Before(f.Since)) && (f.Until.IsZero() || a.StartedAt.Before(f.Until)) {
+		if (f.Since.IsZero() || !a.StartedAt.Before(f.Since)) && (f.Until.IsZero() || a.StartedAt.Before(f.Until)) && strings.HasPrefix(a.Key, f.KeyPrefix) {
 			out = append(out, a)
 		}
 	}

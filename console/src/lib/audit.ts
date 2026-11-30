@@ -6,7 +6,7 @@ import { csv } from "./csv.ts";
 
 type Action = components["schemas"]["Action"];
 type Page = components["schemas"]["ActionPage"];
-export type Filter = "all" | "person" | "agent" | "operator" | "failed";
+export type Filter = "all" | "person" | "agent" | "operator" | "machine" | "failed";
 
 export const fits = (a: Action, f: Filter) =>
   f === "all" ? true : f === "failed" ? a.outcome === "failed" || a.outcome === "rolledBack" : a.actorKind === f;

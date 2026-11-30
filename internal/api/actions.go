@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
@@ -94,15 +95,7 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // record. A call whose record cannot start does not run: nothing changes
 // in the cell without a record.
 func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller) {
-	op := rt.method + " " + rt.path
-	if ops, err := operations(); err == nil && ops[op].ID != "" {
-		op = ops[op].ID
-	}
-	a := store.Action{ActorKind: store.ByPerson, Actor: c.Username, Action: op, Targets: pathTargets(rt.path, r),
-		Task: taskOf(r.Context()).Name, StartedAt: s.now()}
-	if c.Role == RoleAgent {
-		a.ActorKind = store.ByAgent
-	}
+	a := s.actionOf(rt, r, c)
 	id, err := s.Actions.StartAction(r.Context(), a)
 	if err != nil {
 		s.fail(w, r, errorf(http.StatusServiceUnavailable, "the action record cannot be written, so nothing changed: %v", err))
@@ -115,21 +108,7 @@ func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller
 	if err != nil {
 		s.fail(sw, r, err)
 	}
-	outcome, detail := store.Succeeded, note.detail
-	// Auditors read the record: a refusal keeps the API's words, an internal
-	// error only its status, since its text may name anything inside.
-	var refused *Error
-	switch {
-	case errors.As(err, &refused) && refused.Status < 500:
-		outcome, detail = store.Failed, refused.Msg
-	case err != nil || sw.status >= 400:
-		outcome, detail = store.Failed, "HTTP "+strconv.Itoa(sw.status)
-	case sw.status == http.StatusAccepted:
-		outcome = store.Accepted
-	}
-	if len(detail) > 1000 {
-		detail = strings.ToValidUTF8(detail[:1000], "")
-	}
+	outcome, detail := outcomeOf(err, sw.status, note.detail)
 	if len(a.Targets) == 0 && len(note.targets) == 0 {
 		note.targets = []string{"cell"}
 	}
@@ -137,7 +116,66 @@ func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 	defer cancel()
 	if err := s.Actions.EndAction(ctx, id, s.now(), outcome, detail, note.targets); err != nil {
-		s.log().Error("action record not ended", "id", id, "action", op, "actor", c.Username, "outcome", outcome, "error", err)
+		s.log().Error("action record not ended", "id", id, "action", a.Action, "actor", c.Username, "outcome", outcome, "error", err)
+	}
+}
+
+// actionOf is the record of a call c makes, before it runs.
+func (s *Server) actionOf(rt route, r *http.Request, c *Caller) store.Action {
+	op := rt.method + " " + rt.path
+	if ops, err := operations(); err == nil && ops[op].ID != "" {
+		op = ops[op].ID
+	}
+	a := store.Action{ActorKind: store.ByPerson, Actor: c.Username, Action: op, Targets: pathTargets(rt.path, r),
+		Task: taskOf(r.Context()).Name, StartedAt: s.now()}
+	if c.Role == RoleAgent {
+		a.ActorKind = store.ByAgent
+	}
+	return a
+}
+
+// outcomeOf is how a call that ended with err and status is recorded, with
+// note as the detail of a call that ran. Auditors read the record: a refusal
+// keeps the API's words, an internal error only its status, since its text
+// may name anything inside.
+func outcomeOf(err error, status int, note string) (outcome, detail string) {
+	outcome, detail = store.Succeeded, note
+	var refused *Error
+	switch {
+	case errors.As(err, &refused) && refused.Status < 500:
+		outcome, detail = store.Failed, refused.Msg
+	case err != nil || status >= 400:
+		outcome, detail = store.Failed, "HTTP "+strconv.Itoa(status)
+	case status == http.StatusAccepted:
+		outcome = store.Accepted
+	}
+	if len(detail) > 1000 {
+		detail = strings.ToValidUTF8(detail[:1000], "")
+	}
+	return outcome, detail
+}
+
+// refuse answers a call the API refuses a known caller before it runs, and
+// records it as failed if it would have been recorded had it run. It is
+// best effort: the call changed nothing, so a record that cannot be written
+// is only logged. Calls without a valid token are not recorded: nobody
+// known made them, and anyone could fill the record with them.
+func (s *Server) refuse(rt route, w http.ResponseWriter, r *http.Request, c *Caller, err error) {
+	sw := &statusWriter{ResponseWriter: w}
+	s.fail(sw, r, err)
+	if rt.method == http.MethodGet || s.Actions == nil || unrecorded[rt.method+" "+rt.path] {
+		return
+	}
+	a := s.actionOf(rt, r, c)
+	a.Outcome, a.Detail = outcomeOf(err, sw.status, "")
+	a.EndedAt = &a.StartedAt
+	if len(a.Targets) == 0 {
+		a.Targets = []string{"cell"}
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if _, err := s.Actions.RecordAction(ctx, a); err != nil {
+		s.log().Error("refused call not recorded", "action", a.Action, "actor", c.Username, "error", err)
 	}
 }
 
@@ -191,9 +229,10 @@ func (s *Server) listActions(w http.ResponseWriter, r *http.Request, _ *Caller) 
 }
 
 // RecordRuns records what the operator ran (approved changes, their
-// rollbacks, scheduled and manual backups) once each has ended, every
-// interval until ctx ends. A run is recorded by its key, so a restart of
-// the API records nothing twice.
+// rollbacks, scheduled and manual backups) once each has ended, and the
+// machines that joined or left the cell, every interval until ctx ends. A
+// run is recorded by its key, so a restart of the API records nothing
+// twice.
 // ponytail: lists every change and backup each round; a watch when there
 // are thousands.
 func (s *Server) RecordRuns(ctx context.Context, every time.Duration) {
@@ -230,10 +269,18 @@ func runTimes(created metav1.Time, started, ended *metav1.Time) (time.Time, *tim
 func (s *Server) recordRuns(ctx context.Context, seen map[string]bool) error {
 	var changes cellv1.ChangeRequestList
 	var backups cellv1.BackupList
-	if err := errors.Join(s.Kube.List(ctx, &changes), s.Kube.List(ctx, &backups)); err != nil {
+	var nodes corev1.NodeList
+	if err := errors.Join(s.Kube.List(ctx, &changes), s.Kube.List(ctx, &backups), s.Kube.List(ctx, &nodes)); err != nil {
 		return err
 	}
 	runs := []store.Action{}
+	here := map[string]bool{}
+	for _, n := range nodes.Items {
+		here[string(n.UID)] = true
+		at := n.CreationTimestamp.UTC()
+		runs = append(runs, store.Action{Key: "join/" + string(n.UID), ActorKind: store.ByMachine, Actor: n.Name,
+			Action: "join", Targets: []string{"node/" + n.Name}, Outcome: store.Succeeded, StartedAt: at, EndedAt: &at})
+	}
 	for _, c := range changes.Items {
 		if outcome := runOutcome[c.Status.Phase]; outcome != "" && c.Status.Phase != cellv1.RunCompleted {
 			start, end := runTimes(c.CreationTimestamp, c.Status.StartedAt, c.Status.FinishedAt)
@@ -260,5 +307,32 @@ func (s *Server) recordRuns(ctx context.Context, seen map[string]bool) error {
 		}
 		seen[a.Key] = true
 	}
-	return nil
+	// A machine whose join is recorded and that is gone has left, when it
+	// is first seen gone; a leave recorded before stays as it is.
+	// ponytail: reads every join each pass; a query for joins without a
+	// leave when a cell has churned through thousands of machines.
+	f := store.ActionFilter{KeyPrefix: "join/", Limit: 1000}
+	for {
+		joins, err := s.Actions.Actions(ctx, f)
+		if err != nil {
+			return err
+		}
+		for _, j := range joins {
+			uid := strings.TrimPrefix(j.Key, "join/")
+			key := "leave/" + uid
+			if here[uid] || seen[key] {
+				continue
+			}
+			now := s.now().UTC()
+			if _, err := s.Actions.RecordAction(ctx, store.Action{Key: key, ActorKind: store.ByMachine, Actor: j.Actor,
+				Action: "leave", Targets: j.Targets, Outcome: store.Succeeded, StartedAt: now, EndedAt: &now}); err != nil {
+				return err
+			}
+			seen[key] = true
+		}
+		if len(joins) < f.Limit {
+			return nil
+		}
+		f.Before = joins[len(joins)-1].ID
+	}
 }

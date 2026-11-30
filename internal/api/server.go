@@ -271,16 +271,16 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 			}
 			if got, ok := rank[c.Role]; (!ok || got < rank[rt.role]) && !granted[c.Role][rt.method+" "+rt.path] {
 				if c.Role == RoleNone {
-					writeError(w, errorf(http.StatusForbidden, "%s is in none of the groups %s: ask an admin for access", c.Username, strings.Join([]string{GroupViewers, GroupAuditors, GroupManagers, GroupAdmins}, ", ")))
+					s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "%s is in none of the groups %s: ask an admin for access", c.Username, strings.Join([]string{GroupViewers, GroupAuditors, GroupManagers, GroupAdmins}, ", ")))
 					return
 				}
-				writeError(w, errorf(http.StatusForbidden, "needs role %s, you are %s", rt.role, c.Role))
+				s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "needs role %s, you are %s", rt.role, c.Role))
 				return
 			}
 			if c.Role == RoleAgent {
 				ctx, err := s.withAgent(r.Context(), c)
 				if err != nil {
-					s.fail(w, r, err)
+					s.refuse(rt, w, r, c, err)
 					return
 				}
 				r = r.WithContext(ctx)
@@ -288,7 +288,7 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 			if c.Role == RoleAgent && !taskFree[rt.method+" "+rt.path] {
 				ctx, err := s.inTask(r, c)
 				if err != nil {
-					s.fail(w, r, err)
+					s.refuse(rt, w, r, c, err)
 					return
 				}
 				r = r.WithContext(ctx)
@@ -306,7 +306,7 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 					err = errorf(http.StatusForbidden, "task %s is about app %s, not %s", task.Name, task.App, r.PathValue("name"))
 				}
 				if err != nil {
-					s.fail(w, r, err)
+					s.refuse(rt, w, r, c, err)
 					return
 				}
 			}

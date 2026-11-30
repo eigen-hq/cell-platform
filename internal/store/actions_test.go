@@ -88,4 +88,14 @@ func testActions(t *testing.T, s actions) {
 	if len(since) != 2 || since[0].Action != "createNote" || since[1].Action != "createUser" {
 		t.Errorf("period: %+v", since)
 	}
+
+	// Machines are actors too; a key prefix picks runs of one kind.
+	join := Action{Key: "join/uid-2", ActorKind: ByMachine, Actor: "n2", Action: "join", Targets: []string{"node/n2"},
+		Outcome: Succeeded, StartedAt: at, EndedAt: &at}
+	if added, err := s.RecordAction(ctx, join); err != nil || !added {
+		t.Fatalf("join: %v, %v", added, err)
+	}
+	if joins, _ := s.Actions(ctx, ActionFilter{Limit: 10, KeyPrefix: "join/"}); len(joins) != 1 || joins[0].Actor != "n2" {
+		t.Errorf("joins: %+v", joins)
+	}
 }

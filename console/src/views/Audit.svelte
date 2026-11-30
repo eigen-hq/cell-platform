@@ -33,6 +33,7 @@
     ["person", "People"],
     ["agent", "Agents"],
     ["operator", "Operator"],
+    ["machine", "Machines"],
     ["failed", "Not done"],
   ] as const;
 
@@ -120,7 +121,7 @@
 <header class="page-head">
   <div>
     <h1>Audit log</h1>
-    <p>Who changed what in the cell: people, agents and the operator, newest first. Reads are not in it, nor calls the API refused.</p>
+    <p>Who changed what in the cell: people, agents, the operator and machines joining or leaving, newest first. Refused changes are in it as not done; reads are not.</p>
   </div>
 </header>
 
@@ -221,6 +222,9 @@
   }
   .by.person span {
     background: var(--color-ink);
+  }
+  .by.machine span {
+    background: var(--color-muted);
   }
   .what {
     flex: 1;

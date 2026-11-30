@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -33,6 +35,59 @@ func TestActionRecordKeepsInternalErrorsOut(t *testing.T) {
 	if len(all) != 1 || all[0].Outcome != store.Failed || all[0].Detail != "HTTP 500" {
 		t.Errorf("recorded %+v", all)
 	}
+}
+
+// A changing call the API refuses a known caller is recorded as failed,
+// with the refusal; reads and calls without a valid token are not.
+func TestActionRecordKeepsRefusals(t *testing.T) {
+	h := newHarness(t, installed("notes", "oidc"), installed("wiki", "oidc"))
+	mem := &store.Memory{}
+	h.server.Actions = mem
+	for _, call := range []struct{ method, path, token string }{
+		{"POST", "/v0/apps/notes/restart", "viewer"},
+		{"POST", "/v0/apps/notes/restart", "none"},
+		{"POST", "/v0/apps/wiki/restart", "agent"}, // its task is about notes
+		{"GET", "/v0/users", "viewer"},
+		{"POST", "/v0/apps/notes/restart", ""},
+		{"POST", "/v0/apps/notes/restart", "forged"},
+	} {
+		if code, _ := h.do(call.method, call.path, call.token, map[string]any{}); code != 401 && code != 403 {
+			t.Fatalf("%s %s as %q: %d", call.method, call.path, call.token, code)
+		}
+	}
+	all, _ := mem.Actions(context.Background(), store.ActionFilter{Limit: 10})
+	if len(all) != 3 {
+		t.Fatalf("recorded %d actions: %+v", len(all), all)
+	}
+	agent, none, viewer := all[0], all[1], all[2]
+	for _, a := range all {
+		if a.Outcome != store.Failed || a.Action != "restartApp" || a.EndedAt == nil || a.Key != "" {
+			t.Errorf("refusal: %+v", a)
+		}
+	}
+	if viewer.Actor != "viewer-user" || viewer.ActorKind != store.ByPerson || !strings.Contains(viewer.Detail, "needs role") ||
+		!slices.Equal(viewer.Targets, []string{"app/notes"}) {
+		t.Errorf("viewer: %+v", viewer)
+	}
+	if none.Actor != "none-user" || !strings.Contains(none.Detail, "ask an admin") {
+		t.Errorf("none: %+v", none)
+	}
+	if agent.ActorKind != store.ByAgent || agent.Task != agentWork || !strings.Contains(agent.Detail, "not wiki") ||
+		!slices.Equal(agent.Targets, []string{"app/wiki"}) {
+		t.Errorf("agent: %+v", agent)
+	}
+
+	// A refusal that cannot be recorded is still a refusal.
+	h.server.Actions = brokenRecord{mem}
+	if code, _ := h.do("POST", "/v0/apps/notes/restart", "viewer", map[string]any{}); code != 403 {
+		t.Errorf("without a record: %d", code)
+	}
+}
+
+type brokenRecord struct{ *store.Memory }
+
+func (brokenRecord) RecordAction(context.Context, store.Action) (bool, error) {
+	return false, errors.New("database down")
 }
 
 type brokenActions struct{ *store.Memory }
@@ -126,8 +181,12 @@ func TestRecordRuns(t *testing.T) {
 		return &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid)}, Spec: cellv1.BackupSpec{App: "notes", Reason: reason},
 			Status: cellv1.BackupStatus{Phase: cellv1.RunCompleted, Message: "2 volumes", StartedAt: &at, CompletedAt: &done}}
 	}
+	node := func(name, uid string) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(uid), CreationTimestamp: at}}
+	}
+	n2 := node("n2", "m2")
 	h := newHarness(t, change("notes-update-a", "c1", cellv1.RunRolledBack), change("notes-update-b", "c2", cellv1.RunRunning),
-		backup("notes-1", "b1", "scheduled"), backup("notes-2", "b2", "pre-change"))
+		backup("notes-1", "b1", "scheduled"), backup("notes-2", "b2", "pre-change"), node("n1", "m1"), n2)
 	mem := &store.Memory{}
 	h.server.Actions = mem
 	for range 2 { // a new API process forgets what it saw
@@ -136,7 +195,7 @@ func TestRecordRuns(t *testing.T) {
 		}
 	}
 	all, _ := mem.Actions(context.Background(), store.ActionFilter{Limit: 10})
-	if len(all) != 2 {
+	if len(all) != 4 {
 		t.Fatalf("recorded %d runs: %+v", len(all), all)
 	}
 	byKey := map[string]store.Action{}
@@ -151,5 +210,32 @@ func TestRecordRuns(t *testing.T) {
 	// Status messages stay out: auditors read the record, viewers never see them.
 	if b := byKey["backup/b1"]; b.Action != "backup" || b.Outcome != store.Succeeded || b.Detail != "scheduled" {
 		t.Errorf("backup: %+v", b)
+	}
+	if j := byKey["join/m2"]; j.ActorKind != store.ByMachine || j.Actor != "n2" || j.Action != "join" ||
+		!slices.Equal(j.Targets, []string{"node/n2"}) || !j.StartedAt.Equal(at.Time) {
+		t.Errorf("join: %+v", j)
+	}
+
+	// A machine that is gone has left, once, when it was first seen gone,
+	// also when a thousand machines joined after it.
+	for i := range 1000 {
+		later := at.Add(time.Duration(i+1) * time.Second)
+		if _, err := mem.RecordAction(context.Background(), store.Action{Key: fmt.Sprintf("join/x%d", i), ActorKind: store.ByMachine,
+			Actor: fmt.Sprintf("x%d", i), Action: "join", Targets: []string{"node/x"}, Outcome: store.Succeeded, StartedAt: later, EndedAt: &later}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := h.kube.Delete(context.Background(), n2); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := h.server.recordRuns(context.Background(), map[string]bool{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	leaves, _ := mem.Actions(context.Background(), store.ActionFilter{Limit: 10, KeyPrefix: "leave/m"})
+	if len(leaves) != 1 || leaves[0].Key != "leave/m2" || leaves[0].Actor != "n2" || leaves[0].Action != "leave" ||
+		leaves[0].ActorKind != store.ByMachine || !leaves[0].StartedAt.Equal(h.server.now()) {
+		t.Errorf("leaves: %+v", leaves)
 	}
 }

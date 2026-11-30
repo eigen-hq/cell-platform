@@ -85,6 +85,8 @@ var migrations = []string{
 		ended_at timestamptz,
 		check ((outcome = '') = (ended_at is null)));
 	create index actions_started on actions (started_at desc, id desc)`,
+	`alter table actions drop constraint actions_actor_kind_check,
+		add constraint actions_actor_kind_check check (actor_kind in ('person', 'agent', 'operator', 'machine'))`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two

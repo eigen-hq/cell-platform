@@ -447,11 +447,13 @@ paths:
         The action record, newest first: every changing call of a person or
         an agent to this API (but an agent's bookkeeping of its own task),
         and what the operator ran on its own or after an approval (changes,
-        their rollbacks, scheduled and manual backups). A call is recorded
-        before it runs; one that cannot be recorded does not run. It holds
-        no request body, so never a password or key. Refused calls (no
-        token, too low a role) are not in it. Pages follow on with `before`
-        set to the page's `next`.
+        their rollbacks, scheduled and manual backups), and machines joining
+        or leaving the cell. A call is recorded before it runs; one that
+        cannot be recorded does not run. A changing call the API refuses a
+        known caller (too low a role, outside an agent's task) is in it as
+        failed; calls without a valid token are not. It holds no request
+        body, so never a password or key. Pages follow on with `before` set
+        to the page's `next`.
       parameters:
         - {name: since, in: query, description: "Actions that started at or after this time.", schema: {type: string, format: date-time}}
         - {name: until, in: query, description: "Actions that started before this time.", schema: {type: string, format: date-time}}
@@ -1592,14 +1594,14 @@ components:
     Action:
       type: object
       additionalProperties: false
-      description: One action of a person, an agent or the operator.
+      description: One action of a person, an agent, the operator or a machine.
       required: [id, actorKind, actor, action, targets, startedAt]
       properties:
         id: {type: string, pattern: "^[1-9][0-9]{0,17}$"}
-        actorKind: {type: string, enum: [person, agent, operator]}
-        actor: {type: string, description: "The account, or cell-operator."}
-        action: {type: string, description: "The API operation (createUser), or what the operator ran (update, restart, backup)."}
-        targets: {type: array, items: {type: string}, description: "What it acted on, as kind/name (app/wiki, user/alice), or cell for the cell's settings."}
+        actorKind: {type: string, enum: [person, agent, operator, machine]}
+        actor: {type: string, description: "The account, cell-operator, or the machine's name."}
+        action: {type: string, description: "The API operation (createUser), what the operator ran (update, restart, backup), or join or leave of a machine."}
+        targets: {type: array, items: {type: string}, description: "What it acted on, as kind/name (app/wiki, user/alice, node/n2), or cell for the cell's settings."}
         task: {type: string, description: The task an agent or a change acted in.}
         detail: {type: string, description: "What it did in a few words, or why it failed."}
         outcome: {type: string, enum: [succeeded, accepted, failed, rolledBack], description: "Accepted is a proposed change that waits for an approval. Absent while it runs, or if the API stopped before it ended."}
