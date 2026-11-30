@@ -116,10 +116,13 @@ func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller
 		s.fail(sw, r, err)
 	}
 	outcome, detail := store.Succeeded, note.detail
+	// Auditors read the record: a refusal keeps the API's words, an internal
+	// error only its status, since its text may name anything inside.
+	var refused *Error
 	switch {
-	case err != nil:
-		outcome, detail = store.Failed, err.Error()
-	case sw.status >= 400:
+	case errors.As(err, &refused) && refused.Status < 500:
+		outcome, detail = store.Failed, refused.Msg
+	case err != nil || sw.status >= 400:
 		outcome, detail = store.Failed, "HTTP "+strconv.Itoa(sw.status)
 	case sw.status == http.StatusAccepted:
 		outcome = store.Accepted
@@ -236,7 +239,7 @@ func (s *Server) recordRuns(ctx context.Context, seen map[string]bool) error {
 			start, end := runTimes(c.CreationTimestamp, c.Status.StartedAt, c.Status.FinishedAt)
 			runs = append(runs, store.Action{Key: "change/" + string(c.UID), ActorKind: store.ByOperator, Actor: operator,
 				Action: c.Spec.Action, Targets: []string{"app/" + c.Spec.App, "change/" + c.Name}, Task: c.Spec.Task,
-				Detail: c.Status.Message, Outcome: outcome, StartedAt: start, EndedAt: end})
+				Outcome: outcome, StartedAt: start, EndedAt: end})
 		}
 	}
 	for _, b := range backups.Items {
@@ -245,7 +248,7 @@ func (s *Server) recordRuns(ctx context.Context, seen map[string]bool) error {
 			start, end := runTimes(b.CreationTimestamp, b.Status.StartedAt, b.Status.CompletedAt)
 			runs = append(runs, store.Action{Key: "backup/" + string(b.UID), ActorKind: store.ByOperator, Actor: operator,
 				Action: "backup", Targets: []string{"app/" + b.Spec.App, "backup/" + b.Name},
-				Detail: strings.TrimSpace(b.Spec.Reason + " " + b.Status.Message), Outcome: outcome, StartedAt: start, EndedAt: end})
+				Detail: b.Spec.Reason, Outcome: outcome, StartedAt: start, EndedAt: end})
 		}
 	}
 	for _, a := range runs {

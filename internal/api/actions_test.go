@@ -11,10 +11,29 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
+
+// An internal error is recorded by its status only: its text may name
+// anything inside the cell, and auditors read the record.
+func TestActionRecordKeepsInternalErrorsOut(t *testing.T) {
+	h := newHarnessWith(t, interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		return errors.New("etcd at 10.0.0.7 is away")
+	}}, installed("notes", "oidc"))
+	mem := &store.Memory{}
+	h.server.Actions = mem
+	if code, body := h.do("POST", "/v0/apps/notes/restart", "admin", map[string]any{}); code != 500 {
+		t.Fatalf("restart: %d %v", code, body)
+	}
+	all, _ := mem.Actions(context.Background(), store.ActionFilter{Limit: 10})
+	if len(all) != 1 || all[0].Outcome != store.Failed || all[0].Detail != "HTTP 500" {
+		t.Errorf("recorded %+v", all)
+	}
+}
 
 type brokenActions struct{ *store.Memory }
 
@@ -126,10 +145,11 @@ func TestRecordRuns(t *testing.T) {
 	}
 	c := byKey["change/c1"]
 	if c.ActorKind != store.ByOperator || c.Actor != operator || c.Action != "update" || c.Outcome != store.RolledBack || c.Task != "notes-update-1" ||
-		!slices.Equal(c.Targets, []string{"app/notes", "change/notes-update-a"}) || !c.StartedAt.Equal(at.Time) || !c.EndedAt.Equal(done.Time) {
+		!slices.Equal(c.Targets, []string{"app/notes", "change/notes-update-a"}) || !c.StartedAt.Equal(at.Time) || !c.EndedAt.Equal(done.Time) || c.Detail != "" {
 		t.Errorf("change: %+v", c)
 	}
-	if b := byKey["backup/b1"]; b.Action != "backup" || b.Outcome != store.Succeeded || b.Detail != "scheduled 2 volumes" {
+	// Status messages stay out: auditors read the record, viewers never see them.
+	if b := byKey["backup/b1"]; b.Action != "backup" || b.Outcome != store.Succeeded || b.Detail != "scheduled" {
 		t.Errorf("backup: %+v", b)
 	}
 }
