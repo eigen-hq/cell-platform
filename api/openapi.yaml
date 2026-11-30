@@ -356,7 +356,9 @@ paths:
         person, also more than once; a new invite replaces it. Superusers
         and service accounts get none. An invite is also the reset link
         of someone who lost their password; a locked account gets none
-        (409) until it is unlocked.
+        (409) until it is unlocked. On a cell with its own mail server an
+        address on the cell's domain must be the person's own
+        (`<username>@<domain>`); another mailbox there gets no invite (409).
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: Invited., content: {application/json: {schema: {$ref: "#/components/schemas/Invite"}}}}

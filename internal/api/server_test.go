@@ -54,6 +54,9 @@ type fakeIdentity struct {
 	policy  authentik.LoginPolicy
 	// made counts the accounts made, for their fixed ids.
 	made int
+	// inviting and release, if set, hold InviteUser before it reads the
+	// person.
+	inviting, release chan struct{}
 }
 
 func newFakeIdentity() *fakeIdentity {
@@ -175,6 +178,10 @@ func (f *fakeIdentity) setMail(m authentik.Mail) {
 }
 
 func (f *fakeIdentity) InviteUser(_ context.Context, username string, valid time.Duration) (authentik.Invite, error) {
+	if f.inviting != nil {
+		f.inviting <- struct{}{}
+		<-f.release
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	u, ok := f.users[username]

@@ -134,6 +134,8 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if req.Name == nil && req.Email == nil {
 		return errorf(http.StatusBadRequest, "change the name or the mail address")
 	}
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
 	u, err := s.Identity.UpdateUser(r.Context(), r.PathValue("name"), req.Name, req.Email)
 	if err != nil {
 		return identityError(err)

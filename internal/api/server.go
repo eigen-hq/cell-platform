@@ -155,7 +155,8 @@ type Server struct {
 
 	grown grown
 	// mailMu keeps a new mail password and a person's lock, removal or
-	// second-factor reset apart, so none is made after its revocation.
+	// second-factor reset apart, so none is made after its revocation, and
+	// an invite and a change of the address it goes to.
 	// ponytail: one lock for all people in the one API replica; per person
 	// or in the store if either grows.
 	mailMu sync.Mutex
