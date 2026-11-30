@@ -348,7 +348,7 @@ kubectl -n cell-system rollout status deploy/cell-operator --timeout=5m >/dev/nu
 [ -z "$backup_request" ] || request_backup_target
 
 # Only a cell whose mail leaves from its own public address has its own mail
-# server (E-121): receivers check that address (SPF, PTR). It is the route's
+# server (E-122): receivers check that address (SPF, PTR). It is the route's
 # source (pod traffic is masqueraded), not always the ingress address.
 src=
 [ "$CELL_INGRESS_IP" = 127.0.0.1 ] || src=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}') || src=

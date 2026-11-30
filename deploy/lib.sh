@@ -146,7 +146,7 @@ show_once() {
 private_ip() { [[ $1 =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]]; }
 
 # mail_address prints the address of the cell's own mail server, from the
-# ingress address $1 and the source $2 its mail leaves with (E-121): the
+# ingress address $1 and the source $2 its mail leaves with (E-122): the
 # ingress address, when mail leaves from it or from a private address behind
 # it (1:1 NAT). Else nothing: the mail certificate is checked over the ingress
 # (E-53), and receivers check the address mail leaves with (SPF, PTR).
@@ -157,12 +157,12 @@ mail_address() {
 }
 
 # no_mail_server stops the run while a mail server an earlier run started is
-# there, on a cell that has no own one now (E-121): moving or removing it, and
+# there, on a cell that has no own one now (E-122): moving or removing it, and
 # the mail it holds, is the admin's.
 no_mail_server() {
   local out
   if out=$(kubectl -n cell-system get deploy/mail -o name 2>&1); then
-    die "an earlier run started the cell's own mail server, which now runs only where the cell's mail leaves from its address $CELL_INGRESS_IP (E-121). Make the server send from that address, or use another mail server (console, System mail) and remove the own one: kubectl -n cell-system delete deploy/mail configmap/cell-mail-dns (its mail stays in its volumes). Then run the installer again."
+    die "an earlier run started the cell's own mail server, which now runs only where the cell's mail leaves from its address $CELL_INGRESS_IP (E-122). Make the server send from that address, or use another mail server (console, System mail) and remove the own one: kubectl -n cell-system delete deploy/mail configmap/cell-mail-dns (its mail stays in its volumes). Then run the installer again."
   fi
   [[ $out == *NotFound* ]] || die "read deployment cell-system/mail: $out"
 }
@@ -258,7 +258,7 @@ PY
 # s3_env_ok stops the installer before it changes anything when the
 # CELL_BACKUP_S3_* variables name an endpoint it refuses (E-68) or hold
 # what rclone's config parser reads as more than the value, as
-# cell.S3RcloneConf refuses it.
+# cell.TargetRequest.Check refuses it.
 s3_env_ok() {
   local v bad="[\"'\`%\\#;]"
   for v in CELL_BACKUP_S3_ENDPOINT CELL_BACKUP_S3_ACCESS_KEY CELL_BACKUP_S3_SECRET_KEY CELL_BACKUP_S3_REGION; do
