@@ -556,3 +556,15 @@ func TestFollowUpAfterTheNews(t *testing.T) {
 		t.Fatalf("an answered change handed on: followed by %q, tasks %d", got.Status.FollowedBy, len(g.tasks()))
 	}
 }
+
+// A change that changed nothing ends before its checks start: its news
+// promises no watch, since none runs and no further news comes.
+func TestNewsOfAChangeThatChangedNothing(t *testing.T) {
+	cr := &cellv1.ChangeRequest{
+		Spec:   cellv1.ChangeRequestSpec{App: "probe", Checks: []cellv1.Check{{Kind: "noRestarts", For: 3600}}},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, Message: "nothing to change"},
+	}
+	if got := news(cr); strings.Contains(got, "watch goes on") || strings.Contains(got, "watch is over") || !strings.Contains(got, "checks did not run") {
+		t.Errorf("news %q", got)
+	}
+}

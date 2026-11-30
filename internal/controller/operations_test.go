@@ -30,6 +30,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 )
@@ -885,6 +886,44 @@ func TestRollbackAfterAddingVolume(t *testing.T) {
 		}
 	}
 	restorePhase(t, "folio-add-volume-rollback", cellv1.RunRunning) // past volumes, recovering the database
+}
+
+// A cache the app no longer needs goes, also when the first delete fails
+// half way: the next pass finds what is left.
+func TestCacheRemovalRetries(t *testing.T) {
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "x"}}
+	objs := cacheWorkload(&cellv1.App{ObjectMeta: app.ObjectMeta, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Cache: &cellv1.Cache{}}}})
+	failed := false
+	c := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{Delete: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.DeleteOption) error {
+			if _, ok := o.(*corev1.Service); ok && !failed {
+				failed = true
+				return errors.New("boom")
+			}
+			return c.Delete(ctx, o, opts...)
+		}}).Build()
+	r := &AppReconciler{Client: c}
+	if _, _, err := r.ensureCache(context.Background(), app); err == nil {
+		t.Fatal("a failed delete went unnoticed")
+	}
+	if ready, _, err := r.ensureCache(context.Background(), app); err != nil || !ready {
+		t.Fatalf("second pass: ready %v, err %v", ready, err)
+	}
+	for _, o := range objs {
+		if err := c.Get(context.Background(), client.ObjectKeyFromObject(o), o); !apierrors.IsNotFound(err) {
+			t.Errorf("%T %s is still there: %v", o, o.GetName(), err)
+		}
+	}
+	// A Service left without its Deployment goes as well.
+	svc := cacheWorkload(&cellv1.App{ObjectMeta: app.ObjectMeta, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Cache: &cellv1.Cache{}}}})[1]
+	only := fakeClient(k8s.Scheme(), svc)
+	r = &AppReconciler{Client: only}
+	if ready, _, err := r.ensureCache(context.Background(), app); err != nil || !ready {
+		t.Fatalf("service only: ready %v, err %v", ready, err)
+	}
+	if err := only.Get(context.Background(), client.ObjectKeyFromObject(svc), svc); !apierrors.IsNotFound(err) {
+		t.Errorf("the Service is still there: %v", err)
+	}
 }
 
 func fakeClient(scheme *runtime.Scheme, objs ...client.Object) client.Client {

@@ -37,3 +37,12 @@ test("ago speaks like a person", () => {
   assert.match(ago(at(20 * 60), now), /^yesterday /);
   assert.doesNotMatch(ago(at(3 * 1440), now), /ago|today|yesterday/);
 });
+
+test("the same date of another year is a day of its own", () => {
+  // 27 Nov was a Friday in 2020 and in 2026.
+  const now = new Date(2026, 10, 30, 12, 0).getTime();
+  const groups = byDay([new Date(2026, 10, 27, 12, 0).toISOString(), new Date(2020, 10, 27, 12, 0).toISOString()], (x) => x, now);
+  assert.equal(groups.length, 2);
+  assert.notEqual(groups[0].day, groups[1].day);
+  assert.notEqual(groups[0].key, groups[1].key);
+});

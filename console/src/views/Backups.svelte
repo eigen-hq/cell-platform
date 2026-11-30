@@ -259,7 +259,7 @@
     {#if backups.length}
       <!-- A day folds to one line; one that needs a look opens by itself. -->
       <div class="list nights">
-        {#each byDay(backups.slice(0, HISTORY), at) as g (g.day)}
+        {#each byDay(backups.slice(0, HISTORY), at) as g (g.key)}
           {@const bad = g.items.filter((b) => b.phase === "Failed").length}
           {@const live = g.items.filter(running).length}
           <details open={bad + live > 0}>

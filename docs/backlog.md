@@ -66,6 +66,15 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Reachability per app (public, behind login, company network only) | open | O-05 |
 | Support tiers (built-in, integrated, generic, custom-built, adapted) | open | |
 | Services of the cell (login, ingress, databases, storage, tool gateway, system mail) | open | |
+| Apps of several containers: the other services of a Compose file (worker, scheduler, web server in front) in the app's pod, packaged by the agent | built, unit-tested (E-112); waits for the daily run | |
+| A cache of the app's own (Valkey, memory only) | built, unit-tested (E-111); waits for the daily run | |
+| Mail for apps: an SMTP login of the app's own with the sender bound to the app, never the cell's credential or an open relay | decided (E-113), open | System mail |
+| Further databases for apps (MariaDB, MySQL) | open | |
+| Object storage for apps (S3, a bucket of their own) | open | |
+| Ports other than HTTP (SMTP, SSH for a Git server, game or VoIP ports) | open | Reachability per app |
+| Grow a volume or database of an app; a rollback cannot shrink one, so growing is a one-way change a person approves | open | Approval policy |
+| Probes per container from the manifest (start, ready, live) for apps that answer slowly or not on HTTP | open | |
+| The packer reads Helm charts too, not only Compose files | open | O-15 |
 | Technical actions in an app by an agent (e.g. set up in authentik) | open | O-14, O-18 |
 
 ### Adapted apps, technical side
@@ -95,7 +104,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82); other events and channels open | System mail |
 | Capacity: when the cell needs to grow | open | Metrics |
 | Disk warning per machine: a warning to IT well before Longhorn stops scheduling at 75 % use, with what takes the space (images, volumes, logs, outside the cell); both disk leaks so far showed only after volumes faulted | open | Metrics (disk history), warnings and notifications |
-| Memory and CPU limits per app: set in the manifest, changed as a change with approval, shown next to the use | open | Metrics |
+| Memory and CPU limits per app: set in the manifest, changed as a change with approval, shown next to the use | set in the manifest (`resources`, E-112), built; shown next to the use open | Metrics |
 
 ### Backups and data
 
@@ -253,7 +262,7 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Feature | Status | Depends on |
 |---|---|---|
 | Cell across two servers without a private network (node traffic over public addresses, firewall per server) | running, not yet verified (E-61) | Add machine |
-| Machines of mixed CPU architecture: place apps only where their images run | open | |
+| Machines of mixed CPU architecture: place apps only where their images run | built: `architectures` in the manifest (E-112); found out from the image itself open | |
 | Update of the platform to a release tag | running (E-59) | |
 | A platform update reaches every machine: a changed `node.sh` (k3s config, registry mirror, kubelet drop-ins such as the image GC of E-104) runs on the joined machines too, not only on the server | open: a joined machine gets it only when the join command runs again on it (`slider-1` got E-104 by hand, 2026-11-29) | Update of the platform, add a machine |
 | Short install address `get.eigen-platform.com` | running (E-59) | |

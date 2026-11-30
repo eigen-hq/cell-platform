@@ -24,22 +24,25 @@ function dayBefore(now: number): string {
   return d.toDateString();
 }
 
-/** The day a moment falls on, as a heading: "Today", "Yesterday", "Fri, 27 Nov". */
+/** The day a moment falls on, as a heading: "Today", "Yesterday", "Fri, 27 Nov", with the year when it is another year. */
 export function day(iso: string, now = Date.now()): string {
   const d = new Date(iso);
   if (d.toDateString() === new Date(now).toDateString()) return "Today";
   if (d.toDateString() === dayBefore(now)) return "Yesterday";
-  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+  const year = d.getFullYear() === new Date(now).getFullYear() ? {} : { year: "numeric" as const };
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", ...year });
 }
 
-/** The items of each day together, every day once, days and items in the order given. */
-export function byDay<T>(items: T[], at: (x: T) => string, now = Date.now()): { day: string; items: T[] }[] {
-  const days = new Map<string, T[]>();
+/** The items of each calendar day together (key: the local date), every day once, days and items in the order given. */
+export function byDay<T>(items: T[], at: (x: T) => string, now = Date.now()): { key: string; day: string; items: T[] }[] {
+  const days = new Map<string, { key: string; day: string; items: T[] }>();
   for (const x of items) {
-    const d = day(at(x), now);
-    days.set(d, [...(days.get(d) ?? []), x]);
+    const key = new Date(at(x)).toDateString();
+    let g = days.get(key);
+    if (!g) days.set(key, (g = { key, day: day(at(x), now), items: [] }));
+    g.items.push(x);
   }
-  return Array.from(days, ([day, items]) => ({ day, items }));
+  return Array.from(days.values());
 }
 
 /** The last n days up to today, oldest first, each with the items of that day. */

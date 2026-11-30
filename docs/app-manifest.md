@@ -68,11 +68,14 @@ spec:
 | `digests` | Map of version to the sha256 digest of the multi-arch image index. Only the entry of the current `version` applies: images get `@<digest>` appended, chart values use `{{ .app.digest }}` (empty without an entry). A version-only update therefore never keeps the digest of the old version; it runs by tag until `digests` has an entry for the new version (patch both together to stay pinned) |
 | `source.helm` | `repo` (`https://…` or `oci://…`), `chart`, `version`, `values` with placeholders |
 | `source.image` | `repository`, `tag` (default: `version`; the image gets `@<digest>` from `digests` for the current version), `command`, `args`, `env` (as in Kubernetes, including `valueFrom`), `files` |
-| `source.image.files` | Files that go into the container read-only (`path`, `content`, `executable`). This is how app-specific steps run after installation, for example as a start hook of the image |
+| `source.image.files` | Files that go into every container read-only (`path`, `content`, `executable`). This is how app-specific steps run after installation, for example as a start hook of the image |
+| `source.image.resources` | Requests and limits of the app's container, as in Kubernetes. Empty: no limits |
+| `source.image.containers` | More containers in the app's pod, at most 8: the other services of a Compose file (a worker, a scheduler, a web server in front). Each has `name`, `repository` and `tag` (empty repository: the app's image, its digest and its `env`, a variable of the container replacing one of the same name), `command`, `args`, `env`, `mounts` (`volume` from `needs.volumes`, `path`) and `resources`. They share the pod: they reach each other at `localhost` or by their name (the app's own container as `app`), start, stop, update and restore together, and see the cell CA and `files`. Two of them cannot listen on the same port. The Service sends `access.port` to whichever container listens on it |
 | `needs.database` | `engine: postgres`, `size`. One CloudNativePG database per app |
 | `needs.volumes` | `name`, `size`, `mountPath` (image apps), at most 16. Charts create their volumes themselves. As with the database, the size cannot be changed yet, because a rollback cannot shrink a volume |
 | `needs.secrets` | Names of generated secrets (key `password`), created once, kept across reinstalls |
 | `needs.models` | `true`: the app reaches the cell's model gateway with a key of its own (E-81), never the provider's. Its tokens count for the account `app-<name>` and stop at the cell's limit per hour |
+| `needs.cache` | `memory` (default `256Mi`): a Valkey (Redis protocol) of the app's own (E-111). Memory only: empty after every restart, never backed up. Beyond `memory`, writes fail |
 | `metadata.name` | Name of the app, at most 40 characters; names starting with `cell-` belong to the platform (its own clients in the identity service) |
 | `access` | `subdomain` (not `auth`, `api` and `mcp`, which belong to the cell; only once per cell: a host that another route already serves stays with that route; otherwise the operator reserves the host atomically as ConfigMap `host-<subdomain>` in `cell-system` before it sets anything up; whoever reserves first keeps it until its routes have left it or the app is removed), `port`, `service` (default: app name), `auth`, `groups` |
 | `access.auth` | `mode`, `redirectPaths` (OIDC callback paths), `secretKeys` (key names in the client secret, as the chart or app expects them) |
@@ -80,8 +83,9 @@ spec:
 | `health` | `path` (default `/`) and `timeoutSeconds` (default 300), see Status. Also the deadline within which an update must become healthy. An app that passes its own check and waits only for the login proxy gets 10 minutes more (E-75) |
 | `mcp` | `path` of the MCP endpoint of the app (Streamable HTTP on `access.port`). Once the app has been healthy, the MCP gateway of the cell offers its tools, with the app name in front (`notes_memo_list_memos`), only to accounts that may use the app (`access.groups`). The status shows the internal address (`mcpEndpoint`) |
 | `backup.schedule` | `none`, `hourly`, `daily` (default), `weekly`. Apps with a database or volumes are backed up, the first time right after installation. Retention is 30 days |
+| `architectures` | `amd64`, `arm64`: the CPU architectures the app's images run on. With one, the app's pods (for charts: Deployments, StatefulSets and Jobs) run only on machines of it. Empty: every machine |
 
-Not implemented yet and therefore not in the schema: backup hooks (O-10), `update` (O-09), `provisioning`, MCP server as a separate container (O-19), object storage, SMTP.
+Not implemented yet and therefore not in the schema: backup hooks (O-10), `update` (O-09), `provisioning`, MCP server as a separate container (O-19), object storage, SMTP (E-113).
 
 ## Login modes
 
@@ -107,6 +111,7 @@ Strings in `source` and `access.service` are Go templates. A placeholder that do
 | `.volumes.<name>.claim` | Name of the PersistentVolumeClaim |
 | `.secrets.<name>` | Name of the generated secret |
 | `.models.url`, `.models.openaiUrl`, `.models.model`, `.models.secretName` | Model gateway: the Anthropic Messages address, the OpenAI-compatible one (with `/v1`), the model name to ask for (`default`), the secret with the key in `apiKey`, sent as `Authorization: Bearer` |
+| `.cache.host`, `.port`, `.secretName` | Cache; the secret has `password`. A URL is built in `env` from a variable that reads it: `redis://:$(CACHE_PASSWORD)@{{ .cache.host }}:{{ .cache.port }}` |
 
 ## What the operator creates
 
@@ -160,4 +165,4 @@ Deleting an `App` removes workload, ingress and login client. The data stays as 
 
 - **App-specific steps after installation**: as files in the manifest (`source.image.files`), mostly as a start hook of the image that runs idempotently on every start (Nextcloud: install `user_oidc` and create the provider). For charts, through their own mechanisms (Forgejo creates the OAuth source in the init container).
 - **Placeholders or a translation layer**: placeholders are enough for all three apps. Two small additions were needed: `secretKeys` (charts expect their own key names) and placeholders in `access.service` (the service name depends on the release name).
-- **Apps made of several containers without a chart**: still open; until such an app comes, the way is a Helm chart. Candidate for packaging by the agent.
+- **Apps made of several containers without a chart**: `source.image.containers` runs them in the app's pod (E-112); the agent packages such Compose files.

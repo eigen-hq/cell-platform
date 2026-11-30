@@ -294,6 +294,47 @@ func TestPackage(t *testing.T) {
 	}
 }
 
+// A Compose file with a worker and a Redis becomes one app: the worker a
+// container of its pod, the Redis the app's cache.
+func TestPackageServices(t *testing.T) {
+	compose := "services:\n  web:\n    image: example/board:2.1.0\n    ports: [\"8000:8000\"]\n    environment: {REDIS_HOST: redis}\n" +
+		"  worker:\n    image: example/board:2.1.0\n    command: [board, worker]\n  redis:\n    image: redis:8\n"
+	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-package-1"},
+		Spec: cellv1.TaskSpec{Kind: "package", App: "board", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "akadmin"}}}
+	manifest := map[string]any{"version": "2.1.0",
+		"source": map[string]any{"image": map[string]any{"repository": "example/board",
+			"env":        []any{map[string]any{"name": "REDIS_HOST", "value": "{{ .cache.host }}"}},
+			"containers": []any{map[string]any{"name": "worker", "command": []any{"board", "worker"}}}}},
+		"needs":  map[string]any{"cache": map[string]any{"memory": "128Mi"}},
+		"access": map[string]any{"port": 8000, "auth": map[string]any{"mode": "proxy"}}}
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		switch conv.Turn {
+		case 0:
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "installApp", Input: map[string]any{"name": "board", "manifest": manifest, "reason": "from Compose"}}}}, nil
+		case 1:
+			if err := want(len(conv.Results) == 1 && !strings.HasPrefix(conv.Results[0], "ERROR"), "install %q", conv.Results); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "Packaged board."}, nil
+		}
+		return agenttest.Turn{}, fmt.Errorf("turn %d", conv.Turn)
+	}, task)
+
+	if err := c.agent.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.task(t, "board-package-1"); got.Status.Phase != cellv1.RunSucceeded {
+		t.Errorf("task %+v", got.Status)
+	}
+	crs := c.changes(t)
+	var spec cellv1.AppSpec
+	if len(crs) != 1 || crs[0].Spec.Action != "install" || json.Unmarshal(crs[0].Spec.Patch.Raw, &spec) != nil ||
+		spec.Source.Image == nil || len(spec.Source.Image.Containers) != 1 || spec.Source.Image.Containers[0].Name != "worker" ||
+		spec.Needs.Cache == nil || spec.Needs.Cache.Memory.String() != "128Mi" {
+		t.Errorf("changes %+v", crs)
+	}
+}
+
 // A turn cut at the token limit or by a filter is dropped: none of its calls
 // run, its half answer is not the result, and the model, told so, does it
 // again. A second cut in a row ends the task.

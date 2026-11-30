@@ -245,7 +245,7 @@
         <span class="ends"><span>{MONTH} days ago</span><span>today</span></span>
       </div>
       <ul class="log" aria-labelledby="h-log">
-        {#each byDay(shown, (c) => c.createdAt) as g (g.day)}
+        {#each byDay(shown, (c) => c.createdAt) as g (g.key)}
           {#each g.items as c, i (c.name)}
             <li class:first={i === 0}>
               <a class="row" href={itemPath("/changes", c.name)}>

@@ -57,7 +57,12 @@ func news(cr *cellv1.ChangeRequest) string {
 			over = false
 		}
 	}
-	if cr.Status.Phase == cellv1.RunSucceeded && watched {
+	switch {
+	case cr.Status.Phase != cellv1.RunSucceeded || len(cr.Spec.Checks) == 0:
+	case cr.Status.CheckedFrom == nil:
+		// A change that changed nothing ends before its checks start.
+		b.WriteString("\nIts checks did not run, so nothing is watched.")
+	case watched:
 		if over {
 			b.WriteString("\nIts watch is over: every check is decided.")
 		} else {

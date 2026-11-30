@@ -26,6 +26,7 @@ type App struct {
 	Status AppStatus `json:"status,omitempty"`
 }
 
+// +kubebuilder:validation:XValidation:rule="!has(self.source.image) || !has(self.source.image.containers) || self.source.image.containers.all(c, !has(c.mounts) || c.mounts.all(m, has(self.needs) && has(self.needs.volumes) && self.needs.volumes.exists(v, v.name == m.volume)))",message="a container mounts a volume that needs.volumes does not declare"
 type AppSpec struct {
 	Title string `json:"title,omitempty"`
 	// Version of the app; templates see it as {{ .app.version }}.
@@ -45,7 +46,16 @@ type AppSpec struct {
 	// MCP is the app's MCP endpoint, if it has one. The cell's gateway
 	// offers its tools to the accounts that may use the app.
 	MCP *MCP `json:"mcp,omitempty"`
+	// Architectures are the CPU architectures the app's images run on; its
+	// pods run only on machines of one of them. Empty: every architecture.
+	// +kubebuilder:validation:MaxItems=2
+	// +listType=set
+	Architectures []Architecture `json:"architectures,omitempty"`
 }
+
+// Architecture is a CPU architecture as Kubernetes names it.
+// +kubebuilder:validation:Enum=amd64;arm64
+type Architecture string
 
 // MCP names an endpoint on the app's port that speaks the Model Context
 // Protocol over streamable HTTP.
@@ -97,8 +107,49 @@ type ImageSource struct {
 	Command []string        `json:"command,omitempty"`
 	Args    []string        `json:"args,omitempty"`
 	Env     []corev1.EnvVar `json:"env,omitempty"`
-	// Files are mounted read-only into the container.
+	// Files are mounted read-only into every container.
 	Files []File `json:"files,omitempty"`
+	// Resources of the app's container: requests the scheduler reserves,
+	// limits the machine enforces.
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+	// Containers run next to the app's container in its pod (workers,
+	// sidecars): they start, stop, restart and restore with it, and reach
+	// each other and the app at localhost, also under their names.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=8
+	Containers []Container `json:"containers,omitempty"`
+}
+
+// Container is a further container of an image app.
+// +kubebuilder:validation:XValidation:rule="!(self.name in ['app', 'localhost-bridge'])",message="containers app and localhost-bridge belong to the platform"
+// +kubebuilder:validation:XValidation:rule="!has(self.repository) || has(self.tag)",message="a container with its own repository needs a tag"
+type Container struct {
+	// Name, also a host name that resolves to the pod.
+	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=40
+	Name string `json:"name"`
+	// Repository of the image; default: the app's, with its tag and digest.
+	Repository string `json:"repository,omitempty"`
+	// Tag of the image, may end in @sha256:<digest>; default: the app's.
+	Tag     string   `json:"tag,omitempty"`
+	Command []string `json:"command,omitempty"`
+	Args    []string `json:"args,omitempty"`
+	// Env of the container. A container of the app's image (no repository)
+	// gets the app's env first, so a worker shares the app's settings.
+	Env []corev1.EnvVar `json:"env,omitempty"`
+	// Mounts of the app's volumes (needs.volumes).
+	// +kubebuilder:validation:MaxItems=16
+	Mounts    []Mount                     `json:"mounts,omitempty"`
+	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
+}
+
+type Mount struct {
+	// Volume is the name of an entry of needs.volumes.
+	// +kubebuilder:validation:MaxLength=63
+	Volume string `json:"volume"`
+	// +kubebuilder:validation:Pattern=`^/`
+	Path string `json:"path"`
 }
 
 type File struct {
@@ -120,6 +171,18 @@ type Needs struct {
 	// Models gives the app the cell's model gateway with a key of its own
 	// (E-81); templates see {{ .models.url }} and {{ .models.secretName }}.
 	Models bool `json:"models,omitempty"`
+	// Cache gives the app a Valkey (Redis protocol) of its own; templates
+	// see {{ .cache.host }}, {{ .cache.port }} and {{ .cache.secretName }}.
+	Cache *Cache `json:"cache,omitempty"`
+}
+
+// Cache holds its data in memory only: it starts empty after every restart
+// and is never backed up, fit for a cache or a job queue the app refills.
+type Cache struct {
+	// Memory the cache holds at most; beyond it writes fail (nothing is
+	// evicted, so a job queue loses nothing silently).
+	// +kubebuilder:default="256Mi"
+	Memory resource.Quantity `json:"memory,omitempty"`
 }
 
 // +kubebuilder:validation:XValidation:rule="self.size == oldSelf.size",message="resizing the database is not supported yet"
@@ -135,6 +198,7 @@ type Database struct {
 // +kubebuilder:validation:XValidation:rule="self.size == oldSelf.size",message="resizing a volume is not supported yet"
 type Volume struct {
 	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
 	Name string            `json:"name"`
 	Size resource.Quantity `json:"size"`
 	// MountPath in the container (image apps).
