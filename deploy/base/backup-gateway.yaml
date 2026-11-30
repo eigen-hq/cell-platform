@@ -4,7 +4,7 @@
 # so an app sees and writes only its own backups. The target is any rclone
 # remote, named "target" in the rclone.conf of Secret backup-target. An
 # SFTP target also has its host keys and maybe a private key there, which
-# the conf reads from /ssh (E-120).
+# the conf reads from /ssh (E-121).
 # An app's database archive is encrypted here, before it leaves the cell
 # (E-67); restic encrypts the volumes itself.
 apiVersion: v1

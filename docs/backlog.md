@@ -117,7 +117,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Restore over the current state | running | |
 | Restore as a copy | open | |
 | Set and change the backup target (console, API) | running | |
-| A Storage Box as backup target: SFTP with password or SSH key, WebDAV and SMB, set in the console and the API and switched to on a live cell (E-120); a folder or another rclone remote still only at installation (E-60, E-69) | built, not yet verified on a cell: a backup and a restore through a real Storage Box (A-13) | |
+| A Storage Box as backup target: SFTP with password or SSH key, WebDAV and SMB, set in the console and the API and switched to on a live cell (E-121); a folder or another rclone remote still only at installation (E-60, E-69) | built, not yet verified on a cell: a backup and a restore through a real Storage Box (A-13) | |
 | Backup of the whole cell or selected apps at once | open | |
 | Include app-own backups (hooks in the manifest: app export, maintenance mode) | open | E-52 |
 | Restore test | open | |
@@ -233,6 +233,12 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 |---|---|---|
 | Cell and domain | open | |
 | System mail of the cell (send only: invitations, password links, warnings) | built (invitations, warnings), through a mail server of the admin's or the cell's own (E-84) | |
+| Mailboxes for people on the cell domain: `<username>@<domain>` on the cell's own mail server, app passwords for mail clients, revoked when a person is locked or removed (E-120) | built, not yet verified on a cell | System mail |
+| Mail in the backups: the mailboxes into the cell's backup target (Stalwart's export) and back on a restore | open | Mailboxes |
+| A mail domain of its own (`example.com` instead of the cell domain), with its DNS records shown like the cell domain's | open | Mailboxes |
+| Mail to `postmaster@` and `abuse@` reaches the admins (aliases to the admins' mailboxes or a forward to their mail addresses) | open | Mailboxes |
+| Check from outside whether 25, 465 and 993 reach the cell, so the console can say which port the customer's firewall still blocks | open | Mailboxes |
+| Removing a person offers to remove their mailbox in the same step, so a later person under the same username starts empty | open | Mailboxes |
 | Switching on the own mail server checks only addresses that can take mail: the delivery check skips the cell's own domain (the start admin's `admin@<domain>`, which the send-only server never receives) and domains with a null MX, and when none is left it says that a person needs a real mail address instead of blaming port 25 | open | System mail |
 
 ### Distributed cell

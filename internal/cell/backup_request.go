@@ -18,7 +18,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// The kinds of backup target an admin can set (E-120). Each is an rclone
+// The kinds of backup target an admin can set (E-121). Each is an rclone
 // backend; the gateway serves it to the apps over S3 whatever it is.
 const (
 	TargetS3     = "s3"

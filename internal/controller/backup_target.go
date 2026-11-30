@@ -221,7 +221,7 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 	}
 	conf, key := q.Conf(), []byte(q.PrivateKey)
 	// An SFTP server's host keys, read once at the first check: from then
-	// on the cell trusts only those (E-120).
+	// on the cell trusts only those (E-121).
 	known := []byte(nil)
 	if q.Type == cell.TargetSFTP {
 		if known = req.Data["knownHosts"]; len(known) == 0 {

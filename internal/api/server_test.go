@@ -52,6 +52,8 @@ type fakeIdentity struct {
 	// factors counts the second factors of each person.
 	factors map[string]int
 	policy  authentik.LoginPolicy
+	// made counts the accounts made, for their fixed ids.
+	made int
 }
 
 func newFakeIdentity() *fakeIdentity {
@@ -75,6 +77,8 @@ func (f *fakeIdentity) CreateUser(_ context.Context, u authentik.User, _ string)
 		return u, &authentik.Error{Status: http.StatusBadRequest, Body: `{"username":["user with this username already exists."]}`}
 	}
 	u.Active = true
+	f.made++
+	u.UID = fmt.Sprint("uid-", f.made)
 	f.users[u.Username] = u
 	return u, nil
 }

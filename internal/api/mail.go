@@ -100,7 +100,8 @@ func (o *ownMail) from() string { return "cell@" + o.domain }
 
 // records are the DNS records the own server needs for receivers to take
 // its mail: SPF and DKIM for the sender's domain, DMARC, and the server's
-// name (A or AAAA, and PTR back) matching its greeting.
+// name (A or AAAA, and PTR back) matching its greeting, and MX for mail to
+// the domain.
 func (o *ownMail) records(ctx context.Context, dns Resolver) []dnsRecord {
 	txt := func(name string, ok func(string) bool) bool {
 		vals, _ := dns.LookupTXT(ctx, name)
@@ -114,6 +115,7 @@ func (o *ownMail) records(ctx context.Context, dns Resolver) []dnsRecord {
 	host := "mail." + o.domain
 	names, _ := dns.LookupAddr(ctx, o.address)
 	addrs, _ := dns.LookupHost(ctx, host)
+	mxs, _ := dns.LookupMX(ctx, o.domain)
 	return []dnsRecord{
 		{"TXT", o.domain, spf, txt(o.domain, func(v string) bool {
 			return strings.HasPrefix(v, "v=spf1 ") && slices.Contains(strings.Fields(v), strings.Fields(spf)[1])
@@ -127,6 +129,8 @@ func (o *ownMail) records(ctx context.Context, dns Resolver) []dnsRecord {
 			return err == nil && p.String() == netip.MustParseAddr(o.address).String()
 		})},
 		{"PTR", o.address, host, slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(strings.TrimSuffix(n, "."), host) })},
+		// Mail for the domain's mailboxes comes in here (E-120).
+		{"MX", o.domain, "10 " + host, slices.ContainsFunc(mxs, func(m *net.MX) bool { return strings.EqualFold(strings.TrimSuffix(m.Host, "."), host) })},
 	}
 }
 

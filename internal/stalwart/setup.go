@@ -1,0 +1,177 @@
+package stalwart
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+// Files in the mail server's pod (deploy/base/mail.yaml).
+const (
+	dkimKey  = "/etc/stalwart-dkim/key"
+	tlsCert  = "/etc/stalwart-tls/tls.crt"
+	tlsKey   = "/etc/stalwart-tls/tls.key"
+	selector = "mail"
+)
+
+// Internal is the listener the cell's own services send through: port 587,
+// plain, no login, reachable only from cell-system (E-84, E-120).
+const Internal = "internal"
+
+// ErrNoCertificate: Secret mail-tls is not there yet, so mail clients see
+// the server's own certificate. Setup tries again on its next pass.
+var ErrNoCertificate = errors.New("no certificate yet")
+
+// rules are the server's expressions for mail through Internal: it may
+// relay without a login, is signed with DKIM and skips the spam filter.
+// Everything else keeps Stalwart's defaults, written out here.
+var rules = []struct {
+	typ, prop string
+	value     string
+}{
+	{"MtaStageAuth", "require", `{"match":{"0":{"if":"listener == 'internal'","then":"false"}},"else":"local_port != 25"}`},
+	{"MtaStageRcpt", "allowRelaying", `{"match":{"0":{"if":"listener == 'internal'","then":"true"}},"else":"!is_empty(authenticated_as)"}`},
+	{"MtaStageData", "dkimSignDomain", `{"match":{"0":{"if":"is_local_domain(sender_domain) && (!is_empty(authenticated_as) || listener == 'internal')","then":"sender_domain"}},"else":"false"}`},
+	{"MtaStageData", "enableSpamFilter", `{"match":{"0":{"if":"listener == 'internal'","then":"false"}},"else":"is_empty(authenticated_as)"}`},
+}
+
+// Setup brings the server to the cell's settings, creating or changing only
+// what differs: the domain, its host name, DKIM with the installer's key,
+// the internal listener, the rules and the certificate, and reloads the
+// settings until a reload after the last change worked. A new listener
+// binds when the server starts next (the pod's liveness probe). It returns
+// ErrNoCertificate, after all else is done, while the certificate is
+// missing.
+func (c *Client) Setup(ctx context.Context) error {
+	domain, err := c.domainID(ctx)
+	if err != nil {
+		return err
+	}
+	if domain == "" {
+		manual := map[string]any{"@type": "Manual"}
+		if domain, err = c.create(ctx, "Domain", map[string]any{"name": c.Domain,
+			"certificateManagement": manual, "dkimManagement": manual, "dnsManagement": manual}, nil); err != nil {
+			return err
+		}
+		c.settled = false
+	}
+
+	var dkims []struct {
+		DomainID, Selector string
+	}
+	if err := c.list(ctx, "DkimSignature", map[string]any{"properties": []string{"domainId", "selector"}}, &dkims); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(dkims, func(d struct{ DomainID, Selector string }) bool {
+		return d.DomainID == domain && d.Selector == selector
+	}) {
+		if _, err := c.create(ctx, "DkimSignature", map[string]any{"@type": "Dkim1RsaSha256", "domainId": domain, "selector": selector,
+			"privateKey": map[string]any{"@type": "File", "filePath": dkimKey}}, nil); err != nil {
+			return err
+		}
+		c.settled = false
+	}
+
+	var listeners []struct{ Name string }
+	if err := c.list(ctx, "NetworkListener", map[string]any{"properties": []string{"name"}}, &listeners); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(listeners, func(l struct{ Name string }) bool { return l.Name == Internal }) {
+		if _, err := c.create(ctx, "NetworkListener", map[string]any{"name": Internal, "protocol": "smtp",
+			"bind": map[string]bool{"[::]:587": true}, "useTls": false}, nil); err != nil {
+			return err
+		}
+		c.settled = false
+	}
+
+	for _, r := range rules {
+		var cur map[string]any
+		if err := c.singleton(ctx, r.typ, []string{r.prop}, &cur); err != nil {
+			return err
+		}
+		var want any
+		if err := json.Unmarshal([]byte(r.value), &want); err != nil {
+			return err
+		}
+		if !reflect.DeepEqual(cur[r.prop], want) {
+			if err := c.update(ctx, r.typ, map[string]any{r.prop: want}); err != nil {
+				return err
+			}
+			c.settled = false
+		}
+	}
+
+	cert, certErr := c.certificate(ctx)
+	if certErr != nil && !errors.Is(certErr, ErrNoCertificate) {
+		return certErr
+	}
+	var sys struct {
+		DefaultHostname      string  `json:"defaultHostname"`
+		DefaultDomainID      string  `json:"defaultDomainId"`
+		DefaultCertificateID *string `json:"defaultCertificateId"`
+	}
+	if err := c.singleton(ctx, "SystemSettings", []string{"defaultHostname", "defaultDomainId", "defaultCertificateId"}, &sys); err != nil {
+		return err
+	}
+	patch := map[string]any{}
+	if host := "mail." + c.Domain; sys.DefaultHostname != host {
+		patch["defaultHostname"] = host
+	}
+	if sys.DefaultDomainID != domain {
+		patch["defaultDomainId"] = domain
+	}
+	if cert != "" && (sys.DefaultCertificateID == nil || *sys.DefaultCertificateID != cert) {
+		patch["defaultCertificateId"] = cert
+	}
+	if len(patch) > 0 {
+		if err := c.update(ctx, "SystemSettings", patch); err != nil {
+			return err
+		}
+		c.settled = false
+	}
+	if !c.settled {
+		if err := c.action(ctx, "ReloadSettings"); err != nil {
+			return err
+		}
+		c.settled = true
+	}
+	// cert-manager renews the files in place.
+	if cert != "" {
+		if err := c.action(ctx, "ReloadTlsCertificates"); err != nil {
+			return err
+		}
+	}
+	return certErr
+}
+
+// certificate is the id of the server's certificate from Secret mail-tls,
+// made once the Secret's files are there.
+func (c *Client) certificate(ctx context.Context) (string, error) {
+	var certs []struct {
+		ID          string `json:"id"`
+		Certificate struct {
+			FilePath string `json:"filePath"`
+		} `json:"certificate"`
+	}
+	if err := c.list(ctx, "Certificate", map[string]any{"properties": []string{"certificate"}}, &certs); err != nil {
+		return "", err
+	}
+	for _, x := range certs {
+		if x.Certificate.FilePath == tlsCert {
+			return x.ID, nil
+		}
+	}
+	id, err := c.create(ctx, "Certificate", map[string]any{
+		"certificate": map[string]any{"@type": "File", "filePath": tlsCert},
+		"privateKey":  map[string]any{"@type": "File", "filePath": tlsKey},
+	}, nil)
+	// The server checks the files when it takes the certificate.
+	if err != nil && strings.Contains(err.Error(), "No such file") {
+		return "", fmt.Errorf("%w: %v", ErrNoCertificate, err)
+	}
+	return id, err
+}

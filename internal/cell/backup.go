@@ -50,7 +50,7 @@ type BackupTarget struct {
 	Domain     string `json:"domain,omitempty"`
 	Vendor     string `json:"vendor,omitempty"`
 	// HostKeys are the SSH host keys the cell trusts, as type and SHA256
-	// fingerprint: the ones it read at the check (E-120).
+	// fingerprint: the ones it read at the check (E-121).
 	HostKeys []string `json:"hostKeys,omitempty"`
 	// Prefix is the path in the target, also without one (the default for
 	// the next).

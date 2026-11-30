@@ -1,8 +1,8 @@
 // `npm run mock`: the console without a cell. A Vite plugin answers the
 // platform API (/v0/*) from the made-up cell in data.ts and signs the page in
 // with a token that is no token, so design work needs no cluster. Reads are
-// complete; of the writes only a decision on a change, starting or
-// stopping a task and a new backup target are played, in memory. Every
+// complete; of the writes only a decision on a change, starting or stopping
+// a task, the mailboxes and a new backup target are played, in memory. Every
 // other write says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
@@ -38,10 +38,10 @@ function find<T extends { name: string }>(list: T[], name: string, what: string)
 }
 
 function answer(c: Cell, method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): unknown {
-  const [, , a, b, d] = path.split("/").map(decodeURIComponent); // /v0/<a>/<b>/<d>
+  const [, , a, b, d, e, f] = path.split("/").map(decodeURIComponent); // /v0/<a>/<b>/<d>/<e>/<f>
   const now = new Date().toISOString();
   // models/usage is the one path whose second part is no name.
-  const key = `${method} ${[a, b && (a === "models" ? b : ":name"), d].filter(Boolean).join("/")}`;
+  const key = `${method} ${[a, b && (a === "models" ? b : ":name"), d, e, f && ":id"].filter(Boolean).join("/")}`;
   switch (key) {
     case "GET whoami":
       return me;
@@ -95,6 +95,33 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
       return c.loginPolicy;
     case "GET actions":
       return { actions: c.actions };
+    case "GET mailboxes":
+      return c.mailboxes;
+
+    case "POST users/:name/mailbox": {
+      const u = c.users.find((x) => x.username === b);
+      if (!u) throw new Refused(404, `no person "${b}"`);
+      if (c.mailboxes.mailboxes.some((m) => m.name === b)) throw new Refused(409, "the mailbox exists already");
+      const m = { name: b!, address: `${b}@${c.mailboxes.domain}`, description: u.name, created: now, used: 0, person: "active" as const, passwords: [] };
+      c.mailboxes.mailboxes = [...c.mailboxes.mailboxes, m].sort((x, y) => x.name.localeCompare(y.name));
+      return m;
+    }
+    case "DELETE users/:name/mailbox":
+      find(c.mailboxes.mailboxes, b!, "mailbox");
+      c.mailboxes.mailboxes = c.mailboxes.mailboxes.filter((m) => m.name !== b);
+      return undefined;
+    case "POST users/:name/mailbox/passwords": {
+      const m = find(c.mailboxes.mailboxes, b!, "mailbox");
+      const p = { id: String(Date.now()), description: String(body.description ?? ""), created: now };
+      m.passwords.push(p);
+      return { ...p, secret: "mock-" + Math.random().toString(36).slice(2, 18) };
+    }
+    case "DELETE users/:name/mailbox/passwords/:id": {
+      const m = find(c.mailboxes.mailboxes, b!, "mailbox");
+      if (!m.passwords.some((p) => p.id === f)) throw new Refused(404, "no such mailbox or password");
+      m.passwords = m.passwords.filter((p) => p.id !== f);
+      return undefined;
+    }
 
     case "POST changes/:name/approve":
     case "POST changes/:name/reject": {
@@ -194,7 +221,12 @@ export function mock(): Plugin {
         };
         try {
           const method = req.method ?? "GET";
-          send(method === "POST" && url.pathname === "/v0/tasks" ? 201 : 200, answer(state, method, url.pathname, url.searchParams, method === "GET" ? {} : await json(req)));
+          const out = answer(state, method, url.pathname, url.searchParams, method === "GET" ? {} : await json(req));
+          if (out === undefined) {
+            res.writeHead(204).end();
+            return;
+          }
+          send(method === "POST" && /^\/v0\/(tasks|users\/[^/]+\/mailbox)/.test(url.pathname) ? 201 : 200, out);
         } catch (e) {
           if (!(e instanceof Refused)) server.config.logger.error(String(e));
           send(e instanceof Refused ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });
