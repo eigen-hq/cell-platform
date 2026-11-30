@@ -115,10 +115,6 @@ func run(log *slog.Logger) error {
 				return err
 			}
 		}
-		// A new cell asks everyone for a second factor; admins may turn it off.
-		if err := identity.EnsureLoginPolicy(ctx); err != nil {
-			return err
-		}
 		// The console is for the people who run the cell: admins change it,
 		// managers decide for their departments, auditors and viewers read it.
 		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupManagers, cellapi.GroupAuditors, cellapi.GroupViewers}); err != nil {
@@ -141,6 +137,9 @@ func run(log *slog.Logger) error {
 	}); err != nil {
 		return err
 	}
+	// A new cell asks everyone for a second factor; admins may turn it off.
+	// It needs the invite blueprint, which must not hold up the API.
+	go func() { _ = retry(ctx, log, "login policy", func() error { return identity.EnsureLoginPolicy(ctx) }) }()
 	tokens := &cellapi.Tokens{UserinfoURL: authURL + "/application/o/userinfo/", ClientIDs: []string{apiClient, consoleClient}, HTTP: hc, TTL: 30 * time.Second}
 	login := &cellapi.Login{
 		Issuer:                authOrigin + "/application/o/" + consoleClient + "/",

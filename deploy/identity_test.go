@@ -64,6 +64,30 @@ func TestBlueprintsRemoveOnlyWhatIsThere(t *testing.T) {
 	}
 }
 
+// An invite or reset link only sets the password: a person without a
+// second factor goes on, and the login policy asks for one at the next
+// sign-in. One who has a factor still proves it first.
+func TestInviteSetsOnlyThePassword(t *testing.T) {
+	for _, doc := range docs(t, "identity.yaml", "ConfigMap") {
+		var cm corev1.ConfigMap
+		if err := yaml.Unmarshal([]byte(doc), &cm); err != nil {
+			t.Fatal(err)
+		}
+		if cm.Name != "identity-blueprints" {
+			continue
+		}
+		for entry := range strings.SplitSeq(cm.Data["invite.yaml"], "\n  - model: ") {
+			if strings.Contains(entry, "name: cell-invite-second-factor\n") && strings.HasPrefix(entry, "authentik_stages_authenticator_validate.") {
+				if !strings.Contains(entry+"\n", "not_configured_action: skip\n") {
+					t.Errorf("the invite's second-factor stage makes a new person set one up:\n%s", entry)
+				}
+				return
+			}
+		}
+	}
+	t.Error("no second-factor stage in the invite blueprint")
+}
+
 // Operator and API talk to authentik with the platform's own account, not
 // the bootstrap token of akadmin (E-77); the installer creates its token, and
 // authentik's worker makes the account from the blueprint with that token.

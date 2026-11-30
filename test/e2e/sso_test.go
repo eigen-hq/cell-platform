@@ -195,6 +195,9 @@ func (tc *testCell) tryLogin(t *testing.T, b *http.Client, start, username, pass
 				continue
 			case "ak-stage-access-denied":
 				return nil, fmt.Sprint(ch["error_message"])
+			case "ak-stage-authenticator-validate", "ak-stage-authenticator-totp", "ak-stage-authenticator-webauthn":
+				// The test people have no device to prove or set up.
+				return nil, fmt.Sprint("a second factor: ", ch["component"])
 			case "xak-flow-redirect":
 				to, _ := url.Parse(fmt.Sprint(ch["to"]))
 				resp, err = b.Get(u.ResolveReference(to).String())

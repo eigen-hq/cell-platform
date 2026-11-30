@@ -100,6 +100,10 @@ var policyMu sync.Mutex
 func (c *Client) SetLoginPolicy(ctx context.Context, p LoginPolicy) (LoginPolicy, error) {
 	policyMu.Lock()
 	defer policyMu.Unlock()
+	return c.setLoginPolicy(ctx, p)
+}
+
+func (c *Client) setLoginPolicy(ctx context.Context, p LoginPolicy) (LoginPolicy, error) {
 	stage, err := c.named(ctx, "stages/authenticator/validate/", signInSecondFactor)
 	if err != nil {
 		return LoginPolicy{}, err
@@ -136,6 +140,8 @@ func (c *Client) SetLoginPolicy(ctx context.Context, p LoginPolicy) (LoginPolicy
 // has set yet: the identity's own sign-in stage names no setup stages until
 // SetLoginPolicy writes them. A policy an admin set, on or off, stays.
 func (c *Client) EnsureLoginPolicy(ctx context.Context) error {
+	policyMu.Lock()
+	defer policyMu.Unlock()
 	stage, err := c.named(ctx, "stages/authenticator/validate/", signInSecondFactor)
 	if err != nil {
 		return err
@@ -147,6 +153,6 @@ func (c *Client) EnsureLoginPolicy(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.SetLoginPolicy(ctx, LoginPolicy{SecondFactorRequired: true, PasswordMinLength: n})
+	_, err = c.setLoginPolicy(ctx, LoginPolicy{SecondFactorRequired: true, PasswordMinLength: n})
 	return err
 }

@@ -110,6 +110,10 @@ func TestPeople(t *testing.T) {
 	if p := admin.do(t, http.MethodGet, "/v0/login-policy", nil, http.StatusOK); field(p, "secondFactorRequired") != true || field(p, "passwordMinLength") != float64(16) {
 		t.Errorf("login policy read back as %v", p)
 	}
+	// Required, it asks a person without one to set it up at sign-in.
+	if _, denied := tc.tryLogin(t, tc.browser(t), base+"/", "e2e-person", password); !strings.Contains(denied, "second factor") {
+		t.Errorf("a sign-in without a second factor went on: %q", denied)
+	}
 	admin.do(t, http.MethodPost, "/v0/users", map[string]any{"username": "e2e-short", "name": "E2E short", "password": "e2e-Short-pw-1"}, http.StatusBadRequest)
 	admin.do(t, http.MethodPut, "/v0/login-policy", was, http.StatusOK)
 
