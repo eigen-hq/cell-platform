@@ -7,6 +7,7 @@
   import { appState, isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
+  import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
@@ -71,7 +72,7 @@
   const host = (url?: string) => (url ? url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "");
   // The machines with a pod of the app: the API knows it per machine.
   const where = (name: string) => nodes.filter((n) => n.apps.includes(name)).map((n) => n.name).sort();
-  const tone = (a: App) => ({ ok: "ok", bad: "warn", wait: "neutral", none: "neutral" })[appState(a).tone];
+  const tone = (a: App) => tagTone(appState(a).tone);
 
   let current = $derived(apps?.find((a) => a.name === open));
   let installed = $derived(new Set(apps?.map((a) => a.name)));

@@ -1,7 +1,7 @@
 // What a phase of the platform means to a person: a word and a light.
 import type { components } from "./api/schema";
 
-type Tone = "ok" | "wait" | "bad" | "none";
+export type Tone = "ok" | "wait" | "bad" | "none";
 type App = components["schemas"]["App"];
 
 const app: Record<App["phase"], [string, Tone]> = {
@@ -21,6 +21,9 @@ export const authMode = (a: App) => (a.spec as { access?: { auth?: { mode?: stri
 /** Who may open the app, as chips: its groups, or everyone. */
 export const audience = (a: App) =>
   authMode(a) === "none" ? ["anyone, no sign-in"] : a.groups.length ? [...new Set(a.groups)] : ["everyone with an account"];
+
+/** A light as a Tag or Tile tone: bad needs a look, everything not ok is neutral. */
+export const tagTone = (t: Tone) => (t === "ok" ? "ok" : t === "bad" ? "warn" : "neutral");
 
 export const appStatus = (phase: App["phase"]) => {
   const [label, tone] = app[phase];

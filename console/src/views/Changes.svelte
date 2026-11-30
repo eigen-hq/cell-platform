@@ -9,6 +9,7 @@
   import { csv } from "../lib/csv";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
+  import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
@@ -66,8 +67,7 @@
   const byName = $derived(new Map(apps.map((a) => [a.name, a])));
   const by = (c: Change) => (c.requester.kind === "Agent" ? "agent" : c.requester.kind === "Operator" ? "operator" : "person");
   const who = (c: Change) => (c.requester.kind === "Agent" ? `${c.requester.name.replace(/^./, (x) => x.toUpperCase())} agent` : c.requester.kind === "Operator" ? "Operator" : c.requester.name);
-  const tagOf = { ok: "ok", bad: "warn", wait: "neutral", none: "neutral" } as const;
-  const tone = (c: Change) => tagOf[ended(c).tone];
+  const tone = (c: Change) => tagTone(ended(c).tone);
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const clock = (iso: string) => {
     const d = new Date(iso);
@@ -165,7 +165,7 @@
               {@const s = checkState(c, k)}
               <li>
                 <span>{checkLine(k)}</span>
-                <Tag tone={tagOf[s.tone]}>{s.label}</Tag>
+                <Tag tone={tagTone(s.tone)}>{s.label}</Tag>
                 <span class="rd">{reading(k)}{#if k.message}<small>{k.message}</small>{/if}</span>
               </li>
             {/each}
