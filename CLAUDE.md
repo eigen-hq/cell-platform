@@ -58,3 +58,4 @@ A platform that runs any self-hostable software per customer in a "cell" of its 
 - No central control service across cells, no billing.
 - No migration tools for existing customers.
 - No push except to the agreed remote (E-09).
+- No branch on the shared test cell (the VPS). Only `main`, after its pull request is merged, is deployed there; a branch is tested locally (`make test`, `make cell-up`, `make e2e`). Before a deploy, make sure no other install runs on the cell.
