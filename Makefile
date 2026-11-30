@@ -13,7 +13,7 @@ K3D := $(BIN)/k3d-$(K3D_VERSION)
 KUBECTL := $(BIN)/kubectl-$(KUBECTL_VERSION)
 FLUX := $(BIN)/flux-$(FLUX_VERSION)
 
-.PHONY: help tools cell-up cell-down status lint test e2e demo lima vm-test generate dr-test db-test console console-browser release
+.PHONY: help tools cell-up cell-down status lint test e2e demo lima vm-test generate dr-test db-test console console-mock console-browser release
 
 help:
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -52,6 +52,9 @@ status: ## Show the state of the cell base services
 
 console: ## Install the console's pinned packages and type-check it
 	cd console && npm ci --no-audit --no-fund && npm run check
+
+console-mock: ## Show the console without a cell, on made-up data (http://localhost:5210)
+	cd console && npm ci --no-audit --no-fund && npm run mock
 
 console-browser: console
 	cd console && npx playwright install chromium

@@ -41,7 +41,8 @@ A platform that runs any self-hostable software per customer in a "cell" of its 
 - Commits: Conventional Commits, small and on one topic.
 - Go: current stable version, `gofmt`, `go vet`, `golangci-lint`.
 - Tests: unit tests next to the code, controllers with envtest, end to end against a local cell.
-- The `Makefile` is the only entry point: `make cell-up`, `make cell-down`, `make test`, `make e2e`, `make demo`.
+- The `Makefile` is the only entry point: `make cell-up`, `make cell-down`, `make test`, `make e2e`, `make demo`, `make console-mock`.
+- Console work that only touches the frontend (look, layout, texts) needs no cell: `make console-mock` serves the console on `http://localhost:5210` against made-up data in `console/mock/` (E-110). Add fixtures there when a view needs data it lacks; restart the mock after changing them. Start a cell only for what the mock cannot show: login, real API behavior, `make e2e`.
 - Never take versions from memory. When adding a building block, look up its current stable version, pin it and note it in `docs/decisions.md`. The research notes there show that several building blocks changed a lot recently.
 
 ## Technical names
@@ -58,3 +59,4 @@ A platform that runs any self-hostable software per customer in a "cell" of its 
 - No central control service across cells, no billing.
 - No migration tools for existing customers.
 - No push except to the agreed remote (E-09).
+- No branch on the shared test cell (the VPS). Only `main`, after its pull request is merged, is deployed there; a branch is tested locally (`make test`, `make cell-up`, `make e2e`). Before a deploy, make sure no other install runs on the cell.

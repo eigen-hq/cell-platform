@@ -11,7 +11,7 @@
   import { newest, STALE } from "../lib/newest";
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
-  import { ago } from "../lib/time";
+  import { ago, byDay, lastDays } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import Logo from "../lib/ui/Logo.svelte";
@@ -69,11 +69,9 @@
   const who = (c: Change) => (c.requester.kind === "Agent" ? `${c.requester.name.replace(/^./, (x) => x.toUpperCase())} agent` : c.requester.kind === "Operator" ? "Operator" : c.requester.name);
   const tone = (c: Change) => tagTone(ended(c).tone);
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-  const clock = (iso: string) => {
-    const d = new Date(iso);
-    if (d.toDateString() === new Date().toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
-    return d.toLocaleDateString([], { day: "numeric", month: "short" });
-  };
+  // The day stands above each group of the log, so a row needs the time only.
+  const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const MONTH = 30;
   const full = (iso: string) => new Date(iso).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
   let waiting = $derived((changes ?? []).filter((c) => c.phase === "WaitingForApproval"));
@@ -92,6 +90,8 @@
       : true,
     ),
   );
+
+  let recent = $derived(shown.filter((c) => Date.now() - new Date(c.createdAt).getTime() < MONTH * 86400_000));
 
   let lede = $derived.by(() => {
     if (!changes) return "";
@@ -235,18 +235,30 @@
       <Button kind="outline" size="sm" onclick={exportCsv} disabled={!shown.length}><Icon name="download" size={14} stroke={2} />Export</Button>
     </div>
     {#if shown.length}
+      <!-- One square per change, a column per day: when the cell changed and how each one ended. -->
+      <div class="month" role="img" aria-label="The last {MONTH} days: {recent.length} of the shown changes">
+        {#each lastDays(recent, (c) => c.createdAt, MONTH) as d (d.day)}
+          <span class="col" title="{d.day}: {d.items.length ? plural(d.items.length, 'change') : 'no change'}">
+            {#each d.items as c (c.name)}<span class={ended(c).tone}></span>{/each}
+          </span>
+        {/each}
+        <span class="ends"><span>{MONTH} days ago</span><span>today</span></span>
+      </div>
       <ul class="log" aria-labelledby="h-log">
-        {#each shown as c (c.name)}
-          <li>
-            <a class="row" href={itemPath("/changes", c.name)}>
-              <time class="mono" datetime={c.createdAt} title={full(c.createdAt)}>{clock(c.createdAt)}</time>
-              <Logo app={byName.get(c.app) ?? { name: c.app }} title={title(c.app)} size={24} />
-              <span class="dt">{headline(c, title(c.app))}</span>
-              <span class="by {by(c)}"><span aria-hidden="true"></span>{who(c)}</span>
-              <Tag tone={tone(c)}>{ended(c).label}</Tag>
-              <Icon name="right" size={13} stroke={2} />
-            </a>
-          </li>
+        {#each byDay(shown, (c) => c.createdAt) as g (g.key)}
+          {#each g.items as c, i (c.name)}
+            <li class:first={i === 0}>
+              <a class="row" href={itemPath("/changes", c.name)}>
+                <span class="d">{i === 0 ? g.day : ""}</span>
+                <time class="mono" datetime={c.createdAt} title={full(c.createdAt)}>{clock(c.createdAt)}</time>
+                <Logo app={byName.get(c.app) ?? { name: c.app }} title={title(c.app)} size={24} />
+                <span class="dt">{headline(c, title(c.app))}</span>
+                <span class="by {by(c)}"><span aria-hidden="true"></span>{who(c)}</span>
+                <span class="how"><Tag tone={tone(c)}>{ended(c).label}</Tag></span>
+                <Icon name="right" size={13} stroke={2} />
+              </a>
+            </li>
+          {/each}
         {/each}
       </ul>
     {:else}
@@ -304,8 +316,74 @@
     padding: 0;
     list-style: none;
   }
+  /* A ledger: the day stands once, left of its first change; a full line
+     parts the days, a hairline the changes of one day. */
   .log li {
+    border-top: 1px solid var(--color-hairline);
+  }
+  .log li.first {
+    border-top-color: var(--color-line);
+  }
+  .log li:last-child {
     border-bottom: 1px solid var(--color-line);
+  }
+  .d {
+    flex: none;
+    width: 104px;
+    font-weight: 500;
+  }
+  .how {
+    flex: none;
+    display: flex;
+    justify-content: flex-end;
+    width: 96px;
+  }
+  /* The month as a ledger: green applied, sonne failed or rolled back, an
+     outline still open, plain declined. */
+  .month {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 3px;
+    min-height: 64px;
+    margin: 4px 0 6px;
+    padding: 14px 16px 30px;
+    border-radius: var(--radius-box);
+    background: var(--color-surface-2);
+    border: 1px solid var(--color-line);
+  }
+  .col {
+    flex: 1;
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: center;
+    gap: 3px;
+    padding-bottom: 5px;
+    border-bottom: 2px solid var(--color-track);
+  }
+  .col span {
+    width: min(100%, 14px);
+    height: 10px;
+    border-radius: 3px;
+    background: var(--color-operator);
+  }
+  .col .ok {
+    background: var(--color-ok-dot);
+  }
+  .col .bad {
+    background: var(--color-warn);
+  }
+  .col .wait {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-line-strong);
+  }
+  .ends {
+    position: absolute;
+    inset: auto 16px 9px;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: var(--color-muted);
   }
   .log a {
     display: flex;
@@ -489,6 +567,23 @@
   @media (max-width: 860px) {
     .by {
       display: none;
+    }
+    /* On a phone the day stands above its first change, not beside every one. */
+    .log a {
+      flex-wrap: wrap;
+      height: auto;
+      min-height: 46px;
+      padding-block: 8px;
+      row-gap: 6px;
+    }
+    .d {
+      width: 100%;
+    }
+    .d:empty {
+      display: none;
+    }
+    .how {
+      width: auto;
     }
     .sheet {
       padding: 18px;

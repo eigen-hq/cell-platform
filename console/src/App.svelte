@@ -184,6 +184,27 @@
 {/if}
 
 <style>
+  /* The bar stays while the page scrolls under it; the line below it shows
+     only once something is under it. */
+  .bar {
+    position: sticky;
+    top: 0;
+    z-index: 10;
+    background: color-mix(in srgb, var(--color-bg) 82%, transparent);
+    backdrop-filter: blur(14px) saturate(1.5);
+  }
+  @supports (animation-timeline: scroll()) {
+    .bar {
+      animation: edge linear both;
+      animation-timeline: scroll(root);
+      animation-range: 0 40px;
+    }
+    @keyframes edge {
+      to {
+        box-shadow: 0 1px 0 var(--color-line);
+      }
+    }
+  }
   .in {
     max-width: var(--size-page);
     margin: 0 auto;
