@@ -112,6 +112,9 @@ func run() error {
 	if err := (&controller.ChangeReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
+	if err := (&controller.DeployReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	if err := (&controller.GatewayReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
@@ -129,6 +132,18 @@ func run() error {
 		return err
 	}
 	if err := (&controller.WarningReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recipients: admins}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	email := func(ctx context.Context, username string) (string, error) {
+		users, err := identity.ListUsers(ctx)
+		for _, u := range users {
+			if u.Username == username {
+				return u.Email, nil
+			}
+		}
+		return "", err
+	}
+	if err := (&controller.ExpiryReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), LastUse: identity.LastUse, Email: email}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.ModelsReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {

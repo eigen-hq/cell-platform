@@ -268,6 +268,12 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                 type: object
+              owner:
+                description: |-
+                  Owner makes the app personal (E-123): the identity username of the one
+                  person who may reach it. Set at install, never changed.
+                maxLength: 150
+                type: string
               source:
                 description: |-
                   Source says where the app comes from. Strings in it may contain
@@ -860,6 +866,15 @@ spec:
                 || self.source.image.containers.all(c, !has(c.mounts) || c.mounts.all(m,
                 has(self.needs) && has(self.needs.volumes) && self.needs.volumes.exists(v,
                 v.name == m.volume)))'
+            - message: owner is set once, at install, and never changes
+              rule: has(self.owner) == has(oldSelf.owner) && (!has(self.owner) ||
+                self.owner == oldSelf.owner)
+            - message: a personal app (owner set) runs an image behind the cell login
+                (auth proxy), without MCP, access groups or model access
+              rule: '!has(self.owner) || (has(self.source.image) && !has(self.mcp)
+                && (!has(self.access.groups) || size(self.access.groups) == 0) &&
+                !(has(self.needs.models) && self.needs.models) && self.access.auth.mode
+                == ''proxy'')'
           status:
             properties:
               conditions:
@@ -921,6 +936,16 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              expiresAt:
+                description: |-
+                  ExpiresAt is when the operator removes a personal app unless its
+                  owner opens it before (E-126); unset for a company app.
+                format: date-time
+                type: string
+              expiryWarned:
+                description: ExpiryWarned is the expiresAt the owner was warned of.
+                format: date-time
+                type: string
               lastBackup:
                 description: LastBackup is the newest completed backup.
                 properties:

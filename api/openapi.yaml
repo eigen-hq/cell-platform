@@ -274,6 +274,102 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/deploys:
+    get:
+      operationId: listDeploys
+      description: "Deploys, newest first: every way an app arrived or is arriving (E-120)."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: Deploys.
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Deploy"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createDeploy
+      description: |
+        Records what a person dropped in the box: a Git repository, an image,
+        a Compose file, a manifest, a catalog entry, or a personal app to
+        share with the company. Nothing runs yet: the platform reads it and
+        says what it found (stage Understood); building and installing wait
+        for a start.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DeployRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    get:
+      operationId: getDeploy
+      x-agent: true
+      description: "A deploy: what was given, what the platform found, the manifest it installs, its stage and history. An agent reads only the deploy its task is about."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}/start:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: startDeploy
+      description: |
+        Starts an understood deploy with the app's name and who it is for:
+        personal (just the caller, decided by policy, E-123) or company
+        (an admin approves the install). 409 once started, cancelled,
+        failed, still being read, or when the name is taken.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DeployStartRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}/cancel:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: cancelDeploy
+      description: "Stops a deploy that has not ended: the operator takes back its changes that did not start, stops its packer and then marks it Cancelled. A running change ends first. Cancelling it again answers the same; 409 once it is ready or failed."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}/manifest:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    put:
+      operationId: setDeployManifest
+      x-agent: true
+      description: |
+        Gives a started deploy the App manifest to install (an App spec as
+        JSON, or an App file as YAML). The cluster checks it as the app it
+        becomes, with the deploy's name and owner, so a wrong manifest is
+        refused with 400 now. The platform records the install or update
+        and follows it; read the deploy for the outcome. A deploy takes 5
+        manifests; 409 while the last one is not recorded yet.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DeployManifestRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/users:
     get:
       operationId: listUsers
@@ -1188,6 +1284,8 @@ components:
           enum: ["", Installing, Ready, Updating, RollingBack, Restoring, NeedsAttention, Removing]
           description: Empty right after the app was created.
         url: {type: string}
+        owner: {type: string, description: "The person a personal app belongs to; absent for a company app (E-123)."}
+        expiresAt: {type: string, format: date-time, description: "When the cell removes a personal app its owner has not opened; opening it moves the date (E-126)."}
         groups: {type: array, items: {type: string}, description: Groups who may use the app; empty means everyone.}
         lastBackup:
           type: object
@@ -1262,6 +1360,106 @@ components:
           description: "memoryBelow: the app's containers together stay below max bytes; cpuBelow: below max millicores; noRestarts: no container restarts."
         max: {type: integer, format: int64, minimum: 1, description: "The limit, in bytes or millicores; memoryBelow and cpuBelow only."}
         for: {type: integer, format: int64, minimum: 60, maximum: 604800, multipleOf: 60, description: "How long the check runs, in seconds of whole minutes, from when the app is healthy with the change and settled."}
+    DeployRequest:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [git, image, compose, manifest, catalog, app]}
+        url: {type: string, maxLength: 500, description: "git: an https link to the repository; image: an image reference."}
+        ref: {type: string, maxLength: 200, description: "git: branch, tag or commit; empty: the default branch."}
+        path: {type: string, maxLength: 200, description: "git: the app's folder in the repository."}
+        text: {type: string, maxLength: 65536, description: "compose or manifest: the file."}
+        catalog: {type: string, maxLength: 63}
+        app: {type: string, maxLength: 40, description: "app: the personal app to share with the company."}
+    DeployStartRequest:
+      type: object
+      additionalProperties: false
+      required: [name, mode]
+      properties:
+        name: {type: string, maxLength: 40, description: "The app's name, also its subdomain."}
+        mode: {type: string, enum: [personal, company]}
+        port: {type: integer, format: int32, minimum: 0, maximum: 65535, description: "The port the app listens on, when the platform found none or the wrong one."}
+    DeployManifestRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        manifest: {type: object, additionalProperties: true, description: The App spec.}
+        manifestYaml: {type: string, description: An App file as YAML.}
+        reason: {type: string}
+    DeployStart:
+      type: object
+      additionalProperties: false
+      required: [by, at, name, mode]
+      properties:
+        by: {type: string}
+        at: {type: string, format: date-time}
+        name: {type: string}
+        mode: {type: string, enum: [personal, company]}
+        owner: {type: string}
+        port: {type: integer, format: int32}
+    Deploy:
+      type: object
+      additionalProperties: false
+      required: [name, input, requester, cancelled, revision, stage, summary, manifest, history, createdAt]
+      properties:
+        name: {type: string}
+        input:
+          type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: {type: string, enum: [git, image, compose, manifest, catalog, upload, app]}
+            url: {type: string}
+            ref: {type: string}
+            path: {type: string}
+            text: {type: string}
+            catalog: {type: string}
+            app: {type: string}
+        requester:
+          type: object
+          additionalProperties: false
+          required: [kind, name]
+          properties:
+            kind: {type: string, enum: [Human, Agent, Operator]}
+            name: {type: string}
+        start: {$ref: "#/components/schemas/DeployStart"}
+        cancelled: {type: boolean}
+        revision: {type: integer, format: int32, description: "Manifests given to the deploy (at most 5)."}
+        stage:
+          type: string
+          enum: [Queued, Reading, Understood, WaitingForYou, Build, Start, Check, Ready, WaitingForApproval, Failed, Cancelled]
+        summary: {type: string, description: One sentence on what was found or what happens.}
+        question: {type: string, description: What only the person can answer.}
+        proposedName: {type: string, description: The app name the platform proposes.}
+        detected:
+          type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: {type: string, enum: [manifest, compose, dockerfile, language, image, catalog, app, unknown]}
+            path: {type: string}
+            port: {type: integer, format: int32}
+            platforms: {type: array, items: {type: string}}
+            services: {type: array, items: {type: string}}
+        commit: {type: string}
+        image: {type: string, description: "The built or resolved image, pinned by digest."}
+        manifest: {type: object, nullable: true, additionalProperties: true, description: The App spec that is installed.}
+        task: {type: string, description: "The packer's task, when the rules could not finish it."}
+        change: {type: string, description: The latest change the deploy recorded.}
+        app: {type: string}
+        url: {type: string}
+        history:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [stage, at]
+            properties:
+              stage: {type: string}
+              at: {type: string, format: date-time}
+              note: {type: string}
+        createdAt: {type: string, format: date-time}
     ChangeRequest:
       type: object
       additionalProperties: false

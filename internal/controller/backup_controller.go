@@ -104,6 +104,10 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if !app.DeletionTimestamp.IsZero() {
 			return fail("app " + app.Name + " is being removed")
 		}
+		if app.Spec.Owner != "" {
+			// Its database archives nothing, so a backup would wait forever.
+			return fail("app " + app.Name + " is personal: the platform keeps no backups of it (E-123)")
+		}
 		// A backup does not run alongside a restore or change of the app:
 		// it would copy data being replaced. A change's own backup runs
 		// under that change's hold.

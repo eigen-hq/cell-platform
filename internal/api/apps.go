@@ -166,6 +166,8 @@ type appView struct {
 	RunningVersion string          `json:"runningVersion,omitempty"`
 	Phase          string          `json:"phase"`
 	URL            string          `json:"url,omitempty"`
+	Owner          string          `json:"owner,omitempty"`
+	ExpiresAt      *time.Time      `json:"expiresAt,omitempty"`
 	Groups         []string        `json:"groups"`
 	LastBackup     *lastBackup     `json:"lastBackup"`
 	Conditions     []condition     `json:"conditions"`
@@ -188,6 +190,10 @@ func viewApp(a *cellv1.App) (appView, error) {
 	}
 	if b := a.Status.LastBackup; b != nil {
 		v.LastBackup = &lastBackup{Name: b.Name, At: b.At.Time}
+	}
+	v.Owner = a.Spec.Owner
+	if e := a.Status.ExpiresAt; e != nil {
+		v.ExpiresAt = &e.Time
 	}
 	raw, err := json.Marshal(a.Spec)
 	v.Spec = raw
@@ -318,6 +324,19 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 		}
 	}
 	spec.Approval = cellv1.Approval{Required: true}
+	if c.Role != RoleAgent && spec.Action != "install" {
+		// A person's own change to their personal app is theirs to decide
+		// (E-124): recorded decided, by policy. The operator checks the
+		// owner again before it runs.
+		var app cellv1.App
+		err := s.Kube.Get(ctx, client.ObjectKey{Name: spec.App}, &app)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		if err == nil && app.Spec.Owner != "" && app.Spec.Owner == c.Username {
+			spec.Approval.Decision, spec.Approval.By, spec.Approval.At = "Approved", cellv1.PolicyPersonal, &metav1.Time{Time: s.now()}
+		}
+	}
 	if spec.Risk == "" {
 		spec.Risk = "medium"
 	}
@@ -353,6 +372,17 @@ type installRequest struct {
 }
 
 func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	// A deploy's packer hands its manifest to the deploy, which installs it
+	// as its person decided (E-121).
+	if ref := taskOf(r.Context()); ref.Name != "" {
+		t, err := s.task(r.Context(), ref.Name)
+		if err != nil {
+			return err
+		}
+		if d := t.Labels[cellv1.LabelDeploy]; d != "" {
+			return errorf(http.StatusConflict, "task %s packages deploy %s: write the manifest with setDeployManifest, the deploy installs it", t.Name, d)
+		}
+	}
 	var req installRequest
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -436,6 +466,9 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	}
 	if req.Groups != nil {
 		spec.Access.Groups = req.Groups
+	}
+	if spec.Owner != "" {
+		return errorf(http.StatusBadRequest, "owner: personal apps come from a deploy (POST /v0/deploys)")
 	}
 	if err := s.subdomainFree(r.Context(), spec.Access.Subdomain, name); err != nil {
 		return err
@@ -587,6 +620,9 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	app, err := s.app(r.Context(), r.PathValue("name"))
 	if err != nil {
 		return err
+	}
+	if app.Spec.Owner != "" {
+		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-123)", app.Name)
 	}
 	var req restoreRequest
 	if err := readJSON(r, &req); err != nil {
@@ -740,6 +776,9 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, c *Caller)
 	app, err := s.app(r.Context(), r.PathValue("name"))
 	if err != nil {
 		return err
+	}
+	if app.Spec.Owner != "" {
+		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-123)", app.Name)
 	}
 	b := &cellv1.Backup{
 		ObjectMeta: metav1.ObjectMeta{

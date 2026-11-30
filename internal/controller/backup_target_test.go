@@ -656,3 +656,42 @@ func TestSwitchAdmitsRunsOfHoldingChange(t *testing.T) {
 		t.Errorf("users: %s", got)
 	}
 }
+
+// A personal app keeps no backups: a new target backs up the company's
+// apps only, and a backup asked for anyway fails instead of waiting for an
+// archive that never comes (E-123).
+func TestPersonalAppsKeepNoBackups(t *testing.T) {
+	ctx := context.Background()
+	target := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetSecret},
+		Data: map[string][]byte{"password": []byte("pw"), "gatewayKey": []byte("gk"), "rclone.conf": []byte("[target]\ntype = local\n")}}
+	data := cellv1.Needs{Volumes: []cellv1.Volume{{Name: "data"}}}
+	company := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wiki"}, Spec: cellv1.AppSpec{Needs: data}}
+	personal := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "memo"}, Spec: cellv1.AppSpec{Owner: "ada", Needs: data}}
+	b := &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "memo-1", Finalizers: []string{backupFinalizer}}, Spec: cellv1.BackupSpec{App: "memo"}}
+	c := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(target, company, personal, b).WithStatusSubresource(&cellv1.Backup{}).Build()
+	if err := (&BackupTargetReconciler{Client: c}).backUpAll(ctx, "req-1"); err != nil {
+		t.Fatal(err)
+	}
+	var list cellv1.BackupList
+	if err := c.List(ctx, &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range list.Items {
+		if got.Spec.App == "memo" && got.Name != "memo-1" {
+			t.Errorf("a new target backs up personal app memo: %s", got.Name)
+		}
+	}
+	if len(list.Items) != 2 {
+		t.Errorf("backups after a new target: %d, want wiki's and memo-1", len(list.Items))
+	}
+	r := &BackupReconciler{Client: c, Reader: c}
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(b), b); err != nil {
+		t.Fatal(err)
+	}
+	if b.Status.Phase != cellv1.RunFailed {
+		t.Errorf("backup of a personal app: %s %q", b.Status.Phase, b.Status.Message)
+	}
+}

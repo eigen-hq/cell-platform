@@ -317,8 +317,9 @@ type ChangeRequestStatus struct {
 	// FollowedBy is who hears how the change went (E-109): Task, the task
 	// that proposed it, woken with each news; Diagnose, diagnose tasks, as
 	// for a change no task proposed, because its task could not take the
-	// news. Empty for a change no task follows.
-	// +kubebuilder:validation:Enum=Task;Diagnose
+	// news; Deploy, the person of the deploy that recorded it (E-131).
+	// Empty for a change nobody follows.
+	// +kubebuilder:validation:Enum=Task;Deploy;Diagnose
 	FollowedBy string `json:"followedBy,omitempty"`
 	// Told is the last news its task heard, as a hash: new news wakes the
 	// task again.

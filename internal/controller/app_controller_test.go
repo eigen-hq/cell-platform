@@ -57,7 +57,7 @@ type fakeIdentity struct {
 	deleted []string
 }
 
-func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []string) error {
+func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []string, owner string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_, oidc := f.oidc[slug]
@@ -69,6 +69,9 @@ func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []str
 		if g == "missing" {
 			return fmt.Errorf("group %q: %w", g, authentik.ErrNotFound)
 		}
+	}
+	if owner != "" {
+		groups = []string{"user:" + owner}
 	}
 	f.access[slug] = groups
 	return nil
@@ -162,6 +165,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	if err := (&AgentTaskReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		panic(err)
+	}
+	answer := func(context.Context, string, string) error { return nil }
+	if err := (&DeployReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Resolve: fakeResolve, Answer: answer, Now: now}).SetupWithManager(mgr); err != nil {
 		panic(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())

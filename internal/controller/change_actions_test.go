@@ -899,3 +899,47 @@ func TestRestartChange(t *testing.T) {
 	}
 	skew.Store(0)
 }
+
+// An install counts as running before it creates its app: a deploy that
+// takes the change back as it read it while it waited then fails, so no
+// app stays behind a deleted change.
+func TestInstallStartsBeforeItsApp(t *testing.T) {
+	ctx := context.Background()
+	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "install-memo", Finalizers: []string{changeFinalizer}},
+		Spec: cellv1.ChangeRequestSpec{App: "memo", Action: actionInstall, Patch: rawJSON(t, plainSpec("memo")),
+			Approval: cellv1.Approval{Required: true, Decision: "Approved", By: "admin"}}}
+	c := fakeClient(k8s.Scheme(), cr)
+	r := &ChangeReconciler{Client: c}
+	var waited cellv1.ChangeRequest
+	if err := c.Get(ctx, client.ObjectKeyFromObject(cr), &waited); err != nil {
+		t.Fatal(err)
+	}
+	step := func() *cellv1.ChangeRequest {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cr)}); err != nil {
+			t.Fatal(err)
+		}
+		var got cellv1.ChangeRequest
+		if err := c.Get(ctx, client.ObjectKeyFromObject(cr), &got); err != nil {
+			t.Fatal(err)
+		}
+		return &got
+	}
+	if got := step(); got.Status.Phase != cellv1.RunRunning || got.Status.AppliedAt != nil {
+		t.Fatalf("first pass: %s %q", got.Status.Phase, got.Status.Message)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: "memo"}, &cellv1.App{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the app exists before the change is running: %v", err)
+	}
+	err := c.Delete(ctx, &waited, client.Preconditions{UID: &waited.UID, ResourceVersion: &waited.ResourceVersion})
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("deleting the change as it waited: %v, want a conflict", err)
+	}
+	if got := step(); got.Status.AppliedAt == nil {
+		t.Fatalf("second pass: %s %q", got.Status.Phase, got.Status.Message)
+	}
+	var app cellv1.App
+	if err := c.Get(ctx, client.ObjectKey{Name: "memo"}, &app); err != nil || app.Annotations[lockKey] != "ChangeRequest/install-memo" {
+		t.Fatalf("app after the second pass: %v %v", err, app.Annotations)
+	}
+}

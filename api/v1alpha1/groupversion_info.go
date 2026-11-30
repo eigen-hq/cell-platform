@@ -31,4 +31,9 @@ func register(objs ...runtime.Object) {
 var (
 	LabelApp      = GroupVersion.Group + "/app"
 	LabelRetained = GroupVersion.Group + "/retained"
+	// LabelDeploy names the deploy a change or task belongs to (E-120).
+	LabelDeploy = GroupVersion.Group + "/deploy"
+	// AnnotationOwner names the owner of a personal app's namespace (E-123);
+	// an annotation, since a username need not be a valid label value.
+	AnnotationOwner = GroupVersion.Group + "/owner"
 )

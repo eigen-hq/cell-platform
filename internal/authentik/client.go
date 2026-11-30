@@ -305,6 +305,9 @@ func (c *Client) EnsureProxy(ctx context.Context, p Proxy) error {
 		"invalidation_flow":  invalidation,
 		"external_host":      p.ExternalHost,
 		"mode":               "forward_single",
+		// The outpost's session lasts this long; each new one is a sign-in
+		// the cell sees, which keeps a personal app from expiring (E-126).
+		"access_token_validity": "hours=24",
 	})
 	if err != nil {
 		return err
@@ -368,6 +371,8 @@ func (c *Client) ensureApplication(ctx context.Context, slug, title, launchURL s
 		"slug":            slug,
 		"provider":        providerPK,
 		"meta_launch_url": launchURL,
+		// EnsureAccess relies on it: one passing binding lets a person in.
+		"policy_engine_mode": "any",
 	})
 	return err
 }

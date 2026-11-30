@@ -81,7 +81,11 @@ func namespaceObj(app *cellv1.App, retained bool) *corev1.Namespace {
 	if retained {
 		l[cellv1.LabelRetained] = "true"
 	}
-	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace(app.Name), Labels: l}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace(app.Name), Labels: l}}
+	if app.Spec.Owner != "" {
+		ns.Annotations = map[string]string{cellv1.AnnotationOwner: app.Spec.Owner}
+	}
+	return ns
 }
 
 // network lets into an app's pods only its own namespace, the ingress

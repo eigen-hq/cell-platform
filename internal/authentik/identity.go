@@ -670,11 +670,18 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 	return c.ensureApplication(ctx, slug, title, "", providerPK)
 }
 
-// EnsureAccess limits an application to members of the given groups. No
-// groups means everyone may use it (authentik passes without bindings).
+// denyPolicy never passes. Bound to every restricted application, it keeps
+// the application closed when authentik deletes the last group or user
+// binding along with its group or user: without bindings it would pass
+// everyone. The applications pass when any binding passes.
+const denyPolicy = "cell-deny"
+
+// EnsureAccess limits an application to members of the given groups, or to
+// its owner alone when owner is set (a personal app, E-123). No groups and
+// no owner means everyone may use it (authentik passes without bindings).
 // New bindings come before old ones go, so a failure halfway leaves the
 // application restricted, never open.
-func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string) error {
+func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string, owner string) error {
 	app, err := c.findApplication(ctx, slug)
 	if err != nil {
 		return err
@@ -682,13 +689,34 @@ func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string)
 	if app == nil {
 		return fmt.Errorf("application %q: %w", slug, ErrNotFound)
 	}
-	want := map[string]bool{}
+	deny, err := c.ensure(ctx, "policies/expression/", "pk", url.Values{"name": {denyPolicy}},
+		map[string]any{"name": denyPolicy, "expression": "return False"})
+	if err != nil {
+		return err
+	}
+	// want maps "group:<pk>", "user:<pk>" or "policy:<pk>" to the binding's
+	// field and pk.
+	type subject struct {
+		field string
+		pk    any
+	}
+	want := map[string]subject{}
 	for _, name := range groups {
 		g, err := c.groupObj(ctx, name)
 		if err != nil {
 			return err
 		}
-		want[fmt.Sprint(g["pk"])] = true
+		want["group:"+fmt.Sprint(g["pk"])] = subject{"group", g["pk"]}
+	}
+	if owner != "" {
+		pk, err := c.userPK(ctx, owner)
+		if err != nil {
+			return err
+		}
+		want = map[string]subject{"user:" + fmt.Sprint(pk): {"user", pk}}
+	}
+	if len(want) > 0 {
+		want["policy:"+fmt.Sprint(deny)] = subject{"policy", deny}
 	}
 	bindings, err := c.list(ctx, "policies/bindings/", url.Values{"target": {fmt.Sprint(app["pk"])}})
 	if err != nil {
@@ -697,23 +725,34 @@ func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string)
 	have := map[string]bool{}
 	var obsolete []map[string]any
 	for _, b := range bindings {
-		if fmt.Sprint(b["target"]) != fmt.Sprint(app["pk"]) || b["group"] == nil {
+		if fmt.Sprint(b["target"]) != fmt.Sprint(app["pk"]) {
 			continue
 		}
-		if g := fmt.Sprint(b["group"]); want[g] {
-			have[g] = true
+		var key string
+		switch {
+		case b["group"] != nil:
+			key = "group:" + fmt.Sprint(b["group"])
+		case b["user"] != nil:
+			key = "user:" + fmt.Sprint(b["user"])
+		case fmt.Sprint(b["policy"]) == fmt.Sprint(deny):
+			key = "policy:" + fmt.Sprint(deny)
+		default:
+			continue // a policy someone else bound
+		}
+		if _, ok := want[key]; ok {
+			have[key] = true
 		} else {
 			obsolete = append(obsolete, b)
 		}
 	}
 	order := len(bindings)
-	for g := range want {
-		if have[g] {
+	for key, s := range want {
+		if have[key] {
 			continue
 		}
 		order++
 		if err := c.do(ctx, http.MethodPost, "policies/bindings/", map[string]any{
-			"target": app["pk"], "group": g, "order": order, "enabled": true, "negate": false, "timeout": 30,
+			"target": app["pk"], s.field: s.pk, "order": order, "enabled": true, "negate": false, "timeout": 30,
 		}, nil); err != nil {
 			return err
 		}
@@ -724,4 +763,42 @@ func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string)
 		}
 	}
 	return nil
+}
+
+// LastUse is when username last signed in to the application at the cell's
+// login (its newest authorize_application event); zero when never or when
+// the application does not exist. A result that does not match the filters
+// is an error, never a zero: a caller removes apps by it (E-126).
+func (c *Client) LastUse(ctx context.Context, slug, username string) (time.Time, error) {
+	app, err := c.findApplication(ctx, slug)
+	if err != nil || app == nil {
+		return time.Time{}, err
+	}
+	pk := strings.ReplaceAll(fmt.Sprint(app["pk"]), "-", "")
+	q := url.Values{"action": {"authorize_application"}, "username": {username}, "context_authorized_app": {pk},
+		"ordering": {"-created"}, "page_size": {"1"}}
+	var res struct {
+		Results []struct {
+			Created time.Time `json:"created"`
+			User    struct {
+				Username string `json:"username"`
+			} `json:"user"`
+			Context struct {
+				App struct {
+					PK string `json:"pk"`
+				} `json:"authorized_application"`
+			} `json:"context"`
+		} `json:"results"`
+	}
+	if err := c.do(ctx, http.MethodGet, "events/events/?"+q.Encode(), nil, &res); err != nil {
+		return time.Time{}, err
+	}
+	if len(res.Results) == 0 {
+		return time.Time{}, nil
+	}
+	e := res.Results[0]
+	if e.User.Username != username || strings.ReplaceAll(e.Context.App.PK, "-", "") != pk {
+		return time.Time{}, fmt.Errorf("authentik: the event list ignored its filters (user %q, application %q)", e.User.Username, e.Context.App.PK)
+	}
+	return e.Created, nil
 }

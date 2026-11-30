@@ -27,7 +27,13 @@ type App struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.source.image) || !has(self.source.image.containers) || self.source.image.containers.all(c, !has(c.mounts) || c.mounts.all(m, has(self.needs) && has(self.needs.volumes) && self.needs.volumes.exists(v, v.name == m.volume)))",message="a container mounts a volume that needs.volumes does not declare"
+// +kubebuilder:validation:XValidation:rule="has(self.owner) == has(oldSelf.owner) && (!has(self.owner) || self.owner == oldSelf.owner)",message="owner is set once, at install, and never changes"
+// +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !(has(self.needs.models) && self.needs.models) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups or model access"
 type AppSpec struct {
+	// Owner makes the app personal (E-123): the identity username of the one
+	// person who may reach it. Set at install, never changed.
+	// +kubebuilder:validation:MaxLength=150
+	Owner string `json:"owner,omitempty"`
 	Title string `json:"title,omitempty"`
 	// Version of the app; templates see it as {{ .app.version }}.
 	// +kubebuilder:validation:MinLength=1
@@ -280,6 +286,11 @@ type AppStatus struct {
 	// RestartChecked is the UID of the running restart change whose new
 	// pods passed a health check after they rolled out.
 	RestartChecked string `json:"restartChecked,omitempty"`
+	// ExpiresAt is when the operator removes a personal app unless its
+	// owner opens it before (E-126); unset for a company app.
+	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
+	// ExpiryWarned is the expiresAt the owner was warned of.
+	ExpiryWarned *metav1.Time `json:"expiryWarned,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`

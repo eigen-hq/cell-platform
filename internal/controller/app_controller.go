@@ -65,8 +65,9 @@ type Identity interface {
 	EnsureProxy(ctx context.Context, p authentik.Proxy) error
 	ProxyClientID(ctx context.Context, slug string) (string, error)
 	Delete(ctx context.Context, slug string) error
-	// EnsureAccess limits the app to members of groups (none: everyone).
-	EnsureAccess(ctx context.Context, slug string, groups []string) error
+	// EnsureAccess limits the app to members of groups, or to its owner
+	// alone (none of both: everyone).
+	EnsureAccess(ctx context.Context, slug string, groups []string, owner string) error
 }
 
 type AppReconciler struct {
@@ -152,7 +153,8 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	// the namespaces of a cell from before E-70 get the grants here.
 	_, err := r.apply(ctx, grants(&app)...)
 	hasNamespace := !apierrors.IsNotFound(err)
-	if err != nil && hasNamespace {
+	gone := !app.DeletionTimestamp.IsZero() && apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause)
+	if err != nil && hasNamespace && !gone {
 		return ctrl.Result{}, err
 	}
 	if !app.DeletionTimestamp.IsZero() {
@@ -178,7 +180,7 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		// match the target (backupReady), also those an update added (E-67).
 		if target, err := loadTarget(ctx, r); err != nil {
 			return ctrl.Result{}, err
-		} else if target != nil && hasData(&app) {
+		} else if target != nil && hasData(&app) && app.Spec.Owner == "" {
 			if _, err := r.apply(ctx, backupResources(&app, target)...); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -192,6 +194,10 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	target, err := loadTarget(ctx, r)
 	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if app.Spec.Owner != "" {
+		// A personal app's data is a trial's: no backups (E-123).
+		target = nil
 	}
 	healthy, msg, err := r.install(ctx, &app, target)
 	if err != nil {
@@ -346,6 +352,18 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	cellCA, err := cell.LoadCA(ctx, r, cfg)
 	if err != nil {
 		return false, "", err
+	}
+	if app.Spec.Owner != "" {
+		// A personal app starts in a namespace of its own, never in one an
+		// app of the company or another person left behind (E-123).
+		var cur corev1.Namespace
+		err := r.Get(ctx, client.ObjectKey{Name: ns}, &cur)
+		if err == nil && cur.Annotations[cellv1.AnnotationOwner] != app.Spec.Owner {
+			return false, "namespace " + ns + " holds what another app left behind; a personal app starts in a fresh one", nil
+		}
+		if client.IgnoreNotFound(err) != nil {
+			return false, "", err
+		}
 	}
 	if _, err := r.apply(ctx, append([]client.Object{namespaceObj(app, false)}, grants(app)...)...); err != nil {
 		return false, "", err
@@ -660,7 +678,7 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 		}
 	}
 	if mode != "none" {
-		if err := r.Identity.EnsureAccess(ctx, app.Name, app.Spec.Access.Groups); err != nil {
+		if err := r.Identity.EnsureAccess(ctx, app.Name, app.Spec.Access.Groups, app.Spec.Owner); err != nil {
 			return fmt.Errorf("access groups: %w", err)
 		}
 	}
@@ -956,6 +974,27 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		return ctrl.Result{}, err
 	}
 	r.loginSynced.Delete(app.Name)
+	ns := Namespace(app.Name)
+	if hasNamespace && app.Spec.Owner != "" {
+		var cur corev1.Namespace
+		err := r.Get(ctx, client.ObjectKey{Name: ns}, &cur)
+		if client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		}
+		if err == nil && cur.Annotations[cellv1.AnnotationOwner] == app.Spec.Owner {
+			// A personal app's data is a trial's (E-123): its namespace goes
+			// with it. Once it is gone, the next pass finishes the removal.
+			if cur.DeletionTimestamp.IsZero() {
+				if err := r.Delete(ctx, &cur, client.Preconditions{UID: &cur.UID}); client.IgnoreNotFound(err) != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
+		// What another app left behind (the install refused it) is not
+		// this app's to delete.
+		hasNamespace = false
+	}
 	if !hasNamespace {
 		// The login proxy's route lives in the system namespace and holds
 		// the app's host until it is gone.
@@ -969,7 +1008,6 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		controllerutil.RemoveFinalizer(app, finalizer)
 		return ctrl.Result{}, r.Update(ctx, app)
 	}
-	ns := Namespace(app.Name)
 	obj := func(gvk schema.GroupVersionKind, ns, name string) client.Object {
 		u := &unstructured.Unstructured{}
 		u.SetGroupVersionKind(gvk)

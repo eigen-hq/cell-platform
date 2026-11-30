@@ -19,8 +19,10 @@ kind: Agent
 metadata:
   name: packer
 spec:
-  # Makes a manifest of a Compose file and proposes installing it: it
-  # cannot restart, restore or remove an app.
+  # Makes a manifest of a Compose file and proposes installing it, or
+  # writes the manifest of a deploy and finds out why one does not run:
+  # it cannot restart, restore or remove an app.
   kinds: [package]
   apps: ["*"]
-  tools: [listCatalog, getCatalogEntry, installApp, getApp, createNote, updateNote, deleteNote]
+  tools: [listCatalog, getCatalogEntry, installApp, getApp, createNote, updateNote, deleteNote,
+    getDeploy, setDeployManifest, getChange, listPods, appLogs, appEvents]

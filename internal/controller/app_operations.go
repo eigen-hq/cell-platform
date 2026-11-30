@@ -216,7 +216,7 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 			rs.Name, rs.Status.Message, rs.Name)
 		for i := range changes.Items {
 			if cr := &changes.Items[i]; rs.Spec.Change != "" && cr.Name == rs.Spec.Change && cr.Spec.Task != "" {
-				a.brokenFollowed = cr.Status.FollowedBy == followTask || cr.Status.FinishedAt == nil
+				a.brokenFollowed = followed(cr) || cr.Status.FinishedAt == nil
 				a.brokenWarned = warnedFor(cr)
 			}
 		}
@@ -259,10 +259,10 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 	}
 	if latest != nil && latest.Status.Phase != cellv1.RunSucceeded {
 		a.failedChange = fmt.Sprintf("change %s: %s (%s)", latest.Name, latest.Status.Phase, latest.Status.Message)
-		a.followed = latest.Status.FollowedBy == followTask
+		a.followed = followed(latest)
 		a.failedWarned = warnedFor(latest)
 	}
-	if newest != nil && newest.Status.Phase != cellv1.RunSucceeded && warnsItself(newest) {
+	if newest != nil && newest.Status.Phase != cellv1.RunSucceeded && (warnsItself(newest) || followed(newest)) {
 		a.failedTask = newest
 	}
 	return a, nil

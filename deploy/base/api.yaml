@@ -21,6 +21,11 @@ rules:
   - apiGroups: [cell.internal]
     resources: [changerequests]
     verbs: [get, list, watch, create, update]
+  # Deploys (E-120): what a person dropped in, their start and cancel, the
+  # packer's manifests. Only the API writes their spec (cell-deploy-spec).
+  - apiGroups: [cell.internal]
+    resources: [deploys]
+    verbs: [get, list, watch, create, update]
   # An install says whether it takes over data a removed app left behind.
   - apiGroups: [""]
     resources: [namespaces]

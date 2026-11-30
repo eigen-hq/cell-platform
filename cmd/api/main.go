@@ -117,7 +117,7 @@ func run(log *slog.Logger) error {
 		}
 		// The console is for the people who run the cell: admins change it,
 		// managers decide for their departments, auditors and viewers read it.
-		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupManagers, cellapi.GroupAuditors, cellapi.GroupViewers}); err != nil {
+		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupManagers, cellapi.GroupAuditors, cellapi.GroupViewers}, ""); err != nil {
 			return err
 		}
 		// The mesh (E-56): members of cell-mesh and the admins join it with
@@ -131,7 +131,7 @@ func run(log *slog.Logger) error {
 			if err := identity.EnsureGroup(ctx, meshGroup); err != nil {
 				return err
 			}
-			return identity.EnsureAccess(ctx, meshClient, []string{cellapi.GroupAdmins, meshGroup})
+			return identity.EnsureAccess(ctx, meshClient, []string{cellapi.GroupAdmins, meshGroup}, "")
 		}
 		return nil
 	}); err != nil {

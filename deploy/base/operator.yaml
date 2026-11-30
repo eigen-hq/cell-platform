@@ -25,6 +25,13 @@ rules:
   - apiGroups: [cell.internal]
     resources: [tasks/status]
     verbs: [update]
+  # A deploy's way to a running app (E-120): its spec is the API's.
+  - apiGroups: [cell.internal]
+    resources: [deploys]
+    verbs: [get, list, watch]
+  - apiGroups: [cell.internal]
+    resources: [deploys/status]
+    verbs: [update]
   # The cell's agents (E-97): their Secrets and Deployments belong to them.
   - apiGroups: [cell.internal]
     resources: [agents]

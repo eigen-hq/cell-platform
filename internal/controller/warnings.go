@@ -107,6 +107,10 @@ func (w changeWarnings) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if err := w.Get(ctx, req.NamespacedName, &cr); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
+	if cr.Labels[cellv1.LabelDeploy] != "" {
+		// A deploy's change: its person hears it there (E-131).
+		return ctrl.Result{}, nil
+	}
 	who := "The ops agent"
 	switch cr.Status.FollowedBy {
 	case followTask:
@@ -174,16 +178,8 @@ func warnedFor(cr *cellv1.ChangeRequest) string {
 // looks into it. It returns what the mark records: when it went out, or
 // that nobody has an address; "" when the cell has no mail server.
 func (r *WarningReconciler) mail(ctx context.Context, app, cause, who string, now time.Time) (string, error) {
-	var s corev1.Secret
-	err := r.Reader.Get(ctx, system(cell.MailSettings), &s)
-	if apierrors.IsNotFound(err) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	m, err := cell.ReadMail(s.Data)
-	if err != nil {
+	m, err := cellMail(ctx, r.Reader)
+	if err != nil || m == nil {
 		return "", err
 	}
 	to, err := r.Recipients(ctx)
@@ -202,18 +198,41 @@ func (r *WarningReconciler) mail(ctx context.Context, app, cause, who string, no
 		"%s is looking into it; what it proposes waits for your approval.\n\n"+
 		"Open the app in the console: https://%s/apps/%s\n",
 		app, cfg.Domain, cause, who, cfg.Host("console"), app)
-	send := r.Send
-	if send == nil {
-		send = func(ctx context.Context, m cell.Mail, to []string, subject, body string) error {
-			return m.Send(ctx, to, subject, body)
-		}
-	}
 	// Sent before it is marked: a mark that fails sends it again, a mail
 	// that fails is tried again.
-	if err := send(ctx, m, to, subject, body); err != nil {
+	if err := sender(r.Send)(ctx, *m, to, subject, body); err != nil {
 		return "", fmt.Errorf("warning about %s: %w", app, err)
 	}
 	return now.UTC().Format(time.RFC3339), nil
+}
+
+// cellMail reads the cell's mail server; nil when none is set.
+func cellMail(ctx context.Context, rd client.Reader) (*cell.Mail, error) {
+	var s corev1.Secret
+	err := rd.Get(ctx, system(cell.MailSettings), &s)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	m, err := cell.ReadMail(s.Data)
+	if err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+type sendFunc func(ctx context.Context, m cell.Mail, to []string, subject, body string) error
+
+// sender is send, or cell.Mail.Send when nil.
+func sender(send sendFunc) sendFunc {
+	if send != nil {
+		return send
+	}
+	return func(ctx context.Context, m cell.Mail, to []string, subject, body string) error {
+		return m.Send(ctx, to, subject, body)
+	}
 }
 
 // mark records on obj what IT was warned of.

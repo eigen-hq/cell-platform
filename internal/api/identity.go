@@ -3,11 +3,13 @@ package api
 import (
 	"errors"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 
+	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 )
 
@@ -71,6 +73,9 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	return nil
 }
 
+// userName is the username pattern the API declares.
+var userName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{1,62}$`)
+
 type userRequest struct {
 	Username string   `json:"username"`
 	Name     string   `json:"name"`
@@ -86,6 +91,37 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	}
 	if req.Username == "" || req.Name == "" {
 		return errorf(http.StatusBadRequest, "username and name are required")
+	}
+	// Checked before the owner check: the identity provider trims and
+	// folds what it stores, so " ada " would become ada there.
+	if !userName.MatchString(req.Username) {
+		return errorf(http.StatusBadRequest, "username %q: 2 to 63 lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit", req.Username)
+	}
+	// A personal app belongs to a username (E-123): a new person under a
+	// former one's name would own their apps.
+	var apps cellv1.AppList
+	if err := s.Kube.List(r.Context(), &apps); err != nil {
+		return err
+	}
+	for _, a := range apps.Items {
+		if a.Spec.Owner == req.Username {
+			return errorf(http.StatusConflict, "username %s still owns the personal app %s: remove it or pick another username", req.Username, a.Name)
+		}
+	}
+	// Only a deploy installs a personal app, so one still under way would
+	// give its app to the new person.
+	var deploys cellv1.DeployList
+	if err := s.Kube.List(r.Context(), &deploys); err != nil {
+		return err
+	}
+	for _, d := range deploys.Items {
+		switch d.Status.Stage {
+		case cellv1.DeployReady, cellv1.DeployFailed, cellv1.DeployCancelled:
+			continue
+		}
+		if d.Spec.Start != nil && d.Spec.Start.Owner == req.Username {
+			return errorf(http.StatusConflict, "username %s still has the personal deploy %s under way: cancel it or pick another username", req.Username, d.Name)
+		}
 	}
 	affects(r.Context(), "user/"+req.Username)
 	for _, g := range req.Groups {
