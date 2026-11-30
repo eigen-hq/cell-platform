@@ -11,9 +11,10 @@
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
-  import { ago } from "../lib/time";
+  import { ago, byDay, lastDays } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
   import Logo from "../lib/ui/Logo.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
@@ -136,9 +137,15 @@
   let perApp = $derived(
     (apps ?? []).map((a) => {
       const own = backups.filter((b) => b.app === a.name);
-      return { app: a, count: own.length, now: own.find(running), ended: own.find((b) => !running(b)) };
+      return { app: a, count: own.length, now: own.find(running), ended: own.find((b) => !running(b)), days: lastDays(own, at, DAYS).map((d) => ({ day: d.day, mark: mark(d.items[0]) })) };
     }),
   );
+  // One mark per day: what the newest backup of that day came to.
+  const DAYS = 14;
+  const marks = { ok: "backed up", warn: "failed", wait: "running", none: "no backup" } as const;
+  const mark = (b: Backup | undefined): keyof typeof marks => (!b ? "none" : running(b) ? "wait" : b.phase === "Failed" ? "warn" : "ok");
+  const count = (list: { mark: string }[], m: string) => list.filter((d) => d.mark === m).length;
+  const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
   let lede = $derived.by(() => {
     if (!target) return "";
@@ -146,7 +153,7 @@
     const where = target.configured ? (target.where ? `Copies go to ${target.where}.` : "") : "Without a target nothing leaves the cell.";
     return [copy, where].filter(Boolean).join(" ");
   });
-  const HISTORY = 30;
+  const HISTORY = 60;
 </script>
 
 <header class="page-head">
@@ -213,6 +220,7 @@
     <div class="sec-head">
       <h2 id="h-apps">By app</h2>
       <span>{apps.length}</span>
+      {#if apps.length}<span class="end">One bar per day, the last {DAYS}, today on the right</span>{/if}
     </div>
     <ul class="list">
       {#each perApp as p (p.app.name)}
@@ -222,6 +230,9 @@
             <span class="an">
               <strong>{title(p.app.name)}</strong>
               <small>{p.count === 0 ? "No copy yet" : `${p.count} ${p.count === 1 ? "backup" : "backups"}`}</small>
+            </span>
+            <span class="days" role="img" aria-label="The last {DAYS} days: {count(p.days, 'ok')} backed up, {count(p.days, 'warn')} failed">
+              {#each p.days as d (d.day)}<span class={d.mark} title="{d.day}: {marks[d.mark]}"></span>{/each}
             </span>
             {#if p.now}
               <Tag>{phases[p.now.phase]}</Tag>
@@ -246,19 +257,38 @@
       <span>{backups.length > HISTORY ? `newest ${HISTORY} of ${backups.length}` : backups.length}</span>
     </div>
     {#if backups.length}
-      <ul class="list">
-        {#each backups.slice(0, HISTORY) as b (`${b.app}/${b.name}`)}
-          <li class="hist">
-            <time class="mono" datetime={at(b)}>{ago(at(b))}</time>
-            <Logo app={byName.get(b.app) ?? { name: b.app }} title={title(b.app)} size={24} />
-            <span class="ht">
-              <span>{title(b.app)}{#if b.reason}<small>, {b.reason}</small>{/if}</span>
-              {#if b.message && b.phase === "Failed"}<small class="msg">{b.message}</small>{/if}
-            </span>
-            <Tag tone={tone(b)}>{phases[b.phase]}</Tag>
-          </li>
+      <!-- A day folds to one line; one that needs a look opens by itself. -->
+      <div class="list nights">
+        {#each byDay(backups.slice(0, HISTORY), at) as g (g.day)}
+          {@const bad = g.items.filter((b) => b.phase === "Failed").length}
+          {@const live = g.items.filter(running).length}
+          <details open={bad + live > 0}>
+            <summary class="row">
+              <span class="turn"><Icon name="right" size={13} stroke={2} /></span>
+              <strong>{g.day}</strong>
+              <span class="stack">
+                {#each [...new Set(g.items.map((b) => b.app))].slice(0, 10) as name (name)}<Logo app={byName.get(name) ?? { name }} title={title(name)} size={22} />{/each}
+              </span>
+              <span class="sum">{g.items.length - bad - live} backed up</span>
+              {#if live}<Tag>{live} running</Tag>{/if}
+              {#if bad}<Tag tone="warn">{bad} failed</Tag>{:else if !live}<span class="fine" aria-hidden="true"><Icon name="check" size={13} stroke={2.4} /></span>{/if}
+            </summary>
+            <ul>
+              {#each g.items as b (`${b.app}/${b.name}`)}
+                <li class="hist">
+                  <time class="mono" datetime={at(b)} title={ago(at(b))}>{clock(at(b))}</time>
+                  <Logo app={byName.get(b.app) ?? { name: b.app }} title={title(b.app)} size={24} />
+                  <span class="ht">
+                    <span>{title(b.app)}{#if b.reason}<small>, {b.reason}</small>{/if}</span>
+                    {#if b.message && b.phase === "Failed"}<small class="msg">{b.message}</small>{/if}
+                  </span>
+                  <Tag tone={tone(b)}>{phases[b.phase]}</Tag>
+                </li>
+              {/each}
+            </ul>
+          </details>
         {/each}
-      </ul>
+      </div>
     {:else}
       <p class="empty plain">No backup ran yet.</p>
     {/if}
@@ -420,17 +450,86 @@
     font-size: 12px;
     color: var(--color-muted);
   }
+  /* The days as a strip: green backed up, sonne failed, an outline still
+     running, the track where there was none. */
+  .days {
+    flex: none;
+    display: flex;
+    gap: 4px;
+    margin-right: 10px;
+  }
+  .days span {
+    width: 9px;
+    height: 24px;
+    border-radius: 3px;
+    background: var(--color-track);
+  }
+  .days .ok {
+    background: var(--color-ok-dot);
+  }
+  .days .warn {
+    background: var(--color-warn);
+  }
+  .days .wait {
+    background: none;
+    box-shadow: inset 0 0 0 1.5px var(--color-line-strong);
+  }
+  .nights details + details {
+    border-top: 1px solid var(--color-hairline);
+  }
+  summary {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 10px 22px;
+    cursor: pointer;
+    list-style: none;
+  }
+  summary::-webkit-details-marker {
+    display: none;
+  }
+  summary strong {
+    width: 104px;
+    font-weight: 500;
+  }
+  .turn {
+    display: flex;
+    color: var(--color-muted);
+    transition: transform 0.16s ease;
+  }
+  details[open] .turn {
+    transform: rotate(90deg);
+  }
+  .stack {
+    display: flex;
+    gap: 5px;
+  }
+  .sum {
+    flex: 1;
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .fine {
+    display: flex;
+    color: var(--color-ok);
+  }
+  details ul {
+    margin: 0;
+    padding: 0 0 8px;
+    list-style: none;
+  }
   .hist {
     display: flex;
     align-items: center;
     gap: 12px;
-    min-height: 48px;
-    padding: 10px 22px;
+    min-height: 40px;
+    padding: 6px 22px 6px 47px;
     font-size: 13px;
   }
   .hist time {
     flex: none;
-    width: 110px;
+    width: 104px;
     font-size: 12px;
     color: var(--color-muted);
   }
@@ -564,6 +663,21 @@
     }
     .hist time {
       width: auto;
+    }
+    /* A night on a phone: the day and the count; the logos wait inside. */
+    summary {
+      padding: 10px 16px;
+    }
+    summary strong {
+      width: auto;
+      flex: 1;
+      white-space: nowrap;
+    }
+    .stack {
+      display: none;
+    }
+    .sum {
+      white-space: nowrap;
     }
   }
 </style>

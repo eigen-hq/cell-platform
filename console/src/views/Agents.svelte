@@ -681,7 +681,7 @@
     flex: none;
     color: var(--color-agent-ink);
   }
-  .done {
+  a.done {
     display: flex;
     align-items: center;
     gap: 12px;
@@ -698,7 +698,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .done time {
+  a.done time {
     flex: none;
     font-size: 12px;
   }
@@ -1204,7 +1204,7 @@
     .card {
       padding: 20px;
     }
-    .done time {
+    a.done time {
       display: none;
     }
   }

@@ -12,8 +12,48 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   if (s < 6 * 3600) return `${Math.round(s / 3600)} h ago`;
   const today = new Date(now).toDateString();
   if (d.toDateString() === today) return `today ${clock(d)}`;
-  if (d.toDateString() === new Date(now - 86400_000).toDateString()) return `yesterday ${clock(d)}`;
+  if (d.toDateString() === dayBefore(now)) return `yesterday ${clock(d)}`;
   return d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+// The calendar day before, not 24 hours back: a day is 23 or 25 hours long
+// when the clocks change.
+function dayBefore(now: number): string {
+  const d = new Date(now);
+  d.setDate(d.getDate() - 1);
+  return d.toDateString();
+}
+
+/** The day a moment falls on, as a heading: "Today", "Yesterday", "Fri, 27 Nov". */
+export function day(iso: string, now = Date.now()): string {
+  const d = new Date(iso);
+  if (d.toDateString() === new Date(now).toDateString()) return "Today";
+  if (d.toDateString() === dayBefore(now)) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+}
+
+/** The items of each day together, every day once, days and items in the order given. */
+export function byDay<T>(items: T[], at: (x: T) => string, now = Date.now()): { day: string; items: T[] }[] {
+  const days = new Map<string, T[]>();
+  for (const x of items) {
+    const d = day(at(x), now);
+    days.set(d, [...(days.get(d) ?? []), x]);
+  }
+  return Array.from(days, ([day, items]) => ({ day, items }));
+}
+
+/** The last n days up to today, oldest first, each with the items of that day. */
+export function lastDays<T>(items: T[], at: (x: T) => string, n: number, now = Date.now()): { day: string; items: T[] }[] {
+  const days = new Map<string, T[]>();
+  for (const x of items) {
+    const key = new Date(at(x)).toDateString();
+    days.set(key, [...(days.get(key) ?? []), x]);
+  }
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(now);
+    d.setDate(d.getDate() - (n - 1 - i));
+    return { day: day(d.toISOString(), now), items: days.get(d.toDateString()) ?? [] };
+  });
 }
 
 /** The time of day, with seconds, for log-like lists. */
