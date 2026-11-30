@@ -1,6 +1,6 @@
 // Agent tasks in plain words.
 import type { components } from "./api/schema";
-import type { Change } from "./change";
+import { rollingBack, tally, watched, type Change } from "./change.ts";
 
 export type Task = components["schemas"]["Task"];
 export type Finding = NonNullable<components["schemas"]["TaskAnswer"]["findings"]>[number];
@@ -79,6 +79,13 @@ export const findingsTitle = (kind: Task["kind"]) => (kind === "diagnose" ? "Cau
 /** A finding's status in plain words. */
 export const findingState: Record<Finding["status"], string> = { confirmed: "Confirmed", suspected: "Suspected", ruledOut: "Ruled out" };
 
+/** The agent's verdict on a change it proposed, in plain words (E-109). */
+export const receiptWord: Record<NonNullable<NonNullable<Task["answer"]>["receipt"]>["outcome"], string> = {
+  worked: "Worked",
+  didNotWork: "Did not work",
+  unclear: "Unclear",
+};
+
 /** The key of an option in the list: a later answer that puts another
  * change in its place gets a fresh row, so no half-made decision on the
  * old change carries over to the new one. */
@@ -107,16 +114,17 @@ export function taskState(t: Task): { label: string; tone: "ok" | "wait" | "bad"
   }
 }
 
-export type Stage = { key: "understood" | "causes" | "options" | "approval" | "apply" | "done"; label: string; state: "done" | "current" | "failed" | "skipped" | "todo"; note: string };
+export type Stage = { key: "understood" | "causes" | "options" | "approval" | "apply" | "verify" | "watch" | "done"; label: string; state: "done" | "current" | "failed" | "skipped" | "todo"; note: string };
 
 /**
  * Where an answered task stands, stage by stage (E-107): what the agent
  * understood, found and proposed, then the change its answer recommends as
  * the platform runs it, then Done. Only the stages with something in them.
  * A task that has no answer, or works on a reply with its earlier one, has
- * none: the API tells of no stage while an agent works. Verify and Watch
- * join with checks on a change; today the health check and a rollback are
- * part of Apply.
+ * none: the API tells of no stage while an agent works. A change with
+ * checks (E-108) adds Verify, the checks of its first 15 minutes, and
+ * Watch for the checks that run on after it succeeded; without checks the
+ * health check and a rollback are part of Apply.
  */
 export function stages(t: Task, changes: Change[]): Stage[] {
   const a = t.answer;
@@ -130,7 +138,8 @@ export function stages(t: Task, changes: Change[]): Stage[] {
   }
   const o = a.options ?? [];
   if (o.length) out.push({ key: "options", label: "Options", state: "done", note: o.find((x) => x.recommended)?.title ?? `${o.length} to choose from` });
-  const name = (o.find((x) => x.recommended && x.change) ?? o.find((x) => x.change))?.change;
+  // The answer to a change's news (E-109) is about that change, unless it proposes another.
+  const name = (o.find((x) => x.recommended && x.change) ?? o.find((x) => x.change))?.change ?? a.receipt?.change;
   if (!name) return [...out, { key: "done", label: "Done", state: "done", note: "" }];
   // A change the list does not hold yet stands nowhere, and is never done.
   const c = changes.find((x) => x.name === name);
@@ -147,7 +156,7 @@ export function stages(t: Task, changes: Change[]): Stage[] {
       Object.assign(apply, { state: "current", note: "Queued" });
       break;
     case "Running":
-      Object.assign(apply, { state: "current", note: "Running" });
+      Object.assign(apply, c && rollingBack(c) ? { state: "failed", note: "Rolling back" } : { state: "current", note: "Running" });
       break;
     case "Succeeded":
       Object.assign(apply, { state: "done", note: "Applied" });
@@ -161,8 +170,48 @@ export function stages(t: Task, changes: Change[]): Stage[] {
     case "Rejected":
       Object.assign(apply, { state: "skipped" });
   }
-  const settled = c?.phase === "Succeeded" || c?.phase === "Rejected";
-  return [...out, approval, apply, { key: "done", label: "Done", state: settled ? "done" : "todo", note: "" }];
+  const ks = c?.checks ?? [];
+  const checks: Stage[] = [];
+  let watching = false;
+  if (c && ks.length) {
+    // Any check that fails before the change succeeded fails the change.
+    const failed = c.phase !== "Succeeded" && ks.some((k) => k.state === "Failed");
+    const back = rollingBack(c);
+    // Checks start once the change is healthy; a change that changed nothing has none.
+    const started = !!c.checkedFrom;
+    const verify: Stage = { key: "verify", label: "Verify", state: "todo", note: "" };
+    if (failed) {
+      // The change went in; a check failed it.
+      Object.assign(apply, { state: "done", note: "Applied" });
+      Object.assign(verify, { state: "failed", note: c.phase === "RolledBack" ? "A check failed, rolled back" : back ? "A check failed, rolling back" : "A check failed" });
+    } else if (c.phase === "Running" && started && !back) {
+      Object.assign(apply, { state: "done", note: "Applied" });
+      Object.assign(verify, { state: "current", note: "Checking" });
+    } else if (c.phase === "Succeeded" && started) Object.assign(verify, { state: "done", note: tally(ks.filter((k) => !watched(k))) || "No check failed" });
+    else if (c.phase === "Succeeded") Object.assign(verify, { state: "skipped", note: "Did not run" });
+    else if (back || c.phase === "RolledBack" || c.phase === "Failed" || c.phase === "Rejected") verify.state = "skipped";
+    checks.push(verify);
+    const long = ks.filter(watched);
+    watching = c.phase === "Succeeded" && started && long.some((k) => !k.state);
+    if (long.length) {
+      const watch: Stage = { key: "watch", label: "Watch", state: verify.state === "skipped" || verify.state === "failed" ? "skipped" : "todo", note: "" };
+      if (c.phase === "Succeeded" && started) {
+        // A failure shows at once, also while other checks run on.
+        const t = tally(long);
+        Object.assign(watch, {
+          state: long.some((k) => k.state === "Failed") ? "failed" : watching ? "current" : "done",
+          note: watching ? (t ? `${t}, watching the rest` : "Watching") : t,
+        });
+      }
+      checks.push(watch);
+    }
+  }
+  // A change still watched is in, not done.
+  const settled = (c?.phase === "Succeeded" && !watching) || c?.phase === "Rejected";
+  // The agent's verdict on the change; one that did not work is no done task.
+  const rc = a.receipt?.change === name ? a.receipt.outcome : undefined;
+  const state = rc === "didNotWork" ? "failed" : settled ? "done" : "todo";
+  return [...out, approval, apply, ...checks, { key: "done", label: "Done", state, note: rc ? receiptWord[rc] : "" }];
 }
 
 /** How deep the task page looks (E-107), from the answer alone to every message. */

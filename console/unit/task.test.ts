@@ -112,6 +112,54 @@ test("an answered task shows its stages, then its change as the platform runs it
   assert.deepEqual(at([]).slice(3), ["approval:todo", "apply:todo", "done:todo"]);
 });
 
+test("a change with checks adds Verify, and Watch for a check that runs on", () => {
+  const t = { kind: "diagnose", phase: "Succeeded", steps: [], answer: { summary: "s", options: [{ title: "Fix", change: "cr-1", recommended: true }] } } as unknown as Task;
+  const short = (state?: string) => ({ kind: "noRestarts", for: 600, state });
+  const long = (state?: string) => ({ kind: "memoryBelow", max: 1, for: 86400, state });
+  const c = (phase: Change["phase"], checks: object[], checkedFrom: string | null = "t", restore = "") =>
+    [{ name: "cr-1", phase, checkedFrom, checks, restore, approval: { required: false, at: null } }] as unknown as Change[];
+  const at = (changes: Change[]) => stages(t, changes).slice(2).map((s) => `${s.key}:${s.state}${s.note ? `:${s.note}` : ""}`);
+  assert.deepEqual(at(c("Running", [short()], null)), ["apply:current:Running", "verify:todo", "done:todo"]);
+  assert.deepEqual(at(c("Running", [short(), long()])), ["apply:done:Applied", "verify:current:Checking", "watch:todo", "done:todo"]);
+  // The change went in and a check failed it.
+  assert.deepEqual(at(c("RolledBack", [short("Failed")])), ["apply:done:Applied", "verify:failed:A check failed, rolled back", "done:todo"]);
+  // A check failed the update and the platform goes back: failed at once, not still checking.
+  assert.deepEqual(at(c("Running", [short("Failed"), long()], "t", "cr-1-rollback")), ["apply:done:Applied", "verify:failed:A check failed, rolling back", "watch:skipped", "done:todo"]);
+  // The app turned unhealthy while checked: no check failed, the platform goes back.
+  assert.deepEqual(at(c("Running", [short(), long()], "t", "cr-1-rollback")), ["apply:failed:Rolling back", "verify:skipped", "watch:skipped", "done:todo"]);
+  // A change that changed nothing ran no check and watches none.
+  assert.deepEqual(at(c("Succeeded", [short(), long()], null)), ["apply:done:Applied", "verify:skipped:Did not run", "watch:skipped", "done:done"]);
+  // The health check failed before any check ran.
+  assert.deepEqual(at(c("RolledBack", [short(), long()], null)), ["apply:failed:Rolled back", "verify:skipped", "watch:skipped", "done:todo"]);
+  // Still watched: in, not done.
+  assert.deepEqual(at(c("Succeeded", [short("Passed"), long()])), ["apply:done:Applied", "verify:done:1 passed", "watch:current:Watching", "done:todo"]);
+  assert.deepEqual(at(c("Succeeded", [short("Passed"), long("Failed")])), ["apply:done:Applied", "verify:done:1 passed", "watch:failed:1 failed", "done:done"]);
+  assert.deepEqual(at(c("Succeeded", [long("Ended")])), ["apply:done:Applied", "verify:done:No check failed", "watch:done:1 ended", "done:done"]);
+  // Only checks that run on: nothing passed in the verify window.
+  assert.deepEqual(at(c("Succeeded", [long()])), ["apply:done:Applied", "verify:done:No check failed", "watch:current:Watching", "done:todo"]);
+  // A failure shows while another check runs on.
+  assert.deepEqual(at(c("Succeeded", [long("Failed"), long()])), ["apply:done:Applied", "verify:done:No check failed", "watch:failed:1 failed, watching the rest", "done:todo"]);
+});
+
+test("the answer to a change's news stands on that change, with the agent's verdict on Done", () => {
+  const answer = (outcome: string, options: object[] = []) =>
+    ({ kind: "diagnose", phase: "Succeeded", steps: [], answer: { summary: "s", options, receipt: { change: "cr-1", outcome } } }) as unknown as Task;
+  const c = (phase: Change["phase"]) => [{ name: "cr-1", phase, approval: { required: false, at: null } }] as unknown as Change[];
+  const at = (t: Task, changes: Change[]) => stages(t, changes).map((s) => `${s.key}:${s.state}${s.note ? `:${s.note}` : ""}`);
+  assert.deepEqual(at(answer("worked"), c("Succeeded")), ["approval:skipped:Not needed", "apply:done:Applied", "done:done:Worked"]);
+  // Applied, yet the problem is still there: not done.
+  assert.deepEqual(at(answer("didNotWork"), c("Succeeded")).at(-1), "done:failed:Did not work");
+  assert.deepEqual(at(answer("didNotWork"), c("RolledBack")).at(-1), "done:failed:Did not work");
+  assert.deepEqual(at(answer("unclear"), c("Succeeded")).at(-1), "done:done:Unclear");
+  // An answer that proposes the next change stands on that one, without the verdict.
+  const next = answer("didNotWork", [{ title: "Try 1.3", change: "cr-2", recommended: true }]);
+  assert.deepEqual(at(next, [...c("RolledBack"), { name: "cr-2", phase: "WaitingForApproval", approval: { required: true, at: null } }] as unknown as Change[]).slice(1), [
+    "approval:current:Waiting for you",
+    "apply:todo",
+    "done:todo",
+  ]);
+});
+
 test("a question without a change ends with its answer; a task at work has no stages", () => {
   const t = { kind: "ask", phase: "Succeeded", steps: [], answer: { summary: "s", understood: "u", findings: [{ claim: "a", status: "suspected" }] } } as unknown as Task;
   assert.deepEqual(

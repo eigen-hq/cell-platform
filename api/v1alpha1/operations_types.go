@@ -168,6 +168,8 @@ type ChangeRequest struct {
 // +kubebuilder:validation:XValidation:rule="self.action != 'restore' || (has(self.backup) && size(self.backup) > 0 && self.backup != 'latest')",message="restore needs the name of a backup"
 // +kubebuilder:validation:XValidation:rule="self.action == 'remove' || !has(self.deleteData) || !self.deleteData",message="deleteData is only for action remove"
 // +kubebuilder:validation:XValidation:rule="has(self.task) == has(oldSelf.task) && (!has(self.task) || self.task == oldSelf.task)",message="task is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.checks) == has(oldSelf.checks) && (!has(self.checks) || self.checks == oldSelf.checks)",message="checks are immutable"
+// +kubebuilder:validation:XValidation:rule="self.action in ['update', 'install', 'restart'] || !has(self.checks)",message="checks are only for update, install and restart"
 type ChangeRequestSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="app is immutable"
 	App string `json:"app"`
@@ -201,6 +203,48 @@ type ChangeRequestSpec struct {
 	// (admission policy cell-change-approval).
 	// +kubebuilder:default={"required":true}
 	Approval Approval `json:"approval,omitempty"`
+	// Checks the app must pass once it is healthy with the change (E-108).
+	// +kubebuilder:validation:MaxItems=8
+	Checks []Check `json:"checks,omitempty"`
+}
+
+// Check is what a change must show beyond the health check, for a span
+// from when the app is healthy with it: its memory or processor stays
+// below a limit, or no container restarts. A check that fails while the
+// change still holds the app fails the change (an update rolls back); one
+// that fails later opens a diagnose task.
+//
+// +kubebuilder:validation:XValidation:rule="self.kind == 'noRestarts' ? !has(self.max) : has(self.max)",message="memoryBelow and cpuBelow take max, noRestarts takes none"
+type Check struct {
+	// Kind: memoryBelow (bytes of all the app's containers together),
+	// cpuBelow (millicores of all its containers together) or noRestarts.
+	// +kubebuilder:validation:Enum=memoryBelow;cpuBelow;noRestarts
+	Kind string `json:"kind"`
+	// Max is the limit the app stays below: bytes or millicores.
+	// +kubebuilder:validation:Minimum=1
+	Max int64 `json:"max,omitempty"`
+	// For is how long the check runs, in seconds of whole minutes: the
+	// metrics store measures it by minute.
+	// +kubebuilder:validation:Minimum=60
+	// +kubebuilder:validation:Maximum=604800
+	// +kubebuilder:validation:MultipleOf=60
+	For int64 `json:"for"`
+}
+
+type CheckResult struct {
+	// State is empty while the check runs. Passed and Failed are the
+	// verdict; Inconclusive: the metrics store did not answer enough;
+	// Ended: a later change of the app, or its removal, came first.
+	// +kubebuilder:validation:Enum=Passed;Failed;Inconclusive;Ended
+	State string `json:"state,omitempty"`
+	// Observed is the highest value of the check's span: bytes,
+	// millicores or restarts.
+	Observed *int64 `json:"observed,omitempty"`
+	// Before is the highest value of as long a span before the change
+	// (at most a day), for comparison.
+	Before  *int64       `json:"before,omitempty"`
+	Message string       `json:"message,omitempty"`
+	At      *metav1.Time `json:"at,omitempty"`
 }
 
 type Requester struct {
@@ -242,6 +286,23 @@ type ChangeRequestStatus struct {
 	AppUID string `json:"appUID,omitempty"`
 	// RolledOutAt is, for a restart, when every workload ran its new pods.
 	RolledOutAt *metav1.Time `json:"rolledOutAt,omitempty"`
+	// CheckedFrom is when the checks started: the app was healthy with the
+	// change and had a moment to settle.
+	CheckedFrom *metav1.Time `json:"checkedFrom,omitempty"`
+	// Checks holds the result of each of spec.checks, in its order.
+	Checks []CheckResult `json:"checks,omitempty"`
+	// FollowedBy is who hears how the change went (E-109): Task, the task
+	// that proposed it, woken with each news; Diagnose, diagnose tasks, as
+	// for a change no task proposed, because its task could not take the
+	// news. Empty for a change no task follows.
+	// +kubebuilder:validation:Enum=Task;Diagnose
+	FollowedBy string `json:"followedBy,omitempty"`
+	// Told is the last news its task heard, as a hash: new news wakes the
+	// task again.
+	Told string `json:"told,omitempty"`
+	// Answered is the last news its task answered with a receipt, as a hash
+	// like told: the operator follows a news until then.
+	Answered string `json:"answered,omitempty"`
 }
 
 // +kubebuilder:object:root=true

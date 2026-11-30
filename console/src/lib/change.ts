@@ -4,6 +4,7 @@
 import type { components } from "./api/schema";
 
 export type Change = components["schemas"]["ChangeRequest"];
+export type Check = Change["checks"][number];
 
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
@@ -38,15 +39,95 @@ export function headline(c: Change, title: string): string {
   }
 }
 
-/** The steps the platform runs once the change is approved. */
-export const steps = (c: Change): string[] =>
-  ({
+/** The steps the platform runs once the change is approved; checks (E-108) run after the health check. */
+export function steps(c: Change): string[] {
+  const all = {
     install: ["Check the manifest", "Install", "Health check", "Done"],
     update: ["Backup", "Apply the change", "Health check", "Done"],
     restore: ["Back up the current state", "Bring the backup back", "Health check", "Done"],
     restart: ["Start new pods", "Health check", "Done"],
     remove: ["Backup", "Remove", "Done"],
-  })[c.action];
+  }[c.action];
+  return c.checks?.length ? [...all.slice(0, -1), "Checks", "Done"] : all;
+}
+
+/** How long a check runs past which it is watched after the change (the controller's verifyWindow). */
+const VERIFY = 900;
+const span = (s: number) => (s % 86400 === 0 ? `${s / 86400} d` : s % 3600 === 0 ? `${s / 3600} h` : s % 60 === 0 ? `${s / 60} min` : `${s} s`);
+const bytes = (b: number) => (b >= 1 << 30 ? `${+(b / (1 << 30)).toFixed(1)} GB` : b >= 1 << 20 ? `${Math.round(b / (1 << 20))} MB` : `${b} bytes`);
+
+/** A figure of a check in plain units: bytes, millicores or restarts. */
+export function figure(kind: Check["kind"], v: number): string {
+  switch (kind) {
+    case "memoryBelow":
+      return bytes(v);
+    case "cpuBelow":
+      return `${+(v / 1000).toFixed(3)} cores`;
+    case "noRestarts":
+      return v === 1 ? "1 restart" : `${v} restarts`;
+  }
+}
+
+/** A check in one line. */
+export function checkLine(k: Check): string {
+  switch (k.kind) {
+    case "memoryBelow":
+      return `Memory below ${figure(k.kind, k.max ?? 0)} for ${span(k.for)}`;
+    case "cpuBelow":
+      return `Processor below ${figure(k.kind, k.max ?? 0)} for ${span(k.for)}`;
+    case "noRestarts":
+      return `No restarts for ${span(k.for)}`;
+  }
+}
+
+/** What a check measured, next to as long a span before the change. */
+export function reading(k: Check): string {
+  if (k.observed == null) return "";
+  const was = k.before == null ? "" : `, ${figure(k.kind, k.before)} before`;
+  return `${k.kind === "noRestarts" ? "" : "Peak "}${figure(k.kind, k.observed)}${was}`;
+}
+
+/** Where a check stands. Without a verdict it runs, or never got to. */
+export function checkState(c: Change, k: Check): { label: string; tone: "ok" | "wait" | "bad" | "none" } {
+  switch (k.state) {
+    case "Passed":
+      return { label: "Passed", tone: "ok" };
+    case "Failed":
+      return { label: "Failed", tone: "bad" };
+    case "Inconclusive":
+      return { label: "Inconclusive", tone: "wait" };
+    case "Ended":
+      return { label: "Ended", tone: "none" };
+  }
+  // Checks start once the change is healthy; a change that changed nothing has none.
+  if (c.phase === "Succeeded") return c.checkedFrom ? { label: "Watching", tone: "wait" } : { label: "Did not run", tone: "none" };
+  if (c.phase === "Running" && c.checkedFrom && !rollingBack(c)) return { label: "Checking", tone: "wait" };
+  return { label: open(c) && !rollingBack(c) ? "To come" : "Did not run", tone: "none" };
+}
+
+/** The checks with a verdict, counted: "2 passed, 1 inconclusive". */
+export function tally(ks: Check[]): string {
+  const n = (s: Check["state"]) => ks.filter((k) => k.state === s).length;
+  return (["Passed", "Failed", "Inconclusive", "Ended"] as const)
+    .filter((s) => n(s))
+    .map((s) => `${n(s)} ${s.toLowerCase()}`)
+    .join(", ");
+}
+
+/** Whether a check goes on after the change succeeded. */
+export const watched = (k: Check) => k.for > VERIFY;
+
+/** What a failed check does to the change (E-108). */
+export function onFail(c: Change): string {
+  const fails: Partial<Record<Change["action"], string>> = {
+    update: "rolls the change back",
+    install: "fails the install; the app stays for a diagnosis",
+    restart: "fails the restart and opens a diagnose task",
+  };
+  const now = fails[c.action];
+  if (!c.checks?.length || !now) return "";
+  return `A check that fails within ${VERIFY / 60} minutes ${now}${c.checks.some(watched) ? "; later, a failure opens a diagnose task" : ""}`;
+}
 
 /** What keeps the app safe while the change runs. */
 export const safety = (c: Change): string =>
@@ -60,6 +141,9 @@ export const safety = (c: Change): string =>
 
 /** Whether a change still waits for someone's decision or is under way. */
 export const open = (c: Change) => c.phase === "WaitingForApproval" || c.phase === "Pending" || c.phase === "" || c.phase === "Running";
+
+/** Whether an update goes back: a check or the health check failed it, and the rollback runs. */
+export const rollingBack = (c: Change) => c.phase === "Running" && !!c.restore && c.action !== "restore";
 
 /** How a change ended, or where it stands, as a word and a tone. */
 export function ended(c: Change): { label: string; tone: "ok" | "wait" | "bad" | "none" } {
@@ -95,16 +179,23 @@ export function trail(c: Change): { step: string; state: "done" | "failed" | "op
   const last = all.length - 1;
   // The controller writes backup "none" when there was nothing to back up.
   const ran = (step: string, i: number) => ({ step, state: i === 0 && c.backup === "none" && c.action !== "install" && c.action !== "restart" ? ("skipped" as const) : ("done" as const) });
+  // A failed check means the health check passed; the checks failed the change.
+  const at = all.indexOf("Checks");
+  const checked = at >= 0 && c.checks.some((k) => k.state === "Failed");
+  const upTo = (i: number) => [...all.slice(0, i).map(ran), { step: all[i]!, state: "failed" as const }];
   switch (c.phase) {
     case "Succeeded":
-      return all.map(ran);
+      return all.map((step, i) => (i === at && !c.checkedFrom ? { step, state: "skipped" as const } : ran(step, i)));
     case "RolledBack":
-      // The change ran and failed its health check; the platform went back.
-      return [...all.slice(0, last - 1).map(ran), { step: all[last - 1]!, state: "failed" }, { step: "Rolled back", state: "done" }];
+      // The change ran and failed its health check or a check; the platform went back.
+      return [...upTo(checked ? at : all.indexOf("Health check")), { step: "Rolled back", state: "done" }];
     case "Failed":
+      if (checked) return upTo(at);
       return [...all.slice(0, last).map((step) => ({ step, state: "open" as const })), { step: "Failed", state: "failed" }];
     default:
-      return all.map((step) => ({ step, state: "open" }));
+      if (rollingBack(c)) return [...upTo(checked ? at : all.indexOf("Health check")), { step: "Rolling back", state: "open" }];
+      // Checks under way: everything before them ran.
+      return all.map((step, i) => (c.phase === "Running" && c.checkedFrom && i < at ? ran(step, i) : { step, state: "open" }));
   }
 }
 

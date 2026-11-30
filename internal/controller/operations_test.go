@@ -1882,6 +1882,28 @@ func TestRestoreClearsFailedChange(t *testing.T) {
 	}
 }
 
+// The install that created an app is its change, though it was asked for
+// before the app existed: a failed install (a check failed on a healthy
+// app) needs attention. An install of an earlier app of the name does not.
+func TestFailedInstallIsTheAppsChange(t *testing.T) {
+	asked := metav1.NewTime(time.Now().Add(-10 * time.Minute))
+	created, done := metav1.NewTime(asked.Add(2*time.Second)), metav1.Now()
+	old := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "wren-old", CreationTimestamp: metav1.NewTime(asked.Add(-time.Hour))},
+		Spec:   cellv1.ChangeRequestSpec{App: "wren", Action: "install"},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunFailed, FinishedAt: &done, AppliedGeneration: 1, AppUID: "earlier"}}
+	install := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "wren-install", CreationTimestamp: asked},
+		Spec:   cellv1.ChangeRequestSpec{App: "wren", Action: "install"},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunFailed, FinishedAt: &created, AppliedGeneration: 1, AppUID: "this", Message: "check failed"}}
+	ar := &AppReconciler{Client: fakeClient(k8s.Scheme(), old, install)}
+	act, err := ar.activity(context.Background(), &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wren", UID: "this", CreationTimestamp: created}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "change wren-install: Failed (check failed)"; act.failedChange != want {
+		t.Errorf("failed install: %q, want %q", act.failedChange, want)
+	}
+}
+
 // A database backup is bound to the cluster it was asked of: if a restore
 // replaced the cluster before CloudNativePG ran it, the backup fails instead
 // of pairing the old backup with the new cluster's WAL archive.
