@@ -510,9 +510,12 @@ func setKey(data map[string][]byte, k string, v []byte) {
 var errHostKey = errors.New("host key read")
 
 // refuseOwnAddresses keeps the host-key scan, which runs in the operator,
-// off the operator's own ports (loopback) and the cloud metadata service
-// (link-local). It sees the address after DNS, so a name that resolves there
-// is refused too. Private networks stay open: a NAS lives there.
+// off what listens only on the operator's loopback and off the cloud
+// metadata service (link-local). It sees the address after DNS, so a name
+// that resolves there is refused too. Private networks stay open, the cell's
+// pod and service network included: a NAS lives there. An admin can thus
+// learn whether such an address answers as an SSH server; the scan never
+// logs in or sends a credential.
 func refuseOwnAddresses(_, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
