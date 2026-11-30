@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -37,11 +38,20 @@ const (
 // BackupTarget is what the cell tells about its backup target.
 type BackupTarget struct {
 	Configured bool   `json:"configured"`
-	Kind       string `json:"kind,omitempty"`  // s3 | local | other
-	Where      string `json:"where,omitempty"` // for people
-	Endpoint   string `json:"endpoint,omitempty"`
+	Kind       string `json:"kind,omitempty"`     // s3 | sftp | webdav | smb | local | other
+	Where      string `json:"where,omitempty"`    // for people
+	Endpoint   string `json:"endpoint,omitempty"` // S3, or WebDAV's URL
 	Region     string `json:"region,omitempty"`
 	Bucket     string `json:"bucket,omitempty"`
+	Host       string `json:"host,omitempty"` // SFTP, SMB
+	Port       int    `json:"port,omitempty"`
+	User       string `json:"user,omitempty"` // SFTP, WebDAV, SMB
+	Share      string `json:"share,omitempty"`
+	Domain     string `json:"domain,omitempty"`
+	Vendor     string `json:"vendor,omitempty"`
+	// HostKeys are the SSH host keys the cell trusts, as type and SHA256
+	// fingerprint: the ones it read at the check (E-120).
+	HostKeys []string `json:"hostKeys,omitempty"`
 	// Prefix is the path in the target, also without one (the default for
 	// the next).
 	Prefix    string       `json:"prefix,omitempty"`
@@ -73,11 +83,19 @@ func DescribeBackupTarget(data map[string][]byte) BackupTarget {
 	}
 	conf := rcloneSection(raw, "target")
 	t.Configured = true
-	switch conf["type"] {
-	case "s3":
-		t.Kind, t.Endpoint, t.Region, t.AccessKey = "s3", conf["endpoint"], conf["region"], conf["access_key_id"]
+	switch typ := conf["type"]; typ {
+	case TargetS3:
+		t.Kind, t.Endpoint, t.Region, t.AccessKey = typ, publicURL(conf["endpoint"]), conf["region"], conf["access_key_id"]
 		t.Bucket, _, _ = strings.Cut(root, "/")
 		t.Where = strings.TrimSuffix(t.Endpoint, "/") + "/" + root
+	case TargetSFTP, TargetWebDAV, TargetSMB:
+		t.Kind, t.Endpoint, t.Host, t.User, t.Domain, t.Vendor = typ, publicURL(conf["url"]), conf["host"], conf["user"], conf["domain"], conf["vendor"]
+		t.Port, _ = strconv.Atoi(conf["port"])
+		if typ == TargetSMB {
+			t.Share, _, _ = strings.Cut(root, "/")
+		}
+		t.Where = TargetRequest{Type: typ, Endpoint: t.Endpoint, Host: t.Host, Port: t.Port}.Where(root)
+		t.HostKeys = hostKeys(data["knownHosts"])
 	case "local":
 		// The gateway sees the directory as /backup; it is localVolume's path.
 		t.Kind, t.Where = "local", root+" on the first machine"
@@ -88,6 +106,18 @@ func DescribeBackupTarget(data map[string][]byte) BackupTarget {
 		t.Kind, t.Where = "other", conf["type"]+" remote, "+root
 	}
 	return t
+}
+
+// publicURL is a target's URL without user info, query or fragment: a
+// conf the installer wrote may hold a password there, and viewers read the
+// status. A URL that does not parse is left out.
+func publicURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	u.User, u.RawQuery, u.ForceQuery, u.Fragment, u.RawFragment = nil, "", false, "", ""
+	return u.String()
 }
 
 // privateNetworks are the only places a backup target may be reached over
@@ -118,15 +148,24 @@ func CheckBackupEndpoint(endpoint string, privateNetwork bool) error {
 		return fmt.Errorf("endpoint: https only; plain http only on a private network, asked for on purpose")
 	}
 	ip, err := netip.ParseAddr(u.Hostname())
-	if err == nil && ip.Zone() == "" {
-		ip = ip.Unmap()
-		for _, n := range privateNetworks {
-			if n.Contains(ip) {
-				return nil
-			}
-		}
+	if err == nil && privateAddr(ip) {
+		return nil
 	}
 	return fmt.Errorf("endpoint: plain http only to an address of a private network (10/8, 172.16/12, 192.168/16, loopback, link-local, 100.64/10, fc00::/7), not to a host name")
+}
+
+// privateAddr tells whether ip, without a zone, is in privateNetworks.
+func privateAddr(ip netip.Addr) bool {
+	if ip.Zone() != "" {
+		return false
+	}
+	ip = ip.Unmap()
+	for _, n := range privateNetworks {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }
 
 // rcloneSection reads the options of one section of an rclone.conf.
@@ -146,24 +185,4 @@ func rcloneSection(conf, name string) map[string]string {
 		}
 	}
 	return out
-}
-
-// S3RcloneConf is the rclone.conf of an S3 target, as bootstrap writes it.
-// The values come from a request: one with a line break or a space could
-// add options of its own.
-func S3RcloneConf(endpoint, accessKey, secretKey, region string) (string, error) {
-	if region == "" {
-		region = DefaultRegion
-	}
-	for name, v := range map[string]string{"endpoint": endpoint, "access key": accessKey, "secret key": secretKey, "region": region} {
-		// Quotes, %(name)s and comment marks mean more than the value to
-		// rclone's config parser: the file would differ from the check.
-		if v == "" || strings.ContainsFunc(v, func(r rune) bool { return r <= ' ' || r == 0x7f }) || strings.ContainsAny(v, "\"'`%\\#;") {
-			return "", fmt.Errorf("the %s is empty or holds spaces, control characters or any of \"'`%%\\#;", name)
-		}
-	}
-	// Byte for byte bootstrap's (no final line break), so that a rerun of
-	// it changes nothing.
-	return fmt.Sprintf("[target]\ntype = s3\nprovider = Other\nendpoint = %s\naccess_key_id = %s\nsecret_access_key = %s\nregion = %s\ndirectory_markers = true",
-		endpoint, accessKey, secretKey, region), nil
 }

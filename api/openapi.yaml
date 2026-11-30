@@ -1060,9 +1060,13 @@ paths:
     put:
       operationId: setBackupTarget
       description: |
-        Sets an S3 bucket as the backup target. The cell first checks it: it
-        writes and deletes a small object under `<bucket>/<prefix>`. Only
-        if that works does the target change; otherwise it stays as it was.
+        Sets the backup target: an S3 bucket, an SFTP server (such as a
+        Hetzner Storage Box), a WebDAV folder or an SMB share on a private
+        network. The cell first checks it: it writes and deletes a small
+        object under the target's path. For SFTP it first reads the
+        server's host keys and trusts only those from then on (`hostKeys`).
+        Only if the check works does the target change; otherwise it stays
+        as it was.
         The switch waits for running backups, restores and changes, and
         new ones wait until the gateway runs the new target. Follow the check at `GET /v0/backup-target`
         (`check.state`).
@@ -1848,11 +1852,18 @@ components:
       required: [configured]
       properties:
         configured: {type: boolean, description: Backups have somewhere to go.}
-        kind: {type: string, enum: [s3, local, other], description: "s3: a bucket; local: a directory on the first machine; other: another rclone remote."}
+        kind: {type: string, enum: [s3, sftp, webdav, smb, local, other], description: "s3: a bucket; sftp: an SFTP server; webdav: a WebDAV folder; smb: an SMB share; local: a directory on the first machine; other: another rclone remote."}
         where: {type: string, description: The target in words.}
-        endpoint: {type: string, description: s3 only.}
+        endpoint: {type: string, description: "s3: the endpoint; webdav: the folder's URL."}
         region: {type: string, description: s3 only.}
         bucket: {type: string, description: s3 only.}
+        host: {type: string, description: sftp and smb.}
+        port: {type: integer, description: sftp and smb.}
+        user: {type: string, description: "sftp, webdav and smb; not for viewers."}
+        share: {type: string, description: smb only.}
+        domain: {type: string, description: smb only.}
+        vendor: {type: string, description: webdav only.}
+        hostKeys: {type: array, items: {type: string}, description: "sftp only: the server's host keys the cell trusts, as type and SHA256 fingerprint (ssh-ed25519 SHA256:...). Compare them with the ones the provider publishes."}
         prefix: {type: string, description: "Path in the target, also without one: the default for the next."}
         accessKey: {type: string, description: "s3 only: the access key id; its secret stays in the cell."}
         check: {$ref: "#/components/schemas/BackupCheck"}
@@ -1870,12 +1881,21 @@ components:
     BackupTargetRequest:
       type: object
       additionalProperties: false
-      required: [endpoint, bucket, accessKey, secretKey]
+      description: "The fields of the chosen type; the API refuses a request that misses one (400)."
       properties:
-        endpoint: {type: string, description: "https URL with a host only, such as https://fsn1.your-objectstorage.com. Plain http only with privateNetwork and an address of a private network as the host."}
-        region: {type: string, description: "Default: us-east-1."}
-        bucket: {type: string}
-        accessKey: {type: string}
-        secretKey: {type: string, description: Stays in the cell; no answer holds it.}
-        prefix: {type: string, description: "Path in the bucket; default: the current one (the cell's domain)."}
+        type: {type: string, enum: [s3, sftp, webdav, smb], description: "Default: s3."}
+        endpoint: {type: string, description: "s3: an https URL with a host only, such as https://fsn1.your-objectstorage.com. webdav: the folder's https URL, such as https://cloud.example.com/remote.php/dav/files/backup/. Plain http only with privateNetwork and an address of a private network as the host."}
+        region: {type: string, description: "s3; default: us-east-1."}
+        bucket: {type: string, description: s3.}
+        accessKey: {type: string, description: s3.}
+        secretKey: {type: string, description: "s3; stays in the cell, no answer holds it."}
+        host: {type: string, description: "sftp: a host name or IP address, such as u123456.your-storagebox.de. smb: an IP address of a private network."}
+        port: {type: integer, minimum: 1, maximum: 65535, description: "sftp (default 22; a Storage Box: 23) and smb (default 445)."}
+        user: {type: string, description: "sftp, webdav and smb."}
+        password: {type: string, description: "sftp (or privateKey), webdav and smb; stays in the cell, no answer holds it."}
+        privateKey: {type: string, description: "sftp: an OpenSSH or PEM private key without a passphrase, the whole file; stays in the cell."}
+        share: {type: string, description: smb.}
+        domain: {type: string, description: "smb, optional; such as WORKGROUP."}
+        vendor: {type: string, enum: [nextcloud, owncloud, other], description: "webdav; default: other."}
+        prefix: {type: string, description: "Path in the target (below the bucket or share); default: the current one (the cell's domain)."}
         privateNetwork: {type: boolean, description: "Allows a plain http endpoint, on purpose: its host must be an IP address of a private network (10/8, 172.16/12, 192.168/16, loopback, link-local, 100.64/10, fc00::/7), never a host name. Ignored for https."}

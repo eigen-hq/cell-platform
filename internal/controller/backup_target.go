@@ -1,15 +1,23 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
+	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -39,7 +47,7 @@ const (
 // target: rclone reads its configuration only at start.
 var annotationTarget = cellv1.GroupVersion.Group + "/backup-target"
 
-// BackupTargetReconciler sets the S3 target an admin asked for through the
+// BackupTargetReconciler sets the target an admin asked for through the
 // API (Secret cell.BackupTargetRequest) once a Job could write to it and
 // delete again, and tells what the target is in ConfigMap
 // cell.BackupTargetStatus, whoever set it (bootstrap too). A failed check
@@ -52,6 +60,8 @@ type BackupTargetReconciler struct {
 	Reader      client.Reader
 	RcloneImage string
 	Now         func() time.Time
+	// ScanHostKeys reads an SFTP server's host keys; nil: scanHostKeys.
+	ScanHostKeys func(ctx context.Context, host string, port int) ([]byte, error)
 }
 
 func (r *BackupTargetReconciler) now() time.Time {
@@ -172,8 +182,11 @@ func (r *BackupTargetReconciler) deleteJob(ctx context.Context) error {
 // check runs the check of a request and, once it passed, sets the target
 // (target is updated in place). done: the request is answered.
 func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.Secret) (*cell.BackupCheck, bool, error) {
-	d := func(k string) string { return string(req.Data[k]) }
-	prefix := d("prefix")
+	q := cell.RequestFrom(req.Data)
+	// The API checked it too; the request is checked here again, whoever
+	// wrote it (the installer does as well).
+	invalid := q.Check()
+	prefix := q.Prefix
 	if prefix == "" {
 		prefix = string(target.Data["prefix"])
 	}
@@ -184,8 +197,8 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 		}
 		prefix = cfg.Domain
 	}
-	root := d("bucket") + "/" + prefix
-	running := &cell.BackupCheck{State: cell.CheckRunning, Target: d("endpoint") + "/" + root, By: d("requester")}
+	root := q.Root(prefix)
+	running := &cell.BackupCheck{State: cell.CheckRunning, Target: q.Where(root), By: string(req.Data["requester"])}
 	ended := func(state, msg string) (*cell.BackupCheck, bool, error) {
 		c := *running
 		// After the time it was asked at, also when the API's clock is
@@ -196,19 +209,36 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 		}
 		return &c, true, nil
 	}
-	at, err := time.Parse(time.RFC3339Nano, d("requestedAt"))
+	at, err := time.Parse(time.RFC3339Nano, string(req.Data["requestedAt"]))
 	if err != nil {
 		return ended(cell.CheckFailed, "the request has no valid time; ask again")
 	}
 	running.At = at
-	conf, err := cell.S3RcloneConf(d("endpoint"), d("accessKey"), d("secretKey"), d("region"))
-	if err != nil || d("bucket") == "" {
-		return ended(cell.CheckFailed, "the request is incomplete; ask again")
+	if invalid != nil {
+		return ended(cell.CheckFailed, invalid.Error())
 	}
-	// The API checked it too; the request is checked here again, whoever
-	// wrote it (the installer does as well).
-	if err := cell.CheckBackupEndpoint(d("endpoint"), d("privateNetwork") == "true"); err != nil {
-		return ended(cell.CheckFailed, err.Error())
+	conf, key := q.Conf(), []byte(q.PrivateKey)
+	// An SFTP server's host keys, read once at the first check: from then
+	// on the cell trusts only those (E-120).
+	known := []byte(nil)
+	if q.Type == cell.TargetSFTP {
+		if known = req.Data["knownHosts"]; len(known) == 0 {
+			scan := r.ScanHostKeys
+			if scan == nil {
+				scan = scanHostKeys
+			}
+			if known, err = scan(ctx, q.Host, q.Port); err != nil {
+				return ended(cell.CheckFailed, err.Error())
+			}
+		}
+	}
+	// The check Job reads the conf and the host keys from the request.
+	if string(req.Data["rclone.conf"]) != conf || !bytes.Equal(req.Data["knownHosts"], known) {
+		req.Data["rclone.conf"] = []byte(conf)
+		setKey(req.Data, "knownHosts", known)
+		if err := r.Update(ctx, req); err != nil {
+			return nil, false, err
+		}
 	}
 
 	job := checkJob(r.RcloneImage, root)
@@ -220,7 +250,7 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 		return running, false, err
 	}
 	if err != nil {
-		return ended(cell.CheckFailed, checkMessage(job, out, d("accessKey"), d("secretKey")))
+		return ended(cell.CheckFailed, checkMessage(job, out, q.AccessKey, q.SecretKey, q.Password, cell.Obscure(q.Password)))
 	}
 
 	waiting := func(msg string) (*cell.BackupCheck, bool, error) {
@@ -235,7 +265,8 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 	if err != nil {
 		return nil, false, err
 	}
-	switched := string(target.Data["rclone.conf"]) == conf && string(target.Data["root"]) == root
+	switched := string(target.Data["rclone.conf"]) == conf && string(target.Data["root"]) == root &&
+		bytes.Equal(target.Data["knownHosts"], known) && bytes.Equal(target.Data["privateKey"], key)
 	if l.switching != uid && (!switched || l.switching != "") {
 		// Only one request exists: another request's switching is stale.
 		// Taken first, so no new run starts: a steady stream of runs cannot
@@ -274,11 +305,18 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 			}
 			target.Data["rclone.conf"], target.Data["root"], target.Data["prefix"] = []byte(conf), []byte(root), []byte(prefix)
 			target.Data["localVolume"] = []byte("emptyDir: {}")
+			setKey(target.Data, "knownHosts", known)
+			setKey(target.Data, "privateKey", key)
 			if err := r.Update(ctx, target); err != nil {
 				return nil, false, err
 			}
 		}
-		sum, err := r.restartGateway(ctx, conf+"\n"+root)
+		// The SSH files only where there are any: an S3 target keeps its hash.
+		files := conf + "\n" + root
+		if len(known)+len(key) > 0 {
+			files += "\n" + string(known) + "\n" + string(key)
+		}
+		sum, err := r.restartGateway(ctx, files)
 		if err != nil {
 			return nil, false, err
 		}
@@ -382,13 +420,13 @@ list=$(rclone lsf "target:$ROOT") || exit 1
 printf '%s\n' "$list" | grep -qxF .cell-check || { echo "the test object is missing from the listing: the key may not list the bucket" >&2; exit 1; }
 rclone deletefile "target:$ROOT/.cell-check"`
 
-// checkJob checks the target of the request with rclone. The remote is
-// configured from env, the keys from the request secret, so neither the
-// Job nor a file holds them.
+// checkJob checks the target of the request with rclone. It mounts the
+// rclone.conf the operator wrote into the request, and the SSH files as
+// the gateway does, so the Job itself holds no secret.
 func checkJob(image, root string) *batchv1.Job {
-	fromRequest := func(name, key string) corev1.EnvVar {
-		return corev1.EnvVar{Name: name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-			LocalObjectReference: corev1.LocalObjectReference{Name: cell.BackupTargetRequest}, Key: key}}}
+	fromRequest := func(name string, optional bool, items ...corev1.KeyToPath) corev1.Volume {
+		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: cell.BackupTargetRequest, DefaultMode: ptr(int32(0o400)), Optional: ptr(optional), Items: items}}}
 	}
 	l := map[string]string{"app.kubernetes.io/name": checkJobName}
 	return &batchv1.Job{
@@ -398,20 +436,19 @@ func checkJob(image, root string) *batchv1.Job {
 			ActiveDeadlineSeconds: ptr(int64(checkSeconds)),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{Labels: l},
-				Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{
+				Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Volumes: []corev1.Volume{
+					fromRequest("target", false, corev1.KeyToPath{Key: "rclone.conf", Path: "rclone.conf"}),
+					// Only for SFTP; a key that is missing is left out.
+					fromRequest("ssh", true, corev1.KeyToPath{Key: "knownHosts", Path: "known_hosts"}, corev1.KeyToPath{Key: "privateKey", Path: "key"}),
+				}, Containers: []corev1.Container{{
 					Name:    "rclone",
 					Image:   image,
 					Command: []string{"sh", "-c", checkScript},
 					Env: []corev1.EnvVar{
 						{Name: "ROOT", Value: root},
-						{Name: "RCLONE_CONFIG_TARGET_TYPE", Value: "s3"},
-						{Name: "RCLONE_CONFIG_TARGET_PROVIDER", Value: "Other"},
-						fromRequest("RCLONE_CONFIG_TARGET_ENDPOINT", "endpoint"),
-						fromRequest("RCLONE_CONFIG_TARGET_REGION", "region"),
-						fromRequest("RCLONE_CONFIG_TARGET_ACCESS_KEY_ID", "accessKey"),
-						fromRequest("RCLONE_CONFIG_TARGET_SECRET_ACCESS_KEY", "secretKey"),
-						// A key that may not create buckets must pass; a missing
-						// bucket then fails the write.
+						{Name: "RCLONE_CONFIG", Value: "/target/rclone.conf"},
+						// S3: a key that may not create buckets must pass; a missing
+						// bucket then fails the write. Other backends ignore it.
 						{Name: "RCLONE_CONFIG_TARGET_NO_CHECK_BUCKET", Value: "true"},
 						{Name: "RCLONE_RETRIES", Value: "1"},
 						{Name: "RCLONE_LOW_LEVEL_RETRIES", Value: "1"},
@@ -421,6 +458,7 @@ func checkJob(image, root string) *batchv1.Job {
 					// The failure is in the logs; the operator reads it from the
 					// pod's status, without access to logs.
 					TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+					VolumeMounts:             []corev1.VolumeMount{{Name: "target", MountPath: "/target", ReadOnly: true}, {Name: "ssh", MountPath: "/ssh", ReadOnly: true}},
 				}}},
 			},
 		},
@@ -456,4 +494,48 @@ func checkMessage(job *batchv1.Job, out string, secrets ...string) string {
 		line = string(r[:300]) + "..."
 	}
 	return line
+}
+
+// setKey sets a key of a Secret's data, or deletes it when v is empty.
+func setKey(data map[string][]byte, k string, v []byte) {
+	if len(v) == 0 {
+		delete(data, k)
+	} else {
+		data[k] = v
+	}
+}
+
+var errHostKey = errors.New("host key read")
+
+// scanHostKeys reads the SSH host keys of host:port in known_hosts form,
+// one connection per kind of key. It ends each after the server's key: it
+// never logs in.
+func scanHostKeys(ctx context.Context, host string, port int) ([]byte, error) {
+	addr := net.JoinHostPort(host, strconv.Itoa(port))
+	var lines []string
+	for _, algo := range []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA} {
+		d := net.Dialer{Timeout: 10 * time.Second}
+		conn, err := d.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return nil, fmt.Errorf("reading the SSH host keys: %w", err)
+		}
+		var key ssh.PublicKey
+		_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		_, _, _, err = ssh.NewClientConn(conn, addr, &ssh.ClientConfig{HostKeyAlgorithms: []string{algo},
+			HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error { key = k; return errHostKey }})
+		_ = conn.Close()
+		switch {
+		case key != nil:
+			if line := knownhosts.Line([]string{addr}, key); !slices.Contains(lines, line) {
+				lines = append(lines, line)
+			}
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			return nil, fmt.Errorf("reading the SSH host keys: %s did not answer as an SSH server", addr)
+		}
+		// Otherwise the server has no key of this kind.
+	}
+	if len(lines) == 0 {
+		return nil, fmt.Errorf("reading the SSH host keys: %s offered none the cell takes", addr)
+	}
+	return []byte(strings.Join(lines, "\n") + "\n"), nil
 }
