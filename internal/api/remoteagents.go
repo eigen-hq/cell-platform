@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +26,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
 // Remote agents (E-146): agents outside the cell that the cell's agents ask
@@ -412,6 +415,12 @@ func (s *Server) sendRemoteMessage(w http.ResponseWriter, r *http.Request, _ *Ca
 	if err != nil {
 		return err
 	}
+	if err := s.ownRun(r.Context(), ra, "remote-task", body.TaskID); err != nil {
+		return err
+	}
+	if err := s.ownRun(r.Context(), ra, "remote-context", body.ContextID); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), remoteWait)
 	defer cancel()
 	msg := map[string]any{"messageId": rand.Text(), "role": "ROLE_USER", "parts": []a2aPart{{body.Text}}}
@@ -442,8 +451,18 @@ func (s *Server) sendRemoteMessage(w http.ResponseWriter, r *http.Request, _ *Ca
 	default:
 		return errorf(http.StatusBadGateway, "remote agent %s answered neither a task nor a message", ra.Name)
 	}
+	var mine []string
 	if run.ID != "" {
 		actionDetail(r.Context(), "remote task "+run.ID)
+		mine = append(mine, runTarget("remote-task", ra, run.ID))
+	}
+	if run.ContextID != "" {
+		mine = append(mine, runTarget("remote-context", ra, run.ContextID))
+	}
+	if len(mine) > 0 {
+		if err := s.affectsNow(r.Context(), mine...); err != nil {
+			return errorf(http.StatusServiceUnavailable, "remote task %s (context %s) was accepted, but this task could not record it, so it cannot read it later: %v", run.ID, run.ContextID, err)
+		}
 	}
 	for !run.settled() {
 		select {
@@ -470,10 +489,44 @@ func (s *Server) sendRemoteMessage(w http.ResponseWriter, r *http.Request, _ *Ca
 	return nil
 }
 
+// runTarget names a run or a context of a remote agent in the action
+// record of the send that started it. The mark of the registration and
+// its URL keeps an id apart from the same id at a remote made again or
+// moved to another URL.
+func runTarget(kind string, ra *cellv1.RemoteAgent, id string) string {
+	mark := sha256.Sum256([]byte(string(ra.UID) + " " + ra.Spec.URL))
+	return kind + "/" + ra.Name + ":" + id + "@" + hex.EncodeToString(mark[:6])
+}
+
+// ownRun refuses an agent a run or a context of a remote agent that its
+// task did not start: the remote knows the cell only by one token, so
+// without this a task could read what another person's task asked. The
+// action records of the task's sends hold what it started. A person
+// works in no task and reads them all.
+func (s *Server) ownRun(ctx context.Context, ra *cellv1.RemoteAgent, kind, id string) error {
+	if id == "" || agentOf(ctx) == nil {
+		return nil
+	}
+	if s.Actions == nil {
+		return errorf(http.StatusServiceUnavailable, "no action record to tell which task started %s %s", kind, id)
+	}
+	found, err := s.Actions.Actions(ctx, store.ActionFilter{Task: taskOf(ctx).Name, Target: runTarget(kind, ra, id), Limit: 1})
+	if err != nil {
+		return err
+	}
+	if len(found) == 0 {
+		return errorf(http.StatusNotFound, "no %s %s of %s started in this task", kind, id, ra.Name)
+	}
+	return nil
+}
+
 // getRemoteTask reads a run of a remote agent.
 func (s *Server) getRemoteTask(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	ra, c, err := s.remote(r.Context(), r.PathValue("name"))
 	if err != nil {
+		return err
+	}
+	if err := s.ownRun(r.Context(), ra, "remote-task", r.PathValue("id")); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), remoteWait)

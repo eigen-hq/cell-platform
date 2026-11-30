@@ -19,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
 func TestRemoteAgents(t *testing.T) {
@@ -35,6 +36,8 @@ func TestRemoteAgents(t *testing.T) {
 		}
 		return c.Update(ctx, obj, opts...)
 	}}, other, otherWork)
+	// The action records tell which task started a remote run.
+	h.server.Actions = &store.Memory{}
 
 	// The remote agent: a run that answers at once, one that keeps working,
 	// one it does not know; /moved redirects.
@@ -154,6 +157,37 @@ func TestRemoteAgents(t *testing.T) {
 	if code, _ := h.do("GET", "/v0/remote-agents/peer/tasks/gone", "agent", nil); code != 404 {
 		t.Fatalf("unknown remote task: %d, want 404", code)
 	}
+	// Another task, for another person, reaches no run this one started.
+	if code, _ := put(map[string]any{"url": endpoint, "agents": []string{"ops", "other"}}); code != 200 {
+		t.Fatalf("list other: %d", code)
+	}
+	calls = nil
+	h.agentTask = "other-work"
+	for _, try := range []struct {
+		method, path string
+		body         map[string]any
+	}{
+		{"GET", "/v0/remote-agents/peer/tasks/r-1", nil},
+		{"POST", "/v0/remote-agents/peer/messages", map[string]any{"text": "more", "taskId": "r-1"}},
+		{"POST", "/v0/remote-agents/peer/messages", map[string]any{"text": "more", "contextId": "c-1"}},
+	} {
+		if code, _ := h.do(try.method, try.path, "agent-other", try.body); code != 404 {
+			t.Fatalf("%s %s %v from another task: %d, want 404", try.method, try.path, try.body, code)
+		}
+	}
+	if len(calls) != 0 {
+		t.Fatalf("another task reached the remote: %v", calls)
+	}
+	h.agentTask = agentWork
+	if code, body := h.do("POST", "/v0/remote-agents/peer/messages", "agent", map[string]any{"text": "more", "contextId": "c-1"}); code != 200 || field(body, "id") != "r-1" {
+		t.Fatalf("go on in its own context: %d %v", code, body)
+	}
+	// A run the task cannot record fails the send, naming the run.
+	h.server.Actions = noTargets{h.server.Actions.(*store.Memory)}
+	if code, body := h.do("POST", "/v0/remote-agents/peer/messages", "agent", map[string]any{"text": "ping"}); code != 503 || !strings.Contains(fmt.Sprint(field(body, "error")), "remote task r-1 (context c-1) was accepted") {
+		t.Fatalf("unrecorded run: %d %v", code, body)
+	}
+	h.server.Actions = h.server.Actions.(noTargets).Memory
 	// A run accepted but not readable names itself, to be read later.
 	remoteWait = 5 * time.Second
 	if code, body := h.do("POST", "/v0/remote-agents/peer/messages", "agent", map[string]any{"text": "lost"}); code != 404 || !strings.Contains(fmt.Sprint(field(body, "error")), "remote task lost (context c-1)") {
@@ -182,7 +216,11 @@ func TestRemoteAgents(t *testing.T) {
 	if code, body := put(map[string]any{"url": remote.URL + "/other", "agents": []string{"ops"}}); code != 200 || field(body, "credential") != false {
 		t.Fatalf("new URL: %d %v", code, body)
 	}
-	if code, _ := h.do("GET", "/v0/remote-agents/peer/tasks/r-1", "agent", nil); code != 200 || calls[0].auth != "" {
+	// The run of the old URL is not the run of that id at the new one.
+	if code, _ := h.do("GET", "/v0/remote-agents/peer/tasks/r-1", "agent", nil); code != 404 || len(calls) != 0 {
+		t.Fatalf("old run after a new URL: %d, the remote saw %v", code, calls)
+	}
+	if code, _ := h.do("POST", "/v0/remote-agents/peer/messages", "agent", map[string]any{"text": "ping"}); code != 200 || calls[0].auth != "" {
 		t.Fatalf("after a new URL: %d, the remote saw %v", code, calls)
 	}
 	// A token saved for another URL is refused, not dropped silently.
@@ -215,4 +253,11 @@ func TestRemoteAgents(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/remote-agents/peer/messages", "agent", map[string]any{"text": "ping"}); code != 502 {
 		t.Fatalf("redirect: %d, want 502", code)
 	}
+}
+
+// noTargets cannot add targets to an open action.
+type noTargets struct{ *store.Memory }
+
+func (noTargets) AddTargets(context.Context, int64, []string) error {
+	return errors.New("database down")
 }

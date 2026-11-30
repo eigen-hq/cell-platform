@@ -21,6 +21,7 @@ import (
 type Actions interface {
 	StartAction(ctx context.Context, a store.Action) (int64, error)
 	EndAction(ctx context.Context, id int64, at time.Time, outcome, detail string, targets []string) error
+	AddTargets(ctx context.Context, id int64, targets []string) error
 	RecordAction(ctx context.Context, a store.Action) (bool, error)
 	Actions(ctx context.Context, f store.ActionFilter) ([]store.Action, error)
 }
@@ -40,6 +41,7 @@ type actionKey struct{}
 
 // actionNote is what a handler adds to its call's action record.
 type actionNote struct {
+	id      int64
 	targets []string
 	detail  string
 	failed  bool
@@ -51,6 +53,20 @@ func affects(ctx context.Context, targets ...string) {
 	if n, ok := ctx.Value(actionKey{}).(*actionNote); ok {
 		n.targets = append(n.targets, targets...)
 	}
+}
+
+// affectsNow is affects for targets a later call checks: they are on
+// record before the call answers, not only when its action ends.
+func (s *Server) affectsNow(ctx context.Context, targets ...string) error {
+	n, ok := ctx.Value(actionKey{}).(*actionNote)
+	if !ok {
+		return errorf(http.StatusServiceUnavailable, "no action record to name %v in", targets)
+	}
+	if err := s.Actions.AddTargets(ctx, n.id, targets); err != nil {
+		return err
+	}
+	n.targets = append(n.targets, targets...)
+	return nil
 }
 
 // actionDetail says in a few words what a call did, for its action record.
@@ -118,7 +134,7 @@ func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller
 		s.fail(w, r, errorf(http.StatusServiceUnavailable, "the action record cannot be written, so nothing changed: %v", err))
 		return
 	}
-	note := &actionNote{}
+	note := &actionNote{id: id}
 	r = r.WithContext(context.WithValue(r.Context(), actionKey{}, note))
 	sw := &statusWriter{ResponseWriter: w}
 	err = rt.handle(sw, r, c)
