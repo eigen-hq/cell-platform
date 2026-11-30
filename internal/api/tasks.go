@@ -48,6 +48,7 @@ type taskKey struct{}
 type taskRef struct {
 	Name, Kind, App string
 	Step            int
+	Requester       cellv1.Requester
 }
 
 // taskOf is the task the request's agent works in (zero for people).
@@ -75,7 +76,7 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 		if err != nil {
 			return err
 		}
-		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App}
+		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester}
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", name, t.Status.Phase, t.Status.Assignee)
 		}

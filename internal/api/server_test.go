@@ -52,6 +52,8 @@ type fakeIdentity struct {
 	// factors counts the second factors of each person.
 	factors map[string]int
 	policy  authentik.LoginPolicy
+	// access holds who passes which app's login, as {username, app}.
+	access map[[2]string]bool
 }
 
 func newFakeIdentity() *fakeIdentity {

@@ -1,0 +1,148 @@
+package api
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/eigen-hq/cell-platform/internal/cell"
+)
+
+// appToolsClient calls the gateway's listener for the API. A tool may take a
+// while; it does not follow redirects.
+var appToolsClient = &http.Client{Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// listAppTools lists the tools of an app's MCP endpoint (E-143), a page
+// at a time: the answer's nextCursor is the next call's cursor.
+func (s *Server) listAppTools(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	params := map[string]any{}
+	if cursor := r.URL.Query().Get("cursor"); cursor != "" {
+		params["cursor"] = cursor
+	}
+	res, err := s.appTool(r, c, "tools/list", params)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, res)
+	return nil
+}
+
+// callAppTool calls one tool of an app's MCP endpoint (E-143).
+func (s *Server) callAppTool(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	var body struct {
+		Arguments map[string]any `json:"arguments"`
+	}
+	if err := readJSON(r, &body); err != nil {
+		return err
+	}
+	if body.Arguments == nil {
+		body.Arguments = map[string]any{}
+	}
+	res, err := s.appTool(r, c, "tools/call", map[string]any{"name": r.PathValue("tool"), "arguments": body.Arguments})
+	if err != nil {
+		return err
+	}
+	// The tool ran and said it failed: the caller gets its answer, the
+	// record says it failed.
+	var out struct {
+		IsError bool `json:"isError"`
+	}
+	if json.Unmarshal(res, &out) == nil && out.IsError {
+		actionFailed(r.Context())
+	}
+	writeJSON(w, http.StatusOK, res)
+	return nil
+}
+
+// appTool sends one MCP request to the app as the person the call is for:
+// an agent's requester, or the caller. The gateway's listener for the API
+// passes the username header to the app, so the app applies that person's
+// rights; the API first checks they may use the app at all (E-144).
+func (s *Server) appTool(r *http.Request, c *Caller, method string, params any) (json.RawMessage, error) {
+	ctx := r.Context()
+	app, err := s.app(ctx, r.PathValue("name"))
+	if err != nil {
+		return nil, err
+	}
+	if app.Spec.MCP == nil || app.Status.MCPEndpoint == "" {
+		return nil, errorf(http.StatusNotFound, "app %s has no MCP endpoint", app.Name)
+	}
+	person := c.Username
+	if c.Role == RoleAgent {
+		task := taskOf(ctx)
+		if task.Requester.Kind != "Human" {
+			return nil, errorf(http.StatusForbidden, "task %s was not opened by a person, so it gets no app tools", task.Name)
+		}
+		person = task.Requester.Name
+	}
+	ok, err := s.mayUse(ctx, person, app)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, errorf(http.StatusForbidden, "%s may not use app %s", person, app.Name)
+	}
+	actionDetail(ctx, "for "+person)
+	base := s.AppTools
+	if base == "" {
+		base = fmt.Sprintf("http://cell-mcp.%s.svc.cluster.local:%d", cell.SystemNamespace, cell.AppToolsPort)
+	}
+	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/apps/"+app.Name+"/mcp", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+	req.Header.Set(cell.UserHeader, person)
+	res, err := appToolsClient.Do(req)
+	if err != nil {
+		return nil, errorf(http.StatusBadGateway, "app %s: %v", app.Name, err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return nil, errorf(http.StatusBadGateway, "app %s: %v", app.Name, err)
+	}
+	if res.StatusCode/100 != 2 {
+		return nil, errorf(http.StatusBadGateway, "app %s answered %d: %.200s", app.Name, res.StatusCode, data)
+	}
+	var msg struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	// A streamable HTTP endpoint may answer as an event stream, with
+	// notifications before the answer: the answer is the first data line
+	// that carries a result or an error.
+	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		sc.Buffer(nil, len(data)+1)
+		for sc.Scan() {
+			rest, ok := strings.CutPrefix(sc.Text(), "data:")
+			if ok && json.Unmarshal([]byte(rest), &msg) == nil && (msg.Result != nil || msg.Error != nil) {
+				break
+			}
+		}
+	} else if err := json.Unmarshal(data, &msg); err != nil {
+		return nil, errorf(http.StatusBadGateway, "app %s answered no MCP message: %v", app.Name, err)
+	}
+	if msg.Error != nil {
+		return nil, errorf(http.StatusBadGateway, "app %s: %s (%d)", app.Name, msg.Error.Message, msg.Error.Code)
+	}
+	if msg.Result == nil {
+		return nil, errorf(http.StatusBadGateway, "app %s answered without a result", app.Name)
+	}
+	return msg.Result, nil
+}

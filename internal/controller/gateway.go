@@ -80,12 +80,26 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 	slices.SortFunc(apps, func(a, b cellv1.App) int { return strings.Compare(a.Name, b.Name) })
 	targets := []any{}
 	rules := []string{}
+	// The listener for the API: one route per app. The API names the
+	// person in the username header after checking their rights; only the
+	// API reaches it (E-143).
+	agents := []any{}
 	for _, app := range apps {
 		if app.Spec.MCP == nil || app.Status.MCPEndpoint == "" || !app.DeletionTimestamp.IsZero() {
 			continue
 		}
-		targets = append(targets, map[string]any{"name": app.Name, "mcp": map[string]any{"host": app.Status.MCPEndpoint}})
-		rule := "mcp.tool.target == " + strconv.Quote(app.Name)
+		target := map[string]any{"name": app.Name, "mcp": map[string]any{"host": app.Status.MCPEndpoint}}
+		targets = append(targets, target)
+		agents = append(agents, map[string]any{
+			"gateways": []string{"agents"},
+			"matches":  []any{map[string]any{"path": map[string]any{"exact": "/apps/" + app.Name + "/mcp"}}},
+			"backends": []any{map[string]any{"mcp": map[string]any{"statefulMode": "stateless", "prefixMode": "conditional", "targets": []any{target}}}},
+		})
+		// Agents reach app tools only through the API, which acts for the
+		// task's requester: their own tokens get none here. A token without
+		// groups (one asked for without the profile scope) cannot show it is
+		// no agent's, so it gets none either.
+		rule := "mcp.tool.target == " + strconv.Quote(app.Name) + " && has(jwt.groups) && !(" + strconv.Quote(cell.AgentGroup) + " in jwt.groups)"
 		if groups := app.Spec.Access.Groups; len(groups) > 0 {
 			quoted := make([]string, len(groups))
 			for i, g := range groups {
@@ -105,9 +119,10 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 	}
 	identity := "/application/o/" + GatewayClient + "/"
 	conf := map[string]any{
-		"gateways": map[string]any{"default": map[string]any{"port": 3000}},
-		"routes": []any{map[string]any{
-			"matches": []any{map[string]any{"path": map[string]any{"exact": "/mcp"}}},
+		"gateways": map[string]any{"default": map[string]any{"port": 3000}, "agents": map[string]any{"port": cell.AppToolsPort}},
+		"routes": append([]any{map[string]any{
+			"gateways": []string{"default"},
+			"matches":  []any{map[string]any{"path": map[string]any{"exact": "/mcp"}}},
 			"backends": []any{map[string]any{"mcp": map[string]any{
 				// Each request stands alone, so a gateway restart loses nothing;
 				// an app that is down drops out instead of failing the rest.
@@ -130,7 +145,7 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 				}},
 				"mcpAuthorization": map[string]any{"rules": rules},
 			},
-		}},
+		}}, agents...),
 	}
 	out, err := yaml.Marshal(conf)
 	return string(out), err

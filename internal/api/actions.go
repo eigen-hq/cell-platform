@@ -40,6 +40,7 @@ type actionKey struct{}
 type actionNote struct {
 	targets []string
 	detail  string
+	failed  bool
 }
 
 // affects names what a call acts on beyond its path, as kind/name: the
@@ -54,6 +55,14 @@ func affects(ctx context.Context, targets ...string) {
 func actionDetail(ctx context.Context, detail string) {
 	if n, ok := ctx.Value(actionKey{}).(*actionNote); ok {
 		n.detail = detail
+	}
+}
+
+// actionFailed records a call that answered as asked as failed: a tool
+// that reported an error, say.
+func actionFailed(ctx context.Context) {
+	if n, ok := ctx.Value(actionKey{}).(*actionNote); ok {
+		n.failed = true
 	}
 }
 
@@ -115,6 +124,9 @@ func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller
 		s.fail(sw, r, err)
 	}
 	outcome, detail := outcomeOf(err, sw.status, note.detail)
+	if note.failed && outcome == store.Succeeded {
+		outcome = store.Failed
+	}
 	if len(a.Targets) == 0 && len(note.targets) == 0 {
 		note.targets = []string{"cell"}
 	}

@@ -1078,6 +1078,63 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/apps/{name}/tools:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    get:
+      operationId: listAppTools
+      x-agent: true
+      description: >-
+        The tools of the app's MCP endpoint, as the person the task is for sees them
+        (E-143). The task must be one a person opened, and that person must pass the
+        app's login. A long list comes in pages: pass the answer's nextCursor to get the next.
+      parameters:
+        - {name: cursor, in: query, description: "The nextCursor of the page before.", schema: {type: string, maxLength: 1024}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The app's answer to tools/list.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tools]
+                properties:
+                  tools: {type: array, items: {type: object}}
+                  nextCursor: {type: string, description: "Set when more tools follow: pass it as cursor."}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /v0/apps/{name}/tools/{tool}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+      - {name: tool, in: path, required: true, description: "The tool's name, as listAppTools gives it.", schema: {type: string, pattern: "^[A-Za-z0-9_.-]{1,128}$"}}
+    post:
+      operationId: callAppTool
+      x-agent: true
+      description: >-
+        Calls one tool of the app's MCP endpoint for the person the task is for: the
+        app sees that person and applies their rights in it (E-143). Each call is a
+        step of the task and an action record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                arguments: {type: object, description: "The tool's arguments, as its input schema asks."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The app's answer to tools/call; isError marks a failed tool.
+          content: {application/json: {schema: {type: object}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer, bearerFormat: JWT}

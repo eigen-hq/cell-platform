@@ -725,3 +725,40 @@ func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string)
 	}
 	return nil
 }
+
+// CheckAccess tells whether a person passes the login policy of the
+// application slug: the check authentik makes when they open the app
+// (E-144). for_user counts only for a superuser, so the platform's account
+// must be one; authentik's check skips whether the account is locked, so
+// that is checked here.
+func (c *Client) CheckAccess(ctx context.Context, slug, username string) (bool, error) {
+	var me struct {
+		User struct {
+			Superuser bool `json:"is_superuser"`
+		} `json:"user"`
+	}
+	if err := c.do(ctx, http.MethodGet, "core/users/me/", nil, &me); err != nil {
+		return false, err
+	}
+	if !me.User.Superuser {
+		return false, fmt.Errorf("authentik: the platform's account is no superuser, so it cannot check access for %q", username)
+	}
+	if internalUser(username) {
+		return false, nil
+	}
+	u, err := c.find(ctx, "core/users/", url.Values{"username": {username}})
+	if err != nil {
+		return false, err
+	}
+	if u == nil || u["is_active"] != true {
+		return false, nil // removed or locked: passes nothing
+	}
+	var out struct {
+		Passing bool `json:"passing"`
+	}
+	path := "core/applications/" + url.PathEscape(slug) + "/check_access/?for_user=" + url.QueryEscape(fmt.Sprint(u["pk"]))
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return false, err
+	}
+	return out.Passing, nil
+}

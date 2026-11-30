@@ -102,6 +102,7 @@ type Identity interface {
 	ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (authentik.Group, error)
 	GetMail(ctx context.Context) (*authentik.Mail, error)
 	InviteUser(ctx context.Context, username string, valid time.Duration) (authentik.Invite, error)
+	CheckAccess(ctx context.Context, app, username string) (bool, error)
 }
 
 type Server struct {
@@ -148,8 +149,12 @@ type Server struct {
 	Metrics string
 	Now     func() time.Time
 	Log     *slog.Logger
+	// AppTools is the MCP gateway's listener for the API (E-143); empty
+	// means the one in the cell.
+	AppTools string
 
-	grown grown
+	grown  grown
+	rights rights
 }
 
 // route is one operation of the API; the tests check the table against
@@ -236,6 +241,8 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/nodes/join.sh", "", s.joinScript},
 		{"GET", "/v0/backup-target", RoleViewer, s.getBackupTarget},
 		{"PUT", "/v0/backup-target", RoleAdmin, s.setBackupTarget},
+		{"GET", "/v0/apps/{name}/tools", RoleAgent, s.listAppTools},
+		{"POST", "/v0/apps/{name}/tools/{tool}", RoleAgent, s.callAppTool},
 	}
 }
 

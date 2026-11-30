@@ -42,7 +42,8 @@ func TestGatewayConfig(t *testing.T) {
 	var conf struct {
 		Gateways map[string]struct{ Port int }
 		Routes   []struct {
-			Matches []struct {
+			Gateways []string
+			Matches  []struct {
 				Path struct{ Exact string }
 			}
 			Backends []struct {
@@ -73,9 +74,22 @@ func TestGatewayConfig(t *testing.T) {
 	if err := yaml.UnmarshalStrict([]byte(out), &conf); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(conf.Routes) != 1 || len(conf.Routes[0].Backends) != 1 || conf.Gateways["default"].Port != 3000 ||
+	if len(conf.Routes) != 3 || len(conf.Routes[0].Backends) != 1 || conf.Gateways["default"].Port != 3000 ||
+		!slices.Equal(conf.Routes[0].Gateways, []string{"default"}) ||
 		len(conf.Routes[0].Matches) != 1 || conf.Routes[0].Matches[0].Path.Exact != "/mcp" {
 		t.Fatalf("routes: %s", out)
+	}
+	// The listener for the API: one route per app, without the token checks.
+	if conf.Gateways["agents"].Port != cell.AppToolsPort {
+		t.Errorf("gateways: %v", conf.Gateways)
+	}
+	for i, app := range []string{"journal", "notes"} {
+		r := conf.Routes[i+1]
+		if !slices.Equal(r.Gateways, []string{"agents"}) || r.Matches[0].Path.Exact != "/apps/"+app+"/mcp" ||
+			len(r.Backends[0].MCP.Targets) != 1 || r.Backends[0].MCP.Targets[0].Name != app || r.Policies.JWTAuth.Mode != "" ||
+			r.Backends[0].MCP.StatefulMode != "stateless" || r.Backends[0].MCP.PrefixMode != "conditional" {
+			t.Errorf("route for %s: %+v", app, r)
+		}
 	}
 	route := conf.Routes[0]
 	backend := route.Backends[0].MCP
@@ -131,7 +145,8 @@ func TestGatewayConfig(t *testing.T) {
 		want   bool
 	}{
 		{"notes", map[string]any{"groups": []any{}}, true},
-		{"notes", map[string]any{}, true},
+		// No groups claim: the token was asked for without the profile scope.
+		{"notes", map[string]any{}, false},
 		{"journal", map[string]any{"groups": []any{"team"}}, true},
 		{"journal", map[string]any{"groups": []any{hostile}}, true},
 		{"journal", map[string]any{"groups": []any{"other"}}, false},
@@ -139,6 +154,9 @@ func TestGatewayConfig(t *testing.T) {
 		{"journal", map[string]any{}, false},
 		{"pending", map[string]any{"groups": []any{"team"}}, false},
 		{"plain", map[string]any{"groups": []any{"team"}}, false},
+		// An agent's own token: its tools are the API's (E-143).
+		{"notes", map[string]any{"groups": []any{cell.AgentGroup}}, false},
+		{"journal", map[string]any{"groups": []any{"team", cell.AgentGroup}}, false},
 	} {
 		if got := allowed(c.target, c.claims); got != c.want {
 			t.Errorf("%s for %v: allowed %v, want %v", c.target, c.claims, got, c.want)
