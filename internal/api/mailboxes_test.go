@@ -202,6 +202,14 @@ func TestMailboxes(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 201 {
 		t.Errorf("invite into the own mailbox: %d", code)
 	}
+	mail.boxes["bob"] = &stalwart.Mailbox{Name: "bob", Owner: "an earlier bob"}
+	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 409 {
+		t.Errorf("invite into an earlier person's mailbox: %d", code)
+	}
+	mail.boxes["bob"].Owner = f.users["bob"].UID
+	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 201 {
+		t.Errorf("invite into the own mailbox made for them: %d", code)
+	}
 	// The API makes only lowercase names, authentik itself also others.
 	f.mu.Lock()
 	f.users["Bob"] = authentik.User{Username: "Bob", Name: "Other Bob", Email: "bob@example.org", Active: true}
@@ -271,6 +279,10 @@ func TestAddressDuringInvite(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.do("POST", "/v0/users", "admin", map[string]any{"username": "bob", "name": "Bob", "email": "bob@example.org"})
+	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 409 {
+		t.Errorf("invite with no way to check the mailbox: %d", code)
+	}
+	h.server.Mailboxes = &fakeMailboxes{boxes: map[string]*stalwart.Mailbox{}}
 	f := h.server.Identity.(*fakeIdentity)
 	f.inviting, f.release = make(chan struct{}), make(chan struct{})
 	invited, changed := make(chan int, 1), make(chan int, 1)
