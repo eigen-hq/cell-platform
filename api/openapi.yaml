@@ -1114,8 +1114,10 @@ paths:
       x-agent: true
       description: >-
         Calls one tool of the app's MCP endpoint for the person the task is for: the
-        app sees that person and applies their rights in it (E-143). Each call is a
-        step of the task and an action record.
+        app sees that person and applies their rights in it (E-143). An agent calls
+        only a tool the app marks readOnlyHint or destructiveHint false; one that
+        may destroy data a person calls. Each call is a step of the task and an
+        action record.
       requestBody:
         required: true
         content:

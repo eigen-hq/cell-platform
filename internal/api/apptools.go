@@ -43,6 +43,11 @@ func (s *Server) callAppTool(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if body.Arguments == nil {
 		body.Arguments = map[string]any{}
 	}
+	if c.Role == RoleAgent {
+		if err := s.harmless(r, c, r.PathValue("tool")); err != nil {
+			return err
+		}
+	}
 	res, err := s.appTool(r, c, "tools/call", map[string]any{"name": r.PathValue("tool"), "arguments": body.Arguments})
 	if err != nil {
 		return err
@@ -57,6 +62,47 @@ func (s *Server) callAppTool(w http.ResponseWriter, r *http.Request, c *Caller) 
 	}
 	writeJSON(w, http.StatusOK, res)
 	return nil
+}
+
+// harmless refuses a tool the app does not mark as read-only or as only
+// adding: an agent does not destroy data, a person decides that (E-95).
+// Without the marks MCP counts a tool as destructive. The marks are the
+// app's own, the app that runs the tool anyway.
+func (s *Server) harmless(r *http.Request, c *Caller, tool string) error {
+	params := map[string]any{}
+	for range 50 {
+		res, err := s.appTool(r, c, "tools/list", params)
+		if err != nil {
+			return err
+		}
+		var page struct {
+			Tools []struct {
+				Name        string `json:"name"`
+				Annotations struct {
+					ReadOnly    bool  `json:"readOnlyHint"`
+					Destructive *bool `json:"destructiveHint"`
+				} `json:"annotations"`
+			} `json:"tools"`
+			NextCursor string `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(res, &page); err != nil {
+			return errorf(http.StatusBadGateway, "app %s listed no tools: %v", r.PathValue("name"), err)
+		}
+		for _, t := range page.Tools {
+			if t.Name != tool {
+				continue
+			}
+			if a := t.Annotations; a.ReadOnly || a.Destructive != nil && !*a.Destructive {
+				return nil
+			}
+			return errorf(http.StatusForbidden, "tool %s of app %s may destroy data, so a person calls it, not an agent", tool, r.PathValue("name"))
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		params = map[string]any{"cursor": page.NextCursor}
+	}
+	return errorf(http.StatusNotFound, "app %s has no tool %s", r.PathValue("name"), tool)
 }
 
 // appTool sends one MCP request to the app as the person the call is for:

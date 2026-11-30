@@ -39,9 +39,10 @@ func toolsHarness(t *testing.T, access bool) (*harness, *[]*http.Request, *[]map
 		_ = json.Unmarshal(data, &msg)
 		reqs, bodies = append(reqs, r), append(bodies, msg)
 		w.Header().Set("Content-Type", "text/event-stream")
-		result := `{"tools":[{"name":"whoami","inputSchema":{"type":"object"}}],"nextCursor":"p2"}`
+		result := `{"tools":[{"name":"whoami","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}}],"nextCursor":"p2"}`
 		if params, _ := msg["params"].(map[string]any); params["cursor"] == "p2" {
-			result = `{"tools":[{"name":"fails","inputSchema":{"type":"object"}}]}`
+			result = `{"tools":[{"name":"fails","inputSchema":{"type":"object"},"annotations":{"destructiveHint":false}},` +
+				`{"name":"wipe","inputSchema":{"type":"object"}}]}`
 		}
 		if msg["method"] == "tools/call" {
 			result = `{"content":[{"type":"text","text":"admin-user"}],"isError":false}`
@@ -74,16 +75,17 @@ func TestAppToolsActForTheRequester(t *testing.T) {
 	if code != 200 || field(body, "isError") != false {
 		t.Fatalf("call: %d %v", code, body)
 	}
-	if len(*reqs) != 3 {
-		t.Fatalf("%d requests reached the gateway, want 3", len(*reqs))
+	// Two pages, then the call after a look at the tool's marks.
+	if len(*reqs) != 4 {
+		t.Fatalf("%d requests reached the gateway, want 4", len(*reqs))
 	}
-	r := (*reqs)[2]
+	r := (*reqs)[3]
 	if r.URL.Path != "/apps/notes/mcp" || r.Header.Get("X-authentik-username") != "admin-user" || r.Header.Get("Authorization") != "" {
 		t.Errorf("gateway got %s user %q auth %q", r.URL.Path, r.Header.Get("X-authentik-username"), r.Header.Get("Authorization"))
 	}
-	params, _ := (*bodies)[2]["params"].(map[string]any)
-	if (*bodies)[2]["method"] != "tools/call" || params["name"] != "whoami" || field(params, "arguments", "verbose") != true {
-		t.Errorf("gateway got %v", (*bodies)[2])
+	params, _ := (*bodies)[3]["params"].(map[string]any)
+	if (*bodies)[3]["method"] != "tools/call" || params["name"] != "whoami" || field(params, "arguments", "verbose") != true {
+		t.Errorf("gateway got %v", (*bodies)[3])
 	}
 	var task cellv1.Task
 	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: agentWork}, &task); err != nil || len(task.Status.Steps) != 3 {
@@ -95,10 +97,20 @@ func TestAppToolsActForTheRequester(t *testing.T) {
 	if code != 200 || field(body, "isError") != true {
 		t.Fatalf("failing tool: %d %v", code, body)
 	}
+	// A tool without marks may destroy data: no agent calls it.
+	n := len(*reqs)
+	if code, body := h.do("POST", "/v0/apps/notes/tools/wipe", "agent", map[string]any{}); code != 403 {
+		t.Errorf("destructive tool: %d %v", code, body)
+	}
+	for _, b := range (*bodies)[n:] {
+		if b["method"] == "tools/call" {
+			t.Errorf("destructive tool reached the app: %v", b)
+		}
+	}
 	all, _ := mem.Actions(context.Background(), store.ActionFilter{Limit: 10})
 	slices.SortFunc(all, func(a, b store.Action) int { return strings.Compare(a.Targets[1], b.Targets[1]) })
-	if len(all) != 2 || all[1].Action != "callAppTool" || all[1].Detail != "for admin-user" || all[1].Outcome != store.Succeeded ||
-		!slices.Equal(all[1].Targets, []string{"app/notes", "tool/whoami"}) || all[0].Outcome != store.Failed {
+	if len(all) != 3 || all[1].Action != "callAppTool" || all[1].Detail != "for admin-user" || all[1].Outcome != store.Succeeded ||
+		!slices.Equal(all[1].Targets, []string{"app/notes", "tool/whoami"}) || all[0].Outcome != store.Failed || all[2].Outcome != store.Failed {
 		t.Errorf("recorded %+v", all)
 	}
 }
