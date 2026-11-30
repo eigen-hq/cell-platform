@@ -1256,6 +1256,113 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/remote-agents:
+    get:
+      operationId: listRemoteAgents
+      x-agent: true
+      description: >-
+        The agents outside the cell that the cell's agents may ask over A2A (E-146).
+        An agent sees only those that list it. Ask one with sendRemoteMessage.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The remote agents.
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/RemoteAgent"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/remote-agents/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    put:
+      operationId: setRemoteAgent
+      description: >-
+        Registers a remote agent or changes it (E-146). Registering it approves that
+        the listed agents ask it. The token goes as a bearer token with each call and
+        only to this URL: omitted, it stays while the URL does; empty, it goes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url: {type: string, maxLength: 512, description: "The agent's A2A JSON-RPC endpoint, https."}
+                description: {type: string, maxLength: 1024}
+                agents: {type: array, items: {type: string}, description: "The cell's agents that may ask it; * for all."}
+                token: {type: string, maxLength: 4096}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The remote agent.
+          content: {application/json: {schema: {$ref: "#/components/schemas/RemoteAgent"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeRemoteAgent
+      description: Removes a remote agent and its token (E-146).
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/remote-agents/{name}/messages:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    post:
+      operationId: sendRemoteMessage
+      x-agent: true
+      description: >-
+        Asks a remote agent in plain text over A2A (E-146) and waits up to 45 seconds
+        for its answer. A run still working comes back with its id: read it later
+        with getRemoteTask. To go on with a conversation, send its contextId; to answer
+        a run that asks back (TASK_STATE_INPUT_REQUIRED), send its id as taskId too.
+        Each call is a step of the task and an action record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties:
+                text: {type: string, maxLength: 65536}
+                contextId: {type: string, maxLength: 256}
+                taskId: {type: string, maxLength: 256}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The remote run as it stands.
+          content: {application/json: {schema: {$ref: "#/components/schemas/RemoteRun"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /v0/remote-agents/{name}/tasks/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+      - {name: id, in: path, required: true, description: "The run's id, as sendRemoteMessage gave it.", schema: {type: string, maxLength: 256}}
+    get:
+      operationId: getRemoteTask
+      x-agent: true
+      description: Reads a run of a remote agent (E-146), such as one still working when sendRemoteMessage returned.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The remote run.
+          content: {application/json: {schema: {$ref: "#/components/schemas/RemoteRun"}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -2062,3 +2169,22 @@ components:
         secretKey: {type: string, description: Stays in the cell; no answer holds it.}
         prefix: {type: string, description: "Path in the bucket; default: the current one (the cell's domain)."}
         privateNetwork: {type: boolean, description: "Allows a plain http endpoint, on purpose: its host must be an IP address of a private network (10/8, 172.16/12, 192.168/16, loopback, link-local, 100.64/10, fc00::/7), never a host name. Ignored for https."}
+    RemoteAgent:
+      type: object
+      additionalProperties: false
+      required: [name, url, description, agents, credential]
+      properties:
+        name: {type: string}
+        url: {type: string}
+        description: {type: string}
+        agents: {type: array, items: {type: string}}
+        credential: {type: boolean, description: "A token goes with each call."}
+    RemoteRun:
+      type: object
+      additionalProperties: false
+      required: [state, text]
+      properties:
+        id: {type: string, description: "The run's id; none for a direct answer."}
+        contextId: {type: string}
+        state: {type: string, description: "The A2A task state, such as TASK_STATE_WORKING or TASK_STATE_COMPLETED."}
+        text: {type: string, description: "The run's text: its status message and artifacts."}
