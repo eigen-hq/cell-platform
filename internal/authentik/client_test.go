@@ -375,29 +375,40 @@ func TestChangeGroupMembers(t *testing.T) {
 	}
 }
 
-// The gateway's client gets short-lived tokens; a provider made before
-// that (a live cell after an installer rerun) is changed to match, and the
-// API's client keeps authentik's default.
+// The gateway's client gets short-lived tokens and inherited groups; a
+// provider made before that (a live cell after an installer rerun) is
+// changed to match, and the API's client keeps authentik's defaults.
 func TestEnsureAPIClientTokenValidity(t *testing.T) {
 	api := newFakeAPI()
 	srv := httptest.NewServer(api)
 	defer srv.Close()
 	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
 	ctx := context.Background()
-	if err := c.EnsureAPIClient(ctx, "cell-api", "Platform API", ""); err != nil {
+	if err := c.EnsureAPIClient(ctx, "cell-api", "Platform API", "", false); err != nil {
 		t.Fatal(err)
 	}
 	api.objects["providers/oauth2/"] = append(api.objects["providers/oauth2/"], map[string]any{
 		"pk": 1, "name": "cell-mcp", "access_token_validity": "hours=1"})
-	if err := c.EnsureAPIClient(ctx, "cell-mcp", "MCP gateway", "minutes=5"); err != nil {
+	if err := c.EnsureAPIClient(ctx, "cell-mcp", "MCP gateway", "minutes=5", true); err != nil {
 		t.Fatal(err)
 	}
-	got := map[string]any{}
+	got, mappings := map[string]any{}, map[string]string{}
 	for _, p := range api.objects["providers/oauth2/"] {
 		got[fmt.Sprint(p["name"])] = p["access_token_validity"]
+		mappings[fmt.Sprint(p["name"])] = fmt.Sprint(p["property_mappings"])
 	}
 	if got["cell-mcp"] != "minutes=5" || got["cell-api"] != nil || len(got) != 2 {
 		t.Errorf("token validity per provider: %v", got)
+	}
+	var all map[string]any
+	for _, m := range api.objects["propertymappings/provider/scope/"] {
+		if m["name"] == allGroupsMapping {
+			all = m
+		}
+	}
+	if all == nil || all["scope_name"] != "profile" || !strings.Contains(fmt.Sprint(all["expression"]), "all_groups()") ||
+		mappings["cell-api"] != "[map-openid map-email map-profile]" || mappings["cell-mcp"] != fmt.Sprintf("[map-openid map-email %v]", all["pk"]) {
+		t.Errorf("groups per provider: %v, mapping %v", mappings, all)
 	}
 }
 
@@ -536,17 +547,17 @@ func TestPlatformAccountHidden(t *testing.T) {
 	if groups, err := c.ListGroups(ctx); err != nil || len(groups) != 1 || groups[0].Name != "finance" {
 		t.Errorf("groups %v, err %v", groups, err)
 	}
-	if _, err := c.CreateGroup(ctx, " authentik custom "); !errors.Is(err, ErrReserved) {
+	if _, err := c.CreateGroup(ctx, Group{Name: " authentik custom "}); !errors.Is(err, ErrReserved) {
 		t.Errorf("a reserved name behind spaces: %v", err)
 	}
-	if _, err := c.CreateGroup(ctx, "\u001cauthentik custom"); !errors.Is(err, ErrInvalidName) {
+	if _, err := c.CreateGroup(ctx, Group{Name: "\u001cauthentik custom"}); !errors.Is(err, ErrInvalidName) {
 		t.Errorf("a reserved name behind a control character: %v", err)
 	}
 	for _, g := range []string{PlatformAccount, "authentik Read-only"} {
 		if _, err := c.ChangeGroupMembers(ctx, g, []string{"alice"}, nil); !errors.Is(err, ErrNotFound) {
 			t.Errorf("joining %s: %v", g, err)
 		}
-		if _, err := c.CreateGroup(ctx, g); !errors.Is(err, ErrReserved) {
+		if _, err := c.CreateGroup(ctx, Group{Name: g}); !errors.Is(err, ErrReserved) {
 			t.Errorf("a new group %s: %v", g, err)
 		}
 	}
@@ -606,7 +617,7 @@ func TestSuperuserRightsStayInAuthentik(t *testing.T) {
 // refused without the link in the error.
 func TestInviteReplacesTheLastLink(t *testing.T) {
 	api := newFakeAPI()
-	api.objects["core/users/"] = []map[string]any{{"pk": 1, "uid": "u1", "username": "alice", "type": "internal"}}
+	api.objects["core/users/"] = []map[string]any{{"pk": 1, "uid": "u1", "username": "alice", "type": "internal", "is_active": true}}
 	api.objects["flows/instances/"] = append(api.objects["flows/instances/"], map[string]any{"pk": "flow-invite", "slug": InviteFlow})
 	api.objects["core/brands/"] = []map[string]any{{"pk": "b-1", "brand_uuid": "b-1", "default": true}}
 	api.objects["stages/email/"] = []map[string]any{}

@@ -25,6 +25,7 @@ kubectl get apps -o custom-columns='APP:.metadata.name,PHASE:.status.phase,URL:.
 cat <<EOF
 
 Log in as e2e-user (password e2e-Passw0rd-not-secret), created by step 2.
+The cell asks for a second factor at the first sign-in: set one up.
 The browser needs the cell's CA: $ca.
 The ops agent ran with a scripted model in these steps; with a key
 (CELL_LLM_API_KEY at make cell-up) the agent in the cell works on its own.

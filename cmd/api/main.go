@@ -97,7 +97,7 @@ func run(log *slog.Logger) error {
 
 	// The identity side of the API: its login client and the role groups.
 	if err := retry(ctx, log, "identity setup", func() error {
-		if err := identity.EnsureAPIClient(ctx, apiClient, "Platform API", ""); err != nil {
+		if err := identity.EnsureAPIClient(ctx, apiClient, "Platform API", "", false); err != nil {
 			return err
 		}
 		if err := identity.EnsureOIDC(ctx, authentik.OIDC{Slug: consoleClient, Title: "Console", LaunchURL: consoleURL,
@@ -110,12 +110,14 @@ func run(log *slog.Logger) error {
 		if err := identity.EnsureGroup(ctx, cellapi.GroupAgents); err != nil {
 			return err
 		}
-		if err := identity.EnsureGroup(ctx, cellapi.GroupViewers); err != nil {
-			return err
+		for _, g := range []string{cellapi.GroupViewers, cellapi.GroupAuditors, cellapi.GroupManagers} {
+			if err := identity.EnsureGroup(ctx, g); err != nil {
+				return err
+			}
 		}
 		// The console is for the people who run the cell: admins change it,
-		// viewers read it.
-		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupViewers}); err != nil {
+		// managers decide for their departments, auditors and viewers read it.
+		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupManagers, cellapi.GroupAuditors, cellapi.GroupViewers}); err != nil {
 			return err
 		}
 		// The mesh (E-56): members of cell-mesh and the admins join it with
@@ -135,6 +137,9 @@ func run(log *slog.Logger) error {
 	}); err != nil {
 		return err
 	}
+	// A new cell asks everyone for a second factor; admins may turn it off.
+	// It needs the invite blueprint, which must not hold up the API.
+	go func() { _ = retry(ctx, log, "login policy", func() error { return identity.EnsureLoginPolicy(ctx) }) }()
 	tokens := &cellapi.Tokens{UserinfoURL: authURL + "/application/o/userinfo/", ClientIDs: []string{apiClient, consoleClient}, HTTP: hc, TTL: 30 * time.Second}
 	login := &cellapi.Login{
 		Issuer:                authOrigin + "/application/o/" + consoleClient + "/",
@@ -167,14 +172,17 @@ func run(log *slog.Logger) error {
 		join = &cellapi.Join{Server: server, APIHost: cellCfg.Host("api"), CAHash: hex.EncodeToString(sum[:]), Script: deploy.NodeScript}
 	}
 
+	platform := &cellapi.Server{
+		Kube: kube, Pods: clientset.CoreV1(), Identity: identity, Authenticate: tokens.Check,
+		Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join, Log: log,
+		Transcripts: db,
+		Notes:       db,
+		Actions:     db,
+	}
+	go platform.RecordRuns(ctx, 30*time.Second)
 	srv := &http.Server{
-		Addr: ":8080",
-		Handler: (&cellapi.Server{
-			Kube: kube, Pods: clientset.CoreV1(), Identity: identity, Authenticate: tokens.Check,
-			Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join, Log: log,
-			Transcripts: db,
-			Notes:       db,
-		}).Handler(),
+		Addr:              ":8080",
+		Handler:           platform.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {

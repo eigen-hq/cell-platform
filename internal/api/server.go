@@ -28,17 +28,30 @@ import (
 // Roles, from identity groups. An account in none of the groups logs in
 // but has no role: the identity also holds everyone who only uses apps.
 const (
-	RoleAdmin  = "admin"
-	RoleAgent  = "agent"
-	RoleViewer = "viewer"
-	RoleNone   = "none"
+	RoleAdmin   = "admin"
+	RoleManager = "manager"
+	RoleAuditor = "auditor"
+	RoleAgent   = "agent"
+	RoleViewer  = "viewer"
+	RoleNone    = "none"
 
-	GroupAdmins  = cell.AdminGroup
-	GroupViewers = "cell-viewers"
-	GroupAgents  = cell.AgentGroup
+	GroupAdmins   = cell.AdminGroup
+	GroupManagers = "cell-managers"
+	GroupAuditors = "cell-auditors"
+	GroupViewers  = "cell-viewers"
+	GroupAgents   = cell.AgentGroup
 )
 
-var rank = map[string]int{RoleNone: 0, RoleViewer: 1, RoleAgent: 2, RoleAdmin: 3}
+// Managers and auditors read what viewers read, and more on the routes in
+// granted: an auditor reads who may do what and what was done, a manager
+// decides on changes to their departments' apps (decider says which).
+// Neither changes anything else.
+var rank = map[string]int{RoleNone: 0, RoleViewer: 1, RoleManager: 1, RoleAuditor: 1, RoleAgent: 2, RoleAdmin: 3}
+
+var granted = map[string]map[string]bool{
+	RoleAuditor: {"GET /v0/users": true, "GET /v0/groups": true, "GET /v0/security": true, "GET /v0/login-policy": true, "GET /v0/actions": true},
+	RoleManager: {"POST /v0/changes/{name}/approve": true, "POST /v0/changes/{name}/reject": true},
+}
 
 // Caller is the authenticated user of a request.
 type Caller struct {
@@ -48,13 +61,19 @@ type Caller struct {
 }
 
 // RoleOf maps identity groups to an API role: admins may do everything,
-// agents read and propose changes, viewers read, everyone else nothing.
-// A person among the viewers stays one also in cell-agents: agents are
-// the platform's own accounts, and a viewer reads outside of tasks.
+// managers decide on their departments' changes, auditors read the record,
+// agents read and propose changes, viewers read, everyone else nothing. A
+// person in more than one group gets the role that may do most; one among
+// the people's roles stays one also in cell-agents: agents are the
+// platform's own accounts, and a person reads outside of tasks.
 func RoleOf(groups []string) string {
 	switch {
 	case slices.Contains(groups, GroupAdmins):
 		return RoleAdmin
+	case slices.Contains(groups, GroupManagers):
+		return RoleManager
+	case slices.Contains(groups, GroupAuditors):
+		return RoleAuditor
 	case slices.Contains(groups, GroupViewers):
 		return RoleViewer
 	case slices.Contains(groups, GroupAgents):
@@ -68,9 +87,18 @@ type Identity interface {
 	ListUsers(ctx context.Context) ([]authentik.User, error)
 	CreateUser(ctx context.Context, u authentik.User, password string) (authentik.User, error)
 	RemoveUser(ctx context.Context, username string) error
+	UpdateUser(ctx context.Context, username string, name, email *string) (authentik.User, error)
+	LockUser(ctx context.Context, username string) (authentik.User, error)
+	UnlockUser(ctx context.Context, username string) (authentik.User, error)
+	EndSessions(ctx context.Context, username string) (int, error)
+	ResetSecondFactor(ctx context.Context, username string) (int, error)
+	SecondFactors(ctx context.Context) (map[string]int, error)
+	LoginPolicy(ctx context.Context) (authentik.LoginPolicy, error)
+	SetLoginPolicy(ctx context.Context, p authentik.LoginPolicy) (authentik.LoginPolicy, error)
 	CreateAppPassword(ctx context.Context, username string) (string, error)
 	ListGroups(ctx context.Context) ([]authentik.Group, error)
-	CreateGroup(ctx context.Context, name string) (authentik.Group, error)
+	CreateGroup(ctx context.Context, g authentik.Group) (authentik.Group, error)
+	SetGroupStructure(ctx context.Context, name, kind, parent string) (authentik.Group, error)
 	ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (authentik.Group, error)
 	GetMail(ctx context.Context) (*authentik.Mail, error)
 	InviteUser(ctx context.Context, username string, valid time.Duration) (authentik.Invite, error)
@@ -89,6 +117,9 @@ type Server struct {
 	// Notes keeps what agents learn across tasks (E-105); nil answers 503,
 	// and tasks start without notes.
 	Notes Notes
+	// Actions records every changing call and what the operator ran; nil
+	// records nothing.
+	Actions Actions
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -155,8 +186,17 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/users", RoleAdmin, s.listUsers},
 		{"POST", "/v0/users", RoleAdmin, s.createUser},
 		{"DELETE", "/v0/users/{name}", RoleAdmin, s.removeUser},
+		{"PATCH", "/v0/users/{name}", RoleAdmin, s.updateUser},
 		{"POST", "/v0/users/{name}/tokens", RoleAdmin, s.createUserToken},
 		{"POST", "/v0/users/{name}/invite", RoleAdmin, s.inviteUser},
+		{"POST", "/v0/users/{name}/lock", RoleAdmin, s.lockUser},
+		{"POST", "/v0/users/{name}/unlock", RoleAdmin, s.unlockUser},
+		{"DELETE", "/v0/users/{name}/sessions", RoleAdmin, s.endSessions},
+		{"DELETE", "/v0/users/{name}/authenticators", RoleAdmin, s.resetSecondFactor},
+		{"GET", "/v0/security", RoleAdmin, s.security},
+		{"GET", "/v0/actions", RoleAdmin, s.listActions},
+		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},
+		{"PUT", "/v0/login-policy", RoleAdmin, s.setLoginPolicy},
 		{"GET", "/v0/mail", RoleAdmin, s.getMail},
 		{"PUT", "/v0/mail", RoleAdmin, s.setMail},
 		{"GET", "/v0/models", RoleAgent, s.getModels},
@@ -164,6 +204,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/models/usage", RoleAdmin, s.modelsUsage},
 		{"GET", "/v0/groups", RoleAdmin, s.listGroups},
 		{"POST", "/v0/groups", RoleAdmin, s.createGroup},
+		{"PATCH", "/v0/groups/{name}", RoleAdmin, s.setGroupStructure},
 		{"PATCH", "/v0/groups/{name}/members", RoleAdmin, s.changeGroupMembers},
 		{"GET", "/v0/changes", RoleViewer, s.listChanges},
 		{"GET", "/v0/changes/{name}", RoleViewer, s.getChange},
@@ -228,18 +269,18 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				writeError(w, errorf(http.StatusUnauthorized, "invalid token: %v", err))
 				return
 			}
-			if got, ok := rank[c.Role]; !ok || got < rank[rt.role] {
+			if got, ok := rank[c.Role]; (!ok || got < rank[rt.role]) && !granted[c.Role][rt.method+" "+rt.path] {
 				if c.Role == RoleNone {
-					writeError(w, errorf(http.StatusForbidden, "%s is in none of the groups %s, %s: ask an admin for access", c.Username, GroupViewers, GroupAdmins))
+					s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "%s is in none of the groups %s: ask an admin for access", c.Username, strings.Join([]string{GroupViewers, GroupAuditors, GroupManagers, GroupAdmins}, ", ")))
 					return
 				}
-				writeError(w, errorf(http.StatusForbidden, "needs role %s, you are %s", rt.role, c.Role))
+				s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "needs role %s, you are %s", rt.role, c.Role))
 				return
 			}
 			if c.Role == RoleAgent {
 				ctx, err := s.withAgent(r.Context(), c)
 				if err != nil {
-					s.fail(w, r, err)
+					s.refuse(rt, w, r, c, err)
 					return
 				}
 				r = r.WithContext(ctx)
@@ -247,7 +288,7 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 			if c.Role == RoleAgent && !taskFree[rt.method+" "+rt.path] {
 				ctx, err := s.inTask(r, c)
 				if err != nil {
-					s.fail(w, r, err)
+					s.refuse(rt, w, r, c, err)
 					return
 				}
 				r = r.WithContext(ctx)
@@ -265,10 +306,14 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 					err = errorf(http.StatusForbidden, "task %s is about app %s, not %s", task.Name, task.App, r.PathValue("name"))
 				}
 				if err != nil {
-					s.fail(w, r, err)
+					s.refuse(rt, w, r, c, err)
 					return
 				}
 			}
+		}
+		if rt.method != http.MethodGet && s.Actions != nil && !unrecorded[rt.method+" "+rt.path] {
+			s.act(rt, w, r, c)
+			return
 		}
 		if err := rt.handle(w, r, c); err != nil {
 			s.fail(w, r, err)

@@ -1,14 +1,15 @@
 <script lang="ts">
-  // People, groups and agent accounts, the system mail and the model
-  // provider. Apps are attached to groups; everyone in a group gets them.
-  // Groups are flat today (departments and teams are still open in the
-  // backlog). One group opens under /organization/<group> to change its
-  // members; every other form opens in a drawer.
+  // The security overview, people, groups and agent accounts, the system
+  // mail and the model provider. Apps are attached to groups; everyone in a group gets them.
+  // A department holds teams, and a team also gets its department's apps.
+  // One group opens under /organization/<group> to change its members and
+  // its kind; every other form opens in a drawer. An auditor reads people,
+  // groups and the security overview without any control to change them.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { authMode } from "../lib/phase";
   import { itemPath } from "../lib/route";
-  import { newest, STALE } from "../lib/newest";
+  import { newest, STALE, turns } from "../lib/newest";
   import { replaced } from "../lib/draft";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
@@ -18,7 +19,8 @@
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import { resultRow } from "../lib/row";
-  import GroupDrawer from "./GroupDrawer.svelte";
+  import Segmented from "../lib/ui/Segmented.svelte";
+  import GroupDrawer, { KINDS, kindHint } from "./GroupDrawer.svelte";
 
   type User = components["schemas"]["User"];
   type Group = components["schemas"]["Group"];
@@ -26,11 +28,13 @@
   type Mail = components["schemas"]["Mail"];
   type Models = components["schemas"]["Models"];
   type Usage = components["schemas"]["ModelsUsage"]["accounts"];
+  type Security = components["schemas"]["Security"];
+  type LoginPolicy = components["schemas"]["LoginPolicy"];
 
   const ADMINS = "cell-admins";
   const AGENTS = "cell-agents";
 
-  let { open, onnavigate }: { open?: string; onnavigate: (href: string) => void } = $props();
+  let { open, admin, onnavigate }: { open?: string; admin: boolean; onnavigate: (href: string) => void } = $props();
   let users = $state<User[] | null>(null);
   let groups = $state<Group[]>([]);
   let apps = $state<App[]>([]);
@@ -51,6 +55,25 @@
       failed = "";
     } catch (e) {
       failed = e instanceof Error ? e.message : String(e);
+    }
+    loadSecurity();
+  }
+
+  // Admins, people without a second factor and unused accounts, and the
+  // sign-in rules; a failure stays in its own panel.
+  let security = $state<Security | null>(null);
+  let policy = $state<LoginPolicy | null>(null);
+  let securityFailed = $state("");
+  const securityGuard = newest();
+  async function loadSecurity() {
+    try {
+      const answer = await securityGuard(Promise.all([api.GET("/v0/security"), api.GET("/v0/login-policy")]));
+      if (answer === STALE) return;
+      security = must(answer[0]);
+      policy = must(answer[1]);
+      securityFailed = "";
+    } catch (e) {
+      securityFailed = e instanceof Error ? e.message : String(e);
     }
   }
 
@@ -93,12 +116,14 @@
 
   $effect(() => {
     load();
-    loadMail();
-    loadModels();
-    loadUsage();
+    if (admin) {
+      loadMail();
+      loadModels();
+      loadUsage();
+    }
     const t = setInterval(() => {
       load();
-      loadUsage();
+      if (admin) loadUsage();
     }, 15000);
     return () => clearInterval(t);
   });
@@ -107,7 +132,7 @@
   let adding = $state(false);
   let person = $state({ username: "", name: "", email: "", password: "", groups: [] as string[] });
   let personNote = $state<{ text: string; bad?: boolean } | null>(null);
-  let newGroup = $state("");
+  let newGroup = $state({ name: "", kind: "group" as Group["kind"], parent: "" });
   let creatingGroup = $state(false);
   let groupNote = $state<{ text: string; bad?: boolean } | null>(null);
   // A credential on screen: an app password or an invite link, shown once.
@@ -148,10 +173,11 @@
   async function addGroup(e: SubmitEvent) {
     e.preventDefault();
     groupNote = null;
+    const { name, kind, parent } = newGroup;
     try {
-      must(await api.POST("/v0/groups", { body: { name: newGroup.trim() } }));
-      groupNote = { text: `Group ${newGroup.trim()} is there. Open it to add people.` };
-      newGroup = "";
+      must(await api.POST("/v0/groups", { body: { name: name.trim(), kind, parent: kind === "team" ? parent : undefined } }));
+      groupNote = { text: `${KINDS.find(([k]) => k === kind)?.[1]} ${name.trim()} is there. Open it to add people.` };
+      newGroup = { name: "", kind: "group", parent: "" };
       creatingGroup = false;
       await load();
     } catch (err) {
@@ -188,7 +214,8 @@
       minting = false;
     }
   }
-  async function issueInvite(u: User) {
+  // An invite says in front of its note what came before it, if anything.
+  async function issueInvite(u: User, before = "") {
     token = null;
     tokenError = "";
     personNote = null;
@@ -196,12 +223,112 @@
     try {
       const inv = must(await api.POST("/v0/users/{name}/invite", { params: { path: { name: u.username } } }));
       const until = new Date(inv.expires).toLocaleDateString();
-      if (inv.mailed) personNote = { text: `Invite mailed to ${u.email}. The link works until ${until}.` };
-      else if (inv.link) token = { title: `Invite link for ${u.name || u.username}`, text: `valid until ${until}. Hand it over yourself: it signs in as that person, so send it only to them.`, value: inv.link };
-      else throw new Error("the invite came back without a link");
+      if (inv.mailed) personNote = { text: `${before}Invite mailed to ${u.email}. The link works until ${until}.` };
+      else if (inv.link) {
+        if (before) personNote = { text: `${before}The reset link below is the way back in.` };
+        token = { title: `Invite link for ${u.name || u.username}`, text: `valid until ${until}. Hand it over yourself: it signs in as that person, so send it only to them.`, value: inv.link };
+      } else throw new Error("the invite came back without a link");
     } catch (err) {
+      if (before) personNote = { text: `${before}Send a reset link: it is the way back in.`, bad: true };
       tokenError = `${u.username}: ${msg(err)}`;
     }
+  }
+
+  // A person's name and address change in a drawer; only what changed is
+  // sent, so two admins editing one person keep each other's fields.
+  let editing = $state<User | null>(null);
+  let edit = $state({ name: "", email: "" });
+  let editError = $state("");
+  // A save waits in line with the credentials (minting), so its answer
+  // cannot clear one shown after it. A save answered after its drawer was
+  // closed or another person's opened reports in the list instead of
+  // touching the open drawer.
+  const editTurns = turns();
+  let editTurn = 0;
+  function editPerson(u: User) {
+    editTurn = editTurns.open();
+    editing = u;
+    edit = { name: u.name, email: u.email ?? "" };
+    editError = "";
+    confirming = null;
+  }
+  function closeEdit() {
+    editTurns.close();
+    editing = null;
+  }
+  async function savePerson(e: SubmitEvent) {
+    e.preventDefault();
+    const u = editing;
+    const turn = editTurn;
+    if (!u || minting) return;
+    const body: { name?: string; email?: string } = {};
+    if (edit.name.trim() !== u.name) body.name = edit.name.trim();
+    if (edit.email.trim() !== (u.email ?? "")) body.email = edit.email.trim();
+    if (body.name === undefined && body.email === undefined) {
+      closeEdit();
+      return;
+    }
+    minting = true;
+    editError = "";
+    token = null;
+    tokenError = "";
+    personNote = null;
+    about = u.username;
+    try {
+      const saved = must(await api.PATCH("/v0/users/{name}", { params: { path: { name: u.username } }, body }));
+      if (editTurns.current(turn)) closeEdit();
+      personNote = { text: `${saved.name || saved.username} is saved.` };
+      await load();
+    } catch (err) {
+      if (editTurns.current(turn)) editError = msg(err);
+      else personNote = { text: `${u.username} is not saved: ${msg(err)}`, bad: true };
+    } finally {
+      minting = false;
+    }
+  }
+
+  // Account help from the Edit drawer. The drawer closes and the outcome
+  // shows in the person's row. Lock and second-factor reset ask once more.
+  type Help = "lock" | "unlock" | "sessions" | "factor";
+  let confirming = $state<Help | null>(null);
+  async function help(u: User, what: Help) {
+    if (minting) return;
+    closeEdit();
+    minting = true;
+    token = null;
+    tokenError = "";
+    personNote = null;
+    about = u.username;
+    const who = u.name || u.username;
+    const path = { params: { path: { name: u.username } } };
+    try {
+      if (what === "lock") {
+        must(await api.POST("/v0/users/{name}/lock", path));
+        personNote = { text: `${who} is locked: no sign-in, and their sessions, app passwords and open invite ended.` };
+      } else if (what === "unlock") {
+        must(await api.POST("/v0/users/{name}/unlock", path));
+        personNote = { text: `${who} can sign in again. Their old app passwords stay revoked.` };
+      } else if (what === "sessions") {
+        must(await api.DELETE("/v0/users/{name}/sessions", path));
+        personNote = { text: `${who} is signed out of the cell. Apps keep their own sessions until those run out.` };
+      } else {
+        // The password ended with the devices: a reset link is the way back.
+        const n = must(await api.DELETE("/v0/users/{name}/authenticators", path)).removed;
+        const done = `${plural(n, "second-factor device")} of ${who} removed, the password, app passwords and sessions ended`;
+        if (!n) personNote = { text: `${who} had no second factor; nothing changed.` };
+        else if (!u.active) personNote = { text: `${done}. Unlock ${who}, then send a reset link.` };
+        else await issueInvite(u, `${done}. `);
+      }
+      await load();
+    } catch (err) {
+      tokenError = `${u.username}: ${msg(err)}`;
+    } finally {
+      minting = false;
+    }
+  }
+  function resetLink(u: User) {
+    closeEdit();
+    invite(u);
   }
 
   // Removing a person asks once more in their row; it cannot be undone.
@@ -224,6 +351,34 @@
       tokenError = `${u.username}: ${msg(err)}`;
     } finally {
       minting = false;
+    }
+  }
+
+  // Sign-in rules: a second factor for everyone, and how long new passwords are.
+  let editingPolicy = $state(false);
+  let policyForm = $state<LoginPolicy>({ secondFactorRequired: false, passwordMinLength: 12 });
+  let policyNote = $state<{ text: string; bad?: boolean } | null>(null);
+  let savingPolicy = $state(false);
+  function editPolicy() {
+    if (!policy) return;
+    policyForm = { ...policy };
+    policyNote = null;
+    editingPolicy = true;
+  }
+  async function savePolicy(e: SubmitEvent) {
+    e.preventDefault();
+    if (savingPolicy) return;
+    savingPolicy = true;
+    policyNote = null;
+    try {
+      const before = policy;
+      policy = must(await api.PUT("/v0/login-policy", { body: { ...policyForm } }));
+      editingPolicy = false;
+      policyNote = { text: policy.secondFactorRequired && !before?.secondFactorRequired ? "People without a second factor set one up at their next sign-in." : `Saved. New passwords need ${policy.passwordMinLength} characters.` };
+    } catch (err) {
+      policyNote = { text: msg(err), bad: true };
+    } finally {
+      savingPolicy = false;
     }
   }
 
@@ -309,6 +464,17 @@
   let row = $derived(resultRow(about, people));
   let agentAccounts = $derived((users ?? []).filter(isAgent));
   let teams = $derived(groups.filter((g) => g.name !== AGENTS));
+  let departments = $derived(teams.filter((g) => g.kind === "department"));
+  // Departments, each followed by its teams, then the other groups.
+  let tree = $derived.by(() => {
+    const out = departments.flatMap((d) => [d, ...teams.filter((g) => g.kind === "team" && g.parent === d.name)]);
+    const placed = new Set(out.map((g) => g.name));
+    return [...out, ...teams.filter((g) => !placed.has(g.name))];
+  });
+  const teamsOf = (g: Group) => teams.filter((t) => t.parent === g.name).map((t) => t.name);
+  // A department's members leave out the people in its teams.
+  const groupLine = (g: Group, n: number) =>
+    g.kind === "department" ? `${plural(teamsOf(g).length, "team")}, ${plural(n, "person", "people")} of its own` : plural(n, "person", "people");
   // Apps by the group they are attached to; "" holds the apps for everyone.
   let byGroup = $derived.by(() => {
     const m = new Map<string, App[]>();
@@ -318,6 +484,8 @@
     }
     return m;
   });
+  // The apps a group gets through its parent, a team's department.
+  const inherited = (g: Group) => (g.parent ? (byGroup.get(g.parent) ?? []).filter((a) => !a.groups.includes(g.name)) : []);
   let admins = $derived(new Set(groups.find((g) => g.name === ADMINS)?.members ?? []).size);
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   let lede = $derived(
@@ -337,6 +505,19 @@
   const name = (u: string) => users?.find((x) => x.username === u)?.name || u;
   const title = (a: App) => a.title || a.name;
   let current = $derived(teams.find((g) => g.name === open));
+  let noFactor = $derived(new Set(security?.noSecondFactor ?? []));
+  let dormant = $derived(new Set(security?.dormant ?? []));
+  let findings = $derived(
+    security
+      ? [
+          { key: "admins", icon: "key" as const, warn: false, names: security.admins, title: `${plural(security.admins.length, "account")} can change everything`, none: "No admin yet", why: "Members of cell-admins and superusers of the identity. Keep this list short." },
+          policy?.secondFactorRequired
+            ? { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} without a second factor yet`, none: "Everyone signs in with a second factor", why: "Their next sign-in sets one up, so whoever has their password could set it up instead. Ask them to sign in soon, and lock accounts nobody uses." }
+            : { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} sign in with a password alone`, none: "Everyone signs in with a second factor", why: "A stolen password is enough to sign in as them. Require a second factor in the sign-in rules, or send a reset link." },
+          { key: "dormant", icon: "clock" as const, warn: security.dormant.length > 0, names: security.dormant, title: `${plural(security.dormant.length, "account")} unused for ${security.dormantAfterDays} days`, none: `Every account was used in the last ${security.dormantAfterDays} days`, why: "Nobody signed in as them. Lock or remove the ones nobody needs." },
+        ]
+      : [],
+  );
 </script>
 
 <!-- A failed poll keeps what is on screen, open edits included. -->
@@ -349,11 +530,44 @@
     </div>
   </header>
 
+  <section class="sec" aria-labelledby="h-security">
+    <div class="sec-head">
+      <h2 id="h-security">Security</h2>
+      <span>who can sign in, and how</span>
+      {#if policy && admin}<span class="end"><Button kind="outline" size="sm" onclick={editPolicy}>Sign-in rules</Button></span>{/if}
+    </div>
+    {#if securityFailed}<p class="fail" role="alert">{securityFailed}</p>{/if}
+    {#if policyNote && !editingPolicy}<p class="note" class:fail={policyNote.bad} role="status">{policyNote.text}</p>{/if}
+    {#if policy}
+      <div class="panel">
+        <p class="line"><Tile icon="lock" tone={policy.secondFactorRequired ? "ok" : "neutral"} size={28} /><span>{policy.secondFactorRequired ? "A second factor is required: whoever has none sets one up at the next sign-in." : "A second factor is up to each person."} New passwords need at least {policy.passwordMinLength} characters.</span></p>
+      </div>
+    {/if}
+    {#if security}
+      <ul class="list">
+        {#each findings as f (f.key)}
+          <li>
+            <div class="finding">
+              <Tile icon={f.icon} tone={f.warn ? "warn" : f.names.length ? "neutral" : "ok"} size={30} />
+              <span class="who"><strong>{f.names.length ? f.title : f.none}</strong><small>{f.why}</small></span>
+              <span class="in">
+                {#each f.names as n (n)}
+                  {@const u = users?.find((x) => x.username === n)}
+                  {#if u && admin}<Button kind="plain" size="sm" onclick={() => editPerson(u)}>{u.name || n}</Button>{:else}<Tag>{u?.name || n}</Tag>{/if}
+                {/each}
+              </span>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
   <section class="sec" aria-labelledby="h-people">
     <div class="sec-head">
       <h2 id="h-people">People</h2>
       <span>{people.length}</span>
-      <span class="end"><Button kind="outline" size="sm" onclick={() => { adding = true; personNote = null; }}>Add a person</Button></span>
+      {#if admin}<span class="end"><Button kind="outline" size="sm" onclick={() => { adding = true; personNote = null; }}>Add a person</Button></span>{/if}
     </div>
     {#if row === null && !adding}{@render results()}{/if}
     {#snippet results()}
@@ -376,13 +590,14 @@
           <div class="person row">
             <Avatar name={u.name || u.username} size={30} />
             <span class="who"><strong>{u.name || u.username}</strong><small>{u.username}{u.email ? `, ${u.email}` : ""}</small></span>
-            <span class="in">{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
+            <span class="in">{#if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
             <span class="acts">
-              {#if removing === u.username}
+              {#if admin && removing === u.username}
                 <small>Remove {u.name || u.username} for good?</small>
                 <Button kind="warn" size="sm" disabled={minting} onclick={() => remove(u)}>Remove</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = null)}>Keep</Button>
-              {:else}
+              {:else if admin}
+                <Button kind="plain" size="sm" onclick={() => editPerson(u)}>Edit</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => invite(u)}>Invite</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => appPassword(u)}>App password</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = u.username)}>Remove</Button>
@@ -401,7 +616,7 @@
     <div class="sec-head">
       <h2 id="h-groups">Groups</h2>
       <span>{teams.length}</span>
-      <span class="end"><Button kind="outline" size="sm" onclick={() => { creatingGroup = true; groupNote = null; }}>New group</Button></span>
+      {#if admin}<span class="end"><Button kind="outline" size="sm" onclick={() => { creatingGroup = true; groupNote = null; }}>New group</Button></span>{/if}
     </div>
     {#if groupNote && !creatingGroup}<p class="note" class:fail={groupNote.bad} role="status">{groupNote.text}</p>{/if}
     <ul class="list" aria-label="Who gets which apps">
@@ -415,15 +630,16 @@
           </span>
         </div>
       </li>
-      {#each teams as g (g.name)}
+      {#each tree as g (g.name)}
         {@const members = [...new Set(g.members)]}
-        <li>
-          <a class="group row" href={itemPath("/organization", g.name)}>
-            <Tile icon={g.name === ADMINS ? "key" : "users"} size={30} />
-            <span class="who"><strong>{g.name}</strong><small>{plural(members.length, "person", "people")}</small></span>
+        <li class:sub={g.kind === "team" && departments.some((d) => d.name === g.parent)}>
+          <a class="group row" href={admin ? itemPath("/organization", g.name) : undefined}>
+            <Tile icon={g.name === ADMINS ? "key" : g.kind === "department" ? "building" : "users"} size={30} />
+            <span class="who"><strong>{g.name}</strong><small>{groupLine(g, members.length)}</small></span>
             <span class="faces">{#each members.slice(0, 4) as m (m)}<Avatar name={name(m)} size={22} />{/each}{#if members.length > 4}<small>+{members.length - 4}</small>{/if}</span>
             <span class="apps">
               {#each byGroup.get(g.name) ?? [] as a (a.name)}<Logo app={a} title={title(a)} size={24} />{/each}
+              {#each inherited(g) as a (a.name)}<span class="from" title="{title(a)}, from {g.parent}"><Logo app={a} title={title(a)} size={24} /></span>{/each}
               {#if g.name === ADMINS}<Tag>runs the console</Tag>{/if}
             </span>
           </a>
@@ -450,6 +666,7 @@
     </section>
   {/if}
 
+  {#if admin}
   <section class="sec" aria-labelledby="h-mail">
     <div class="sec-head">
       <h2 id="h-mail">System mail</h2>
@@ -526,6 +743,8 @@
     </div>
   </section>
 
+  {/if}
+
   {#if adding}
     <Drawer title="Add a person" subtitle="Without a first password the person gets an invite." onclose={() => (adding = false)}>
       <form class="form" onsubmit={addPerson}>
@@ -533,7 +752,7 @@
         <label class="field">Username<input bind:value={person.username} required pattern="[a-z0-9][a-z0-9._\-]{'{1,62}'}" autocomplete="off" /></label>
         <label class="field">Name<input bind:value={person.name} required autocomplete="off" /></label>
         <label class="field">Email<input type="email" bind:value={person.email} autocomplete="off" /></label>
-        <label class="field">First password<input type="password" bind:value={person.password} autocomplete="new-password" placeholder="empty: send an invite" /></label>
+        <label class="field">First password<input type="password" bind:value={person.password} minlength={policy?.passwordMinLength} autocomplete="new-password" placeholder="empty: send an invite" /></label>
         <fieldset>
           <legend>Groups</legend>
           {#each teams as g (g.name)}
@@ -545,12 +764,69 @@
     </Drawer>
   {/if}
 
+  {#if editing}
+    <Drawer title={`Edit ${editing.name || editing.username}`} subtitle={`The username ${editing.username} stays. Invites go to the address on file.`} onclose={closeEdit}>
+      <form class="form" onsubmit={savePerson}>
+        {#if editError}<p class="fail" role="alert">{editError}</p>{/if}
+        <label class="field">Name<input bind:value={edit.name} required autocomplete="off" /></label>
+        <label class="field">Email<input type="email" bind:value={edit.email} autocomplete="off" placeholder="empty: invites show the link" /></label>
+        <div class="buttons"><Button type="submit" disabled={minting}>Save</Button><Button kind="plain" onclick={closeEdit}>Cancel</Button></div>
+      </form>
+      {@const u = editing}
+      {@const who = u.name || u.username}
+      <section class="help" aria-labelledby="h-help">
+        <h3 id="h-help">Account help</h3>
+        {#if confirming === "lock"}
+          <p class="ask">Lock {who}? They cannot sign in, and their sessions, app passwords and open invite end. Unlocking later does not bring the app passwords back.</p>
+          <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "lock")}>Lock</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
+        {:else if confirming === "factor"}
+          <p class="ask">Remove every second factor of {who}? Their password, app passwords and sessions end too, and the reset link the cell makes next is the only way back in. With a second factor required, their next sign-in sets up a new one.</p>
+          <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "factor")}>Remove</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
+        {:else}
+          <ul>
+            <li><span><strong>Forgot the password</strong><small>A link to set a new one, mailed or shown to hand over. It replaces an open invite.</small></span><Button kind="outline" size="sm" disabled={minting || !u.active} onclick={() => resetLink(u)}>Reset link</Button></li>
+            <li><span><strong>Lost the second factor</strong><small>Removes their devices and ends the password, app passwords and sessions; a reset link sets a new password.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => (confirming = "factor")}>Reset second factor</Button></li>
+            <li><span><strong>Signed in somewhere else</strong><small>Ends every session and app token the cell gave out. App passwords stay.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "sessions")}>Sign out everywhere</Button></li>
+            {#if u.active}
+              <li><span><strong>Left or not to be trusted</strong><small>Stops every sign-in until an admin unlocks the account.</small></span><Button kind="warn" size="sm" disabled={minting} onclick={() => (confirming = "lock")}>Lock</Button></li>
+            {:else}
+              <li><span><strong>Locked</strong><small>Cannot sign in. Unlock to let them back in; send a reset link after.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "unlock")}>Unlock</Button></li>
+            {/if}
+          </ul>
+        {/if}
+      </section>
+    </Drawer>
+  {/if}
+
   {#if creatingGroup}
     <Drawer title="New group" subtitle="Open it afterwards to add people." onclose={() => (creatingGroup = false)}>
       <form class="form" onsubmit={addGroup}>
         {#if groupNote?.bad}<p class="fail" role="alert">{groupNote.text}</p>{/if}
-        <label class="field">Name<input bind:value={newGroup} placeholder="e.g. studio" pattern="[a-z0-9][a-z0-9._\-]{'{1,62}'}" required autocomplete="off" /><small>lowercase, digits, . _ -</small></label>
+        <label class="field">Name<input bind:value={newGroup.name} placeholder="e.g. studio" pattern="[a-z0-9][a-z0-9._\-]{'{1,62}'}" required autocomplete="off" /><small>lowercase, digits, . _ -</small></label>
+        <div class="field">Kind<span><Segmented label="Kind" options={KINDS} bind:value={newGroup.kind} /></span><small>{kindHint[newGroup.kind]}</small></div>
+        {#if newGroup.kind === "team"}
+          <label class="field">Department
+            <select bind:value={newGroup.parent} required>
+              <option value="" disabled>{departments.length ? "Pick one" : "No department yet"}</option>
+              {#each departments as d (d.name)}<option value={d.name}>{d.name}</option>{/each}
+            </select>
+          </label>
+        {/if}
         <div class="buttons"><Button type="submit">Add group</Button><Button kind="plain" onclick={() => (creatingGroup = false)}>Cancel</Button></div>
+      </form>
+    </Drawer>
+  {/if}
+
+  {#if editingPolicy}
+    <Drawer title="Sign-in rules" subtitle="For people. Agents and apps sign in with tokens of their own." onclose={() => { editingPolicy = false; policyNote = null; }}>
+      <form class="form" onsubmit={savePolicy}>
+        {#if policyNote?.bad}<p class="fail" role="alert">{policyNote.text}</p>{/if}
+        <label class="pick"><input type="checkbox" bind:checked={policyForm.secondFactorRequired} />Everyone needs a second factor</label>
+        <label class="field">Password length<input type="number" min="8" max="128" step="1" required bind:value={policyForm.passwordMinLength} /><small>characters at least, for every new password; passwords already set stay until they change</small></label>
+        <div class="buttons">
+          <Button type="submit" disabled={savingPolicy}>Save</Button>
+          <Button kind="plain" onclick={() => { editingPolicy = false; policyNote = null; }}>Cancel</Button>
+        </div>
       </form>
     </Drawer>
   {/if}
@@ -590,12 +866,15 @@
     </Drawer>
   {/if}
 
-  {#if current}
+  {#if current && admin}
     {#key current.name}
     <GroupDrawer
       group={current}
       {people}
       apps={(byGroup.get(current.name) ?? []).map(title)}
+      inherited={inherited(current).map(title)}
+      departments={departments.map((d) => d.name).filter((d) => d !== current.name)}
+      teams={teamsOf(current)}
       onclose={() => onnavigate("/organization")}
       onchange={(g) => {
         // The save's answer counts at once, even if the reload fails.
@@ -642,7 +921,8 @@
   }
   .person,
   .group,
-  .agent {
+  .agent,
+  .finding {
     display: flex;
     align-items: center;
     gap: 14px;
@@ -725,6 +1005,15 @@
   .group .apps {
     flex: 0 1 280px;
     justify-content: flex-end;
+  }
+  /* A team sits under its department. */
+  .sub .group {
+    padding-left: 56px;
+  }
+  /* An app a team gets from its department. */
+  .from {
+    display: inline-flex;
+    opacity: 0.5;
   }
   .panel {
     padding: 18px 20px;
@@ -843,6 +1132,48 @@
     display: flex;
     gap: 8px;
     margin-top: 4px;
+  }
+  .help {
+    margin-top: 28px;
+    padding-top: 20px;
+    border-top: 1px solid var(--color-line);
+  }
+  .help h3 {
+    margin: 0 0 12px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .help ul {
+    display: grid;
+    gap: 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .help li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .help li > span {
+    flex: 1;
+    min-width: 0;
+  }
+  .help strong,
+  .help small {
+    display: block;
+  }
+  .help strong {
+    font-weight: 500;
+    font-size: 13.5px;
+  }
+  .help small {
+    font-size: 12.5px;
+    color: var(--color-text);
+  }
+  .help .ask {
+    margin: 0 0 8px;
+    color: var(--color-warn-text);
   }
   @media (max-width: 860px) {
     .person {

@@ -79,7 +79,7 @@ func run() error {
 	// The MCP gateway's login client; the identity may still be starting.
 	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
 		for {
-			err := identity.EnsureAPIClient(ctx, controller.GatewayClient, "MCP gateway", controller.GatewayTokenValidity)
+			err := identity.EnsureAPIClient(ctx, controller.GatewayClient, "MCP gateway", controller.GatewayTokenValidity, true)
 			if err == nil {
 				return nil
 			}

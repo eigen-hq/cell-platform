@@ -13,6 +13,7 @@
   import type { IconName } from "./lib/ui/icons";
   import Notice from "./lib/ui/Notice.svelte";
   import Agents from "./views/Agents.svelte";
+  import Audit from "./views/Audit.svelte";
   import Apps from "./views/Apps.svelte";
   import Backups from "./views/Backups.svelte";
   import Changes from "./views/Changes.svelte";
@@ -28,7 +29,24 @@
   // example /apps/<name> opens that app).
   let section = $derived(route(path).section);
   let rest = $derived(route(path).rest);
-  const admin = $derived(screen.kind === "ready" && screen.me.role === "admin");
+  const role = $derived(screen.kind === "ready" ? screen.me.role : "none");
+  const admin = $derived(role === "admin");
+  // What each role is, in its own words, and what it does not see.
+  const roles: Record<string, { is: string; not: string }> = {
+    admin: { is: "Admin, runs the cell", not: "" },
+    manager: {
+      is: "Manager, decides for their departments",
+      not: "You see the state of the cell and decide on updates, restarts and restores of apps open only to your departments. Everything else waits for an admin (cell-admins).",
+    },
+    auditor: {
+      is: "Auditor, reads the cell and its record",
+      not: "You see the state of the cell and the audit log, and change nothing. Agents and what runs inside the apps are for admins (cell-admins).",
+    },
+    viewer: {
+      is: "Viewer, reads the cell",
+      not: "You see the state of the cell: apps, changes, backups and machines. People, agents and what runs inside the apps are for admins (cell-admins), as are all changes.",
+    },
+  };
 
   // Counts on the tabs, from the same API the views read.
   let counts = $state<{ apps?: number; machines?: number; waiting?: number; working?: number; asking?: number }>({});
@@ -105,7 +123,7 @@
         path = location.pathname; // the login came back to the page it left
         if (!token()) await signIn();
         const me = must(await api.GET("/v0/whoami"));
-        screen = me.role === "admin" || me.role === "viewer" ? { kind: "ready", me } : { kind: "refused", me };
+        screen = me.role in roles ? { kind: "ready", me } : { kind: "refused", me };
       } catch (e) {
         screen = { kind: "error", message: e instanceof Error ? e.message : String(e) };
       }
@@ -126,7 +144,7 @@
   </Notice>
 {:else if screen.kind === "refused"}
   <Notice title="This console is for the people who run the cell">
-    <p>You are signed in as {screen.me.username}, but you are in neither cell-viewers (read) nor cell-admins (run). Ask an admin for access.</p>
+    <p>You are signed in as {screen.me.username}, but you are in none of cell-viewers (read), cell-auditors (read the record), cell-managers (decide for departments) and cell-admins (run). Ask an admin for access.</p>
     <Button kind="outline" onclick={() => leave(signOut)}>Sign out</Button>
   </Notice>
 {:else}
@@ -150,10 +168,9 @@
         {#if menu}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class="menu" onclick={(e) => e.stopPropagation()}>
-            <p class="who"><strong>{me.username}</strong><span>{admin ? "Admin, runs the cell" : "Viewer, reads the cell"}</span></p>
-            {#if admin}
-              <a href="/organization"><Icon name="users" />Organization</a>
-            {/if}
+            <p class="who"><strong>{me.username}</strong><span>{roles[role]?.is}</span></p>
+            {#if admin || role === "auditor"}<a href="/organization"><Icon name="users" />Organization</a>{/if}
+            {#if admin || role === "auditor"}<a href="/audit"><Icon name="logs" />Audit log</a>{/if}
             <button onclick={() => tone.toggle()}><Icon name={tone.current === "night" ? "sun" : "moon"} />{tone.current === "night" ? "Paper tone" : "Night tone"}</button>
             <button onclick={() => leave(signOut)}><Icon name="out" />Sign out</button>
           </div>
@@ -163,14 +180,16 @@
   </header>
   <main class="page" class:wide={!rest}>
     {#if !admin}
-      <p class="readonly" role="status"><Icon name="eye" size={14} />You see the state of the cell: apps, changes, backups and machines. People, agents and what runs inside the apps are for admins (cell-admins), as are all changes.</p>
+      <p class="readonly" role="status"><Icon name="eye" size={14} />{roles[role]?.not}</p>
     {/if}
     {#if section === "/apps"}
       <Apps open={rest} {admin} />
     {:else if section === "/changes"}
       <Changes open={rest} {admin} />
-    {:else if section === "/organization" && admin}
-      <Organization open={rest} onnavigate={navigate} />
+    {:else if section === "/organization" && (admin || role === "auditor")}
+      <Organization open={rest} {admin} onnavigate={navigate} />
+    {:else if section === "/audit" && (admin || role === "auditor")}
+      <Audit />
     {:else if section === "/agents" && admin}
       <Agents open={rest} />
     {:else if section === "/machines"}

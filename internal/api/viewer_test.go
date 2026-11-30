@@ -61,10 +61,13 @@ func TestViewerRedaction(t *testing.T) {
 		Data: map[string]string{cell.BackupTargetStatusKey: string(status)}}
 	h := newHarness(t, app, cr("by-agent", "Agent", "the log says hunter2"), cr("by-human", "Human", "planned update"), backup, target)
 
-	// No sentinel anywhere a viewer reads; an admin still gets all of it.
-	for _, path := range viewerReads {
-		if code, body := h.do("GET", path, "viewer", nil); code != 200 || strings.Contains(fmt.Sprint(body), "hunter2") || strings.Contains(fmt.Sprint(body), "AKID") {
-			t.Errorf("viewer %s: %d %v", path, code, body)
+	// No sentinel anywhere a viewer, an auditor or a manager who decides
+	// nothing here reads; an admin still gets all of it.
+	for _, token := range []string{"viewer", "auditor", "manager:sales"} {
+		for _, path := range viewerReads {
+			if code, body := h.do("GET", path, token, nil); code != 200 || strings.Contains(fmt.Sprint(body), "hunter2") || strings.Contains(fmt.Sprint(body), "AKID") {
+				t.Errorf("%s %s: %d %v", token, path, code, body)
+			}
 		}
 	}
 	for _, path := range []string{"/v0/apps/notes", "/v0/changes/by-agent", "/v0/apps/notes/backups", "/v0/backup-target"} {

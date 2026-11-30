@@ -19,7 +19,7 @@ import (
 // The console is served on its own host and logs admins in with its own
 // public client (authorization code with PKCE). Its tokens are good for the
 // API, the identity lets the console exchange the code from the browser
-// (CORS), and accounts outside cell-admins are turned away at the login.
+// (CORS), and accounts in none of its groups are turned away at the login.
 // Last, a real browser signs in (Playwright, console/tests).
 func TestConsoleLogin(t *testing.T) {
 	tc := newTestCell(t)
@@ -29,6 +29,8 @@ func TestConsoleLogin(t *testing.T) {
 	admin.account(t, "e2e-console-admin", password, "cell-admins")
 	admin.account(t, "e2e-console-member", password)
 	admin.account(t, "e2e-console-viewer", password, "cell-viewers")
+	admin.account(t, "e2e-console-auditor", password, "cell-auditors")
+	admin.account(t, "e2e-console-manager", password, "cell-managers")
 
 	// The page and its policy.
 	resp, err := tc.akHTTP.Get(origin + "/")
@@ -123,7 +125,7 @@ func TestConsoleLogin(t *testing.T) {
 		cmd := exec.Command("npx", "playwright", "test")
 		cmd.Dir = filepath.Join(repoRoot(), "console")
 		cmd.Env = append(os.Environ(), "CONSOLE_URL="+origin, "CONSOLE_ADMIN_USER=e2e-console-admin", "CONSOLE_ADMIN_PASSWORD="+password,
-			"CONSOLE_VIEWER_USER=e2e-console-viewer")
+			"CONSOLE_VIEWER_USER=e2e-console-viewer", "CONSOLE_AUDITOR_USER=e2e-console-auditor", "CONSOLE_MANAGER_USER=e2e-console-manager")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("playwright: %v\n%s", err, out)

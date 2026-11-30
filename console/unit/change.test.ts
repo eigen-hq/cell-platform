@@ -1,7 +1,7 @@
 // Unit checks of plain helpers, run by node (npm run check).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { backupOf, checkLine, checkState, ended, groupsOf, headline, onFail, open, people, reading, safety, steps, tally, trail, withChange, type Change } from "../src/lib/change.ts";
+import { backupOf, checkLine, deciders, checkState, ended, groupsOf, headline, onFail, open, people, reading, safety, steps, tally, trail, withChange, type Change } from "../src/lib/change.ts";
 
 const base = { name: "c", app: "forgejo", requester: { kind: "Human", name: "a" }, reason: "", risk: "medium", approval: { required: true, at: null }, phase: "WaitingForApproval", createdAt: "", startedAt: null, finishedAt: null } as const;
 
@@ -53,6 +53,14 @@ test("an accepted change counts before the next reload", () => {
   const list = withChange([{ ...base, name: "old", phase: "Succeeded" }] as never[], restart);
   assert.ok(list.some((c) => open(c) && c.action === "restart"));
   assert.equal(withChange(list, { ...base, name: "r", action: "restart", phase: "Running" } as never).filter((c) => c.name === "r").length, 1);
+});
+
+test("deciders says who decides what waits, as the API tells", () => {
+  const mine = { ...base, action: "restart", patch: null, mayDecide: true } as never;
+  const theirs = { ...base, action: "restart", patch: null, mayDecide: false } as never;
+  assert.equal(deciders([mine, mine]), "you");
+  assert.equal(deciders([theirs]), "an admin");
+  assert.equal(deciders([mine, theirs]), "you or an admin");
 });
 
 test("checks read in plain units and say what a failure does", () => {

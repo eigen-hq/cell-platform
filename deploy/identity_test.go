@@ -45,6 +45,49 @@ func platformToken(t *testing.T, where string, env []corev1.EnvVar, name string)
 	t.Errorf("%s: no %s", where, name)
 }
 
+// A blueprint removes an object only while it is there: authentik deletes
+// one that is already gone as an unsaved copy and fails, and the whole
+// file with it, so what the file declares besides never applies.
+func TestBlueprintsRemoveOnlyWhatIsThere(t *testing.T) {
+	for _, doc := range docs(t, "identity.yaml", "ConfigMap") {
+		var cm corev1.ConfigMap
+		if err := yaml.Unmarshal([]byte(doc), &cm); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range cm.Data {
+			for entry := range strings.SplitSeq(data, "\n  - model: ") {
+				if cm.Name == "identity-blueprints" && strings.Contains(entry, "state: absent") && !strings.Contains(entry, "conditions:\n      - !Find [") {
+					t.Errorf("blueprint %s removes an object it does not find first:\n%s", name, entry)
+				}
+			}
+		}
+	}
+}
+
+// An invite or reset link only sets the password: a person without a
+// second factor goes on, and the login policy asks for one at the next
+// sign-in. One who has a factor still proves it first.
+func TestInviteSetsOnlyThePassword(t *testing.T) {
+	for _, doc := range docs(t, "identity.yaml", "ConfigMap") {
+		var cm corev1.ConfigMap
+		if err := yaml.Unmarshal([]byte(doc), &cm); err != nil {
+			t.Fatal(err)
+		}
+		if cm.Name != "identity-blueprints" {
+			continue
+		}
+		for entry := range strings.SplitSeq(cm.Data["invite.yaml"], "\n  - model: ") {
+			if strings.Contains(entry, "name: cell-invite-second-factor\n") && strings.HasPrefix(entry, "authentik_stages_authenticator_validate.") {
+				if !strings.Contains(entry+"\n", "not_configured_action: skip\n") {
+					t.Errorf("the invite's second-factor stage makes a new person set one up:\n%s", entry)
+				}
+				return
+			}
+		}
+	}
+	t.Error("no second-factor stage in the invite blueprint")
+}
+
 // Operator and API talk to authentik with the platform's own account, not
 // the bootstrap token of akadmin (E-77); the installer creates its token, and
 // authentik's worker makes the account from the blueprint with that token.

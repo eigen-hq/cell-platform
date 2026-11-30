@@ -269,6 +269,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request, c *Caller) e
 		}
 		return err
 	}
+	if t.Spec.App != "" {
+		affects(r.Context(), "app/"+t.Spec.App)
+	}
+	affects(r.Context(), "task/"+t.Name)
+	actionDetail(r.Context(), t.Spec.Kind)
 	writeJSON(w, http.StatusCreated, viewTask(t))
 	return nil
 }

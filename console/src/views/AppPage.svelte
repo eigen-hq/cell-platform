@@ -5,7 +5,7 @@
   // Every action that changes the app is a change request.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { ended, headline, open, withChange, type Change } from "../lib/change";
+  import { deciders, ended, headline, open, withChange, type Change } from "../lib/change";
   import { appState, isDown, isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
@@ -349,7 +349,7 @@
   <section class="sec" aria-labelledby="h-waiting">
     <div class="sec-head">
       <h2 id="h-waiting">Waiting for a decision</h2>
-      <span>{admin ? `${waiting.length} for you` : `${waiting.length} for an admin`}</span>
+      <span>{`${waiting.length} for ${deciders(waiting)}`}</span>
     </div>
     <ul class="list">
       {#each waiting as c (c.name)}

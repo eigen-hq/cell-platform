@@ -65,9 +65,11 @@ func (tc *testCell) adminAPI(t *testing.T) *apiClient {
 }
 
 // account creates (or reuses) a user through the API and logs in as it.
-// The password is for web logins; API logins use an app password.
+// The password is for web logins, which need no second factor while the
+// test runs; API logins use an app password.
 func (a *apiClient) account(t *testing.T, username, password string, groups ...string) *apiClient {
 	t.Helper()
+	a.tc.passwordOnly(t)
 	switch code, body := a.call(t, http.MethodPost, "/v0/users", map[string]any{
 		"username": username, "name": "E2E " + username, "email": username + "@example.org", "password": password,
 	}); code {

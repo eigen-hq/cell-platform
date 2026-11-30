@@ -1,7 +1,7 @@
 // Unit checks of plain helpers, run by node (npm run check).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { coalesce, newest, STALE } from "../src/lib/newest.ts";
+import { coalesce, newest, STALE, turns } from "../src/lib/newest.ts";
 
 test("a poll from before a save cannot overwrite the reload after it", async () => {
   const guard = newest();
@@ -60,4 +60,16 @@ test("a page that was left starts nothing it queued: the next page's answer stan
   await page("b", 5).run();
   await new Promise((r) => setTimeout(r, 80));
   assert.equal(shown, "b");
+});
+
+test("a save answered after its drawer was closed or replaced leaves the open one alone", () => {
+  const t = turns();
+  const alice = t.open();
+  assert.equal(t.current(alice), true);
+  t.close(); // Cancel while Alice's save is under way
+  const bob = t.open();
+  assert.equal(t.current(alice), false);
+  assert.equal(t.current(bob), true);
+  t.close();
+  assert.equal(t.current(bob), false);
 });

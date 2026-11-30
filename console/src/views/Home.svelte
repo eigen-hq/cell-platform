@@ -5,7 +5,7 @@
   // each part links to the view that holds the details.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import type { Change } from "../lib/change";
+  import { deciders, type Change } from "../lib/change";
   import { doneLately, hero, isDown, isUp, lastBackup } from "../lib/home";
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
@@ -125,7 +125,7 @@
       backup ? `${backup.ok ? "backed up" : "the last backup failed"} ${ago(backup.at)}` : "no backup yet",
     ];
     const agentsLine = admin && working.length ? `${working.length === 1 ? "One agent is" : `${working.length} agents are`} working` : "";
-    const wait = waiting.length ? `${waiting.length === 1 ? "one decision waits" : `${waiting.length} decisions wait`} for ${admin ? "you" : "an admin"}` : "";
+    const wait = waiting.length ? `${waiting.length === 1 ? "one decision waits" : `${waiting.length} decisions wait`} for ${deciders(waiting)}` : "";
     const ask = admin && asking.length ? `${asking.length === 1 ? "one question waits" : `${asking.length} questions wait`} for your reply` : "";
     const tail = [agentsLine, wait, ask].filter(Boolean).join(", ");
     return `${parts.join(", ")}.${tail ? ` ${tail.replace(/^./, (x) => x.toUpperCase())}.` : ""}`;
@@ -172,7 +172,7 @@
     <section class="sec" aria-labelledby="h-agents">
       <div class="sec-head">
         <h2 id="h-agents">{admin ? "Agents" : "Waiting for a decision"}</h2>
-        <span>{admin ? `${working.length} working, ${waiting.length + asking.length} waiting for you` : `${waiting.length} for an admin`}</span>
+        <span>{admin ? `${working.length} working, ${waiting.length + asking.length} waiting for you` : `${waiting.length} for ${deciders(waiting)}`}</span>
         <span class="end">{#if admin}<a href="/agents">All tasks</a>{/if}<a href="/changes">All changes</a></span>
       </div>
       <ul class="list">

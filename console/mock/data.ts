@@ -22,6 +22,9 @@ export type Cell = {
   models: S["Models"];
   modelsUsage: S["ModelsUsage"];
   backupTarget: S["BackupTarget"];
+  security: S["Security"];
+  loginPolicy: S["LoginPolicy"];
+  actions: S["Action"][];
 };
 
 const GB = 1024 ** 3;
@@ -84,6 +87,7 @@ export function cell(now: number, domain: string): Cell {
       startedAt: phase === "WaitingForApproval" ? null : at(ago - MIN),
       finishedAt: open ? null : at(ago - 4 * MIN),
       checks: [],
+      mayDecide: phase === "WaitingForApproval",
       checkedFrom: null,
       ...more,
     };
@@ -291,16 +295,17 @@ export function cell(now: number, domain: string): Cell {
   ];
 
   const users: S["User"][] = [
-    { username: "anna", name: "Anna Weber", email: "anna@example.com", groups: ["cell-admins", "engineering"] },
-    { username: "jonas", name: "Jonas Keller", email: "jonas@example.com", groups: ["cell-admins", "finance"] },
-    { username: "mira", name: "Mira Schulz", email: "mira@example.com", groups: ["engineering"] },
-    { username: "tom", name: "Tom Brandt", email: "tom@example.com", groups: ["engineering"] },
-    { username: "lea", name: "Lea Hoffmann", email: "lea@example.com", groups: ["finance"] },
-    { username: "paul", name: "Paul Richter", groups: ["cell-viewers"] },
+    { username: "anna", name: "Anna Weber", email: "anna@example.com", groups: ["cell-admins", "engineering"], active: true, lastLogin: at(2 * HOUR) },
+    { username: "jonas", name: "Jonas Keller", email: "jonas@example.com", groups: ["cell-admins", "finance"], active: true, lastLogin: at(DAY) },
+    { username: "mira", name: "Mira Schulz", email: "mira@example.com", groups: ["engineering"], active: true, lastLogin: at(3 * HOUR) },
+    { username: "tom", name: "Tom Brandt", email: "tom@example.com", groups: ["engineering"], active: false, lastLogin: at(40 * DAY) },
+    { username: "lea", name: "Lea Hoffmann", email: "lea@example.com", groups: ["finance"], active: true, lastLogin: at(5 * HOUR) },
+    { username: "paul", name: "Paul Richter", groups: ["cell-viewers"], active: true },
   ];
   const groups: S["Group"][] = ["cell-admins", "cell-viewers", "engineering", "finance"].map((name) => ({
     name,
     members: users.filter((u) => u.groups.includes(name)).map((u) => u.username),
+    kind: name.startsWith("cell-") ? "group" : "department",
   }));
 
   const pods = Object.fromEntries(
@@ -351,6 +356,14 @@ export function cell(now: number, domain: string): Cell {
     groups,
     pods,
     events,
+    security: { dormantAfterDays: 30, admins: ["anna", "jonas"], noSecondFactor: ["lea", "paul"], dormant: ["tom"] },
+    loginPolicy: { secondFactorRequired: true, passwordMinLength: 12 },
+    actions: [
+      { id: "4", actorKind: "person", actor: "anna", action: "approveChange", targets: ["change/nextcloud-update-3f8a", "app/nextcloud"], outcome: "succeeded", startedAt: at(3 * HOUR), endedAt: at(3 * HOUR) },
+      { id: "3", actorKind: "operator", actor: "cell-operator", action: "backup", targets: ["app/nextcloud"], outcome: "succeeded", startedAt: at(9 * HOUR), endedAt: at(9 * HOUR - 4 * MIN) },
+      { id: "2", actorKind: "agent", actor: "ops", action: "createChange", targets: ["change/nextcloud-memory-7k2p", "app/nextcloud"], task: "diagnose-nextcloud-x4mq", outcome: "accepted", startedAt: at(18 * MIN), endedAt: at(18 * MIN) },
+      { id: "1", actorKind: "person", actor: "paul", action: "restartApp", targets: ["app/outline"], detail: "viewers read only", outcome: "failed", startedAt: at(DAY), endedAt: at(DAY) },
+    ],
     mail: {
       configured: true,
       own: true,

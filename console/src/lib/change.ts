@@ -200,4 +200,11 @@ export function trail(c: Change): { step: string; state: "done" | "failed" | "op
 }
 
 /** The list with a change the API just accepted, so it counts before the next reload brings it. */
+// Who decides what waits, as the API tells the caller: the caller, an
+// admin, or some of each (a manager decides only for their departments).
+export function deciders(waiting: Change[]): string {
+  const mine = waiting.filter((c) => c.mayDecide).length;
+  return mine === waiting.length ? "you" : mine ? "you or an admin" : "an admin";
+}
+
 export const withChange = (changes: Change[], c: Change): Change[] => [c, ...changes.filter((x) => x.name !== c.name)];

@@ -132,6 +132,29 @@ func (tc *testCell) login(t *testing.T, b *http.Client, start, username, passwor
 	return resp
 }
 
+// passwordOnly lets people without a second factor sign in with their
+// password until the test ends: a cell asks everyone for one by default,
+// and the test people have none. The cleanup sets back what was there;
+// subtests end before it, also parallel ones.
+func (tc *testCell) passwordOnly(t *testing.T) {
+	t.Helper()
+	var page struct {
+		Results []struct {
+			PK     string `json:"pk"`
+			Action string `json:"not_configured_action"`
+		} `json:"results"`
+	}
+	tc.authentik(t, http.MethodGet, "stages/authenticator/validate/?name=default-authentication-mfa-validation", nil, &page)
+	if len(page.Results) != 1 {
+		t.Fatalf("the sign-in's second-factor stage: %+v", page)
+	}
+	stage := "stages/authenticator/validate/" + page.Results[0].PK + "/"
+	t.Cleanup(func() {
+		tc.authentik(t, http.MethodPatch, stage, map[string]any{"not_configured_action": page.Results[0].Action}, nil)
+	})
+	tc.authentik(t, http.MethodPatch, stage, map[string]any{"not_configured_action": "skip"}, nil)
+}
+
 // tryLogin is login that returns the identity's reason instead of the
 // app's response when the identity turns the user away.
 func (tc *testCell) tryLogin(t *testing.T, b *http.Client, start, username, password string) (*http.Response, string) {
@@ -172,6 +195,9 @@ func (tc *testCell) tryLogin(t *testing.T, b *http.Client, start, username, pass
 				continue
 			case "ak-stage-access-denied":
 				return nil, fmt.Sprint(ch["error_message"])
+			case "ak-stage-authenticator-validate", "ak-stage-authenticator-totp", "ak-stage-authenticator-webauthn":
+				// The test people have no device to prove or set up.
+				return nil, fmt.Sprint("a second factor: ", ch["component"])
 			case "xak-flow-redirect":
 				to, _ := url.Parse(fmt.Sprint(ch["to"]))
 				resp, err = b.Get(u.ResolveReference(to).String())

@@ -46,11 +46,16 @@ type fakeIdentity struct {
 	mu     sync.Mutex
 	users  map[string]authentik.User
 	groups map[string][]string
-	mail   *authentik.Mail
+	// structure holds each group's kind and parent.
+	structure map[string]authentik.Group
+	mail      *authentik.Mail
+	// factors counts the second factors of each person.
+	factors map[string]int
+	policy  authentik.LoginPolicy
 }
 
 func newFakeIdentity() *fakeIdentity {
-	return &fakeIdentity{users: map[string]authentik.User{}, groups: map[string][]string{GroupAdmins: {"akadmin"}}}
+	return &fakeIdentity{users: map[string]authentik.User{}, groups: map[string][]string{GroupAdmins: {"akadmin"}}, structure: map[string]authentik.Group{}, policy: authentik.LoginPolicy{PasswordMinLength: 12}}
 }
 
 func (f *fakeIdentity) ListUsers(context.Context) ([]authentik.User, error) {
@@ -69,6 +74,7 @@ func (f *fakeIdentity) CreateUser(_ context.Context, u authentik.User, _ string)
 	if _, ok := f.users[u.Username]; ok {
 		return u, &authentik.Error{Status: http.StatusBadRequest, Body: `{"username":["user with this username already exists."]}`}
 	}
+	u.Active = true
 	f.users[u.Username] = u
 	return u, nil
 }
@@ -106,16 +112,32 @@ func (f *fakeIdentity) ListGroups(context.Context) ([]authentik.Group, error) {
 	defer f.mu.Unlock()
 	var out []authentik.Group
 	for name, members := range f.groups {
-		out = append(out, authentik.Group{Name: name, Members: members})
+		out = append(out, authentik.Group{Name: name, Members: members, Kind: f.structure[name].Kind, Parent: f.structure[name].Parent})
 	}
 	return out, nil
 }
 
-func (f *fakeIdentity) CreateGroup(_ context.Context, name string) (authentik.Group, error) {
+func (f *fakeIdentity) CreateGroup(_ context.Context, g authentik.Group) (authentik.Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.groups[name] = nil
-	return authentik.Group{Name: name}, nil
+	f.groups[g.Name] = nil
+	f.structure[g.Name] = g
+	return g, nil
+}
+
+// SetGroupStructure checks only that a parent is a department; the
+// adapter's tests cover the rest.
+func (f *fakeIdentity) SetGroupStructure(_ context.Context, name, kind, parent string) (authentik.Group, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.groups[name]; !ok {
+		return authentik.Group{}, fmt.Errorf("group %q: %w", name, authentik.ErrNotFound)
+	}
+	if parent != "" && f.structure[parent].Kind != authentik.KindDepartment {
+		return authentik.Group{}, fmt.Errorf("%q: %w", parent, authentik.ErrStructure)
+	}
+	f.structure[name] = authentik.Group{Name: name, Kind: kind, Parent: parent}
+	return authentik.Group{Name: name, Members: slices.Clone(f.groups[name]), Kind: kind, Parent: parent}, nil
 }
 
 func (f *fakeIdentity) ChangeGroupMembers(_ context.Context, group string, add, remove []string) (authentik.Group, error) {
@@ -154,6 +176,9 @@ func (f *fakeIdentity) InviteUser(_ context.Context, username string, valid time
 	u, ok := f.users[username]
 	if !ok {
 		return authentik.Invite{}, fmt.Errorf("user %q: %w", username, authentik.ErrNotFound)
+	}
+	if !u.Active {
+		return authentik.Invite{}, fmt.Errorf("user %q: %w", username, authentik.ErrLocked)
 	}
 	inv := authentik.Invite{Expires: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(valid)}
 	if f.mail != nil && u.Email != "" {
@@ -248,9 +273,15 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 				return &Caller{Username: token + "-user", Role: token, Groups: []string{}}, nil
 			case "agent":
 				return &Caller{Username: opsAccount, Role: RoleAgent, Groups: []string{GroupAgents}}, nil
+			case "auditor":
+				return &Caller{Username: "auditor-user", Role: RoleAuditor, Groups: []string{GroupAuditors}}, nil
 			}
+			// manager:<group>,...: a manager directly in these groups;
 			// agent-<name>: the account of Agent <name> with UID <name>-1;
 			// account:<username>: any account in the agents' group.
+			if groups, ok := strings.CutPrefix(token, "manager:"); ok {
+				return &Caller{Username: "manager-user", Role: RoleManager, Groups: append([]string{GroupManagers}, strings.Split(groups, ",")...)}, nil
+			}
 			if name, ok := strings.CutPrefix(token, "agent-"); ok {
 				return &Caller{Username: "cell-agent-" + name + "." + name + "-1", Role: RoleAgent, Groups: []string{GroupAgents}}, nil
 			}
@@ -424,7 +455,8 @@ func TestAuthentication(t *testing.T) {
 }
 
 func TestRoleOf(t *testing.T) {
-	for groups, want := range map[string]string{"": RoleNone, "staff": RoleNone, "staff cell-viewers": RoleViewer, "cell-viewers cell-agents": RoleViewer, "cell-agents": RoleAgent, "staff cell-admins cell-agents": RoleAdmin} {
+	for groups, want := range map[string]string{"": RoleNone, "staff": RoleNone, "staff cell-viewers": RoleViewer, "cell-viewers cell-agents": RoleViewer, "cell-agents": RoleAgent, "staff cell-admins cell-agents": RoleAdmin,
+		"cell-auditors cell-viewers": RoleAuditor, "cell-managers cell-auditors cell-agents": RoleManager, "cell-managers cell-admins": RoleAdmin} {
 		if got := RoleOf(strings.Fields(groups)); got != want {
 			t.Errorf("%q: %s, want %s", groups, got, want)
 		}
@@ -741,7 +773,39 @@ func TestIdentity(t *testing.T) {
 	if code != 200 || len(field(body, "members").([]any)) != 0 {
 		t.Errorf("empty the group: %d %v", code, body)
 	}
-	if code, body = h.do("GET", "/v0/groups", "admin", nil); code != 200 || len(body.([]any)) != 2 {
+	// Departments and teams: a team needs its department, nothing else has one.
+	if code, body = h.do("POST", "/v0/groups", "admin", map[string]any{"name": "sales", "kind": "department"}); code != 201 || field(body, "kind") != "department" {
+		t.Errorf("a department: %d %v", code, body)
+	}
+	if code, body = h.do("POST", "/v0/groups", "admin", map[string]any{"name": "north", "kind": "team", "parent": "sales"}); code != 201 || field(body, "parent") != "sales" {
+		t.Errorf("a team: %d %v", code, body)
+	}
+	for _, req := range []map[string]any{{"name": "x", "kind": "team"}, {"name": "x", "kind": "department", "parent": "sales"}, {"name": "x", "parent": "sales"}} {
+		if code, body = h.do("POST", "/v0/groups", "admin", req); code != 400 {
+			t.Errorf("new %v: %d %v", req, code, body)
+		}
+	}
+	if code, body = h.do("PATCH", "/v0/groups/finance", "admin", map[string]any{"kind": "team", "parent": "sales"}); code != 200 || field(body, "kind") != "team" || field(body, "parent") != "sales" {
+		t.Errorf("finance into sales: %d %v", code, body)
+	}
+	if code, body = h.do("PATCH", "/v0/groups/finance", "admin", map[string]any{"kind": "team", "parent": "north"}); code != 409 {
+		t.Errorf("a team under a team: %d %v", code, body)
+	}
+	if code, body = h.do("PATCH", "/v0/groups/finance", "admin", map[string]any{"kind": "group"}); code != 200 || field(body, "kind") != "group" || field(body, "parent") != nil {
+		t.Errorf("finance plain again: %d %v", code, body)
+	}
+	for _, req := range []map[string]any{{}, {"kind": "team"}, {"kind": "group", "parent": "sales"}} {
+		if code, body = h.do("PATCH", "/v0/groups/finance", "admin", req); code != 400 {
+			t.Errorf("structure %v: %d %v", req, code, body)
+		}
+	}
+	if code, _ = h.do("PATCH", "/v0/groups/finance", "viewer", map[string]any{"kind": "department"}); code != 403 {
+		t.Errorf("a viewer changes the structure: %d", code)
+	}
+	if code, _ = h.do("PATCH", "/v0/groups/nope", "admin", map[string]any{"kind": "department"}); code != 404 {
+		t.Errorf("structure of a missing group: %d", code)
+	}
+	if code, body = h.do("GET", "/v0/groups", "admin", nil); code != 200 || len(body.([]any)) != 4 {
 		t.Errorf("groups: %d %v", code, body)
 	}
 	if code, body = h.do("GET", "/v0/users", "admin", nil); code != 200 || len(body.([]any)) != 1 {

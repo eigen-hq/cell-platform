@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"slices"
+
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -260,6 +262,27 @@ type Approval struct {
 	Decision string       `json:"decision,omitempty"`
 	By       string       `json:"by,omitempty"`
 	At       *metav1.Time `json:"at,omitempty"`
+	// The groups a decider limited to some apps decides for: their
+	// departments and those departments' teams. The change runs only while
+	// its app, as it is and as the change makes it, is Within them.
+	// +optional
+	Scope []string `json:"scope,omitempty"`
+	// The app such a decider decided on: one installed again under its
+	// name since is another app.
+	// +optional
+	AppUID string `json:"appUID,omitempty"`
+}
+
+// Within tells whether an app open to groups is within scope: every group
+// is in it, and there is one at least, as an app open to everyone is no
+// department's.
+func Within(scope, groups []string) bool {
+	for _, g := range groups {
+		if !slices.Contains(scope, g) {
+			return false
+		}
+	}
+	return len(groups) > 0
 }
 
 type ChangeRequestStatus struct {

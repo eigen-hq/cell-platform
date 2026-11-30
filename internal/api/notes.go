@@ -159,6 +159,7 @@ func (s *Server) createNote(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if err != nil {
 		return noteError(err)
 	}
+	affects(r.Context(), "note/"+strconv.FormatInt(out.ID, 10))
 	writeJSON(w, http.StatusCreated, out)
 	return nil
 }

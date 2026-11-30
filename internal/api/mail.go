@@ -387,9 +387,6 @@ type inviteView struct {
 // it is never logged.
 func (s *Server) inviteUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	inv, err := s.Identity.InviteUser(r.Context(), r.PathValue("name"), inviteValid)
-	if errors.Is(err, authentik.ErrNotPerson) {
-		return errorf(http.StatusBadRequest, "%v", err)
-	}
 	if err != nil {
 		return identityError(err)
 	}

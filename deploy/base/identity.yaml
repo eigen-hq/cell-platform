@@ -175,12 +175,47 @@ data:
   # Invites (E-79): the API makes a recovery link of the person on this
   # flow (it sets it as the brand's recovery flow). The link brings the
   # person along; without one the flow does not open. The person sets a
-  # password and a second factor, then is signed in.
+  # password, then is signed in; the sign-in asks for a second factor later
+  # when the login policy requires one.
   invite.yaml: |
     version: 1
     metadata:
       name: cell invite
     entries:
+      # The password rules of every new password: the invite's and the
+      # password change's. Made once: the API changes the length (and the
+      # message, which authentik shows as it is), and a new version of this
+      # file must not undo that.
+      - model: authentik_policies_password.passwordpolicy
+        state: created
+        id: password-rules
+        identifiers:
+          name: cell-password-rules
+        attrs:
+          password_field: password
+          check_static_rules: true
+          check_zxcvbn: true
+          zxcvbn_score_threshold: 2
+          # It would send a hash prefix of each password out of the cell.
+          check_have_i_been_pwned: false
+          length_min: 12
+          error_message: Use at least 12 characters.
+      # The password change of the default sign-in checks them too. Its own
+      # blueprint first, so this one applies over it.
+      # ponytail: an authentik upgrade that changes that blueprint applies it
+      # again and binds its own 8-character rule until this file changes;
+      # check after upgrades, or rebind from the API if that bites.
+      - model: authentik_blueprints.metaapplyblueprint
+        attrs:
+          identifiers:
+            name: Default - Password change flow
+          required: true
+      - model: authentik_stages_prompt.promptstage
+        identifiers:
+          name: default-password-change-prompt
+        attrs:
+          validation_policies:
+            - !KeyOf password-rules
       - model: authentik_flows.flow
         id: flow
         identifiers:
@@ -238,7 +273,8 @@ data:
           fields:
             - !KeyOf password
             - !KeyOf password-repeat
-          validation_policies: []
+          validation_policies:
+            - !KeyOf password-rules
       - model: authentik_stages_user_write.userwritestage
         id: write
         identifiers:
@@ -261,10 +297,7 @@ data:
           name: cell-invite-second-factor
         attrs:
           device_classes: [totp, webauthn]
-          not_configured_action: configure
-          configuration_stages:
-            - !KeyOf totp
-            - !KeyOf webauthn
+          not_configured_action: skip
       - model: authentik_stages_user_login.userloginstage
         id: login
         identifiers:
@@ -290,8 +323,8 @@ data:
           policy_engine_mode: any
           invalid_response_action: retry
       # The second factor comes first: a person who has one proves it
-      # before the link may replace their password; a new person sets one
-      # up. Behind the password, a re-invite would lock them out.
+      # before the link may replace their password; a new person has none
+      # and goes on. Behind the password, a re-invite would lock them out.
       - model: authentik_flows.flowstagebinding
         identifiers:
           target: !KeyOf flow
@@ -302,9 +335,12 @@ data:
           re_evaluate_policies: false
           policy_engine_mode: any
           invalid_response_action: retry
-      # Where it was bound before.
+      # Where it was bound before, removed only while it is there: authentik
+      # deletes one that is gone as an unsaved copy and fails the file.
       - model: authentik_flows.flowstagebinding
         state: absent
+        conditions:
+          - !Find [authentik_flows.flowstagebinding, [target__slug, cell-invite], [stage__name, cell-invite-second-factor], [order, 30]]
         identifiers:
           target: !KeyOf flow
           stage: !KeyOf second-factor
@@ -342,7 +378,7 @@ data:
         <table border="0">
           <tr>
             <td align="center" style="max-width: 300px; padding: 20px 0; color: #212124;">
-              {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Use the button below to set your password and a second factor.{% endblocktrans %}
+              {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Use the button below to set your password.{% endblocktrans %}
             </td>
           </tr>
           <tr>
@@ -364,7 +400,7 @@ data:
   cell-invite.txt: |
     {% load i18n %}{% load humanize %}{% autoescape off %}{% blocktrans with name=user.name %}Hi {{ name }},{% endblocktrans %}
 
-    {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Open the link below to set your password and a second factor.{% endblocktrans %}
+    {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Open the link below to set your password.{% endblocktrans %}
     {{ url }}
 
     {% blocktrans with expires=expires|date:"j F Y, H:i e" %}The link is valid until {{ expires }} and signs in as you: do not pass it on. If you did not expect this mail, ignore it.{% endblocktrans %}

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 )
@@ -29,20 +30,22 @@ func identityError(err error) error {
 	if errors.Is(err, authentik.ErrSuperuser) {
 		return errorf(http.StatusForbidden, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrInvalidName) {
+	if errors.Is(err, authentik.ErrInvalidName) || errors.Is(err, authentik.ErrNotPerson) || errors.Is(err, authentik.ErrWeakPassword) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrReserved) {
+	if errors.Is(err, authentik.ErrReserved) || errors.Is(err, authentik.ErrLocked) || errors.Is(err, authentik.ErrStructure) {
 		return errorf(http.StatusConflict, "%v", err)
 	}
 	return err
 }
 
 type userView struct {
-	Username string   `json:"username"`
-	Name     string   `json:"name"`
-	Email    string   `json:"email,omitempty"`
-	Groups   []string `json:"groups"`
+	Username  string     `json:"username"`
+	Name      string     `json:"name"`
+	Email     string     `json:"email,omitempty"`
+	Groups    []string   `json:"groups"`
+	Active    bool       `json:"active"`
+	LastLogin *time.Time `json:"lastLogin,omitempty"`
 }
 
 func viewUser(u authentik.User) userView {
@@ -51,7 +54,7 @@ func viewUser(u authentik.User) userView {
 		groups = []string{}
 	}
 	sort.Strings(groups)
-	return userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups}
+	return userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups, Active: u.Active, LastLogin: u.LastLogin}
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -84,6 +87,10 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if req.Username == "" || req.Name == "" {
 		return errorf(http.StatusBadRequest, "username and name are required")
 	}
+	affects(r.Context(), "user/"+req.Username)
+	for _, g := range req.Groups {
+		affects(r.Context(), "group/"+g)
+	}
 	u, err := s.Identity.CreateUser(r.Context(), authentik.User{Username: req.Username, Name: req.Name, Email: req.Email, Groups: req.Groups}, req.Password)
 	if err != nil {
 		return identityError(err)
@@ -108,6 +115,169 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 	return nil
 }
 
+// updateUser changes a person's name or mail address; a field left out
+// stays, an empty address takes it away.
+func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		Name  *string `json:"name"`
+		Email *string `json:"email"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if req.Name == nil && req.Email == nil {
+		return errorf(http.StatusBadRequest, "change the name or the mail address")
+	}
+	u, err := s.Identity.UpdateUser(r.Context(), r.PathValue("name"), req.Name, req.Email)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, viewUser(u))
+	return nil
+}
+
+// Account help. An admin cannot lock themself out or take away their own
+// second factor; another admin can.
+func notYourself(name string, c *Caller, what string) error {
+	if name == c.Username {
+		return errorf(http.StatusBadRequest, "you cannot %s yourself; another admin can", what)
+	}
+	return nil
+}
+
+func (s *Server) lockUser(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	name := r.PathValue("name")
+	if err := notYourself(name, c, "lock"); err != nil {
+		return err
+	}
+	u, err := s.Identity.LockUser(r.Context(), name)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, viewUser(u))
+	return nil
+}
+
+func (s *Server) unlockUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	u, err := s.Identity.UnlockUser(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, viewUser(u))
+	return nil
+}
+
+func (s *Server) endSessions(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	name := r.PathValue("name")
+	if err := notYourself(name, c, "sign out"); err != nil {
+		return err
+	}
+	n, err := s.Identity.EndSessions(r.Context(), name)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"ended": n})
+	return nil
+}
+
+func (s *Server) resetSecondFactor(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	name := r.PathValue("name")
+	if err := notYourself(name, c, "reset the second factor of"); err != nil {
+		return err
+	}
+	n, err := s.Identity.ResetSecondFactor(r.Context(), name)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"removed": n})
+	return nil
+}
+
+// dormantAfter is how long an account goes unused before the security
+// overview names it.
+const dormantAfter = 90 * 24 * time.Hour
+
+type securityView struct {
+	DormantAfterDays int      `json:"dormantAfterDays"`
+	Admins           []string `json:"admins"`
+	NoSecondFactor   []string `json:"noSecondFactor"`
+	Dormant          []string `json:"dormant"`
+}
+
+// security names who can change everything, which people sign in with a
+// password alone, and which accounts nobody uses. Locked accounts sign in
+// nowhere and are left out.
+func (s *Server) security(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	users, err := s.Identity.ListUsers(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	factors, err := s.Identity.SecondFactors(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	out := securityView{DormantAfterDays: int(dormantAfter.Hours() / 24), Admins: []string{}, NoSecondFactor: []string{}, Dormant: []string{}}
+	for _, u := range users {
+		if !u.Active {
+			continue
+		}
+		if u.Superuser || slices.Contains(u.Groups, GroupAdmins) {
+			out.Admins = append(out.Admins, u.Username)
+		}
+		n, person := factors[u.Username]
+		if !person {
+			continue
+		}
+		if n == 0 {
+			out.NoSecondFactor = append(out.NoSecondFactor, u.Username)
+		}
+		last := u.Joined
+		if u.LastLogin != nil && u.LastLogin.After(last) {
+			last = *u.LastLogin
+		}
+		if s.now().Sub(last) > dormantAfter {
+			out.Dormant = append(out.Dormant, u.Username)
+		}
+	}
+	for _, l := range [][]string{out.Admins, out.NoSecondFactor, out.Dormant} {
+		sort.Strings(l)
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) getLoginPolicy(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	p, err := s.Identity.LoginPolicy(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, p)
+	return nil
+}
+
+// setLoginPolicy takes both settings; a field left out would read as off.
+func (s *Server) setLoginPolicy(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		SecondFactorRequired *bool `json:"secondFactorRequired"`
+		PasswordMinLength    *int  `json:"passwordMinLength"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if req.SecondFactorRequired == nil || req.PasswordMinLength == nil {
+		return errorf(http.StatusBadRequest, "secondFactorRequired and passwordMinLength are required")
+	}
+	if n := *req.PasswordMinLength; n < 8 || n > 128 {
+		return errorf(http.StatusBadRequest, "passwordMinLength: 8 to 128")
+	}
+	p, err := s.Identity.SetLoginPolicy(r.Context(), authentik.LoginPolicy{SecondFactorRequired: *req.SecondFactorRequired, PasswordMinLength: *req.PasswordMinLength})
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, p)
+	return nil
+}
+
 func (s *Server) createUserToken(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	token, err := s.Identity.CreateAppPassword(r.Context(), r.PathValue("name"))
 	if err != nil {
@@ -120,6 +290,8 @@ func (s *Server) createUserToken(w http.ResponseWriter, r *http.Request, _ *Call
 type groupView struct {
 	Name    string   `json:"name"`
 	Members []string `json:"members"`
+	Kind    string   `json:"kind"`
+	Parent  string   `json:"parent,omitempty"`
 }
 
 func viewGroup(g authentik.Group) groupView {
@@ -128,7 +300,26 @@ func viewGroup(g authentik.Group) groupView {
 		members = []string{}
 	}
 	sort.Strings(members)
-	return groupView{Name: g.Name, Members: members}
+	kind := g.Kind
+	if kind == "" {
+		kind = "group"
+	}
+	return groupView{Name: g.Name, Members: members, Kind: kind, Parent: g.Parent}
+}
+
+// groupKind checks a kind and parent from a request: a team has its
+// department as parent, nothing else has one. "group" is a plain group.
+func groupKind(kind, parent string) (string, error) {
+	if (kind == authentik.KindTeam) != (parent != "") {
+		return "", errorf(http.StatusBadRequest, "a team has its department as parent, nothing else has one")
+	}
+	switch kind {
+	case authentik.KindDepartment, authentik.KindTeam:
+		return kind, nil
+	case "", "group":
+		return "", nil
+	}
+	return "", errorf(http.StatusBadRequest, "kind: department, team or group")
 }
 
 func (s *Server) listGroups(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -147,7 +338,9 @@ func (s *Server) listGroups(w http.ResponseWriter, r *http.Request, _ *Caller) e
 
 func (s *Server) createGroup(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	var req struct {
-		Name string `json:"name"`
+		Name   string `json:"name"`
+		Kind   string `json:"kind"`
+		Parent string `json:"parent"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -155,11 +348,47 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if strings.TrimSpace(req.Name) == "" {
 		return errorf(http.StatusBadRequest, "name is required")
 	}
-	g, err := s.Identity.CreateGroup(r.Context(), req.Name)
+	kind, err := groupKind(req.Kind, req.Parent)
+	if err != nil {
+		return err
+	}
+	affects(r.Context(), "group/"+req.Name)
+	if req.Parent != "" {
+		affects(r.Context(), "group/"+req.Parent)
+	}
+	g, err := s.Identity.CreateGroup(r.Context(), authentik.Group{Name: req.Name, Kind: kind, Parent: req.Parent})
 	if err != nil {
 		return identityError(err)
 	}
 	writeJSON(w, http.StatusCreated, viewGroup(g))
+	return nil
+}
+
+// setGroupStructure makes a group a department, a team or a plain group.
+func (s *Server) setGroupStructure(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		Kind   *string `json:"kind"`
+		Parent string  `json:"parent"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if req.Kind == nil {
+		return errorf(http.StatusBadRequest, "kind is required")
+	}
+	kind, err := groupKind(*req.Kind, req.Parent)
+	if err != nil {
+		return err
+	}
+	if req.Parent != "" {
+		affects(r.Context(), "group/"+req.Parent)
+	}
+	g, err := s.Identity.SetGroupStructure(r.Context(), r.PathValue("name"), kind, req.Parent)
+	if err != nil {
+		return identityError(err)
+	}
+	actionDetail(r.Context(), strings.TrimSpace(kind+" "+req.Parent))
+	writeJSON(w, http.StatusOK, viewGroup(g))
 	return nil
 }
 
@@ -181,10 +410,21 @@ func (s *Server) changeGroupMembers(w http.ResponseWriter, r *http.Request, _ *C
 			return errorf(http.StatusBadRequest, "%s is both added and removed", u)
 		}
 	}
+	for _, u := range append(slices.Clone(req.Add), req.Remove...) {
+		affects(r.Context(), "user/"+u)
+	}
 	g, err := s.Identity.ChangeGroupMembers(r.Context(), r.PathValue("name"), req.Add, req.Remove)
 	if err != nil {
 		return identityError(err)
 	}
+	done := []string{}
+	if len(req.Add) > 0 {
+		done = append(done, "added "+strings.Join(req.Add, ", "))
+	}
+	if len(req.Remove) > 0 {
+		done = append(done, "removed "+strings.Join(req.Remove, ", "))
+	}
+	actionDetail(r.Context(), strings.Join(done, "; "))
 	writeJSON(w, http.StatusOK, viewGroup(g))
 	return nil
 }

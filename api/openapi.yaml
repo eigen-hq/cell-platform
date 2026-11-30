@@ -27,8 +27,15 @@ info:
     `reason`; status messages (conditions, changes, backups, events, the
     backup check) and the backup target's `accessKey` are left out: those
     can carry configuration values or quote logs. People and groups are
-    for admins; tasks, pods, app events and logs answer viewers with 403. Every
-    other account
+    for admins; tasks, pods, app events and logs answer viewers with 403.
+    Members of `cell-auditors` read what viewers read, plus people, groups,
+    the security overview, the login policy and the action record, and
+    change nothing. Members of `cell-managers` read what viewers read and
+    approve or reject updates, restarts and restores of apps open only to
+    their departments and those departments' teams; `mayDecide` on a change
+    says whether the caller may decide it, and such a change they see
+    whole. A person in several of these groups gets the role that may do
+    most. Every other account
     of the identity (people who only use apps) has the role `none`: it may
     ask `GET /v0/whoami` and gets 403 everywhere else.
 
@@ -306,6 +313,23 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+    patch:
+      operationId: updateUser
+      description: |
+        Changes a person's name or mail address; a field left out stays,
+        an empty address takes it away (invites then hand the link over).
+        Superusers (managed in the identity itself) and service accounts
+        (the platform's) are refused.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/UserChange"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Changed., content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /v0/users/{name}/tokens:
     parameters: [{$ref: "#/components/parameters/name"}]
     post:
@@ -322,12 +346,16 @@ paths:
     post:
       operationId: inviteUser
       description: |
-        Invites a person: a link with which they set a password and a
-        second factor, valid for 7 days. With mail set (`PUT /v0/mail`)
+        Invites a person: a link with which they set a password, valid
+        for 7 days. Someone who has a second factor proves it first; with
+        a second factor required, someone without one sets it up at the
+        next sign-in. With mail set (`PUT /v0/mail`)
         and an address on file the cell mails it; otherwise the answer
         holds it to hand over. Until it expires the link signs in as that
         person, also more than once; a new invite replaces it. Superusers
-        and service accounts get none.
+        and service accounts get none. An invite is also the reset link
+        of someone who lost their password; a locked account gets none
+        (409) until it is unlocked.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: Invited., content: {application/json: {schema: {$ref: "#/components/schemas/Invite"}}}}
@@ -335,6 +363,139 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/lock:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: lockUser
+      description: |
+        Locks a person out: no sign-in, and their open invite, app
+        passwords, tokens and identity sessions end. Apps keep their own
+        sessions until those run out, and a token already checked keeps
+        working until the API's short cache of it runs out. Admins cannot
+        lock themselves; superusers and service accounts are refused.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Locked., content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/unlock:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: unlockUser
+      description: Lets a locked person sign in again. App passwords stay revoked.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Unlocked., content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/sessions:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    delete:
+      operationId: endSessions
+      description: |
+        Signs a person out everywhere the identity knows of: its sessions
+        and the tokens apps got from it. App passwords stay. Apps keep
+        their own sessions until those run out. Not on oneself.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Signed out., content: {application/json: {schema: {$ref: "#/components/schemas/Ended"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/authenticators:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    delete:
+      operationId: resetSecondFactor
+      description: |
+        Removes all of a person's second-factor devices, for someone who
+        lost theirs. The normal sign-in skips a second factor nobody has,
+        and takes an app password as the password, so the password, the
+        app passwords and the sessions end too: the way back in is a reset
+        link (`POST /v0/users/{name}/invite`), which sets a new password;
+        with a second factor required, the next sign-in sets up a new one.
+        Someone without a device keeps their password. Not on oneself.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Removed., content: {application/json: {schema: {$ref: "#/components/schemas/Removed"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/security:
+    get:
+      operationId: getSecurity
+      description: |
+        The security overview: the accounts that can change everything
+        (members of cell-admins and identity superusers), the people who
+        sign in with a password alone, and the people nobody signed in as
+        for `dormantAfterDays` (counted from when the account was made, if
+        never). Locked accounts are left out; service accounts sign in with
+        tokens and only count as admins.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The security overview., content: {application/json: {schema: {$ref: "#/components/schemas/Security"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/actions:
+    get:
+      operationId: listActions
+      description: |
+        The action record, newest first: every changing call of a person or
+        an agent to this API (but an agent's bookkeeping of its own task),
+        and what the operator ran on its own or after an approval (changes,
+        their rollbacks, scheduled and manual backups), and machines joining
+        or leaving the cell. A call is recorded before it runs; one that
+        cannot be recorded does not run. A changing call the API refuses a
+        known caller (too low a role, outside an agent's task) is in it as
+        failed; calls without a valid token are not. It holds no request
+        body, so never a password or key. Pages follow on with `before` set
+        to the page's `next`.
+      parameters:
+        - {name: since, in: query, description: "Actions that started at or after this time.", schema: {type: string, format: date-time}}
+        - {name: until, in: query, description: "Actions that started before this time.", schema: {type: string, format: date-time}}
+        - {name: before, in: query, description: "The next of the page before.", schema: {type: string, pattern: "^[1-9][0-9]{0,17}$"}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 200}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: A page of actions., content: {application/json: {schema: {$ref: "#/components/schemas/ActionPage"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v0/login-policy:
+    get:
+      operationId: getLoginPolicy
+      description: |
+        How people sign in: whether everyone needs a second factor, and how
+        many characters a new password needs, read from the identity.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The login policy., content: {application/json: {schema: {$ref: "#/components/schemas/LoginPolicy"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    put:
+      operationId: setLoginPolicy
+      description: |
+        Changes how people sign in. With a second factor required, a person
+        who has none sets one up at their next sign-in before getting in.
+        The length counts for every new password (an invite, a password
+        change, a first password an admin sets); passwords already set stay
+        until they change.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/LoginPolicy"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The new login policy., content: {application/json: {schema: {$ref: "#/components/schemas/LoginPolicy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/mail:
     get:
       operationId: getMail
@@ -406,7 +567,7 @@ paths:
   /v0/groups:
     get:
       operationId: listGroups
-      description: The groups the cell grants access through. The platform's own group and authentik's built-in groups (names starting with "authentik ") are not shown and cannot be joined or created.
+      description: The groups the cell grants access through. The platform's own group and authentik's built-in groups (names starting with "authentik ") are not shown and cannot be joined or created. A department holds teams; a team may use its department's apps, and the MCP gateway gives it their tools.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -425,6 +586,25 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/groups/{name}:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    patch:
+      operationId: setGroupStructure
+      description: >-
+        Makes a group a department, a team of a department, or a plain group. Two levels only: a department has no
+        parent, a team has a department, and a department with teams stays a department. The role groups (cell-*)
+        neither nest nor hold groups, and a group that grants authentik superuser rights is not changed (403).
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/GroupStructure"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The group afterwards., content: {application/json: {schema: {$ref: "#/components/schemas/Group"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
   /v0/groups/{name}/members:
     parameters: [{$ref: "#/components/parameters/name"}]
@@ -956,7 +1136,7 @@ components:
       required: [username, role, groups]
       properties:
         username: {type: string}
-        role: {type: string, enum: [admin, agent, viewer, none]}
+        role: {type: string, enum: [admin, manager, auditor, agent, viewer, none]}
         groups: {type: array, items: {type: string}}
         agent:
           type: object
@@ -1085,7 +1265,7 @@ components:
     ChangeRequest:
       type: object
       additionalProperties: false
-      required: [name, app, action, requester, reason, risk, patch, approval, phase, createdAt, startedAt, finishedAt, checks, checkedFrom]
+      required: [name, app, action, requester, reason, risk, patch, approval, phase, createdAt, startedAt, finishedAt, mayDecide, checks, checkedFrom]
       properties:
         name: {type: string}
         app: {type: string}
@@ -1122,6 +1302,7 @@ components:
         backup: {type: string, description: "Backup taken before the change, or none."}
         restore: {type: string, description: Restore used for a rollback or restore.}
         task: {type: string, description: Task an agent proposed the change in.}
+        mayDecide: {type: boolean, description: "The caller may approve or reject it now: an admin, or a manager for an update, restart or restore of an app open only to their departments."}
         checks:
           type: array
           description: The change's checks with their results, in order.
@@ -1154,12 +1335,42 @@ components:
     User:
       type: object
       additionalProperties: false
-      required: [username, name, groups]
+      required: [username, name, groups, active]
       properties:
         username: {type: string}
         name: {type: string}
         email: {type: string}
         groups: {type: array, items: {type: string}}
+        active: {type: boolean, description: False while the account is locked.}
+        lastLogin: {type: string, format: date-time, description: Left out if the person never signed in.}
+    Ended:
+      type: object
+      additionalProperties: false
+      required: [ended]
+      properties:
+        ended: {type: integer, description: Sessions of the identity that ended.}
+    Security:
+      type: object
+      additionalProperties: false
+      required: [dormantAfterDays, admins, noSecondFactor, dormant]
+      properties:
+        dormantAfterDays: {type: integer, description: How long an account goes unused before it counts as dormant.}
+        admins: {type: array, items: {type: string}, description: Usernames that can change everything.}
+        noSecondFactor: {type: array, items: {type: string}, description: People without a confirmed second factor.}
+        dormant: {type: array, items: {type: string}, description: People unused for dormantAfterDays.}
+    LoginPolicy:
+      type: object
+      additionalProperties: false
+      required: [secondFactorRequired, passwordMinLength]
+      properties:
+        secondFactorRequired: {type: boolean, description: Whether everyone signs in with a second factor.}
+        passwordMinLength: {type: integer, minimum: 8, maximum: 128, description: Characters a new password needs at least.}
+    Removed:
+      type: object
+      additionalProperties: false
+      required: [removed]
+      properties:
+        removed: {type: integer, description: Second-factor devices removed.}
     UserRequest:
       type: object
       additionalProperties: false
@@ -1170,6 +1381,12 @@ components:
         email: {type: string}
         password: {type: string, description: Initial password for web logins.}
         groups: {type: array, items: {type: string}}
+    UserChange:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string, minLength: 1}
+        email: {type: string}
     Token:
       type: object
       additionalProperties: false
@@ -1179,16 +1396,28 @@ components:
     Group:
       type: object
       additionalProperties: false
-      required: [name, members]
+      required: [name, members, kind]
       properties:
         name: {type: string}
-        members: {type: array, items: {type: string}}
+        members: {type: array, items: {type: string}, description: "Direct members only: a department's list leaves out the people in its teams."}
+        kind: {$ref: "#/components/schemas/GroupKind"}
+        parent: {type: string, description: "The group whose apps this one may use: a team's department."}
+    GroupKind: {type: string, enum: [department, team, group]}
     GroupRequest:
       type: object
       additionalProperties: false
       required: [name]
       properties:
         name: {type: string, pattern: "^[a-z0-9][a-z0-9._-]{1,62}$"}
+        kind: {$ref: "#/components/schemas/GroupKind"}
+        parent: {type: string, minLength: 1, description: A team's department; only a team has one.}
+    GroupStructure:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {$ref: "#/components/schemas/GroupKind"}
+        parent: {type: string, minLength: 1, description: A team's department; only a team has one.}
     MemberChange:
       type: object
       additionalProperties: false
@@ -1364,6 +1593,29 @@ components:
         seq: {type: integer, description: "The position, from 0."}
         at: {type: string, format: date-time}
         item: {$ref: "#/components/schemas/TranscriptItem"}
+    Action:
+      type: object
+      additionalProperties: false
+      description: One action of a person, an agent, the operator or a machine.
+      required: [id, actorKind, actor, action, targets, startedAt]
+      properties:
+        id: {type: string, pattern: "^[1-9][0-9]{0,17}$"}
+        actorKind: {type: string, enum: [person, agent, operator, machine]}
+        actor: {type: string, description: "The account, cell-operator, or the machine's name."}
+        action: {type: string, description: "The API operation (createUser), what the operator ran (update, restart, backup), or join or leave of a machine."}
+        targets: {type: array, items: {type: string}, description: "What it acted on, as kind/name (app/wiki, user/alice, node/n2), or cell for the cell's settings."}
+        task: {type: string, description: The task an agent or a change acted in.}
+        detail: {type: string, description: "What it did in a few words, or why it failed."}
+        outcome: {type: string, enum: [succeeded, accepted, failed, rolledBack], description: "Accepted is a proposed change that waits for an approval. Absent while it runs, or if the API stopped before it ended."}
+        startedAt: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time}
+    ActionPage:
+      type: object
+      additionalProperties: false
+      required: [actions]
+      properties:
+        actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
+        next: {type: string, description: "The before of the next page; absent on the last."}
     Note:
       type: object
       additionalProperties: false

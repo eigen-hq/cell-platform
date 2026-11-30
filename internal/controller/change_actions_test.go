@@ -17,6 +17,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -669,6 +670,98 @@ func TestChangeActionValidation(t *testing.T) {
 			t.Errorf("checks %s: %v", name, err)
 		}
 	}
+}
+
+// A manager's approval holds for the apps of their departments: when the
+// change starts, its app, as it is and as the change makes it, must still be
+// one of them. One that left them fails unstarted, holding nothing, with the
+// approval as the manager wrote it; one that changed otherwise starts.
+func TestApprovalWithinScope(t *testing.T) {
+	ctx := context.Background()
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "scoped"}, Spec: cellv1.AppSpec{
+		Version: "1.0",
+		Source:  cellv1.Source{Image: &cellv1.ImageSource{Repository: "traefik/whoami"}},
+		Access:  cellv1.Access{Subdomain: "scoped", Port: 80, Groups: []string{"sales"}, Auth: cellv1.Auth{Mode: "proxy"}},
+	}}
+	if err := k8s.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	defer removeApp(t, app)
+	update := func(f func(*cellv1.App)) {
+		t.Helper()
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var a cellv1.App
+			if err := k8s.Get(ctx, client.ObjectKey{Name: "scoped"}, &a); err != nil {
+				return err
+			}
+			f(&a)
+			return k8s.Update(ctx, &a)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	approved := func(name, action, patch string, uid types.UID, scope ...string) *cellv1.ChangeRequest {
+		t.Helper()
+		cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: cellv1.ChangeRequestSpec{
+			App: "scoped", Action: action, Requester: cellv1.Requester{Kind: "Agent", Name: "ops"},
+			Approval: cellv1.Approval{Required: true, Decision: "Approved", By: "lena", Scope: scope, AppUID: string(uid)}}}
+		if patch != "" {
+			cr.Spec.Patch = &apiextensionsv1.JSON{Raw: []byte(patch)}
+		}
+		if err := k8s.Create(ctx, cr); err != nil {
+			t.Fatal(err)
+		}
+		return cr
+	}
+	refused := func(cr *cellv1.ChangeRequest, why string) {
+		t.Helper()
+		done := changePhase(t, cr.Name, cellv1.RunFailed)
+		if !strings.Contains(done.Status.Message, why) || done.Status.StartedAt != nil || done.Status.FinishedAt == nil {
+			t.Errorf("%s: %+v", cr.Name, done.Status)
+		}
+		if done.Spec.Approval.Decision != "Approved" || !slices.Equal(done.Spec.Approval.Scope, cr.Spec.Approval.Scope) || done.Spec.Approval.AppUID != cr.Spec.Approval.AppUID {
+			t.Errorf("%s: approval changed to %+v", cr.Name, done.Spec.Approval)
+		}
+		eventually(t, func() error {
+			var a cellv1.App
+			if err := k8s.Get(ctx, client.ObjectKey{Name: "scoped"}, &a); err != nil {
+				return err
+			}
+			if h := a.Annotations[lockKey]; h != "" {
+				return fmt.Errorf("still held by %s", h)
+			}
+			return nil
+		})
+	}
+	const outside = "no longer open only to the departments of lena"
+	refused(approved("scoped-other", "restart", "", app.UID, "finance"), outside)
+	refused(approved("scoped-widen", "update", `{"access":{"groups":["sales","finance"]}}`, app.UID, "sales"), outside)
+	update(func(a *cellv1.App) { a.Spec.Version = "1.1" })
+	approved("scoped-in", "restart", "", app.UID, "sales", "sales-east")
+	eventually(t, func() error {
+		var cr cellv1.ChangeRequest
+		if err := k8s.Get(ctx, client.ObjectKey{Name: "scoped-in"}, &cr); err != nil {
+			return err
+		}
+		if cr.Status.StartedAt == nil {
+			return fmt.Errorf("not started: %+v", cr.Status)
+		}
+		return nil
+	})
+
+	// Removed and installed again under its name, open to the same
+	// department, it is another app than the one decided on.
+	decided := app.UID
+	removeApp(t, app)
+	again := app.DeepCopy()
+	again.ObjectMeta = metav1.ObjectMeta{Name: "scoped"}
+	if err := k8s.Create(ctx, again); err != nil {
+		t.Fatal(err)
+	}
+	if again.UID == decided {
+		t.Fatal("the app kept its UID")
+	}
+	refused(approved("scoped-replaced", "restart", "", decided, "sales"), "was installed again after lena approved")
 }
 
 // A restart is a change without backup or rollback: every Deployment and

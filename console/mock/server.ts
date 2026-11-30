@@ -85,6 +85,12 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
       return c.modelsUsage;
     case "GET backup-target":
       return c.backupTarget;
+    case "GET security":
+      return c.security;
+    case "GET login-policy":
+      return c.loginPolicy;
+    case "GET actions":
+      return { actions: c.actions };
 
     case "POST changes/:name/approve":
     case "POST changes/:name/reject": {
