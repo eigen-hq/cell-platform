@@ -83,11 +83,14 @@ func TestManagerDecides(t *testing.T) {
 	// A scope set by whoever proposed the change does not stay.
 	planted := waiting("wiki-update", "wiki", "update", `{"version":"2"}`)
 	planted.Spec.Approval.Scope, planted.Spec.Approval.AppUID = []string{"wiki"}, "wiki-uid"
+	// One of their app that is done they see as a viewer does.
+	done := waiting("crm-done", "crm", "update", `{"version":"1"}`)
+	done.Status.Phase = cellv1.RunSucceeded
 	h := newHarness(t, app("crm", "sales"), app("board", "sales-east"), app("wiki"), app("ledger", "sales", "finance"),
 		waiting("crm-update", "crm", "update", `{"version":"2"}`),
 		waiting("board-restart", "board", "restart", ""),
 		waiting("crm-restore", "crm", "restore", ""),
-		planted,
+		planted, done,
 		waiting("ledger-update", "ledger", "update", `{"version":"2"}`),
 		waiting("crm-open", "crm", "update", `{"access":{"groups":[]}}`),
 		waiting("crm-unset", "crm", "update", `{"access":null}`),
@@ -121,7 +124,7 @@ func TestManagerDecides(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]bool{"crm-update": true, "board-restart": true, "crm-restore": true, "crm-team": true, "crm-port": true, "crm-case": false,
-		"wiki-update": false, "ledger-update": false, "crm-open": false, "crm-unset": false, "crm-widen": false, "crm-remove": false, "shop-install": false} {
+		"wiki-update": false, "ledger-update": false, "crm-open": false, "crm-unset": false, "crm-widen": false, "crm-remove": false, "shop-install": false, "crm-done": false} {
 		if may[name] != want {
 			t.Errorf("manager may decide %s: %v, want %v", name, may[name], want)
 		}

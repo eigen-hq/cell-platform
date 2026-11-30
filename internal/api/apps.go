@@ -225,12 +225,12 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 	return v, err
 }
 
-// viewChangeFor is a change as the caller sees it. One the caller decides
-// on (mine) they see whole, as they must to decide.
+// viewChangeFor is a change as the caller sees it. One the caller may decide
+// now they see whole, as they must to decide; once decided, as a viewer.
 func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, mine bool) changeView {
 	v := viewChange(cr)
 	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
-	if mine || !forViewer(c) {
+	if v.MayDecide || !forViewer(c) {
 		return v
 	}
 	v.Patch, v.Message = json.RawMessage("null"), ""
