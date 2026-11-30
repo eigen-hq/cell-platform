@@ -75,6 +75,175 @@ func TestWarnings(t *testing.T) {
 	}
 }
 
+// A change a task proposed (E-109) warns IT of each failure once: while its
+// task follows it once the task heard the news, after a fallback at once,
+// and its diagnose tasks mail nobody. Good news and old news warn nobody.
+func TestChangeWarnings(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now()
+	at := metav1.NewTime(now)
+	m := cell.Mail{Host: "smtp.example.com", Port: 587, From: "cell@example.com"}
+	checks := []cellv1.Check{{Kind: "noRestarts", For: 3600}, {Kind: "memoryBelow", Max: 1 << 30, For: 86400}}
+	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "wiki-update"},
+		Spec: cellv1.ChangeRequestSpec{App: "wiki", Task: "asked", Checks: checks},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, Message: "app healthy", FinishedAt: &at, FollowedBy: followTask,
+			Checks: make([]cellv1.CheckResult, 2)}}
+	c := fakeClient(k8s.Scheme(), cr,
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-config"}, Data: map[string]string{"domain": "cell.example.com"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-mail"}, Data: m.Data()})
+	var bodies []string
+	r := changeWarnings{&WarningReconciler{Client: c, Reader: c, Now: func() time.Time { return now },
+		Recipients: func(context.Context) ([]string, error) { return []string{"it@example.com"}, nil },
+		Send: func(_ context.Context, _ cell.Mail, _ []string, _, body string) error {
+			bodies = append(bodies, body)
+			return nil
+		}}}
+	run := func(name string) {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: name}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update := func(f func()) {
+		t.Helper()
+		if err := c.Get(ctx, client.ObjectKey{Name: cr.Name}, cr); err != nil {
+			t.Fatal(err)
+		}
+		f()
+		if err := c.Status().Update(ctx, cr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(i int, state, msg string) {
+		t.Helper()
+		update(func() { cr.Status.Checks[i] = cellv1.CheckResult{State: state, Message: msg, At: &at} })
+	}
+	// The task heard the news: the operator records it on the change.
+	tell := func() {
+		t.Helper()
+		update(func() { cr.Status.Told = cell.NewsID(news(cr)) })
+	}
+	tell()
+	run(cr.Name)
+	if len(bodies) != 0 {
+		t.Fatalf("good news warned: %q", bodies)
+	}
+	// A failure waits until the task heard it.
+	check(0, checkFailed, "1 container restarts")
+	run(cr.Name)
+	if len(bodies) != 0 {
+		t.Fatalf("warned before the task heard: %q", bodies)
+	}
+	tell()
+	run(cr.Name)
+	run(cr.Name)
+	if len(bodies) != 1 || !strings.Contains(bodies[0], "Cause: check no restarts for 1h0m0s of change wiki-update failed: 1 container restarts\n") ||
+		!strings.Contains(bodies[0], "The agent that proposed the change is looking into it") {
+		t.Fatalf("failed check: %q", bodies)
+	}
+	// The watch is over with the same failure, then another check fails.
+	check(1, checkPassed, "peak 300Mi")
+	tell()
+	run(cr.Name)
+	check(1, checkFailed, "reached 1Gi")
+	tell()
+	run(cr.Name)
+	if len(bodies) != 2 || !strings.Contains(bodies[1], "check memory below") || strings.Contains(bodies[1], "no restarts") {
+		t.Fatalf("second check: %q", bodies)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: cr.Name}, cr); err != nil || cr.Annotations[WarnedAnnotation] != "check-0,check-1" {
+		t.Fatalf("marked %q %v", cr.Annotations[WarnedAnnotation], err)
+	}
+	// A fallback opens its diagnose tasks, here before the change's mail:
+	// they carry the change's mark and mail nobody, the change warns at once
+	// of what IT has not heard, its failed end.
+	update(func() {
+		cr.Status.FollowedBy, cr.Status.Phase, cr.Status.Message = followDiagnose, cellv1.RunRolledBack, "check failed"
+	})
+	for i := range cr.Status.Checks {
+		if err := (&ChangeReconciler{Client: c}).diagnoseCheck(ctx, cr, i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var opened cellv1.TaskList
+	if err := c.List(ctx, &opened); err != nil || len(opened.Items) != 2 {
+		t.Fatalf("diagnose tasks %+v %v", opened.Items, err)
+	}
+	for _, d := range opened.Items {
+		if d.Annotations[WarnedAnnotation] != "with change wiki-update" {
+			t.Errorf("diagnose task %s not marked: %v", d.Name, d.Annotations)
+		}
+	}
+	run(cr.Name)
+	run(cr.Name)
+	if len(bodies) != 3 || !strings.Contains(bodies[2], "Cause: change wiki-update ended RolledBack (check failed)\n") ||
+		!strings.Contains(bodies[2], "The ops agent is looking into it") {
+		t.Fatalf("after the fallback: %q", bodies)
+	}
+	// A change that rolled back, with its failed check, is one mail.
+	failed := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "wiki-fix"},
+		Spec: cellv1.ChangeRequestSpec{App: "wiki", Task: "asked", Checks: checks[:1]},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunRolledBack, Message: "check failed", FinishedAt: &at, FollowedBy: followTask,
+			Checks: []cellv1.CheckResult{{State: checkFailed, Message: "2 container restarts", At: &at}}}}
+	failed.Status.Told = cell.NewsID(news(failed))
+	if err := c.Create(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Status().Update(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	run(failed.Name)
+	run(failed.Name)
+	if len(bodies) != 4 || !strings.Contains(bodies[3], "Cause: change wiki-fix ended RolledBack (check failed); check no restarts for 1h0m0s of change wiki-fix failed: 2 container restarts\n") {
+		t.Fatalf("rolled back: %q", bodies)
+	}
+	// Facts older than the warning's hour warn nobody, unwarned as they are,
+	// also when the fallback comes late: the change's own times count.
+	if err := c.Get(ctx, client.ObjectKey{Name: cr.Name}, cr); err != nil {
+		t.Fatal(err)
+	}
+	cr.Annotations = nil
+	if err := c.Update(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	old := metav1.NewTime(now.Add(-2 * time.Hour))
+	for _, by := range []string{followTask, followDiagnose} {
+		update(func() {
+			cr.Status.FollowedBy, cr.Status.FinishedAt = by, &old
+			for i := range cr.Status.Checks {
+				cr.Status.Checks[i].At = &old
+			}
+			cr.Status.Told = cell.NewsID(news(cr))
+		})
+		run(cr.Name)
+	}
+	if len(bodies) != 4 {
+		t.Fatalf("old facts warned: %q", bodies)
+	}
+}
+
+// A change a task proposed that ended before the operator followed changes
+// has no follow-up: it does not warn itself, so its diagnose tasks do.
+func TestUnfollowedChangeWarnsThroughItsTasks(t *testing.T) {
+	ctx := context.Background()
+	at := metav1.NewTime(time.Now())
+	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "wiki-update"},
+		Spec: cellv1.ChangeRequestSpec{App: "wiki", Task: "asked", Checks: []cellv1.Check{{Kind: "noRestarts", For: 86400}}},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, FinishedAt: &at,
+			Checks: []cellv1.CheckResult{{State: checkFailed, Message: "1 container restarts", At: &at}}}}
+	c := fakeClient(k8s.Scheme(), cr)
+	if err := (&ChangeReconciler{Client: c}).diagnoseCheck(ctx, cr, 0); err != nil {
+		t.Fatal(err)
+	}
+	var opened cellv1.TaskList
+	if err := c.List(ctx, &opened); err != nil || len(opened.Items) != 1 || opened.Items[0].Annotations[WarnedAnnotation] != "" {
+		t.Fatalf("diagnose task of an unfollowed change: %+v %v", opened.Items, err)
+	}
+	if warnsItself(cr) {
+		t.Error("an unfollowed change warns itself")
+	}
+}
+
 // The message is plain text with one line per header; a line break in a
 // header is refused.
 func TestMailSettingsRoundTrip(t *testing.T) {

@@ -222,6 +222,11 @@ spec:
               rule: self.action in ['update', 'install', 'restart'] || !has(self.checks)
           status:
             properties:
+              answered:
+                description: |-
+                  Answered is the last news its task answered with a receipt, as a hash
+                  like told: the operator follows a news until then.
+                type: string
               appUID:
                 description: AppUID binds the change to the app it started on.
                 type: string
@@ -286,6 +291,16 @@ spec:
               finishedAt:
                 format: date-time
                 type: string
+              followedBy:
+                description: |-
+                  FollowedBy is who hears how the change went (E-109): Task, the task
+                  that proposed it, woken with each news; Diagnose, diagnose tasks, as
+                  for a change no task proposed, because its task could not take the
+                  news. Empty for a change no task follows.
+                enum:
+                - Task
+                - Diagnose
+                type: string
               message:
                 type: string
               phase:
@@ -315,6 +330,11 @@ spec:
                 type: string
               startedAt:
                 format: date-time
+                type: string
+              told:
+                description: |-
+                  Told is the last news its task heard, as a hash: new news wakes the
+                  task again.
                 type: string
             type: object
         required:

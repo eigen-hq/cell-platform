@@ -347,7 +347,7 @@ func (r *ChangeReconciler) pass(ctx context.Context, cr *cellv1.ChangeRequest, c
 func (r *ChangeReconciler) diagnoseCheck(ctx context.Context, cr *cellv1.ChangeRequest, i int) error {
 	res := cr.Status.Checks[i]
 	cause := fmt.Sprintf("change %s: check %s %s", cr.Name, describe(cr.Spec.Checks[i]), strings.ToLower(res.State))
-	return openDiagnose(ctx, r, cr.Spec.App, cause, res.Message+"\n\nThe change: "+cr.Spec.Reason)
+	return openDiagnose(ctx, r, cr.Spec.App, cause, res.Message+"\n\nThe change: "+cr.Spec.Reason, warnedFor(cr))
 }
 
 // verify runs the checks while the change holds the app. healthy is the
@@ -410,8 +410,9 @@ func (r *ChangeReconciler) verify(ctx context.Context, cr *cellv1.ChangeRequest,
 		if !ready && later == nil {
 			msg = "checks done, waiting for the app to be healthy again"
 		} else {
+			// The task that proposed the change hears of it instead (E-109).
 			for i, res := range cr.Status.Checks {
-				if res.State == checkInconclusive {
+				if res.State == checkInconclusive && cr.Spec.Task == "" {
 					if err := r.diagnoseCheck(ctx, cr, i); err != nil {
 						return ctrl.Result{}, err
 					}
@@ -470,7 +471,8 @@ func watching(cr *cellv1.ChangeRequest) string {
 }
 
 // watch goes on with the checks of a change that succeeded, without the
-// app. A check that fails or stays inconclusive opens a diagnose task.
+// app. A check that fails or stays inconclusive opens a diagnose task, or
+// is news for the task that follows the change (E-109).
 func (r *ChangeReconciler) watch(ctx context.Context, cr *cellv1.ChangeRequest) (ctrl.Result, error) {
 	now := r.now()
 	end := func(msg string) (ctrl.Result, error) {
@@ -508,7 +510,7 @@ func (r *ChangeReconciler) watch(ctx context.Context, cr *cellv1.ChangeRequest) 
 		// The task comes first: a status written without it would not
 		// open it again.
 		for i, res := range cr.Status.Checks {
-			if before[i].State == "" && (res.State == checkFailed || res.State == checkInconclusive) {
+			if cr.Status.FollowedBy != followTask && before[i].State == "" && (res.State == checkFailed || res.State == checkInconclusive) {
 				if err := r.diagnoseCheck(ctx, cr, i); err != nil {
 					return ctrl.Result{}, err
 				}

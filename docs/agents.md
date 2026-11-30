@@ -148,7 +148,9 @@ The checks start two minutes after the app is healthy with the change. The opera
 
 While a change is in its verify window, no other change of the same app starts. The next change of the app ends the watch of the one before. The task page shows Verify and Watch as stages, with their results.
 
-*Planned* (backlog: Checks on a change, The agent follows its change): changing the checks before you approve, checks on response time and on log lines, the task itself reopening with the finding and IT warned, the agent writing the receipt, and the data a rollback would lose shown before you approve.
+**Runs today** (E-109): a change an agent proposed is followed by its own task instead of a new diagnosis task. When the change ends, when a longer check fails and when its watch is over, the task gets *News from the platform* and the agent goes on in the same conversation: it reads the change and answers with a receipt, *Worked*, *Did not work* or *Unclear*, which the task page shows on Done. A change that did not work leads to a new proposal or to an answer that says why not; after three failed changes in one task the agent proposes no more there. IT gets one mail for each failure. A task that was stopped, waits for your answer, ends without a receipt, or whose agent is paused or gone hands the change to a diagnosis task, as above.
+
+*Planned* (backlog: Checks on a change): changing the checks before you approve, checks on response time and on log lines, and the data a rollback would lose shown before you approve.
 
 ## The impact of every change
 

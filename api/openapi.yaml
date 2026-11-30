@@ -1287,12 +1287,13 @@ components:
           type: object
           nullable: true
           additionalProperties: false
-          description: "The last reply of a person; the transcript keeps every one."
+          description: "The last reply: a person's, or the platform's news of a change the task proposed (E-109). The transcript keeps every one."
           required: [by, at, text]
           properties:
-            by: {type: string}
+            by: {type: string, description: "The person, or cell-operator for the platform's news."}
             at: {type: string, format: date-time}
             text: {type: string}
+            change: {type: string, description: "The reply is the platform's news of this change: the answer to it carries a receipt for it."}
         stopped:
           type: object
           nullable: true
@@ -1449,6 +1450,14 @@ components:
               why: {type: string, maxLength: 1000, description: "What it does and costs, and why you recommend it or not."}
               change: {type: string, maxLength: 253, description: "The change you proposed in this task for this option. At most one option names a change."}
               recommended: {type: boolean, description: "The option you recommend; at most one."}
+        receipt:
+          type: object
+          additionalProperties: false
+          description: "Whether a change you proposed in this task did what you proposed it for, once it ended (E-109). Required in the answer to the platform's news of a change; the findings carry the evidence."
+          required: [change, outcome]
+          properties:
+            change: {type: string, minLength: 1, maxLength: 253, description: "The change, as the news names it."}
+            outcome: {type: string, enum: [worked, didNotWork, unclear], description: "worked: it applied and fixed what it was for (never for a change that rolled back or failed); didNotWork: it did not; unclear: the evidence does not tell yet."}
     Node:
       type: object
       additionalProperties: false

@@ -277,6 +277,10 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, c *Caller) error
 
 // --- changes to apps -------------------------------------------------------
 
+// maxFailedChanges is how many changes of one task may fail or roll back
+// before the agent proposes no more in it.
+const maxFailedChanges = 3
+
 // record writes a ChangeRequest for the caller. It never carries a
 // decision: an admin approves or rejects it in a call of its own (A-10).
 func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, spec cellv1.ChangeRequestSpec) error {
@@ -290,6 +294,21 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 		// Under its Agent's name; the task names the account.
 		spec.Requester = cellv1.Requester{Kind: "Agent", Name: agentOf(ctx).Name}
 		spec.Task = task.Name
+		// The news of each change wakes the task again (E-109): a cap keeps
+		// changes that do not work from going round without end.
+		var changes cellv1.ChangeRequestList
+		if err := s.Kube.List(ctx, &changes); err != nil {
+			return err
+		}
+		n := 0
+		for _, cr := range changes.Items {
+			if cr.Spec.Task == task.Name && (cr.Status.Phase == cellv1.RunFailed || cr.Status.Phase == cellv1.RunRolledBack) {
+				n++
+			}
+		}
+		if n >= maxFailedChanges {
+			return errorf(http.StatusConflict, "%d changes of task %s failed or rolled back: propose no more, answer with what they showed", n, task.Name)
+		}
 	}
 	spec.Approval = cellv1.Approval{Required: true}
 	if spec.Risk == "" {

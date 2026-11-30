@@ -117,11 +117,23 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if err := release(); err != nil {
 			return ctrl.Result{}, err
 		}
+		var res ctrl.Result
 		if cr.Status.Phase == cellv1.RunSucceeded && watching(&cr) != "" {
-			return r.watch(ctx, &cr)
+			var err error
+			if res, err = r.watch(ctx, &cr); err != nil {
+				return res, err
+			}
+		} else {
+			r.passes.Delete(passKey(&cr))
 		}
-		r.passes.Delete(passKey(&cr))
-		return ctrl.Result{}, nil
+		if cr.Status.FollowedBy != followTask {
+			return res, nil
+		}
+		follow, err := r.followUp(ctx, &cr)
+		if err != nil || res.RequeueAfter == 0 || (follow.RequeueAfter > 0 && follow.RequeueAfter < res.RequeueAfter) {
+			return follow, err
+		}
+		return res, nil
 	}
 	set := func(phase cellv1.RunPhase, msg string, after time.Duration) (ctrl.Result, error) {
 		if cr.Status.Phase == phase && cr.Status.Message == msg {
@@ -140,6 +152,11 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return set(cr.Status.Phase, "stopping backup "+cr.Status.Backup+" before ending: "+msg, 2*time.Second)
 		}
 		cr.Status.Phase, cr.Status.Message, cr.Status.FinishedAt = phase, msg, ptr(metav1.NewTime(r.now()))
+		// The task that proposed the change hears how it went (E-109); a
+		// person rejected it, so there is nothing to follow.
+		if cr.Spec.Task != "" && phase != cellv1.RunRejected {
+			cr.Status.FollowedBy = followTask
+		}
 		if err := r.Status().Update(ctx, &cr); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -585,11 +602,13 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 	}
 	// A restart that failed a check changed neither spec nor data, so the
 	// app is not marked as needing attention for it: the agent is asked
-	// here.
+	// here, unless the task that proposed it follows it (E-109).
 	verify := func() (ctrl.Result, error) {
 		return r.verify(ctx, cr, app, app.Generation, "app restarted and healthy", func(why string) (ctrl.Result, error) {
-			if err := openDiagnose(ctx, r, app.Name, "change "+cr.Name+": "+why, cr.Spec.Reason); err != nil {
-				return ctrl.Result{}, err
+			if cr.Spec.Task == "" {
+				if err := openDiagnose(ctx, r, app.Name, "change "+cr.Name+": "+why, cr.Spec.Reason, ""); err != nil {
+					return ctrl.Result{}, err
+				}
 			}
 			return end(cellv1.RunFailed, why+"; spec and data are unchanged, nothing to roll back")
 		}, set, end)
