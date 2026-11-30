@@ -145,6 +145,28 @@ show_once() {
 
 private_ip() { [[ $1 =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[01])\.) ]]; }
 
+# mail_address prints the address of the cell's own mail server, from the
+# ingress address $1 and the source $2 its mail leaves with (E-121): the
+# ingress address, when mail leaves from it or from a private address behind
+# it (1:1 NAT). Else nothing: the mail certificate is checked over the ingress
+# (E-53), and receivers check the address mail leaves with (SPF, PTR).
+mail_address() {
+  private_ip "$1" || [ "$1" = 127.0.0.1 ] && return 0
+  [ -z "$2" ] || private_ip "$2" || [ "$2" = "$1" ] || return 0
+  echo "$1"
+}
+
+# no_mail_server stops the run while a mail server an earlier run started is
+# there, on a cell that has no own one now (E-121): moving or removing it, and
+# the mail it holds, is the admin's.
+no_mail_server() {
+  local out
+  if out=$(kubectl -n cell-system get deploy/mail -o name 2>&1); then
+    die "an earlier run started the cell's own mail server, which now runs only where the cell's mail leaves from its address $CELL_INGRESS_IP (E-121). Make the server send from that address, or use another mail server (console, System mail) and remove the own one: kubectl -n cell-system delete deploy/mail configmap/cell-mail-dns (its mail stays in its volumes). Then run the installer again."
+  fi
+  [[ $out == *NotFound* ]] || die "read deployment cell-system/mail: $out"
+}
+
 # private_addrs prints the private IPv4 addresses (ip -o -4 addr on stdin) of
 # network cards: interfaces with a device under the sysfs net dir $1, not
 # bridges or tunnels like docker0 or flannel.
