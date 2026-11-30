@@ -18,6 +18,8 @@ type Mailbox struct {
 	Created     time.Time  `json:"created"`
 	Used        int64      `json:"used"`
 	Passwords   []Password `json:"passwords"`
+	// Owner is the fixed id of the person it was made for.
+	Owner string `json:"-"`
 }
 
 // Password is an app password a mail client logs in with. Its secret is
@@ -37,6 +39,7 @@ type account struct {
 	Created     time.Time `json:"createdAt"`
 	Used        int64     `json:"usedDiskQuota"`
 	Address     string    `json:"emailAddress"`
+	ExternalID  *string   `json:"externalId"`
 	Credentials map[string]struct {
 		ID          string    `json:"credentialId"`
 		Type        string    `json:"@type"`
@@ -47,6 +50,9 @@ type account struct {
 
 func (a account) mailbox() Mailbox {
 	m := Mailbox{Name: a.Name, Address: a.Address, Description: a.Description, Created: a.Created, Used: a.Used, Passwords: []Password{}}
+	if a.ExternalID != nil {
+		m.Owner = *a.ExternalID
+	}
 	for _, c := range a.Credentials {
 		if c.Type == "AppPassword" {
 			m.Passwords = append(m.Passwords, Password{ID: c.ID, Description: c.Description, Created: c.Created})
@@ -102,9 +108,9 @@ func (c *Client) List(ctx context.Context) ([]Mailbox, error) {
 	return out, nil
 }
 
-// Create makes the mailbox <name>@<domain>; description is the person's
-// name. It has no password until AddPassword.
-func (c *Client) Create(ctx context.Context, name, description string) (Mailbox, error) {
+// Create makes the mailbox <name>@<domain> for the person with the fixed id
+// owner; description is their name. It has no password until AddPassword.
+func (c *Client) Create(ctx context.Context, name, description, owner string) (Mailbox, error) {
 	domain, err := c.domainID(ctx)
 	if err != nil {
 		return Mailbox{}, err
@@ -112,7 +118,7 @@ func (c *Client) Create(ctx context.Context, name, description string) (Mailbox,
 	if domain == "" {
 		return Mailbox{}, ErrNotReady
 	}
-	if _, err := c.create(ctx, "Account", map[string]any{"@type": "User", "name": name, "domainId": domain, "description": description}, nil); err != nil {
+	if _, err := c.create(ctx, "Account", map[string]any{"@type": "User", "name": name, "domainId": domain, "description": description, "externalId": owner}, nil); err != nil {
 		return Mailbox{}, err
 	}
 	a, err := c.account(ctx, name)

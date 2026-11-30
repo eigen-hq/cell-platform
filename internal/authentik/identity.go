@@ -46,7 +46,10 @@ func (e *Error) Duplicate() bool {
 
 type User struct {
 	Username, Name, Email string
-	Groups                []string
+	// UID is authentik's fixed id of the account; a later account of the
+	// same username gets another.
+	UID    string
+	Groups []string
 	// Active is false for a locked account.
 	Active bool
 	// LastLogin is when the person last signed in; nil for never.
@@ -55,6 +58,8 @@ type User struct {
 	Joined time.Time
 	// Superuser accounts can change everything in the identity.
 	Superuser bool
+	// Machine is a service account: agents and the platform log in with it.
+	Machine bool
 }
 
 type Group struct {
@@ -140,7 +145,9 @@ func (c *Client) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func userFrom(o map[string]any) (User, error) {
-	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true, Superuser: o["is_superuser"] == true}
+	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true, Superuser: o["is_superuser"] == true,
+		Machine: strings.Contains(fmt.Sprint(o["type"]), "service_account")}
+	u.UID, _ = o["uid"].(string)
 	if s, _ := o["last_login"].(string); s != "" {
 		t, err := time.Parse(time.RFC3339Nano, s)
 		if err != nil {

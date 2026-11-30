@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
 	"github.com/eigen-hq/cell-platform/internal/stalwart"
 )
@@ -30,11 +31,11 @@ func (f *fakeMailboxes) List(context.Context) ([]stalwart.Mailbox, error) {
 	return out, nil
 }
 
-func (f *fakeMailboxes) Create(_ context.Context, name, description string) (stalwart.Mailbox, error) {
+func (f *fakeMailboxes) Create(_ context.Context, name, description, owner string) (stalwart.Mailbox, error) {
 	if _, ok := f.boxes[name]; ok {
 		return stalwart.Mailbox{}, stalwart.ErrExists
 	}
-	f.boxes[name] = &stalwart.Mailbox{Name: name, Address: name + "@example.org", Description: description, Created: time.Now(), Passwords: []stalwart.Password{}}
+	f.boxes[name] = &stalwart.Mailbox{Name: name, Address: name + "@example.org", Description: description, Created: time.Now(), Passwords: []stalwart.Password{}, Owner: owner}
 	return *f.boxes[name], nil
 }
 
@@ -107,6 +108,16 @@ func TestMailboxes(t *testing.T) {
 	for _, u := range []string{"alice", "postmaster", "a..b"} {
 		h.do("POST", "/v0/users", "admin", map[string]any{"username": u, "name": "Name of " + u})
 	}
+	f := h.server.Identity.(*fakeIdentity)
+	f.mu.Lock()
+	f.users["chief"] = authentik.User{Username: "chief", Active: true, Superuser: true}
+	f.users["agent"] = authentik.User{Username: "agent", Active: true, Machine: true}
+	f.mu.Unlock()
+	for _, u := range []string{"chief", "agent"} {
+		if code, _ := h.do("POST", "/v0/users/"+u+"/mailbox", "admin", nil); code != 403 {
+			t.Errorf("mailbox for %s: %d", u, code)
+		}
+	}
 	if code, _ := h.do("POST", "/v0/users/postmaster/mailbox", "admin", nil); code != 409 {
 		t.Errorf("reserved name: %d", code)
 	}
@@ -161,11 +172,25 @@ func TestMailboxes(t *testing.T) {
 	if boxes, _ := field(body, "mailboxes").([]any); len(boxes) != 1 || field(boxes[0], "person") != "removed" {
 		t.Errorf("mail after the person: %v", body)
 	}
+
+	// A new alice does not get the earlier one's mail.
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "alice", "name": "New alice"})
+	_, body = h.do("GET", "/v0/mailboxes", "admin", nil)
+	if boxes, _ := field(body, "mailboxes").([]any); len(boxes) != 1 || field(boxes[0], "person") != "removed" {
+		t.Errorf("earlier mail with a new person: %v", body)
+	}
+	if code, _ := h.do("POST", "/v0/users/alice/mailbox/passwords", "admin", map[string]any{"description": "Phone"}); code != 409 || len(mail.boxes["alice"].Passwords) != 0 {
+		t.Errorf("password for earlier mail: %d", code)
+	}
 	if code, _ := h.do("DELETE", "/v0/users/alice/mailbox", "admin", nil); code != 204 || len(mail.boxes) != 0 {
 		t.Errorf("remove mailbox: %d", code)
 	}
-	if code, _ := h.do("DELETE", "/v0/users/alice/mailbox", "admin", nil); code != 404 {
-		t.Errorf("remove mailbox twice: %d", code)
+	h.do("POST", "/v0/users/alice/mailbox", "admin", nil)
+	if code, _ := h.do("POST", "/v0/users/alice/mailbox/passwords", "admin", map[string]any{"description": "Phone"}); code != 201 {
+		t.Errorf("password for the new mailbox: %d", code)
+	}
+	if code, _ := h.do("DELETE", "/v0/users/nobody/mailbox", "admin", nil); code != 404 {
+		t.Errorf("remove no mailbox: %d", code)
 	}
 }
 
