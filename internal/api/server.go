@@ -129,6 +129,9 @@ type Server struct {
 	// Actions records every changing call and what the operator ran; nil
 	// records nothing.
 	Actions Actions
+	// ContextIndex keeps what people share with people and agents (E-147);
+	// nil answers 503.
+	ContextIndex ContextIndex
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -262,6 +265,11 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v0/remote-agents/{name}", RoleAdmin, s.removeRemoteAgent},
 		{"POST", "/v0/remote-agents/{name}/messages", RoleAgent, s.sendRemoteMessage},
 		{"GET", "/v0/remote-agents/{name}/tasks/{id}", RoleAgent, s.getRemoteTask},
+		{"GET", "/v0/context", RoleNone, s.searchContext},
+		{"POST", "/v0/context", RoleNone, s.createContextEntry},
+		{"GET", "/v0/context/{id}", RoleNone, s.getContextEntry},
+		{"PUT", "/v0/context/{id}", RoleNone, s.updateContextEntry},
+		{"DELETE", "/v0/context/{id}", RoleNone, s.deleteContextEntry},
 	}
 }
 

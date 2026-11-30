@@ -87,6 +87,19 @@ var migrations = []string{
 	create index actions_started on actions (started_at desc, id desc)`,
 	`alter table actions drop constraint actions_actor_kind_check,
 		add constraint actions_actor_kind_check check (actor_kind in ('person', 'agent', 'operator', 'machine'))`,
+	`create table context_entries (
+		id bigint generated always as identity primary key,
+		title text not null check (char_length(title) between 1 and 200),
+		body text not null default '' check (octet_length(body) <= 20000),
+		ref text not null default '',
+		app text not null default '',
+		owner text not null,
+		readers text[] not null check (cardinality(readers) <= 50),
+		created_at timestamptz not null default now(),
+		updated_at timestamptz not null default now(),
+		search tsvector generated always as (setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('simple', body), 'B')) stored);
+	create index context_entries_search on context_entries using gin (search);
+	create index context_entries_readers on context_entries using gin (readers)`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
@@ -447,6 +460,7 @@ type Memory struct {
 	items   map[string][]Item
 	notes   []Note
 	actions []Action
+	entries []ContextEntry
 	ids     int64
 }
 

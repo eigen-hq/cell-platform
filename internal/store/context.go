@@ -1,0 +1,210 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ContextEntry is a piece of knowledge a person shares with the cell's
+// people and the agents working for them (E-147): a text, a link to where
+// the rest lives, or both. Readers name who may read it besides its owner:
+// ReadersAll, Group(name) or User(name).
+type ContextEntry struct {
+	ID    int64  `json:"id,string"`
+	Title string `json:"title"`
+	Body  string `json:"body,omitempty"`
+	Ref   string `json:"ref,omitempty"`
+	// App is the app it is about, empty for the whole cell.
+	App       string    `json:"app,omitempty"`
+	Owner     string    `json:"owner"`
+	Readers   []string  `json:"readers"`
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	// Snippet is where the body matched a search, as plain text.
+	Snippet string `json:"snippet,omitempty"`
+}
+
+// ReadersAll stands for every person of the cell.
+const ReadersAll = "*"
+
+// Group and User name a group's members and one person as readers.
+func Group(name string) string { return "group:" + name }
+func User(name string) string  { return "user:" + name }
+
+// ContextQuery picks the entries a reader sees: those whose readers share
+// one of Principals (ReadersAll, Group and User of the reader), or that
+// User owns. Text, if set, must match title or body, words also as
+// prefixes; App, if set, picks one app's entries, Apps, if not nil, only
+// those of the apps it lists ("" is the cell). ID picks one entry.
+type ContextQuery struct {
+	Text       string
+	App        string
+	Apps       []string
+	Principals []string
+	User       string
+	ID         int64
+	Limit      int
+}
+
+// ErrNoEntry is an entry that is not there, or not the caller's.
+var ErrNoEntry = errors.New("no such entry")
+
+const entryCols = "id, title, body, ref, app, owner, readers, created_at, updated_at"
+
+func scanEntry(row pgx.CollectableRow) (ContextEntry, error) {
+	var e ContextEntry
+	err := row.Scan(&e.ID, &e.Title, &e.Body, &e.Ref, &e.App, &e.Owner, &e.Readers, &e.CreatedAt, &e.UpdatedAt, &e.Snippet)
+	return e, err
+}
+
+// ctxQuery is $1 as a web search (words, "phrases", or, -word) whose
+// words also match as prefixes, so backup finds backups.
+const ctxQuery = `regexp_replace(websearch_to_tsquery('simple', $1)::text, '''(?:[^'']|'''')*''', '\&:*', 'g')::tsquery`
+
+// ContextEntries are the entries q picks, best match first, newest first
+// without Text.
+func (d *DB) ContextEntries(ctx context.Context, q ContextQuery) ([]ContextEntry, error) {
+	if err := d.migrate(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := d.pool.Query(ctx, "select "+entryCols+`,
+			case when $1 = '' then '' else ts_headline('simple', body, `+ctxQuery+`, 'MaxFragments=1, MaxWords=30, MinWords=10, StartSel="", StopSel=""') end
+		from context_entries
+		where (readers && $2::text[] or owner = $3)
+		and ($4::text[] is null or app = any($4))
+		and ($5 = '' or app = $5)
+		and ($6 = 0 or id = $6)
+		and ($1 = '' or search @@ `+ctxQuery+`)
+		order by case when $1 = '' then 0 else ts_rank(search, `+ctxQuery+`) end desc, id desc
+		limit $7`, q.Text, q.Principals, q.User, q.Apps, q.App, q.ID, q.Limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanEntry)
+}
+
+// AddContextEntry adds e as its owner's.
+func (d *DB) AddContextEntry(ctx context.Context, e ContextEntry) (ContextEntry, error) {
+	if err := d.migrate(ctx); err != nil {
+		return ContextEntry{}, err
+	}
+	rows, err := d.pool.Query(ctx, `insert into context_entries (title, body, ref, app, owner, readers)
+		values ($1, $2, $3, $4, $5, $6) returning `+entryCols+", ''", e.Title, e.Body, e.Ref, e.App, e.Owner, e.Readers)
+	if err != nil {
+		return ContextEntry{}, err
+	}
+	return pgx.CollectExactlyOneRow(rows, scanEntry)
+}
+
+// UpdateContextEntry replaces what entry e.ID says and who reads it, if
+// e.Owner owns it.
+func (d *DB) UpdateContextEntry(ctx context.Context, e ContextEntry) (ContextEntry, error) {
+	if err := d.migrate(ctx); err != nil {
+		return ContextEntry{}, err
+	}
+	rows, err := d.pool.Query(ctx, `update context_entries set title = $3, body = $4, ref = $5, app = $6, readers = $7, updated_at = now()
+		where id = $1 and owner = $2 returning `+entryCols+", ''", e.ID, e.Owner, e.Title, e.Body, e.Ref, e.App, e.Readers)
+	if err != nil {
+		return ContextEntry{}, err
+	}
+	out, err := pgx.CollectExactlyOneRow(rows, scanEntry)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ContextEntry{}, fmt.Errorf("%w: %d of %s", ErrNoEntry, e.ID, e.Owner)
+	}
+	return out, err
+}
+
+// DeleteContextEntry deletes entry id, if owner owns it.
+func (d *DB) DeleteContextEntry(ctx context.Context, id int64, owner string) error {
+	if err := d.migrate(ctx); err != nil {
+		return err
+	}
+	tag, err := d.pool.Exec(ctx, "delete from context_entries where id = $1 and owner = $2", id, owner)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = fmt.Errorf("%w: %d of %s", ErrNoEntry, id, owner)
+	}
+	return err
+}
+
+// words splits s as the search does: lowercase runs of letters and digits.
+func words(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+}
+
+// ponytail: the double matches every query word as a prefix of a word in
+// title or body and knows no or, phrases or ranking; the contract test
+// asks no more of it.
+func (m *Memory) ContextEntries(_ context.Context, q ContextQuery) ([]ContextEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []ContextEntry{}
+	for _, e := range slices.Backward(m.entries) {
+		seen := e.Owner == q.User || slices.ContainsFunc(e.Readers, func(r string) bool { return slices.Contains(q.Principals, r) })
+		if !seen || (q.Apps != nil && !slices.Contains(q.Apps, e.App)) || (q.App != "" && e.App != q.App) || (q.ID != 0 && e.ID != q.ID) {
+			continue
+		}
+		have := words(e.Title + " " + e.Body)
+		if !all(words(q.Text), func(w string) bool {
+			return slices.ContainsFunc(have, func(h string) bool { return strings.HasPrefix(h, w) })
+		}) {
+			continue
+		}
+		e.Readers = slices.Clone(e.Readers)
+		out = append(out, e)
+		if len(out) == q.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func all[T any](s []T, f func(T) bool) bool { return !slices.ContainsFunc(s, func(v T) bool { return !f(v) }) }
+
+func (m *Memory) AddContextEntry(_ context.Context, e ContextEntry) (ContextEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.ids++
+	e.ID, e.CreatedAt, e.UpdatedAt, e.Snippet = m.ids, time.Now().UTC(), time.Now().UTC(), ""
+	e.Readers = slices.Clone(e.Readers)
+	m.entries = append(m.entries, e)
+	return e, nil
+}
+
+func (m *Memory) entry(id int64, owner string) (int, error) {
+	i := slices.IndexFunc(m.entries, func(e ContextEntry) bool { return e.ID == id && e.Owner == owner })
+	if i < 0 {
+		return 0, fmt.Errorf("%w: %d of %s", ErrNoEntry, id, owner)
+	}
+	return i, nil
+}
+
+func (m *Memory) UpdateContextEntry(_ context.Context, e ContextEntry) (ContextEntry, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i, err := m.entry(e.ID, e.Owner)
+	if err != nil {
+		return ContextEntry{}, err
+	}
+	old := m.entries[i]
+	e.CreatedAt, e.UpdatedAt, e.Snippet, e.Readers = old.CreatedAt, time.Now().UTC(), "", slices.Clone(e.Readers)
+	m.entries[i] = e
+	return e, nil
+}
+
+func (m *Memory) DeleteContextEntry(_ context.Context, id int64, owner string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i, err := m.entry(id, owner)
+	if err != nil {
+		return err
+	}
+	m.entries = slices.Delete(m.entries, i, i+1)
+	return nil
+}

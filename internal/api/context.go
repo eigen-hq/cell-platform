@@ -1,0 +1,260 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/eigen-hq/cell-platform/internal/store"
+)
+
+// ContextIndex keeps what people share with the cell's people and the
+// agents working for them (E-147), in the platform database.
+type ContextIndex interface {
+	ContextEntries(ctx context.Context, q store.ContextQuery) ([]store.ContextEntry, error)
+	AddContextEntry(ctx context.Context, e store.ContextEntry) (store.ContextEntry, error)
+	UpdateContextEntry(ctx context.Context, e store.ContextEntry) (store.ContextEntry, error)
+	DeleteContextEntry(ctx context.Context, id int64, owner string) error
+}
+
+// Bounds of an entry: a body stays under what one agent tool call hands
+// its model (30,000 bytes); longer documents are linked by ref.
+const (
+	maxEntryTitle   = 200
+	maxEntryBody    = 20000
+	maxEntryRef     = 2048
+	maxEntryReaders = 50
+)
+
+var entryReader = regexp.MustCompile(`^(\*|(group|user):[^\x00-\x1f\x7f]{1,150})$`)
+
+type contextRequest struct {
+	Title   string   `json:"title"`
+	Body    string   `json:"body"`
+	Ref     string   `json:"ref"`
+	App     string   `json:"app"`
+	Readers []string `json:"readers"`
+}
+
+func (s *Server) contextIndex() (ContextIndex, error) {
+	if s.ContextIndex == nil {
+		return nil, errorf(http.StatusServiceUnavailable, "the cell has no platform database")
+	}
+	return s.ContextIndex, nil
+}
+
+// reader is whom a call reads the index as. A person reads what is shared
+// with them, their groups and the groups whose apps they may use (a team's
+// department). What an agent reads lands in its task's transcript, which
+// every admin reads and continues, so an agent reads only what every admin
+// may: what is shared with everyone or with the admins, about what its task
+// is about by the rule of the notes (noteScopes).
+// ponytail: asks the identity on every call; cache like rights if
+// searches get frequent.
+func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, error) {
+	if c.Role == RoleAgent {
+		q := store.ContextQuery{Principals: []string{store.ReadersAll, store.Group(GroupAdmins)}, Apps: []string{}}
+		read, _ := noteScopes(taskOf(ctx).App)
+		for _, sc := range read {
+			q.Apps = append(q.Apps, sc.Name)
+		}
+		return q, nil
+	}
+	q := store.ContextQuery{User: c.Username}
+	all, err := s.Identity.ListGroups(ctx)
+	if err != nil {
+		return q, identityError(err)
+	}
+	parent := map[string]string{}
+	for _, g := range all {
+		parent[g.Name] = g.Parent
+	}
+	q.Principals = []string{store.ReadersAll, store.User(q.User)}
+	seen := map[string]bool{}
+	for _, g := range c.Groups {
+		for ; g != "" && !seen[g]; g = parent[g] {
+			seen[g] = true
+			q.Principals = append(q.Principals, store.Group(g))
+		}
+	}
+	return q, nil
+}
+
+func entryID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, errorf(http.StatusNotFound, "no entry %q", r.PathValue("id"))
+	}
+	return id, nil
+}
+
+func entryError(err error) error {
+	if errors.Is(err, store.ErrNoEntry) {
+		return errorf(http.StatusNotFound, "%v: only its owner changes an entry", err)
+	}
+	return err
+}
+
+func (s *Server) searchContext(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	ix, err := s.contextIndex()
+	if err != nil {
+		return err
+	}
+	in := r.URL.Query()
+	text, app := in.Get("q"), in.Get("app")
+	if utf8.RuneCountInString(text) > 500 || !utf8.ValidString(text) {
+		return errorf(http.StatusBadRequest, "q: at most 500 characters of UTF-8")
+	}
+	if app != "" && !appName.MatchString(app) {
+		return errorf(http.StatusBadRequest, "app %q is no app name", app)
+	}
+	limit := 10
+	if v := in.Get("limit"); v != "" {
+		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > 20 {
+			return errorf(http.StatusBadRequest, "limit: 1 to 20")
+		}
+	}
+	q, err := s.reader(r.Context(), c)
+	if err != nil {
+		return err
+	}
+	q.Text, q.App, q.Limit = strings.TrimSpace(text), app, limit
+	es, err := ix.ContextEntries(r.Context(), q)
+	if err != nil {
+		return err
+	}
+	for i := range es {
+		es[i].Body = ""
+	}
+	writeJSON(w, http.StatusOK, es)
+	return nil
+}
+
+func (s *Server) getContextEntry(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	ix, err := s.contextIndex()
+	if err != nil {
+		return err
+	}
+	id, err := entryID(r)
+	if err != nil {
+		return err
+	}
+	q, err := s.reader(r.Context(), c)
+	if err != nil {
+		return err
+	}
+	q.ID, q.Limit = id, 1
+	es, err := ix.ContextEntries(r.Context(), q)
+	if err != nil {
+		return err
+	}
+	if len(es) == 0 {
+		return errorf(http.StatusNotFound, "no entry %d that %s may read", id, c.Username)
+	}
+	writeJSON(w, http.StatusOK, es[0])
+	return nil
+}
+
+// entry checks a request and makes it the caller's entry.
+func entry(r *http.Request, c *Caller) (store.ContextEntry, error) {
+	var req contextRequest
+	if err := readJSON(r, &req); err != nil {
+		return store.ContextEntry{}, err
+	}
+	e := store.ContextEntry{
+		Title: strings.TrimSpace(req.Title), Body: strings.TrimSpace(strings.ReplaceAll(req.Body, "\x00", "�")),
+		Ref: strings.TrimSpace(req.Ref), App: req.App, Owner: c.Username, Readers: slices.Compact(slices.Sorted(slices.Values(req.Readers))),
+	}
+	if e.Readers == nil {
+		e.Readers = []string{}
+	}
+	if n := utf8.RuneCountInString(e.Title); n == 0 || n > maxEntryTitle || strings.ContainsFunc(e.Title, func(ch rune) bool { return ch < 0x20 }) {
+		return e, errorf(http.StatusBadRequest, "title: 1 to %d characters on one line", maxEntryTitle)
+	}
+	if len(e.Body) > maxEntryBody || !utf8.ValidString(e.Body) {
+		return e, errorf(http.StatusBadRequest, "body: at most %d bytes of UTF-8; link a longer document by ref", maxEntryBody)
+	}
+	if e.Ref != "" {
+		u, err := url.Parse(e.Ref)
+		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || len(e.Ref) > maxEntryRef {
+			return e, errorf(http.StatusBadRequest, "ref: an http or https URL of at most %d bytes", maxEntryRef)
+		}
+	}
+	if e.Body == "" && e.Ref == "" {
+		return e, errorf(http.StatusBadRequest, "an entry needs a body, a ref or both")
+	}
+	if e.App != "" && !appName.MatchString(e.App) {
+		return e, errorf(http.StatusBadRequest, "app %q is no app name", e.App)
+	}
+	if len(e.Readers) > maxEntryReaders {
+		return e, errorf(http.StatusBadRequest, "readers: at most %d; share with a group instead", maxEntryReaders)
+	}
+	for _, rd := range e.Readers {
+		if !entryReader.MatchString(rd) {
+			return e, errorf(http.StatusBadRequest, "reader %q is none of *, group:<name>, user:<name>", rd)
+		}
+	}
+	return e, nil
+}
+
+func (s *Server) createContextEntry(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	ix, err := s.contextIndex()
+	if err != nil {
+		return err
+	}
+	e, err := entry(r, c)
+	if err != nil {
+		return err
+	}
+	out, err := ix.AddContextEntry(r.Context(), e)
+	if err != nil {
+		return err
+	}
+	affects(r.Context(), "context/"+strconv.FormatInt(out.ID, 10))
+	writeJSON(w, http.StatusCreated, out)
+	return nil
+}
+
+func (s *Server) updateContextEntry(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	ix, err := s.contextIndex()
+	if err != nil {
+		return err
+	}
+	id, err := entryID(r)
+	if err != nil {
+		return err
+	}
+	e, err := entry(r, c)
+	if err != nil {
+		return err
+	}
+	e.ID = id
+	out, err := ix.UpdateContextEntry(r.Context(), e)
+	if err != nil {
+		return entryError(err)
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) deleteContextEntry(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	ix, err := s.contextIndex()
+	if err != nil {
+		return err
+	}
+	id, err := entryID(r)
+	if err != nil {
+		return err
+	}
+	if err := ix.DeleteContextEntry(r.Context(), id, c.Username); err != nil {
+		return entryError(err)
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
