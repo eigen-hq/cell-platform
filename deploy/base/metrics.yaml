@@ -57,7 +57,8 @@ data:
         metric_relabel_configs:
           - action: keep
             source_labels: [__name__]
-            regex: (node|container)_(cpu_usage_seconds_total|memory_working_set_bytes)
+            # container_start_time_seconds changes with every restart: noRestarts.
+            regex: (node|container)_(cpu_usage_seconds_total|memory_working_set_bytes)|container_start_time_seconds
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -83,6 +84,8 @@ spec:
           image: victoriametrics/vmagent:${VICTORIAMETRICS_VERSION}
           args:
             - -promscrape.config=/config/scrape.yaml
+            # A changed config map takes effect without a restart.
+            - -promscrape.configCheckInterval=1m
             - -remoteWrite.url=http://cell-metrics.cell-system.svc.cluster.local:8428/api/v1/write
             # While the store is away the figures wait here, up to this much.
             - -remoteWrite.tmpDataPath=/queue
@@ -218,5 +221,9 @@ spec:
         - podSelector:
             matchLabels:
               app.kubernetes.io/name: cell-api
+        # The operator asks the store for the checks of a change (E-108).
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-operator
       ports:
         - port: 8428

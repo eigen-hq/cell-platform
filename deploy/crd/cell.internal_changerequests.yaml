@@ -118,6 +118,50 @@ spec:
                   Backup to restore (action restore), by name: approvers see what comes
                   back, and the change's own backup cannot be mistaken for "latest".
                 type: string
+              checks:
+                description: Checks the app must pass once it is healthy with the
+                  change (E-108).
+                items:
+                  description: |-
+                    Check is what a change must show beyond the health check, for a span
+                    from when the app is healthy with it: its memory or processor stays
+                    below a limit, or no container restarts. A check that fails while the
+                    change still holds the app fails the change (an update rolls back); one
+                    that fails later opens a diagnose task.
+                  properties:
+                    for:
+                      description: |-
+                        For is how long the check runs, in seconds of whole minutes: the
+                        metrics store measures it by minute.
+                      format: int64
+                      maximum: 604800
+                      minimum: 60
+                      multipleOf: 60
+                      type: integer
+                    kind:
+                      description: |-
+                        Kind: memoryBelow (bytes of all the app's containers together),
+                        cpuBelow (millicores of all its containers together) or noRestarts.
+                      enum:
+                      - memoryBelow
+                      - cpuBelow
+                      - noRestarts
+                      type: string
+                    max:
+                      description: 'Max is the limit the app stays below: bytes or
+                        millicores.'
+                      format: int64
+                      minimum: 1
+                      type: integer
+                  required:
+                  - for
+                  - kind
+                  type: object
+                  x-kubernetes-validations:
+                  - message: memoryBelow and cpuBelow take max, noRestarts takes none
+                    rule: 'self.kind == ''noRestarts'' ? !has(self.max) : has(self.max)'
+                maxItems: 8
+                type: array
               deleteData:
                 description: |-
                   DeleteData (action remove) also deletes the data the app leaves in
@@ -184,8 +228,18 @@ spec:
             - message: task is immutable
               rule: has(self.task) == has(oldSelf.task) && (!has(self.task) || self.task
                 == oldSelf.task)
+            - message: checks are immutable
+              rule: has(self.checks) == has(oldSelf.checks) && (!has(self.checks)
+                || self.checks == oldSelf.checks)
+            - message: checks are only for update, install and restart
+              rule: self.action in ['update', 'install', 'restart'] || !has(self.checks)
           status:
             properties:
+              answered:
+                description: |-
+                  Answered is the last news its task answered with a receipt, as a hash
+                  like told: the operator follows a news until then.
+                type: string
               appUID:
                 description: AppUID binds the change to the app it started on.
                 type: string
@@ -206,8 +260,59 @@ spec:
                   read at.
                 format: int64
                 type: integer
+              checkedFrom:
+                description: |-
+                  CheckedFrom is when the checks started: the app was healthy with the
+                  change and had a moment to settle.
+                format: date-time
+                type: string
+              checks:
+                description: Checks holds the result of each of spec.checks, in its
+                  order.
+                items:
+                  properties:
+                    at:
+                      format: date-time
+                      type: string
+                    before:
+                      description: |-
+                        Before is the highest value of as long a span before the change
+                        (at most a day), for comparison.
+                      format: int64
+                      type: integer
+                    message:
+                      type: string
+                    observed:
+                      description: |-
+                        Observed is the highest value of the check's span: bytes,
+                        millicores or restarts.
+                      format: int64
+                      type: integer
+                    state:
+                      description: |-
+                        State is empty while the check runs. Passed and Failed are the
+                        verdict; Inconclusive: the metrics store did not answer enough;
+                        Ended: a later change of the app, or its removal, came first.
+                      enum:
+                      - Passed
+                      - Failed
+                      - Inconclusive
+                      - Ended
+                      type: string
+                  type: object
+                type: array
               finishedAt:
                 format: date-time
+                type: string
+              followedBy:
+                description: |-
+                  FollowedBy is who hears how the change went (E-109): Task, the task
+                  that proposed it, woken with each news; Diagnose, diagnose tasks, as
+                  for a change no task proposed, because its task could not take the
+                  news. Empty for a change no task follows.
+                enum:
+                - Task
+                - Diagnose
                 type: string
               message:
                 type: string
@@ -238,6 +343,11 @@ spec:
                 type: string
               startedAt:
                 format: date-time
+                type: string
+              told:
+                description: |-
+                  Told is the last news its task heard, as a hash: new news wakes the
+                  task again.
                 type: string
             type: object
         required:

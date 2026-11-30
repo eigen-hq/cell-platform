@@ -5,7 +5,7 @@
   // rows of the log as CSV.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { backupOf, deciders, ended, groupsOf, headline, open as underWay, people, safety, trail, type Change } from "../lib/change";
+  import { backupOf, checkLine, deciders, checkState, ended, groupsOf, headline, onFail, open as underWay, people, reading, safety, trail, type Change } from "../lib/change";
   import { csv } from "../lib/csv";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
@@ -66,7 +66,8 @@
   const byName = $derived(new Map(apps.map((a) => [a.name, a])));
   const by = (c: Change) => (c.requester.kind === "Agent" ? "agent" : c.requester.kind === "Operator" ? "operator" : "person");
   const who = (c: Change) => (c.requester.kind === "Agent" ? `${c.requester.name.replace(/^./, (x) => x.toUpperCase())} agent` : c.requester.kind === "Operator" ? "Operator" : c.requester.name);
-  const tone = (c: Change) => ({ ok: "ok", bad: "warn", wait: "neutral", none: "neutral" } as const)[ended(c).tone];
+  const tagOf = { ok: "ok", bad: "warn", wait: "neutral", none: "neutral" } as const;
+  const tone = (c: Change) => tagOf[ended(c).tone];
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const clock = (iso: string) => {
     const d = new Date(iso);
@@ -158,10 +159,24 @@
             </li>
           {/each}
         </ol>
+        {#if c.checks.length}
+          <ul class="checks" aria-label="Checks">
+            {#each c.checks as k, i (i)}
+              {@const s = checkState(c, k)}
+              <li>
+                <span>{checkLine(k)}</span>
+                <Tag tone={tagOf[s.tone]}>{s.label}</Tag>
+                <span class="rd">{reading(k)}{#if k.message}<small>{k.message}</small>{/if}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
         <dl class="facts">
           <div><dt>State</dt><dd><Tag tone={tone(c)}>{e.label}</Tag></dd></div>
           <div><dt>Risk</dt><dd><Tag tone={c.risk === "low" ? "neutral" : "warn"}>{c.risk} risk</Tag></dd></div>
           <div><dt>What protects it</dt><dd>{safety(c)}</dd></div>
+          {#if onFail(c)}<div><dt>If a check fails</dt><dd>{onFail(c)}</dd></div>{/if}
+          {#if c.checkedFrom}<div><dt>Checks from</dt><dd>{full(c.checkedFrom)}</dd></div>{/if}
           {#if c.reason}<div><dt>Why</dt><dd>{c.reason}</dd></div>{/if}
           {#if c.message}<div><dt>Message</dt><dd>{c.message}</dd></div>{/if}
           {#if c.action === "restore"}<div><dt>Brings back</dt><dd class="mono">{backupOf(c)}</dd></div>{/if}
@@ -400,6 +415,41 @@
   }
   .trail .skipped .mark {
     border-style: dashed;
+  }
+  /* The checks as a ledger: what, verdict, what the store saw. */
+  .checks {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--color-hairline);
+  }
+  .checks li {
+    display: grid;
+    grid-template-columns: minmax(0, 1.2fr) auto minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 18px;
+    padding: 11px 0;
+    border-bottom: 1px solid var(--color-hairline);
+    font-size: 13.5px;
+  }
+  .checks .rd {
+    color: var(--color-text);
+    font-size: 13px;
+  }
+  .checks small {
+    display: block;
+    color: var(--color-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 640px) {
+    .checks li {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .checks .rd {
+      grid-column: 1 / -1;
+    }
   }
   .facts {
     display: grid;

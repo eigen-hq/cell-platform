@@ -3,7 +3,7 @@
   // app, why; the plan (steps, risk, what protects it) opens below. Who
   // decides is the API's to say (mayDecide): anyone else sees the plan alone.
   import { api, must } from "../lib/api/client";
-  import { backupOf, groupsOf, headline, safety, steps, type Change } from "../lib/change";
+  import { backupOf, checkLine, groupsOf, headline, onFail, safety, steps, type Change } from "../lib/change";
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
   import Avatar from "../lib/ui/Avatar.svelte";
@@ -85,6 +85,14 @@
         {#if c.action === "restore"}<span><Icon name="restore" size={13} stroke={2} />Back to {backupOf(c)}</span>{/if}
         {#if groups}<span><Icon name="users" size={13} stroke={2} />Open to {groups.length ? groups.join(", ") : "everyone"}</span>{/if}
       </p>
+      {#if c.checks.length}
+        <div class="checks">
+          <ul aria-label="Checks after the health check">
+            {#each c.checks as k, i (i)}<li><Icon name="pulse" size={13} stroke={2} />{checkLine(k)}</li>{/each}
+          </ul>
+          <p>{onFail(c)}.</p>
+        </div>
+      {/if}
       {#if patch}<pre class="mono">{patch}</pre>{/if}
       <p class="ref">
         <span class="mono">{c.name}</span>, {agent ? "proposed" : "asked"} {ago(c.createdAt)}
@@ -202,6 +210,28 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
+  }
+  .checks {
+    display: grid;
+    gap: 6px;
+    font-size: 13px;
+  }
+  .checks ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .checks li {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+  .checks p {
+    margin: 0;
+    color: var(--color-muted);
   }
   pre {
     margin: 0;

@@ -133,27 +133,24 @@ Each claim links to the steps it rests on. A claim without such a step is marked
 
 ## After you approve
 
-*Apply runs today; the rest is planned* (backlog: Checks on a change, The agent follows its change).
+A proposed install, update or restart carries its **checks**. Every change includes "the app is healthy"; the agent adds what proves the fix, for example:
 
-A proposed change carries its **checks**. Every change that leaves the app in place includes "the app is healthy"; the agent adds what fits the problem, for example:
+- memory of the app stays below 900 MB for 24 hours (a leak)
+- processor below 0.5 cores for 10 minutes (a load problem)
+- no restarts for one hour (a crash loop)
 
-- memory of the app stays below 900 MiB for 24 hours
-- no restarts for one hour
-- the app answers at its address in under 500 ms (95th percentile)
-- a log line no longer appears (once the cell keeps log history)
+The checks start two minutes after the app is healthy with the change. The operator measures them from the cell's metrics. A check is passed, failed, or *inconclusive* when the metrics are missing; inconclusive never counts as passed. The change shows each check with its reading: the peak during the check and the peak over as long a time before the change.
 
-Checks come from a fixed catalog with parameters. The agent picks and fills them in; you can change them before you approve. The operator measures them from the cell's metrics. A check is passed, failed, or *inconclusive* when data is missing; inconclusive never counts as passed.
-
-Which rollback a change has depends on its kind: an update goes back to its backup; a restart or a removal has none. Data that arrived after the backup is lost on a rollback, and the proposal says so before you approve.
-
-| Window | Default | If a check fails |
+| Window | How long | If a check fails |
 |---|---|---|
-| Verify | 15 minutes after the change | Automatic rollback where the kind of change has one, as for a failed update today; the task reopens |
-| Watch | 7 days | No automatic rollback, because the app may hold new data by then. IT gets a warning, the task reopens with the finding, and the agent proposes what to do. |
+| Verify | The first 15 minutes | The change fails. An update rolls back to its backup, as for a failed health check; an install fails and the app stays for a diagnosis; a restart has no rollback. A diagnosis task opens. |
+| Watch | A check longer than 15 minutes, up to 7 days | No automatic rollback, because the app may hold new data by then. A diagnosis task opens with the finding. |
 
-While a change is in its verify window, no other change of the same app starts. The next change of the app ends the watch window of the one before.
+While a change is in its verify window, no other change of the same app starts. The next change of the app ends the watch of the one before. The task page shows Verify and Watch as stages, with their results.
 
-When the watch window ends, the task is Done and shows its **receipt**: the change, each check with its figures before and after, and links to the change log.
+**Runs today** (E-109): a change an agent proposed is followed by its own task instead of a new diagnosis task. When the change ends, when a longer check fails and when its watch is over, the task gets *News from the platform* and the agent goes on in the same conversation: it reads the change and answers with a receipt, *Worked*, *Did not work* or *Unclear*, which the task page shows on Done. A change that did not work leads to a new proposal or to an answer that says why not; after three failed changes in one task the agent proposes no more there. IT gets one mail for each failure. A task that was stopped, waits for your answer, ends without a receipt, or whose agent is paused or gone hands the change to a diagnosis task, as above.
+
+*Planned* (backlog: Checks on a change): changing the checks before you approve, checks on response time and on log lines, and the data a rollback would lose shown before you approve.
 
 ## The impact of every change
 

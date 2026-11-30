@@ -215,6 +215,47 @@ func TestRestart(t *testing.T) {
 	}
 }
 
+// Through the API: a change's checks decide it after it is healthy. A
+// restart whose check holds succeeds with the check passed; an update whose
+// check cannot hold (memory below one byte) rolls back, with the reading
+// that failed it.
+func TestChangeChecks(t *testing.T) {
+	tc := newTestCell(t)
+	admin := tc.adminAPI(t)
+	admin.removed(t, "checked")
+	t.Cleanup(func() { admin.removed(t, "checked") })
+	install := admin.propose(t, admin, http.MethodPost, "/v0/apps", map[string]any{"catalog": "whoami", "name": "checked", "subdomain": "checked"})
+	admin.waitChange(t, install, 10*time.Minute, "Succeeded")
+
+	restart := admin.propose(t, admin, http.MethodPost, "/v0/apps/checked/restart", map[string]any{
+		"reason": "e2e", "checks": []any{map[string]any{"kind": "noRestarts", "for": 60}},
+	})
+	cr := admin.waitChange(t, restart, 15*time.Minute, "Succeeded")
+	k := field(cr, "checks").([]any)
+	if len(k) != 1 || field(k[0], "state") != "Passed" || field(cr, "checkedFrom") == nil {
+		t.Fatalf("restart's check: %v", cr)
+	}
+	t.Logf("restart: %s", field(cr, "message"))
+
+	update := admin.propose(t, admin, http.MethodPatch, "/v0/apps/checked", map[string]any{
+		"patch":  map[string]any{"health": map[string]any{"timeoutSeconds": 121}},
+		"reason": "e2e", "checks": []any{map[string]any{"kind": "memoryBelow", "max": 1, "for": 60}},
+	})
+	cr = admin.waitChange(t, update, 20*time.Minute, "RolledBack")
+	k = field(cr, "checks").([]any)
+	if len(k) != 1 || field(k[0], "state") != "Failed" {
+		t.Fatalf("update's check: %v", cr)
+	}
+	if peak, _ := field(k[0], "observed").(float64); peak < 1 {
+		t.Errorf("failed check without a reading: %v", k[0])
+	}
+	waitFor(t, 5*time.Minute, func() error {
+		app := admin.do(t, http.MethodGet, "/v0/apps/checked", nil, http.StatusOK)
+		return check(field(app, "spec", "health", "timeoutSeconds") == float64(120), "spec not rolled back: health %v", field(app, "spec", "health"))
+	})
+	t.Logf("update: %s; check: %s", field(cr, "message"), field(k[0], "message"))
+}
+
 // appPods are the running pods of an app's workloads, without its database.
 func appPods(t *testing.T, ns string) map[string]bool {
 	t.Helper()

@@ -168,6 +168,25 @@ spec:
                       type: object
                     maxItems: 4
                     type: array
+                  receipt:
+                    description: |-
+                      Receipt is the agent's verdict on a change the task proposed, once
+                      the change ended (E-109).
+                    properties:
+                      change:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      outcome:
+                        enum:
+                        - worked
+                        - didNotWork
+                        - unclear
+                        type: string
+                    required:
+                    - change
+                    - outcome
+                    type: object
                   summary:
                     description: Summary is the answer in a few sentences.
                     maxLength: 2000
@@ -190,7 +209,8 @@ spec:
                   Pending until an agent claims it, Running while it works, then
                   Succeeded, Failed, or WaitingForInput when the agent asked the person
                   something. A reply makes it Pending again, for the same agent (E-99).
-                  A stop makes it Failed (E-101).
+                  A stop makes it Failed (E-101). News of a change the task proposed
+                  makes an answered task Pending again too (E-109).
                 enum:
                 - Pending
                 - WaitingForApproval
@@ -202,16 +222,31 @@ spec:
                 - RolledBack
                 - Rejected
                 type: string
+              received:
+                additionalProperties:
+                  type: string
+                description: |-
+                  Received is, by change, the news a receipt answered (E-109): the API
+                  records it as it accepts the receipt, and a later answer or reply
+                  leaves it.
+                type: object
               reply:
                 description: |-
-                  Reply is a person's last reply: the answer to the agent's question or
-                  a follow-up. The agent adds it to the task's transcript, which keeps
+                  Reply is the last reply: a person's answer to the agent's question
+                  or follow-up, or the platform's news of a change the task proposed
+                  (E-109). The agent adds it to the task's transcript, which keeps
                   every reply, and goes on (E-99).
                 properties:
                   at:
                     format: date-time
                     type: string
                   by:
+                    type: string
+                  change:
+                    description: |-
+                      Change is set when the reply is the platform's news of that change
+                      (E-109): the answer to it carries a receipt for it.
+                    maxLength: 253
                     type: string
                   text:
                     maxLength: 16384

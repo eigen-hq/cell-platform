@@ -613,6 +613,12 @@ func TestChangeActionValidation(t *testing.T) {
 		"install-deletes-data":   {Action: "install", Patch: rawJSON(t, plainSpec("x")), DeleteData: true},
 		"restart-with-patch":     {Action: "restart", Patch: rawJSON(t, map[string]string{"version": "2"})},
 		"restart-with-backup":    {Action: "restart", Backup: "b"},
+		"remove-with-checks":     {Action: "remove", Checks: []cellv1.Check{{Kind: "noRestarts", For: 60}}},
+		"restarts-with-max":      {Action: "restart", Checks: []cellv1.Check{{Kind: "noRestarts", Max: 1, For: 60}}},
+		"memory-without-max":     {Action: "restart", Checks: []cellv1.Check{{Kind: "memoryBelow", For: 60}}},
+		"check-too-short":        {Action: "restart", Checks: []cellv1.Check{{Kind: "noRestarts", For: 59}}},
+		"check-partial-minute":   {Action: "restart", Checks: []cellv1.Check{{Kind: "cpuBelow", Max: 500, For: 119}}},
+		"check-unknown":          {Action: "restart", Checks: []cellv1.Check{{Kind: "diskBelow", Max: 1, For: 60}}},
 	} {
 		spec.App, spec.Requester = "x", cellv1.Requester{Kind: "Human", Name: "alice"}
 		err := k8s.Create(ctx, &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})
@@ -638,6 +644,31 @@ func TestChangeActionValidation(t *testing.T) {
 	})
 	if !apierrors.IsInvalid(err) {
 		t.Errorf("action changed: %v", err)
+	}
+	// What a change must show is part of what the admin approved.
+	checked := &cellv1.ChangeRequest{
+		ObjectMeta: metav1.ObjectMeta{Name: "checks-fixed"},
+		Spec: cellv1.ChangeRequestSpec{App: "nothing", Action: "restart", Requester: cellv1.Requester{Kind: "Human", Name: "alice"},
+			Approval: cellv1.Approval{Required: true}, Checks: []cellv1.Check{{Kind: "memoryBelow", Max: 1 << 20, For: 60}}},
+	}
+	if err := k8s.Create(ctx, checked); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(){
+		"loosened": func() { checked.Spec.Checks[0].Max = 1 << 30 },
+		"dropped":  func() { checked.Spec.Checks = nil },
+		"added":    func() { checked.Spec.Checks = append(checked.Spec.Checks, cellv1.Check{Kind: "noRestarts", For: 60}) },
+	} {
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(checked), checked); err != nil {
+				return err
+			}
+			change()
+			return k8s.Update(ctx, checked)
+		})
+		if !apierrors.IsInvalid(err) {
+			t.Errorf("checks %s: %v", name, err)
+		}
 	}
 }
 

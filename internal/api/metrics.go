@@ -2,11 +2,8 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -26,55 +23,9 @@ import (
 // The API asks the store in PromQL. A query holds only fixed text and the
 // names of objects the API has read itself, never request input.
 
-type series struct {
-	Metric map[string]string `json:"metric"`
-	Value  []any             `json:"value"`  // instant query: [unix seconds, "number"]
-	Values [][]any           `json:"values"` // range query
-}
-
 // query asks the store; path is /api/v1/query or /api/v1/query_range.
-func (s *Server) query(ctx context.Context, path string, params url.Values) ([]series, error) {
-	base := s.Metrics
-	if base == "" {
-		base = cell.MetricsURL
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path+"?"+params.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	res, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = res.Body.Close() }()
-	var out struct {
-		Status string `json:"status"`
-		Error  string `json:"error"`
-		Data   struct {
-			Result []series `json:"result"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("the metrics store answered %d: %w", res.StatusCode, err)
-	}
-	if out.Status != "success" {
-		return nil, fmt.Errorf("the metrics store answered %d: %s", res.StatusCode, out.Error)
-	}
-	return out.Data.Result, nil
-}
-
-// sample reads one [unix seconds, "number"] pair of the store.
-func sample(p []any) (time.Time, float64, bool) {
-	if len(p) != 2 {
-		return time.Time{}, 0, false
-	}
-	at, okT := p[0].(float64)
-	text, okV := p[1].(string)
-	v, err := strconv.ParseFloat(text, 64)
-	if !okT || !okV || err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return time.Time{}, 0, false
-	}
-	return time.UnixMilli(int64(at * 1000)).UTC(), v, true
+func (s *Server) query(ctx context.Context, path string, params url.Values) ([]cell.Series, error) {
+	return cell.QueryMetrics(ctx, s.Metrics, path, params)
 }
 
 // current asks the queries at once and returns each one's values, keyed by
@@ -90,7 +41,7 @@ func (s *Server) current(ctx context.Context, key func(map[string]string) string
 			res, err := s.query(ctx, "/api/v1/query", url.Values{"query": {q}})
 			out[i], errs[i] = map[string]float64{}, err
 			for _, r := range res {
-				if _, v, ok := sample(r.Value); ok {
+				if _, v, ok := cell.Sample(r.Value); ok {
 					out[i][key(r.Metric)] = v
 				}
 			}
@@ -176,7 +127,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, agg, prefix, se
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	results := make([][]series, len(queries))
+	results := make([][]cell.Series, len(queries))
 	errs := make([]error, len(queries))
 	var wg sync.WaitGroup
 	for i, q := range queries {
@@ -190,7 +141,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, agg, prefix, se
 	for i, res := range results {
 		for _, ser := range res {
 			for _, p := range ser.Values {
-				at, v, ok := sample(p)
+				at, v, ok := cell.Sample(p)
 				if !ok {
 					continue
 				}

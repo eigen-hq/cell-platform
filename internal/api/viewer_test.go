@@ -48,8 +48,10 @@ func TestViewerRedaction(t *testing.T) {
 	cr := func(name, kind, reason string) *cellv1.ChangeRequest {
 		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: cellv1.ChangeRequestSpec{App: "notes", Risk: "low", Reason: reason, Requester: cellv1.Requester{Kind: kind, Name: "x"},
-				Patch: &apiextensionsv1.JSON{Raw: []byte(`{"version":"2"}`)}},
-			Status: cellv1.ChangeRequestStatus{Message: "failed: hunter2"}}
+				Patch:  &apiextensionsv1.JSON{Raw: []byte(`{"version":"2"}`)},
+				Checks: []cellv1.Check{{Kind: "noRestarts", For: 60}}},
+			Status: cellv1.ChangeRequestStatus{Message: "failed: hunter2",
+				Checks: []cellv1.CheckResult{{State: "Failed", Message: "container hunter2 ended"}}}}
 	}
 	backup := &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "notes-1"}, Spec: cellv1.BackupSpec{App: "notes"},
 		Status: cellv1.BackupStatus{Phase: cellv1.RunFailed, Message: "dump: hunter2"}}
@@ -95,6 +97,9 @@ func TestViewerRedaction(t *testing.T) {
 		if field(c, "patch") != nil || (field(c, "name") == "by-human") != (field(c, "reason") != "") {
 			t.Errorf("viewer change list %v", c)
 		}
+	}
+	if _, body = h.do("GET", "/v0/changes/by-human", "viewer", nil); field(nth(field(body, "checks"), 0), "state") != "Failed" || field(nth(field(body, "checks"), 0), "message") != nil {
+		t.Errorf("viewer sees checks %v", field(body, "checks"))
 	}
 	if _, body = h.do("GET", "/v0/changes/by-agent", "admin", nil); field(body, "patch") == nil || field(body, "reason") == "" {
 		t.Errorf("admin change %v", body)
