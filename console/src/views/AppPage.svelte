@@ -9,7 +9,7 @@
   import { appState, isDown, isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
-  import { audience, authMode } from "../lib/phase";
+  import { audience, authMode, tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import { textOf } from "../lib/text";
   import { ago, stamp } from "../lib/time";
@@ -240,6 +240,8 @@
     return [mem, cpu].filter(Boolean).join(", ");
   }
   const tight = (c: Container) => c.memoryUsed !== undefined && c.memoryLimit !== undefined && c.memoryUsed >= 0.9 * c.memoryLimit;
+  // How full a limit is, in percent; null when either side is unknown.
+  const fill = (used?: number, limit?: number) => (used === undefined || !limit ? null : Math.min(100, Math.max(2, (used / limit) * 100)));
 
   const title = $derived(app.title || app.name);
   const s = $derived(appState(app));
@@ -258,7 +260,6 @@
   const recent = $derived(changes.filter((c) => c.phase !== "WaitingForApproval").slice(0, 8));
   const lastOk = $derived(backups.find((b) => b.phase === "Completed"));
   const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-  const tagTone = (t: "ok" | "wait" | "bad" | "none") => (t === "ok" ? "ok" : t === "bad" ? "warn" : "neutral");
   const backupTone = (b: Backup) => (b.phase === "Completed" ? "ok" : b.phase === "Failed" ? "warn" : "neutral");
   const backupWord = (b: Backup) => (b.phase === "Completed" ? "Done" : b.phase === "Failed" ? "Failed" : b.phase === "Running" ? "Running" : "Queued");
 </script>
@@ -286,7 +287,7 @@
     </p>
     <h1>{sentence}</h1>
     <p>
-      Version <span class="mono">{runs}</span>{app.runningVersion && app.runningVersion !== app.version ? `, asked for ${app.version}` : ""}.
+      Version {runs}{app.runningVersion && app.runningVersion !== app.version ? `, asked for ${app.version}` : ""}.
       {app.lastBackup ? `Backed up ${ago(app.lastBackup.at)}.` : "No backup yet."}
       Open to {audience(app).join(", ")}.
     </p>
@@ -322,13 +323,13 @@
 
 <section class="facts" aria-label="{title} at a glance">
   <div class="fact">
-    <h2><Tile icon="pulse" tone={s.tone === "ok" ? "ok" : s.tone === "bad" ? "warn" : "neutral"} size={26} />Health</h2>
+    <h2><Tile icon="pulse" tone={tagTone(s.tone)} size={26} />Health</h2>
     <span class="big">{s.label}</span>
     <span class="sub">{isUp(app) ? "The last health check passed." : ready?.message || "The health check does not pass yet."}</span>
   </div>
   <div class="fact">
     <h2><Tile icon="shield" size={26} />Version</h2>
-    <span class="big mono">{runs}</span>
+    <span class="big">{runs}</span>
     <span class="sub">
       {#if updating}An update waits or runs.{:else if admin && offered && offered !== app.version}The catalog has {offered}.{:else}An update backs up first and rolls back by itself if the health check fails.{/if}
     </span>
@@ -447,6 +448,13 @@
                       {#if c.lastExit}<small class="block">last exit {ago(c.lastExit.at)}: {c.lastExit.reason}, code {c.lastExit.exitCode}</small>{/if}
                       {#if c.message}<small class="block">{c.message}</small>{/if}
                       {#if usage(c)}<small class="block" class:tight={tight(c)}>{usage(c)}{tight(c) ? ", close to its memory limit" : ""}</small>{/if}
+                      {#if fill(c.memoryUsed, c.memoryLimit) !== null || fill(c.cpuUsed, c.cpuLimit) !== null}
+                        <span class="bars" aria-hidden="true">
+                          {#each [fill(c.memoryUsed, c.memoryLimit), fill(c.cpuUsed, c.cpuLimit)] as f, i (i)}
+                            {#if f !== null}<span class="track"><span class:hot={i === 0 && tight(c)} style:width="{f}%"></span></span>{/if}
+                          {/each}
+                        </span>
+                      {/if}
                     </span>
                     <span class="read">
                       <Button kind="outline" size="sm" disabled={reading} onclick={() => readLog(p.name, c.name, false)}><Icon name="logs" size={13} stroke={2} />Log</Button>
@@ -768,6 +776,28 @@
   }
   .tight {
     color: var(--color-warn-ink);
+  }
+  /* Memory first, processor second: the same meter as on Home. */
+  .bars {
+    display: flex;
+    gap: 6px;
+    max-width: 260px;
+    margin-top: 6px;
+  }
+  .track {
+    flex: 1;
+    height: 4px;
+    border-radius: 2px;
+    background: var(--color-hairline);
+    overflow: hidden;
+  }
+  .track span {
+    display: block;
+    height: 100%;
+    background: var(--color-ok-dot);
+  }
+  .track span.hot {
+    background: var(--color-warn);
   }
   .cdot {
     width: 8px;

@@ -96,6 +96,9 @@ func run() error {
 	if controller.PostgresImage = os.Getenv("POSTGRES_IMAGE"); controller.PostgresImage == "" {
 		return fmt.Errorf("POSTGRES_IMAGE is not set")
 	}
+	if controller.CacheImage = os.Getenv("VALKEY_IMAGE"); controller.CacheImage == "" {
+		return fmt.Errorf("VALKEY_IMAGE is not set")
+	}
 	restic := os.Getenv("RESTIC_IMAGE")
 	if restic == "" {
 		return fmt.Errorf("RESTIC_IMAGE is not set")

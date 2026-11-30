@@ -384,6 +384,9 @@ spec:
             # Operand of every app database (CloudNativePG would pick its own default).
             - name: POSTGRES_IMAGE
               value: ghcr.io/cloudnative-pg/postgresql:${POSTGRES_VERSION}
+            # The cache of every app that declares needs.cache.
+            - name: VALKEY_IMAGE
+              value: valkey/valkey:${VALKEY_VERSION}
             - name: AUTHENTIK_TOKEN
               valueFrom:
                 secretKeyRef:

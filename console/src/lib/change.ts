@@ -126,7 +126,7 @@ export function onFail(c: Change): string {
   };
   const now = fails[c.action];
   if (!c.checks?.length || !now) return "";
-  return `A check that fails within 15 minutes ${now}${c.checks.some(watched) ? "; later, a failure opens a diagnose task" : ""}`;
+  return `A check that fails within ${VERIFY / 60} minutes ${now}${c.checks.some(watched) ? "; later, a failure opens a diagnose task" : ""}`;
 }
 
 /** What keeps the app safe while the change runs. */

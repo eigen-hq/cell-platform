@@ -6,10 +6,12 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/cell"
@@ -394,23 +396,59 @@ func TestFollowedRestartFails(t *testing.T) {
 	}
 }
 
-// The operator follows the news until the agent answered it: a run that
-// ends without an answer hands the change to a diagnose task.
-// A change that changed nothing ran no checks, so its news promises no
-// watch that would never report back.
-func TestNewsOfAChangeThatChangedNothing(t *testing.T) {
-	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "probe-update"},
-		Spec:   cellv1.ChangeRequestSpec{App: "probe", Checks: []cellv1.Check{{Kind: checkRestarts, For: 86400}}},
-		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded}}
-	if s := news(cr); strings.Contains(s, "watch") {
-		t.Errorf("news of a change without checks run: %s", s)
+// A failed restart no task follows opens one diagnose task, also when the
+// status that ends it is not written and the next pass measures another
+// value or reads another health message.
+func TestFailedRestartDiagnosesOnce(t *testing.T) {
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	ctx := context.Background()
+	// first is a pass whose status write conflicts, after the task opened.
+	first := func(g *checkRig, now time.Time, detail string) {
+		t.Helper()
+		conflicted := false
+		g.r.Client = interceptor.NewClient(g.c.(client.WithWatch), interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
+				if _, ok := o.(*cellv1.ChangeRequest); ok && !conflicted {
+					conflicted = true
+					return apierrors.NewConflict(cellv1.GroupVersion.WithResource("changerequests").GroupResource(), o.GetName(), nil)
+				}
+				return c.SubResource(sub).Update(ctx, o, opts...)
+			}})
+		g.now = now
+		_, err := g.r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: g.name}})
+		if tasks := g.tasks(); !apierrors.IsConflict(err) || len(tasks) != 1 || !strings.Contains(tasks[0].Spec.Input, detail) {
+			t.Fatalf("first pass: %v, tasks %+v", err, tasks)
+		}
 	}
-	cr.Status.CheckedFrom = &metav1.Time{}
-	if s := news(cr); !strings.Contains(s, "Its watch goes on") {
-		t.Errorf("news of a watched change: %s", s)
+
+	cr, app := restartChange(t, start)
+	g := newCheckRig(t, cr, app)
+	g.store.set(1, 2<<30)
+	first(g, start.Add(time.Minute), "reached 2Gi")
+	g.store.set(2, 3<<30)
+	if got := g.at(start.Add(2 * time.Minute)); got.Status.Phase != cellv1.RunFailed || len(g.tasks()) != 1 {
+		t.Fatalf("failed check: %s, tasks %+v", got.Status.Phase, g.tasks())
+	}
+
+	cr, app = restartChange(t, start)
+	ready := &app.Status.Conditions[0]
+	ready.Status, ready.Reason, ready.Message = metav1.ConditionFalse, "Unhealthy", "probe-0 not ready"
+	g = newCheckRig(t, cr, app)
+	first(g, start.Add(6*time.Minute), "probe-0 not ready")
+	if err := g.c.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+		t.Fatal(err)
+	}
+	app.Status.Conditions[0].Message = "probe-0 crashed"
+	if err := g.c.Status().Update(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.at(start.Add(7 * time.Minute)); got.Status.Phase != cellv1.RunFailed || len(g.tasks()) != 1 {
+		t.Fatalf("unhealthy again: %s, tasks %+v", got.Status.Phase, g.tasks())
 	}
 }
 
+// The operator follows the news until the agent answered it: a run that
+// ends without an answer hands the change to a diagnose task.
 func TestFollowUpWaitsForTheAnswer(t *testing.T) {
 	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	cr, app := checkedUpdate(t, start)
@@ -516,5 +554,17 @@ func TestFollowUpAfterTheNews(t *testing.T) {
 	}
 	if got := g.at(start.Add(3 * time.Minute)); got.Status.FollowedBy != followTask || len(g.tasks()) != 0 {
 		t.Fatalf("an answered change handed on: followed by %q, tasks %d", got.Status.FollowedBy, len(g.tasks()))
+	}
+}
+
+// A change that changed nothing ends before its checks start: its news
+// promises no watch, since none runs and no further news comes.
+func TestNewsOfAChangeThatChangedNothing(t *testing.T) {
+	cr := &cellv1.ChangeRequest{
+		Spec:   cellv1.ChangeRequestSpec{App: "probe", Checks: []cellv1.Check{{Kind: "noRestarts", For: 3600}}},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, Message: "nothing to change"},
+	}
+	if got := news(cr); strings.Contains(got, "watch goes on") || strings.Contains(got, "watch is over") || !strings.Contains(got, "checks did not run") {
+		t.Errorf("news %q", got)
 	}
 }

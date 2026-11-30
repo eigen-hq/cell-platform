@@ -2,7 +2,7 @@
 // people can open each app, and when the cell last backed up.
 import type { components } from "./api/schema";
 import { ended, headline, open } from "./change.ts";
-import { appStatus, authMode } from "./phase.ts";
+import { appStatus, authMode, tagTone } from "./phase.ts";
 import { itemPath } from "./route.ts";
 
 type App = components["schemas"]["App"];
@@ -101,7 +101,7 @@ export function doneLately(changes: Change[], backups: Backup[], title: (app: st
         by: c.requester.kind === "Agent" ? "agent" : c.requester.kind === "Operator" ? "operator" : "person",
         who: who(c),
         app: c.app,
-        tag: e.tone === "ok" ? undefined : { label: e.label, tone: e.tone === "bad" ? "warn" : "neutral" },
+        tag: e.tone === "ok" ? undefined : { label: e.label, tone: tagTone(e.tone) },
       };
     });
   const fromBackups = backups

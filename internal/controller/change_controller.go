@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -638,11 +639,20 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 	}
 	// A restart that failed a check changed neither spec nor data, so the
 	// app is not marked as needing attention for it: the agent is asked
-	// here, unless the task that proposed it follows it (E-109).
+	// here, unless the task that proposed it follows it (E-109). The task
+	// opens before the status that ends the change is written, so its
+	// cause names no measured value or health message: a pass that retries
+	// opens no second task.
 	verify := func() (ctrl.Result, error) {
 		return r.verify(ctx, cr, app, app.Generation, "app restarted and healthy", func(why string) (ctrl.Result, error) {
 			if cr.Spec.Task == "" {
-				if err := openDiagnose(ctx, r, app.Name, "change "+cr.Name+": "+why, cr.Spec.Reason, ""); err != nil {
+				var err error
+				if i := slices.IndexFunc(cr.Status.Checks, func(res cellv1.CheckResult) bool { return res.State == checkFailed }); i >= 0 {
+					err = r.diagnoseCheck(ctx, cr, i)
+				} else {
+					err = openDiagnose(ctx, r, app.Name, "change "+cr.Name+": unhealthy again while checked", why+"\n\nThe change: "+cr.Spec.Reason, "")
+				}
+				if err != nil {
 					return ctrl.Result{}, err
 				}
 			}

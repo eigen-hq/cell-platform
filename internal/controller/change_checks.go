@@ -176,7 +176,7 @@ func (r *ChangeReconciler) peak(ctx context.Context, expr, cover string, at time
 // settled or a series the store began to keep late; one right after the
 // span began is, with no sample of it in the span before needed.
 func (r *ChangeReconciler) restarts(ctx context.Context, app string, at time.Time, span time.Duration) (*int64, string, error) {
-	sel := fmt.Sprintf(`container_start_time_seconds{namespace=%q}`, Namespace(app))
+	sel := fmt.Sprintf(`%s{namespace=%q}`, checkMetric[checkRestarts], Namespace(app))
 	w, from := int(span.Seconds()), at.Add(-span).Unix()
 	res, err := r.instant(ctx, fmt.Sprintf(`distinct_over_time(%s[%ds]) - (min_over_time(%s[%ds]) <= bool %d) - (min_over_time(%s[%ds]) > bool %d)`,
 		sel, w, sel, w, from, sel, w+int(restartLookback.Seconds()), from), at)

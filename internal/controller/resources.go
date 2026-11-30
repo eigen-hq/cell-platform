@@ -5,12 +5,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -37,6 +40,8 @@ const (
 	hibernateKey  = "cnpg.io/hibernation"
 	helmDeployer  = "helm-deployer"
 	appNetwork    = "cell-ingress"
+	cacheName     = "cell-cache"
+	cachePort     = 6379
 )
 
 // Namespace of an app.
@@ -201,26 +206,22 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) 
 	if tag == "" {
 		tag = app.Spec.Version
 	}
-	container := corev1.Container{
-		Name:    "app",
-		Image:   src.Repository + ":" + tag + digestSuffix(app),
-		Command: src.Command,
-		Args:    src.Args,
-		Env: append(append([]corev1.EnvVar{}, src.Env...),
-			corev1.EnvVar{Name: "SSL_CERT_FILE", Value: "/etc/ssl/certs/ca-certificates.crt"},
-			corev1.EnvVar{Name: "REQUESTS_CA_BUNDLE", Value: "/etc/ssl/certs/ca-certificates.crt"},
-			corev1.EnvVar{Name: "NODE_EXTRA_CA_CERTS", Value: "/etc/cell/ca.crt"},
-		),
-		Ports: []corev1.ContainerPort{{Name: "http", ContainerPort: app.Spec.Access.Port}},
-		VolumeMounts: []corev1.VolumeMount{
-			{Name: caConfigMap, MountPath: "/etc/ssl/certs/ca-certificates.crt", SubPath: "ca-certificates.crt", ReadOnly: true},
-			{Name: caConfigMap, MountPath: "/etc/cell/ca.crt", SubPath: "ca.crt", ReadOnly: true},
-		},
+	image := src.Repository + ":" + tag + digestSuffix(app)
+	// Every container trusts the cell CA and sees the app's files.
+	shared := []corev1.EnvVar{
+		{Name: "SSL_CERT_FILE", Value: "/etc/ssl/certs/ca-certificates.crt"},
+		{Name: "REQUESTS_CA_BUNDLE", Value: "/etc/ssl/certs/ca-certificates.crt"},
+		{Name: "NODE_EXTRA_CA_CERTS", Value: "/etc/cell/ca.crt"},
+	}
+	mounts := []corev1.VolumeMount{
+		{Name: caConfigMap, MountPath: "/etc/ssl/certs/ca-certificates.crt", SubPath: "ca-certificates.crt", ReadOnly: true},
+		{Name: caConfigMap, MountPath: "/etc/cell/ca.crt", SubPath: "ca.crt", ReadOnly: true},
 	}
 	volumes := []corev1.Volume{{Name: caConfigMap, VolumeSource: corev1.VolumeSource{
 		ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: caConfigMap}},
 	}}}
 
+	var appMounts, fileMounts []corev1.VolumeMount
 	for _, v := range app.Spec.Needs.Volumes {
 		objs = append(objs, &corev1.PersistentVolumeClaim{
 			ObjectMeta: meta(app, v.Name),
@@ -233,7 +234,7 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) 
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: v.Name},
 		}})
 		if v.MountPath != "" {
-			container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: "vol-" + v.Name, MountPath: v.MountPath})
+			appMounts = append(appMounts, corev1.VolumeMount{Name: "vol-" + v.Name, MountPath: v.MountPath})
 		}
 	}
 
@@ -249,7 +250,7 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) 
 				mode = 0o755
 			}
 			items = append(items, corev1.KeyToPath{Key: key, Path: key, Mode: &mode})
-			container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: filesConfig, MountPath: f.Path, SubPath: key, ReadOnly: true})
+			fileMounts = append(fileMounts, corev1.VolumeMount{Name: filesConfig, MountPath: f.Path, SubPath: key, ReadOnly: true})
 			_, _ = fmt.Fprintf(hash, "%s\x00%s\x00%v\x00", f.Path, f.Content, f.Executable)
 		}
 		objs = append(objs, cm)
@@ -258,10 +259,46 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) 
 		}})
 	}
 
+	containers := []corev1.Container{{
+		Name:         "app",
+		Image:        image,
+		Command:      src.Command,
+		Args:         src.Args,
+		Env:          mergeEnv(shared, src.Env),
+		Ports:        []corev1.ContainerPort{{Name: "http", ContainerPort: app.Spec.Access.Port}},
+		VolumeMounts: slices.Concat(mounts, appMounts, fileMounts),
+		Resources:    src.Resources,
+	}}
+	names := []string{"app"}
+	for _, c := range src.Containers {
+		img, env := c.Repository+":"+c.Tag, mergeEnv(shared, c.Env)
+		if c.Repository == "" {
+			// The app's image: its settings too.
+			img, env = image, mergeEnv(shared, src.Env, c.Env)
+			if c.Tag != "" {
+				img = src.Repository + ":" + c.Tag
+			}
+		}
+		own := slices.Concat(mounts, fileMounts)
+		for _, m := range c.Mounts {
+			own = append(own, corev1.VolumeMount{Name: "vol-" + m.Volume, MountPath: m.Path})
+		}
+		containers = append(containers, corev1.Container{
+			Name: c.Name, Image: img, Command: c.Command, Args: c.Args,
+			Env: env, VolumeMounts: own, Resources: c.Resources,
+		})
+		names = append(names, c.Name)
+	}
+
 	// No service links: Kubernetes would set <SERVICE>_PORT=tcp://... for
 	// the app's own Service, which apps read as their own settings (Memos
 	// takes MEMOS_PORT as its port).
-	pod := corev1.PodSpec{Containers: []corev1.Container{container}, Volumes: volumes, EnableServiceLinks: ptr(false)}
+	pod := corev1.PodSpec{Containers: containers, Volumes: volumes, EnableServiceLinks: ptr(false), NodeSelector: archSelector(app)}
+	// The services of a Compose file call each other by name; in one pod
+	// they are all at localhost, the app itself also as "app".
+	if len(src.Containers) > 0 {
+		pod.HostAliases = []corev1.HostAlias{{IP: "127.0.0.1", Hostnames: names}}
+	}
 	if bridgeImage != "" {
 		pod.Containers = append(pod.Containers, corev1.Container{
 			Name:  "localhost-bridge",
@@ -292,11 +329,121 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) 
 			ObjectMeta: meta(app, app.Name),
 			Spec: corev1.ServiceSpec{
 				Selector: selector,
-				Ports:    []corev1.ServicePort{{Name: "http", Port: app.Spec.Access.Port, TargetPort: intstr.FromString("http")}},
+				// By number: any container of the pod may serve it (a web
+				// server in front of the app).
+				Ports: []corev1.ServicePort{{Name: "http", Port: app.Spec.Access.Port, TargetPort: intstr.FromInt32(app.Spec.Access.Port)}},
 			},
 		},
 	)
 	return objs
+}
+
+// envRef matches $(VAR), or $$, which escapes a dollar ($$(VAR) is no reference).
+var envRef = regexp.MustCompile(`\$\$|\$\(([^)]+)\)`)
+
+// mergeEnv joins env lists. A later variable replaces an earlier one of the
+// same name (Kubernetes rejects two of one name); defaults come last and
+// never replace what the app sets. Kubernetes expands $(VAR) only from
+// variables before it, so each variable moves behind the ones it references;
+// the rest keeps its order.
+func mergeEnv(defaults []corev1.EnvVar, lists ...[]corev1.EnvVar) []corev1.EnvVar {
+	var vars []corev1.EnvVar
+	at := func(name string) int {
+		return slices.IndexFunc(vars, func(e corev1.EnvVar) bool { return e.Name == name })
+	}
+	for _, l := range lists {
+		for _, e := range l {
+			if i := at(e.Name); i >= 0 {
+				vars[i] = e
+			} else {
+				vars = append(vars, e)
+			}
+		}
+	}
+	for _, e := range defaults {
+		if at(e.Name) < 0 {
+			vars = append(vars, e)
+		}
+	}
+	out := make([]corev1.EnvVar, 0, len(vars))
+	seen := make([]bool, len(vars))
+	var visit func(int)
+	visit = func(i int) {
+		if seen[i] { // placed, or a cycle that no order resolves
+			return
+		}
+		seen[i] = true
+		for _, m := range envRef.FindAllStringSubmatch(vars[i].Value, -1) {
+			if j := at(m[1]); m[1] != "" && j >= 0 {
+				visit(j)
+			}
+		}
+		out = append(out, vars[i])
+	}
+	for i := range vars {
+		visit(i)
+	}
+	return out
+}
+
+// CacheImage is the Valkey image of every app cache, set once at start from
+// VALKEY_IMAGE (pinned by digest, E-76).
+var CacheImage string
+
+// cacheWorkload is the app's Valkey: a Deployment and Service cell-cache,
+// its password in the Secret cell-cache. The pods carry no app label, so the
+// app's Service never selects them.
+func cacheWorkload(app *cellv1.App) []client.Object {
+	mem := app.Spec.Needs.Cache.Memory
+	if mem.IsZero() {
+		mem = resource.MustParse("256Mi")
+	}
+	pods := map[string]string{cellv1.GroupVersion.Group + "/cache": app.Name}
+	port := intstr.FromInt32(cachePort)
+	return []client.Object{
+		&appsv1.Deployment{
+			ObjectMeta: meta(app, cacheName),
+			Spec: appsv1.DeploymentSpec{
+				Replicas: ptr(int32(1)),
+				Selector: &metav1.LabelSelector{MatchLabels: pods},
+				// Never two caches at once: a queue or a lock would split.
+				Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: pods},
+					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), Containers: []corev1.Container{{
+						Name:  "valkey",
+						Image: CacheImage,
+						// Memory only: no snapshots, no append log. A quarter of
+						// the limit stays free for the server itself.
+						Args: []string{"--requirepass", "$(PASSWORD)", "--maxmemory", fmt.Sprint(mem.Value() * 3 / 4),
+							"--maxmemory-policy", "noeviction", "--save", "", "--appendonly", "no"},
+						Env: []corev1.EnvVar{{Name: "PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{Name: cacheName}, Key: "password"}}}},
+						Ports:          []corev1.ContainerPort{{Name: "valkey", ContainerPort: cachePort}},
+						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: port}}},
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceMemory: mem},
+							Limits:   corev1.ResourceList{corev1.ResourceMemory: mem},
+						},
+					}}},
+				},
+			},
+		},
+		&corev1.Service{
+			ObjectMeta: meta(app, cacheName),
+			Spec:       corev1.ServiceSpec{Selector: pods, Ports: []corev1.ServicePort{{Name: "valkey", Port: cachePort, TargetPort: port}}},
+		},
+	}
+}
+
+// archSelector keeps the app's pods on machines its images run on.
+// ponytail: a node selector names one architecture, and both known ones
+// need none; a third architecture needs node affinity.
+func archSelector(app *cellv1.App) map[string]string {
+	if len(app.Spec.Architectures) != 1 {
+		return nil
+	}
+	return map[string]string{corev1.LabelArchStable: string(app.Spec.Architectures[0])}
 }
 
 // helmWorkload is the chart source and Flux HelmRelease of a Helm app.
@@ -324,11 +471,25 @@ func helmWorkload(app *cellv1.App, src cellv1.HelmSource) ([]client.Object, erro
 		// restore scaled to zero) is put back to the chart's state.
 		"suspend":        false,
 		"driftDetection": map[string]any{"mode": "enabled"},
-		"postRenderers": []any{map[string]any{"kustomize": map[string]any{"patches": []any{map[string]any{
-			"target": map[string]any{"kind": "PersistentVolumeClaim"},
-			"patch":  "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: any\n  annotations:\n    helm.sh/resource-policy: keep\n",
-		}}}}},
 	}
+	patches := []any{map[string]any{
+		"target": map[string]any{"kind": "PersistentVolumeClaim"},
+		"patch":  "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: any\n  annotations:\n    helm.sh/resource-policy: keep\n",
+	}}
+	// The chart's pods run only where its images run.
+	for k, v := range archSelector(app) {
+		for _, kind := range []string{"Deployment", "StatefulSet", "Job"} {
+			api := "apps/v1"
+			if kind == "Job" {
+				api = "batch/v1"
+			}
+			patches = append(patches, map[string]any{
+				"target": map[string]any{"kind": kind},
+				"patch":  fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    spec:\n      nodeSelector:\n        %s: %s\n", api, kind, k, v),
+			})
+		}
+	}
+	release["postRenderers"] = []any{map[string]any{"kustomize": map[string]any{"patches": patches}}}
 	if src.Values != nil {
 		var values map[string]any
 		if err := json.Unmarshal(src.Values.Raw, &values); err != nil {
