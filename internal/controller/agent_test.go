@@ -352,24 +352,41 @@ func TestAgentTaskFinishedMeanwhile(t *testing.T) {
 
 // A task that waits for its agent, for the person's reply or for the agent
 // to take that reply, fails once the agent is gone; a pending task no agent
-// holds yet stays (E-99).
+// holds yet stays (E-99). A new task addressed to an agent that is gone or
+// no longer takes it fails; one addressed to an agent that is there stays,
+// even while the cache does not have that agent yet (E-145).
 func TestAgentTaskOpenWork(t *testing.T) {
 	ctx := context.Background()
-	task := func(name string, phase cellv1.RunPhase, assignee string) *cellv1.Task {
-		return &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: name},
+	task := func(name string, phase cellv1.RunPhase, assignee string, agent ...string) *cellv1.Task {
+		x := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec:   cellv1.TaskSpec{Kind: "ask", Requester: cellv1.Requester{Kind: "Human", Name: "alice"}},
 			Status: cellv1.TaskStatus{Phase: phase, Assignee: assignee}}
+		if len(agent) > 0 {
+			x.Spec.Agent = agent[0]
+		}
+		return x
 	}
 	tasks := []*cellv1.Task{task("replied", cellv1.RunPending, "cell-agent-gone.g-1"),
 		task("asking", cellv1.RunWaitingForInput, "cell-agent-gone.g-1"),
-		task("new", cellv1.RunPending, ""), task("done", cellv1.RunSucceeded, "cell-agent-gone.g-1")}
-	b := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithStatusSubresource(&cellv1.Task{})
+		task("new", cellv1.RunPending, ""), task("done", cellv1.RunSucceeded, "cell-agent-gone.g-1"),
+		task("addressed", "", "", "gone"), task("addressed-here", "", "", "here"), task("addressed-narrow", "", "", "narrow")}
+	b := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithStatusSubresource(&cellv1.Task{}).WithObjects(
+		&cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "here", UID: "h-1"}, Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}}},
+		&cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "narrow", UID: "n-1"}, Spec: cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"*"}}})
 	for _, x := range tasks {
 		b = b.WithObjects(x)
 	}
-	c := b.Build()
-	r := &AgentTaskReconciler{Client: c}
-	want := map[string]cellv1.RunPhase{"replied": cellv1.RunFailed, "asking": cellv1.RunFailed, "new": cellv1.RunPending, "done": cellv1.RunSucceeded}
+	live := b.Build()
+	// The cache has no agents yet.
+	c := interceptor.NewClient(live, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
+		if _, ok := o.(*cellv1.Agent); ok {
+			return apierrors.NewNotFound(cellv1.GroupVersion.WithResource("agents").GroupResource(), key.Name)
+		}
+		return c.Get(ctx, key, o, opts...)
+	}})
+	r := &AgentTaskReconciler{Client: c, Reader: live}
+	want := map[string]cellv1.RunPhase{"replied": cellv1.RunFailed, "asking": cellv1.RunFailed, "new": cellv1.RunPending, "done": cellv1.RunSucceeded,
+		"addressed": cellv1.RunFailed, "addressed-here": "", "addressed-narrow": cellv1.RunFailed}
 	for _, x := range tasks {
 		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(x)}); err != nil {
 			t.Fatal(err)
@@ -378,6 +395,24 @@ func TestAgentTaskOpenWork(t *testing.T) {
 		if err := c.Get(ctx, client.ObjectKeyFromObject(x), &got); err != nil || got.Status.Phase != want[x.Name] {
 			t.Errorf("task %s %s, want %s: %v", x.Name, got.Status.Phase, want[x.Name], err)
 		}
+	}
+}
+
+// An Agent narrowed so it no longer takes asks about the whole cell fails
+// the tasks addressed to it that it has not claimed (E-145).
+func TestAgentNarrowed(t *testing.T) {
+	ctx := context.Background()
+	a := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "narrow", UID: "n-1"}, Spec: cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"*"}}}
+	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "addressed"},
+		Spec: cellv1.TaskSpec{Kind: "ask", Requester: cellv1.Requester{Kind: "Human", Name: "alice"}, Agent: "narrow"}}
+	c := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(a, task).WithStatusSubresource(&cellv1.Task{}).Build()
+	r := &AgentReconciler{Client: c, Identity: agentIdent, Image: "agent:test"}
+	// The rest of the reconcile (account, credentials, deployment) does
+	// not matter here.
+	_, _ = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(a)})
+	var got cellv1.Task
+	if err := c.Get(ctx, client.ObjectKeyFromObject(task), &got); err != nil || got.Status.Phase != cellv1.RunFailed {
+		t.Errorf("task %+v: %v", got.Status, err)
 	}
 }
 

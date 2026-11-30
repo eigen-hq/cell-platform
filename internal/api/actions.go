@@ -26,9 +26,11 @@ type Actions interface {
 }
 
 // unrecorded are the changing calls that leave no action record: an
-// agent's bookkeeping of its task, which the task holds already.
+// agent's bookkeeping of its task, which the task holds already, and A2A
+// calls, whose methods that change something record themselves.
 var unrecorded = map[string]bool{
 	"POST /v0/tasks/{name}/claim": true, "POST /v0/tasks/{name}/finish": true, "POST /v0/tasks/{name}/items": true,
+	"POST /v0/agents/{name}/a2a": true,
 }
 
 // operator is the actor of what the operator runs.

@@ -174,7 +174,8 @@ func run(log *slog.Logger) error {
 
 	platform := &cellapi.Server{
 		Kube: kube, Pods: clientset.CoreV1(), Identity: identity, Authenticate: tokens.Check,
-		Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join, Log: log,
+		Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join,
+		A2A: &cellapi.A2A{URL: "https://" + cellCfg.Host("api"), OpenIDConfig: authOrigin + "/application/o/" + apiClient + "/.well-known/openid-configuration"}, Log: log,
 		Transcripts: db,
 		Notes:       db,
 		Actions:     db,

@@ -82,6 +82,10 @@ func TestChangeFollowedByItsTask(t *testing.T) {
 		!strings.Contains(r.Text, "Its watch goes on") || got.Status.Told != cell.NewsID(r.Text) {
 		t.Fatalf("not woken: %s %+v, told %q", woken.Status.Phase, r, got.Status.Told)
 	}
+	// The answered run is kept: an A2A caller still reads it (E-145).
+	if runs := woken.Status.Runs; len(runs) != 1 || runs[0].Number != 1 || runs[0].Phase != cellv1.RunSucceeded || woken.Status.Run() != 2 {
+		t.Fatalf("runs after the news: %+v", runs)
+	}
 	// The same news wakes no one again.
 	g.answer("probe-fix")
 	g.at(from.Add(17 * time.Minute))

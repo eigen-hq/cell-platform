@@ -1199,6 +1199,63 @@ paths:
                   signedOut: {type: integer, description: Refresh tokens that went.}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/agents/{name}/a2a/.well-known/agent-card.json:
+    get:
+      operationId: getAgentCard
+      security: []
+      description: |
+        The A2A card of an agent that takes requests about the whole cell
+        (E-145): where to call it and how to log in. Public, as A2A clients
+        read it before they log in; it names none of the agent's
+        instructions, apps or tools.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The card, an A2A 1.0 AgentCard.
+          content: {application/json: {schema: {type: object, required: [name, supportedInterfaces, version, capabilities, skills]}}}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/agents/{name}/a2a:
+    post:
+      operationId: callAgent
+      description: |
+        A2A 1.0 over JSON-RPC 2.0 (E-145). SendMessage opens an ask task
+        for the agent, or replies in its context (contextId, the task's
+        name); each A2A task is one run of that task, <task>-<n>. GetTask,
+        ListTasks and CancelTask see only the tasks callers addressed to
+        this agent. No streaming, no push notifications. A JSON-RPC error
+        is an answer with status 200.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - {name: A2A-Version, in: header, required: false, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, required: [jsonrpc, method], properties: {jsonrpc: {type: string}, method: {type: string}, params: {type: object}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The JSON-RPC answer, with a result or an error.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jsonrpc, id]
+                properties:
+                  jsonrpc: {type: string}
+                  id: {nullable: true}
+                  result: {type: object}
+                  error:
+                    type: object
+                    required: [code, message]
+                    properties:
+                      code: {type: integer}
+                      message: {type: string}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -1629,6 +1686,7 @@ components:
             name: {type: string}
         phase: {type: string, enum: [Pending, Running, WaitingForInput, Succeeded, Failed], description: "WaitingForInput: the agent asked the person; result is the question."}
         assignee: {type: string}
+        agent: {type: string, description: "The only agent that may take the task: the one an A2A caller addressed (E-145)."}
         createdAt: {type: string, format: date-time}
         startedAt: {type: string, format: date-time, nullable: true}
         finishedAt: {type: string, format: date-time, nullable: true}

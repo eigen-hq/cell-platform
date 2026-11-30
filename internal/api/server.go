@@ -136,6 +136,8 @@ type Server struct {
 	// (GET /v0/login); Console, if set, is served on its own host.
 	Login   *Login
 	Console *Console
+	// A2A, if set, serves each agent's A2A card (E-145).
+	A2A *A2A
 	// Join, if set, lets more machines join the cell; a local cell has none.
 	Join *Join
 	// CheckMail checks a mail server before it is taken; nil means a real
@@ -253,6 +255,8 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/apps/{name}/tools/{tool}", RoleAgent, s.callAppTool},
 		{"GET", "/v0/me/assistants", RoleNone, s.getAssistants},
 		{"DELETE", "/v0/me/assistants", RoleNone, s.signOutAssistants},
+		{"GET", "/v0/agents/{name}/a2a/.well-known/agent-card.json", "", s.agentCard},
+		{"POST", "/v0/agents/{name}/a2a", RoleAdmin, s.callAgent},
 	}
 }
 
