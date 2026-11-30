@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/authentik"
 )
 
 // oneYAMLDocument returns the single document of a YAML file as JSON. A
@@ -207,7 +209,9 @@ func (s *Server) app(ctx context.Context, name string) (*cellv1.App, error) {
 // patch can carry configuration values, an agent's reason quotes logs as its
 // evidence, and status messages can quote either or a container's output.
 // Of the spec they keep how the app is reached; phases and reasons stay.
-func forViewer(c *Caller) bool { return c.Role == RoleViewer }
+// Every person but an admin reads as a viewer, so a new role sees no more
+// until it is given more.
+func forViewer(c *Caller) bool { return c.Role != RoleAdmin && c.Role != RoleAgent }
 
 func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 	v, err := viewApp(a)
@@ -221,9 +225,12 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 	return v, err
 }
 
-func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest) changeView {
+// viewChangeFor is a change as the caller sees it. One the caller decides
+// on (mine) they see whole, as they must to decide.
+func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, mine bool) changeView {
 	v := viewChange(cr)
-	if !forViewer(c) {
+	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
+	if mine || !forViewer(c) {
 		return v
 	}
 	v.Patch, v.Message = json.RawMessage("null"), ""
@@ -745,6 +752,7 @@ type changeView struct {
 	Backup     string          `json:"backup,omitempty"`
 	Restore    string          `json:"restore,omitempty"`
 	Task       string          `json:"task,omitempty"`
+	MayDecide  bool            `json:"mayDecide"`
 }
 
 type requesterView struct {
@@ -795,12 +803,27 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if err := agentApp(r.Context(), c, &app); err != nil {
 		return err
 	}
+	mine, _, err := s.decider(r.Context(), c)
+	if err != nil {
+		return err
+	}
+	apps := map[string]*cellv1.App{}
+	if c.Role == RoleManager {
+		var al cellv1.AppList
+		if err := s.Kube.List(r.Context(), &al); err != nil {
+			return err
+		}
+		for i := range al.Items {
+			apps[al.Items[i].Name] = &al.Items[i]
+		}
+	}
 	out := []changeView{}
 	for i := range list.Items {
-		if app != "" && list.Items[i].Spec.App != app {
+		cr := &list.Items[i]
+		if app != "" && cr.Spec.App != app {
 			continue
 		}
-		out = append(out, viewChangeFor(c, &list.Items[i]))
+		out = append(out, viewChangeFor(c, cr, mine(cr, apps[cr.Spec.App])))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	writeJSON(w, http.StatusOK, out)
@@ -845,18 +868,102 @@ func (s *Server) getChange(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err := agentApp(r.Context(), c, &app); err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, viewChangeFor(c, cr))
+	mine, _, err := s.decider(r.Context(), c)
+	if err != nil {
+		return err
+	}
+	a, err := s.appOrNil(r.Context(), c, cr.Spec.App)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, viewChangeFor(c, cr, mine(cr, a)))
 	return nil
 }
 
-// decide records an admin's decision on a change, once. The operator writes
-// the change too (finalizer), so a conflict is retried on a fresh copy.
+// appOrNil is the app a manager's decision depends on, nil when it does not
+// exist; others need none.
+func (s *Server) appOrNil(ctx context.Context, c *Caller, name string) (*cellv1.App, error) {
+	if c.Role != RoleManager {
+		return nil, nil
+	}
+	a, err := s.app(ctx, name)
+	var apiErr *Error
+	if errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound {
+		return nil, nil
+	}
+	return a, err
+}
+
+// decider tells which changes a caller decides on, given the app as it is
+// now (nil when there is none). Admins decide on all. A manager decides on
+// an update, restart or restore of an app that is open only to their
+// departments and those departments' teams, also after the change: a
+// department they are in themselves, not only through one of its teams.
+// Everything else waits for an admin. The scope is the groups a manager
+// decides for, nil for everyone else.
+func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeRequest, *cellv1.App) bool, []string, error) {
+	switch c.Role {
+	case RoleAdmin:
+		return func(*cellv1.ChangeRequest, *cellv1.App) bool { return true }, nil, nil
+	case RoleManager:
+	default:
+		return func(*cellv1.ChangeRequest, *cellv1.App) bool { return false }, nil, nil
+	}
+	groups, err := s.Identity.ListGroups(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	scope := []string{}
+	for _, g := range groups {
+		if g.Kind == authentik.KindDepartment && slices.Contains(c.Groups, g.Name) {
+			scope = append(scope, g.Name)
+		}
+	}
+	for _, g := range groups {
+		if g.Kind == authentik.KindTeam && slices.Contains(scope, g.Parent) {
+			scope = append(scope, g.Name)
+		}
+	}
+	slices.Sort(scope)
+	within := func(gs []string) bool { return cellv1.Within(scope, gs) }
+	return func(cr *cellv1.ChangeRequest, a *cellv1.App) bool {
+		switch cr.Spec.Action {
+		case "", "update", "restart", "restore":
+		default:
+			return false
+		}
+		if a == nil || !within(a.Spec.Access.Groups) {
+			return false
+		}
+		if cr.Spec.Patch == nil {
+			return true
+		}
+		// The app as the operator will make it, merged and read as it does.
+		spec, err := checkPatch(a, cr.Spec.Patch.Raw)
+		return err == nil && within(spec.Access.Groups)
+	}, scope, nil
+}
+
+// decide records a decision on a change, once. The operator writes the
+// change too (finalizer), so a conflict is retried on a fresh copy, and a
+// manager's right to decide is checked on that copy and the app as it is.
 func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision string) error {
+	mine, scope, err := s.decider(r.Context(), c)
+	if err != nil {
+		return err
+	}
 	var cr *cellv1.ChangeRequest
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var err error
 		if cr, err = s.change(r.Context(), r.PathValue("name")); err != nil {
 			return err
+		}
+		a, err := s.appOrNil(r.Context(), c, cr.Spec.App)
+		if err != nil {
+			return err
+		}
+		if !mine(cr, a) {
+			return errorf(http.StatusForbidden, "change %s to app %s waits for an admin: you decide only on updates, restarts and restores of apps open only to your departments", cr.Name, cr.Spec.App)
 		}
 		switch {
 		case cr.Spec.Approval.Decision != "":
@@ -865,6 +972,12 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 			return errorf(http.StatusConflict, "change %s already ended: %s", cr.Name, cr.Status.Message)
 		}
 		cr.Spec.Approval.Decision, cr.Spec.Approval.By, cr.Spec.Approval.At = decision, c.Username, &metav1.Time{Time: s.now()}
+		// The operator checks the app against the manager's scope again when
+		// the change starts; set for every decider, so none is planted.
+		cr.Spec.Approval.Scope, cr.Spec.Approval.AppUID = scope, ""
+		if scope != nil {
+			cr.Spec.Approval.AppUID = string(a.UID)
+		}
 		return s.Kube.Update(r.Context(), cr)
 	})
 	if err != nil {

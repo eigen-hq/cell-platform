@@ -273,9 +273,15 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 				return &Caller{Username: token + "-user", Role: token, Groups: []string{}}, nil
 			case "agent":
 				return &Caller{Username: opsAccount, Role: RoleAgent, Groups: []string{GroupAgents}}, nil
+			case "auditor":
+				return &Caller{Username: "auditor-user", Role: RoleAuditor, Groups: []string{GroupAuditors}}, nil
 			}
+			// manager:<group>,...: a manager directly in these groups;
 			// agent-<name>: the account of Agent <name> with UID <name>-1;
 			// account:<username>: any account in the agents' group.
+			if groups, ok := strings.CutPrefix(token, "manager:"); ok {
+				return &Caller{Username: "manager-user", Role: RoleManager, Groups: append([]string{GroupManagers}, strings.Split(groups, ",")...)}, nil
+			}
 			if name, ok := strings.CutPrefix(token, "agent-"); ok {
 				return &Caller{Username: "cell-agent-" + name + "." + name + "-1", Role: RoleAgent, Groups: []string{GroupAgents}}, nil
 			}
@@ -441,7 +447,8 @@ func TestAuthentication(t *testing.T) {
 }
 
 func TestRoleOf(t *testing.T) {
-	for groups, want := range map[string]string{"": RoleNone, "staff": RoleNone, "staff cell-viewers": RoleViewer, "cell-viewers cell-agents": RoleViewer, "cell-agents": RoleAgent, "staff cell-admins cell-agents": RoleAdmin} {
+	for groups, want := range map[string]string{"": RoleNone, "staff": RoleNone, "staff cell-viewers": RoleViewer, "cell-viewers cell-agents": RoleViewer, "cell-agents": RoleAgent, "staff cell-admins cell-agents": RoleAdmin,
+		"cell-auditors cell-viewers": RoleAuditor, "cell-managers cell-auditors cell-agents": RoleManager, "cell-managers cell-admins": RoleAdmin} {
 		if got := RoleOf(strings.Fields(groups)); got != want {
 			t.Errorf("%q: %s, want %s", groups, got, want)
 		}

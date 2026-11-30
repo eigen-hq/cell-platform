@@ -27,8 +27,15 @@ info:
     `reason`; status messages (conditions, changes, backups, events, the
     backup check) and the backup target's `accessKey` are left out: those
     can carry configuration values or quote logs. People and groups are
-    for admins; tasks, pods, app events and logs answer viewers with 403. Every
-    other account
+    for admins; tasks, pods, app events and logs answer viewers with 403.
+    Members of `cell-auditors` read what viewers read, plus people, groups,
+    the security overview, the login policy and the action record, and
+    change nothing. Members of `cell-managers` read what viewers read and
+    approve or reject updates, restarts and restores of apps open only to
+    their departments and those departments' teams; `mayDecide` on a change
+    says whether the caller may decide it, and such a change they see
+    whole. A person in several of these groups gets the role that may do
+    most. Every other account
     of the identity (people who only use apps) has the role `none`: it may
     ask `GET /v0/whoami` and gets 403 everywhere else.
 
@@ -1125,7 +1132,7 @@ components:
       required: [username, role, groups]
       properties:
         username: {type: string}
-        role: {type: string, enum: [admin, agent, viewer, none]}
+        role: {type: string, enum: [admin, manager, auditor, agent, viewer, none]}
         groups: {type: array, items: {type: string}}
         agent:
           type: object
@@ -1228,7 +1235,7 @@ components:
     ChangeRequest:
       type: object
       additionalProperties: false
-      required: [name, app, action, requester, reason, risk, patch, approval, phase, createdAt, startedAt, finishedAt]
+      required: [name, app, action, requester, reason, risk, patch, approval, phase, createdAt, startedAt, finishedAt, mayDecide]
       properties:
         name: {type: string}
         app: {type: string}
@@ -1265,6 +1272,7 @@ components:
         backup: {type: string, description: "Backup taken before the change, or none."}
         restore: {type: string, description: Restore used for a rollback or restore.}
         task: {type: string, description: Task an agent proposed the change in.}
+        mayDecide: {type: boolean, description: "The caller may approve or reject it now: an admin, or a manager for an update, restart or restore of an app open only to their departments."}
     Backup:
       type: object
       additionalProperties: false

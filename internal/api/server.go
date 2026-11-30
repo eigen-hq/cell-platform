@@ -28,17 +28,30 @@ import (
 // Roles, from identity groups. An account in none of the groups logs in
 // but has no role: the identity also holds everyone who only uses apps.
 const (
-	RoleAdmin  = "admin"
-	RoleAgent  = "agent"
-	RoleViewer = "viewer"
-	RoleNone   = "none"
+	RoleAdmin   = "admin"
+	RoleManager = "manager"
+	RoleAuditor = "auditor"
+	RoleAgent   = "agent"
+	RoleViewer  = "viewer"
+	RoleNone    = "none"
 
-	GroupAdmins  = cell.AdminGroup
-	GroupViewers = "cell-viewers"
-	GroupAgents  = cell.AgentGroup
+	GroupAdmins   = cell.AdminGroup
+	GroupManagers = "cell-managers"
+	GroupAuditors = "cell-auditors"
+	GroupViewers  = "cell-viewers"
+	GroupAgents   = cell.AgentGroup
 )
 
-var rank = map[string]int{RoleNone: 0, RoleViewer: 1, RoleAgent: 2, RoleAdmin: 3}
+// Managers and auditors read what viewers read, and more on the routes in
+// granted: an auditor reads who may do what and what was done, a manager
+// decides on changes to their departments' apps (decider says which).
+// Neither changes anything else.
+var rank = map[string]int{RoleNone: 0, RoleViewer: 1, RoleManager: 1, RoleAuditor: 1, RoleAgent: 2, RoleAdmin: 3}
+
+var granted = map[string]map[string]bool{
+	RoleAuditor: {"GET /v0/users": true, "GET /v0/groups": true, "GET /v0/security": true, "GET /v0/login-policy": true, "GET /v0/actions": true},
+	RoleManager: {"POST /v0/changes/{name}/approve": true, "POST /v0/changes/{name}/reject": true},
+}
 
 // Caller is the authenticated user of a request.
 type Caller struct {
@@ -48,13 +61,19 @@ type Caller struct {
 }
 
 // RoleOf maps identity groups to an API role: admins may do everything,
-// agents read and propose changes, viewers read, everyone else nothing.
-// A person among the viewers stays one also in cell-agents: agents are
-// the platform's own accounts, and a viewer reads outside of tasks.
+// managers decide on their departments' changes, auditors read the record,
+// agents read and propose changes, viewers read, everyone else nothing. A
+// person in more than one group gets the role that may do most; one among
+// the people's roles stays one also in cell-agents: agents are the
+// platform's own accounts, and a person reads outside of tasks.
 func RoleOf(groups []string) string {
 	switch {
 	case slices.Contains(groups, GroupAdmins):
 		return RoleAdmin
+	case slices.Contains(groups, GroupManagers):
+		return RoleManager
+	case slices.Contains(groups, GroupAuditors):
+		return RoleAuditor
 	case slices.Contains(groups, GroupViewers):
 		return RoleViewer
 	case slices.Contains(groups, GroupAgents):
@@ -250,9 +269,9 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				writeError(w, errorf(http.StatusUnauthorized, "invalid token: %v", err))
 				return
 			}
-			if got, ok := rank[c.Role]; !ok || got < rank[rt.role] {
+			if got, ok := rank[c.Role]; (!ok || got < rank[rt.role]) && !granted[c.Role][rt.method+" "+rt.path] {
 				if c.Role == RoleNone {
-					writeError(w, errorf(http.StatusForbidden, "%s is in none of the groups %s, %s: ask an admin for access", c.Username, GroupViewers, GroupAdmins))
+					writeError(w, errorf(http.StatusForbidden, "%s is in none of the groups %s: ask an admin for access", c.Username, strings.Join([]string{GroupViewers, GroupAuditors, GroupManagers, GroupAdmins}, ", ")))
 					return
 				}
 				writeError(w, errorf(http.StatusForbidden, "needs role %s, you are %s", rt.role, c.Role))

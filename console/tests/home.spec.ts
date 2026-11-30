@@ -27,7 +27,7 @@ test("a newer request does not inherit the decline confirmation", async ({ page,
   const request = (name: string, reason: string) => ({
     name, app: "notes", action: "update", requester: { kind: "Agent", name: "ops" }, reason, risk: "low",
     patch: { version: "2" }, approval: { required: true, at: null }, phase: "WaitingForApproval",
-    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+    createdAt: new Date().toISOString(), startedAt: null, finishedAt: null, mayDecide: true,
   });
   let changes = [request("cr-a", "first request")];
   await page.route("**/v0/changes", (route) => route.fulfill({ json: changes }));

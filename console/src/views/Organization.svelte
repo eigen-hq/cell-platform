@@ -3,7 +3,8 @@
   // mail and the model provider. Apps are attached to groups; everyone in a group gets them.
   // A department holds teams, and a team also gets its department's apps.
   // One group opens under /organization/<group> to change its members and
-  // its kind; every other form opens in a drawer.
+  // its kind; every other form opens in a drawer. An auditor reads people,
+  // groups and the security overview without any control to change them.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { authMode } from "../lib/phase";
@@ -33,7 +34,7 @@
   const ADMINS = "cell-admins";
   const AGENTS = "cell-agents";
 
-  let { open, onnavigate }: { open?: string; onnavigate: (href: string) => void } = $props();
+  let { open, admin, onnavigate }: { open?: string; admin: boolean; onnavigate: (href: string) => void } = $props();
   let users = $state<User[] | null>(null);
   let groups = $state<Group[]>([]);
   let apps = $state<App[]>([]);
@@ -115,12 +116,14 @@
 
   $effect(() => {
     load();
-    loadMail();
-    loadModels();
-    loadUsage();
+    if (admin) {
+      loadMail();
+      loadModels();
+      loadUsage();
+    }
     const t = setInterval(() => {
       load();
-      loadUsage();
+      if (admin) loadUsage();
     }, 15000);
     return () => clearInterval(t);
   });
@@ -531,7 +534,7 @@
     <div class="sec-head">
       <h2 id="h-security">Security</h2>
       <span>who can sign in, and how</span>
-      {#if policy}<span class="end"><Button kind="outline" size="sm" onclick={editPolicy}>Sign-in rules</Button></span>{/if}
+      {#if policy && admin}<span class="end"><Button kind="outline" size="sm" onclick={editPolicy}>Sign-in rules</Button></span>{/if}
     </div>
     {#if securityFailed}<p class="fail" role="alert">{securityFailed}</p>{/if}
     {#if policyNote && !editingPolicy}<p class="note" class:fail={policyNote.bad} role="status">{policyNote.text}</p>{/if}
@@ -550,7 +553,7 @@
               <span class="in">
                 {#each f.names as n (n)}
                   {@const u = users?.find((x) => x.username === n)}
-                  {#if u}<Button kind="plain" size="sm" onclick={() => editPerson(u)}>{u.name || n}</Button>{:else}<Tag>{n}</Tag>{/if}
+                  {#if u && admin}<Button kind="plain" size="sm" onclick={() => editPerson(u)}>{u.name || n}</Button>{:else}<Tag>{u?.name || n}</Tag>{/if}
                 {/each}
               </span>
             </div>
@@ -564,7 +567,7 @@
     <div class="sec-head">
       <h2 id="h-people">People</h2>
       <span>{people.length}</span>
-      <span class="end"><Button kind="outline" size="sm" onclick={() => { adding = true; personNote = null; }}>Add a person</Button></span>
+      {#if admin}<span class="end"><Button kind="outline" size="sm" onclick={() => { adding = true; personNote = null; }}>Add a person</Button></span>{/if}
     </div>
     {#if row === null && !adding}{@render results()}{/if}
     {#snippet results()}
@@ -589,11 +592,11 @@
             <span class="who"><strong>{u.name || u.username}</strong><small>{u.username}{u.email ? `, ${u.email}` : ""}</small></span>
             <span class="in">{#if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
             <span class="acts">
-              {#if removing === u.username}
+              {#if admin && removing === u.username}
                 <small>Remove {u.name || u.username} for good?</small>
                 <Button kind="warn" size="sm" disabled={minting} onclick={() => remove(u)}>Remove</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = null)}>Keep</Button>
-              {:else}
+              {:else if admin}
                 <Button kind="plain" size="sm" onclick={() => editPerson(u)}>Edit</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => invite(u)}>Invite</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => appPassword(u)}>App password</Button>
@@ -613,7 +616,7 @@
     <div class="sec-head">
       <h2 id="h-groups">Groups</h2>
       <span>{teams.length}</span>
-      <span class="end"><Button kind="outline" size="sm" onclick={() => { creatingGroup = true; groupNote = null; }}>New group</Button></span>
+      {#if admin}<span class="end"><Button kind="outline" size="sm" onclick={() => { creatingGroup = true; groupNote = null; }}>New group</Button></span>{/if}
     </div>
     {#if groupNote && !creatingGroup}<p class="note" class:fail={groupNote.bad} role="status">{groupNote.text}</p>{/if}
     <ul class="list" aria-label="Who gets which apps">
@@ -630,7 +633,7 @@
       {#each tree as g (g.name)}
         {@const members = [...new Set(g.members)]}
         <li class:sub={g.kind === "team" && departments.some((d) => d.name === g.parent)}>
-          <a class="group row" href={itemPath("/organization", g.name)}>
+          <a class="group row" href={admin ? itemPath("/organization", g.name) : undefined}>
             <Tile icon={g.name === ADMINS ? "key" : g.kind === "department" ? "building" : "users"} size={30} />
             <span class="who"><strong>{g.name}</strong><small>{groupLine(g, members.length)}</small></span>
             <span class="faces">{#each members.slice(0, 4) as m (m)}<Avatar name={name(m)} size={22} />{/each}{#if members.length > 4}<small>+{members.length - 4}</small>{/if}</span>
@@ -663,6 +666,7 @@
     </section>
   {/if}
 
+  {#if admin}
   <section class="sec" aria-labelledby="h-mail">
     <div class="sec-head">
       <h2 id="h-mail">System mail</h2>
@@ -738,6 +742,8 @@
       {/if}
     </div>
   </section>
+
+  {/if}
 
   {#if adding}
     <Drawer title="Add a person" subtitle="Without a first password the person gets an invite." onclose={() => (adding = false)}>
@@ -860,7 +866,7 @@
     </Drawer>
   {/if}
 
-  {#if current}
+  {#if current && admin}
     {#key current.name}
     <GroupDrawer
       group={current}

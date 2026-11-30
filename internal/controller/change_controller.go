@@ -71,6 +71,19 @@ func (r *ChangeReconciler) changesOf(ctx context.Context, o client.Object) []rec
 	return reqs
 }
 
+// patched is the app spec a change makes of spec, read as it applies it.
+func patched(spec, patch []byte) (cellv1.AppSpec, error) {
+	var out cellv1.AppSpec
+	next, err := jsonpatch.MergePatch(spec, patch)
+	if err != nil {
+		return out, fmt.Errorf("patch: %w", err)
+	}
+	if err := json.Unmarshal(next, &out); err != nil {
+		return out, fmt.Errorf("patched spec: %w", err)
+	}
+	return out, nil
+}
+
 func (r *ChangeReconciler) now() time.Time {
 	if r.Now != nil {
 		return r.Now()
@@ -179,6 +192,33 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if !ok {
 			return set(cellv1.RunPending, "waiting for "+current, wait)
 		}
+		// A manager decides for an app of their departments. The app as it
+		// is now, read past the cache, must be that app, and as it is and as
+		// the change makes it, still one of them.
+		if scope := cr.Spec.Approval.Scope; scope != nil {
+			var now cellv1.App
+			if err := apiReader(r.Reader, r).Get(ctx, client.ObjectKey{Name: app.Name}, &now); err != nil {
+				return ctrl.Result{}, err
+			}
+			if string(now.UID) != cr.Spec.Approval.AppUID {
+				return end(cellv1.RunFailed, "app "+app.Name+" was installed again after "+cr.Spec.Approval.By+" approved: propose the change again")
+			}
+			ok := cellv1.Within(scope, now.Spec.Access.Groups)
+			if ok && cr.Spec.Patch != nil {
+				cur, err := json.Marshal(now.Spec)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				spec, err := patched(cur, cr.Spec.Patch.Raw)
+				if err != nil {
+					return end(cellv1.RunFailed, err.Error())
+				}
+				ok = cellv1.Within(scope, spec.Access.Groups)
+			}
+			if !ok {
+				return end(cellv1.RunFailed, "app "+app.Name+" is no longer open only to the departments of "+cr.Spec.Approval.By+", who approved: propose the change again for an admin")
+			}
+		}
 		cr.Status.StartedAt, cr.Status.AppUID = ptr(metav1.NewTime(r.now())), string(app.UID)
 		if action == actionRestart {
 			return set(cellv1.RunRunning, "restarting the app", time.Second)
@@ -268,13 +308,9 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
 	}
 	if cr.Status.AppliedGeneration == 0 {
-		next, err := jsonpatch.MergePatch(cr.Status.PreviousSpec.Raw, cr.Spec.Patch.Raw)
+		spec, err := patched(cr.Status.PreviousSpec.Raw, cr.Spec.Patch.Raw)
 		if err != nil {
-			return end(cellv1.RunFailed, "patch: "+err.Error())
-		}
-		var spec cellv1.AppSpec
-		if err := json.Unmarshal(next, &spec); err != nil {
-			return end(cellv1.RunFailed, "patched spec: "+err.Error())
+			return end(cellv1.RunFailed, err.Error())
 		}
 		cur, err := json.Marshal(app.Spec)
 		if err != nil {

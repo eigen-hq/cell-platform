@@ -5,7 +5,7 @@
   // rows of the log as CSV.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { backupOf, ended, groupsOf, headline, open as underWay, people, safety, trail, type Change } from "../lib/change";
+  import { backupOf, deciders, ended, groupsOf, headline, open as underWay, people, safety, trail, type Change } from "../lib/change";
   import { csv } from "../lib/csv";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
@@ -96,7 +96,7 @@
     if (!changes) return "";
     const month = changes.filter((c) => Date.now() - new Date(c.createdAt).getTime() < 30 * 86400_000).length;
     const running = changes.filter((c) => underWay(c) && c.phase !== "WaitingForApproval").length;
-    const wait = waiting.length ? `${waiting.length === 1 ? "One waits" : `${waiting.length} wait`} for a decision from ${admin ? "you" : "an admin"}` : "Nothing waits for a decision";
+    const wait = waiting.length ? `${waiting.length === 1 ? "One waits" : `${waiting.length} wait`} for a decision from ${deciders(waiting)}` : "Nothing waits for a decision";
     return `${wait}${running ? `, ${running} under way` : ""}. ${plural(month, "change")} in the last 30 days.`;
   });
 
@@ -194,7 +194,7 @@
   <section class="sec" aria-labelledby="h-waiting">
     <div class="sec-head">
       <h2 id="h-waiting">Waiting for a decision</h2>
-      <span>{waiting.length ? `${waiting.length} for ${admin ? "you" : "an admin"}, newest first` : ""}</span>
+      <span>{waiting.length ? `${waiting.length} for ${deciders(waiting)}, newest first` : ""}</span>
     </div>
     <ul class="list">
       {#each waiting as c (c.name)}

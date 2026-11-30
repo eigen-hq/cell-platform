@@ -86,6 +86,11 @@ spec:
                   platform API decides, in a call of its own, and records who decided
                   (admission policy cell-change-approval).
                 properties:
+                  appUID:
+                    description: |-
+                      The app such a decider decided on: one installed again under its
+                      name since is another app.
+                    type: string
                   at:
                     format: date-time
                     type: string
@@ -99,6 +104,14 @@ spec:
                   required:
                     default: true
                     type: boolean
+                  scope:
+                    description: |-
+                      The groups a decider limited to some apps decides for: their
+                      departments and those departments' teams. The change runs only while
+                      its app, as it is and as the change makes it, is Within them.
+                    items:
+                      type: string
+                    type: array
                 type: object
               backup:
                 description: |-

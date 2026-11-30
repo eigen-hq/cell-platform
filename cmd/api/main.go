@@ -110,12 +110,14 @@ func run(log *slog.Logger) error {
 		if err := identity.EnsureGroup(ctx, cellapi.GroupAgents); err != nil {
 			return err
 		}
-		if err := identity.EnsureGroup(ctx, cellapi.GroupViewers); err != nil {
-			return err
+		for _, g := range []string{cellapi.GroupViewers, cellapi.GroupAuditors, cellapi.GroupManagers} {
+			if err := identity.EnsureGroup(ctx, g); err != nil {
+				return err
+			}
 		}
 		// The console is for the people who run the cell: admins change it,
-		// viewers read it.
-		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupViewers}); err != nil {
+		// managers decide for their departments, auditors and viewers read it.
+		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupManagers, cellapi.GroupAuditors, cellapi.GroupViewers}); err != nil {
 			return err
 		}
 		// The mesh (E-56): members of cell-mesh and the admins join it with

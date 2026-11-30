@@ -1,7 +1,7 @@
 <script lang="ts">
   // One change waiting for a yes, as a row: who asked, what happens to which
-  // app, why; the plan (steps, risk, what protects it) opens below. Only
-  // admins decide (E-63): anyone else sees the plan alone.
+  // app, why; the plan (steps, risk, what protects it) opens below. Who
+  // decides is the API's to say (mayDecide): anyone else sees the plan alone.
   import { api, must } from "../lib/api/client";
   import { backupOf, groupsOf, headline, safety, steps, type Change } from "../lib/change";
   import { itemPath } from "../lib/route";
@@ -53,7 +53,7 @@
     {#if agent}<Tile icon={agentIcon(c.requester.name)} tone="agent" size={30} />{:else}<Avatar name={who} size={30} />{/if}
     <span>
       <strong>{agent ? `${who} agent` : who}</strong>
-      <small>{admin ? "Waiting for you" : "Waiting for an admin"}</small>
+      <small>{c.mayDecide ? "Waiting for you" : "Waiting for an admin"}</small>
     </span>
   </div>
   <div class="what">
@@ -64,10 +64,10 @@
     </span>
   </div>
   <div class="act">
-    {#if admin && declining}
+    {#if c.mayDecide && declining}
       <Button kind="warn" disabled={busy} onclick={() => decide("reject")}>Yes, decline</Button>
       <Button kind="plain" disabled={busy} onclick={() => (declining = false)}>Keep it</Button>
-    {:else if admin}
+    {:else if c.mayDecide}
       <Button disabled={busy} onclick={() => decide("approve")}>Approve</Button>
       <Button kind="outline" disabled={busy} onclick={() => (declining = true)}>Decline</Button>
     {/if}

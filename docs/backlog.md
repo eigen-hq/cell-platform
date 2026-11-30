@@ -48,7 +48,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Try on a copy: before it proposes a risky change, an agent applies it to a restored copy of the app and runs the checks there | open | Restore as a copy, checks on a change |
 | Approval policy: what the platform can undo applies itself, a person decides the rest (E-95) | decided, open | Autonomy levels |
 | Update policy | open | O-09 |
-| Roles in the console: managers approve for their department, auditors read only | open | |
+| Roles in the console: managers approve for their department, auditors read only | built | E-114 |
 
 ### Apps in operation
 
