@@ -62,6 +62,7 @@ func TestGatewayConfig(t *testing.T) {
 							BackendAuth struct {
 								Passthrough *struct{}
 							}
+							RequestHeaderModifier struct{ Remove []string }
 						} `json:"policies"`
 					}
 				}
@@ -129,6 +130,9 @@ func TestGatewayConfig(t *testing.T) {
 		// Only the API gets the person's token back.
 		if (tg.Pol.BackendAuth.Passthrough != nil) != (tg.Name == "cell-api") {
 			t.Errorf("target %s passes the token: %v", tg.Name, tg.Pol.BackendAuth.Passthrough != nil)
+		}
+		if tg.Name != "cell-api" && !slices.Equal(tg.Pol.RequestHeaderModifier.Remove, []string{"authorization"}) {
+			t.Errorf("target %s keeps the token: %+v", tg.Name, tg.Pol)
 		}
 	}
 	want := []string{

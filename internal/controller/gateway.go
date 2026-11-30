@@ -111,7 +111,13 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 		if app.Spec.MCP == nil || app.Status.MCPEndpoint == "" || !app.DeletionTimestamp.IsZero() {
 			continue
 		}
-		target := map[string]any{"name": app.Name, "mcp": map[string]any{"host": app.Status.MCPEndpoint}}
+		// The MCP login check already takes the person's token off; the
+		// target removes it once more, so no app ever gets it (E-142).
+		target := map[string]any{
+			"name":     app.Name,
+			"mcp":      map[string]any{"host": app.Status.MCPEndpoint},
+			"policies": map[string]any{"requestHeaderModifier": map[string]any{"remove": []string{"authorization"}}},
+		}
 		targets = append(targets, target)
 		agents = append(agents, map[string]any{
 			"gateways": []string{"agents"},
