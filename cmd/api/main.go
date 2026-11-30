@@ -140,7 +140,7 @@ func run(log *slog.Logger) error {
 	// A new cell asks everyone for a second factor; admins may turn it off.
 	// It needs the invite blueprint, which must not hold up the API.
 	go func() { _ = retry(ctx, log, "login policy", func() error { return identity.EnsureLoginPolicy(ctx) }) }()
-	tokens := &cellapi.Tokens{UserinfoURL: authURL + "/application/o/userinfo/", ClientIDs: []string{apiClient, consoleClient}, HTTP: hc, TTL: 30 * time.Second}
+	tokens := &cellapi.Tokens{UserinfoURL: authURL + "/application/o/userinfo/", ClientIDs: []string{apiClient, consoleClient}, Assistant: cellapi.AssistantClient, HTTP: hc, TTL: 30 * time.Second}
 	login := &cellapi.Login{
 		Issuer:                authOrigin + "/application/o/" + consoleClient + "/",
 		AuthorizationEndpoint: authOrigin + "/application/o/authorize/",

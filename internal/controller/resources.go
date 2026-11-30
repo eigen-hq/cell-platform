@@ -107,13 +107,9 @@ func network(app *cellv1.App) *networkingv1.NetworkPolicy {
 // caBundle holds the cell CA alone (ca.crt) and together with the public
 // roots of the operator image (ca-certificates.crt), so apps trust both.
 func caBundle(app *cellv1.App, cellCA, systemCAs []byte) *corev1.ConfigMap {
-	bundle := string(systemCAs)
-	if len(cellCA) > 0 {
-		bundle += "\n" + string(cellCA)
-	}
 	return &corev1.ConfigMap{
 		ObjectMeta: meta(app, caConfigMap),
-		Data:       map[string]string{"ca.crt": string(cellCA), "ca-certificates.crt": bundle},
+		Data:       map[string]string{"ca.crt": string(cellCA), "ca-certificates.crt": trustBundle(systemCAs, cellCA)},
 	}
 }
 

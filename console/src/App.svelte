@@ -15,6 +15,7 @@
   import Agents from "./views/Agents.svelte";
   import Audit from "./views/Audit.svelte";
   import Apps from "./views/Apps.svelte";
+  import Assistants from "./views/Assistants.svelte";
   import Backups from "./views/Backups.svelte";
   import Changes from "./views/Changes.svelte";
   import Home from "./views/Home.svelte";
@@ -104,6 +105,7 @@
   }
 
   let menu = $state(false);
+  let assistant = $state(false);
   onMount(() => {
     if (moved(location.pathname) !== location.pathname) history.replaceState(null, "", moved(location.pathname));
     path = location.pathname;
@@ -171,6 +173,7 @@
             <p class="who"><strong>{me.username}</strong><span>{roles[role]?.is}</span></p>
             {#if admin || role === "auditor"}<a href="/organization"><Icon name="users" />Organization</a>{/if}
             {#if admin || role === "auditor"}<a href="/audit"><Icon name="logs" />Audit log</a>{/if}
+            <button onclick={() => { assistant = true; menu = false; }}><Icon name="spark" />Your assistant</button>
             <button onclick={() => tone.toggle()}><Icon name={tone.current === "night" ? "sun" : "moon"} />{tone.current === "night" ? "Paper tone" : "Night tone"}</button>
             <button onclick={() => leave(signOut)}><Icon name="out" />Sign out</button>
           </div>
@@ -200,6 +203,7 @@
       <Home {admin} {cell} />
     {/if}
   </main>
+  {#if assistant}<Assistants {cell} onclose={() => (assistant = false)} />{/if}
 {/if}
 
 <style>

@@ -54,6 +54,13 @@ info:
     A call outside a running task of the agent is refused (400, 404, 409);
     that is why every operation can answer with an error. Tasks are for
     agents and admins: results can quote logs.
+
+    A person's own assistant (Claude or another MCP client) signs in
+    through the cell's login for the MCP gateway's client and reaches the
+    operations marked `x-assistant` as tools at `https://mcp.<domain>/mcp`
+    (E-141). It acts as the person, with their role; any other operation
+    answers 403, as does a token of an agent's account. The record names
+    such calls "via assistant".
 servers:
   - url: https://api.cell.localhost
 security:
@@ -86,6 +93,7 @@ paths:
   /v0/whoami:
     get:
       operationId: whoami
+      x-assistant: true
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The caller., content: {application/json: {schema: {$ref: "#/components/schemas/Caller"}}}}
@@ -93,6 +101,7 @@ paths:
   /v0/catalog:
     get:
       operationId: listCatalog
+      x-assistant: true
       x-agent: true
       description: "The catalog of maintained apps; each installs by its name."
       responses:
@@ -105,6 +114,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
       operationId: getCatalogEntry
+      x-assistant: true
       x-agent: true
       description: "A catalog entry with its full manifest, a working example of a manifest."
       responses:
@@ -117,6 +127,7 @@ paths:
   /v0/apps:
     get:
       operationId: listApps
+      x-assistant: true
       x-agent: true
       description: "The cell's apps with phase and conditions."
       responses:
@@ -151,6 +162,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
       operationId: getApp
+      x-assistant: true
       x-agent: true
       description: "An app: phase, conditions with the operator's messages, and its spec (the manifest)."
       responses:
@@ -198,6 +210,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
       operationId: listBackups
+      x-assistant: true
       x-agent: true
       description: "The app's backups, newest first: when they ran and whether they succeeded."
       responses:
@@ -256,6 +269,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
       operationId: getAccess
+      x-assistant: true
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: Who may use the app., content: {application/json: {schema: {$ref: "#/components/schemas/Access"}}}}
@@ -690,6 +704,7 @@ paths:
   /v0/tasks:
     get:
       operationId: listTasks
+      x-assistant: true
       parameters:
         - {name: app, in: query, schema: {type: string}}
         - {name: phase, in: query, schema: {type: string, enum: [Pending, Running, WaitingForInput, Succeeded, Failed]}}
@@ -701,6 +716,7 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
     post:
       operationId: createTask
+      x-assistant: true
       description: |
         Asks an agent for work: diagnose an installed app, package a
         Compose file as a new app, or do what a person asks (ask), about one
@@ -722,6 +738,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/task"}]
     get:
       operationId: getTask
+      x-assistant: true
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The task with the changes proposed in it., content: {application/json: {schema: {$ref: "#/components/schemas/Task"}}}}
@@ -759,6 +776,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/task"}]
     post:
       operationId: replyTask
+      x-assistant: true
       description: |
         An admin replies to the agent's question or follows up on its answer
         (E-99). The task is pending again, for the agent that worked on it;
@@ -798,6 +816,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/task"}]
     get:
       operationId: listTaskItems
+      x-assistant: true
       description: "The task's transcript (E-98): what the agent and the model said and did, in order. For whoever may read the task."
       responses:
         default: {$ref: "#/components/responses/Error"}
@@ -924,6 +943,7 @@ paths:
   /v0/changes:
     get:
       operationId: listChanges
+      x-assistant: true
       x-agent: true
       description: "The change log, newest first: proposed and finished changes with risk and outcome. An agent in an app's task sees only that app's changes."
       parameters:
@@ -938,6 +958,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/change"}]
     get:
       operationId: getChange
+      x-assistant: true
       x-agent: true
       description: "A change with its patch, state and outcome. An agent in an app's task reads only that app's changes."
       responses:
@@ -986,6 +1007,7 @@ paths:
   /v0/nodes:
     get:
       operationId: listNodes
+      x-assistant: true
       x-agent: true
       description: The machines of the cell, the server first.
       responses:
@@ -1049,6 +1071,7 @@ paths:
   /v0/backup-target:
     get:
       operationId: getBackupTarget
+      x-assistant: true
       description: |
         Where the backups of the cell go, and the last check of a target an
         admin set. Never a secret.
@@ -1137,6 +1160,45 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
+  /v0/me/assistants:
+    get:
+      operationId: getAssistants
+      description: >-
+        How many of the caller's own assistants (Claude, ...) are signed in to the
+        cell's MCP gateway at https://mcp.<cell>/mcp (E-140).
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: Signed-in assistants.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [signedIn]
+                properties:
+                  signedIn: {type: integer, description: Refresh tokens of the caller's assistants that still work.}
+        "401": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: signOutAssistants
+      description: >-
+        Signs out every assistant of the caller: each must sign in again. A token one
+        already holds works until it expires, within minutes. Not for assistants
+        themselves.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: Signed out.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [signedOut]
+                properties:
+                  signedOut: {type: integer, description: Refresh tokens that went.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
 components:
   securitySchemes:
     bearer: {type: http, scheme: bearer, bearerFormat: JWT}
@@ -1197,6 +1259,10 @@ components:
         username: {type: string}
         role: {type: string, enum: [admin, manager, auditor, agent, viewer, none]}
         groups: {type: array, items: {type: string}}
+        via:
+          type: string
+          enum: [assistant]
+          description: The person's own assistant makes the call (E-141).
         agent:
           type: object
           description: |

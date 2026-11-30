@@ -15,6 +15,7 @@ import (
 	crsource "sigs.k8s.io/controller-runtime/pkg/source"
 	"sigs.k8s.io/yaml"
 
+	apidoc "github.com/eigen-hq/cell-platform/api"
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/cell"
 )
@@ -30,6 +31,12 @@ const (
 	// so this bounds how long a stolen token or a removed access still
 	// works (E-74).
 	GatewayTokenValidity = "minutes=5"
+	// apiTarget names the platform API among the gateway's targets. No
+	// app is called that: app names never start with "cell-".
+	apiTarget = "cell-api"
+	// apiContract is the ConfigMap key of the API contract the gateway
+	// turns into the API's tools.
+	apiContract = "api.yaml"
 )
 
 // GatewayReconciler writes the configuration of the MCP gateway
@@ -38,6 +45,10 @@ const (
 // changes.
 type GatewayReconciler struct {
 	client.Client
+	// SystemCAs are the public roots of the operator image. The gateway
+	// trusts them and the cell CA when it reads the identity's metadata
+	// at the identity's public address.
+	SystemCAs []byte
 }
 
 func (r *GatewayReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.Result, error) {
@@ -53,7 +64,19 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	cm := corev1ac.ConfigMap(GatewayConfig, cell.SystemNamespace).WithData(map[string]string{"config.yaml": conf})
+	contract, err := assistantContract()
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cellCA, err := cell.LoadCA(ctx, r, cfg)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	cm := corev1ac.ConfigMap(GatewayConfig, cell.SystemNamespace).WithData(map[string]string{
+		"config.yaml":         conf,
+		apiContract:           contract,
+		"ca-certificates.crt": trustBundle(r.SystemCAs, cellCA),
+	})
 	return ctrl.Result{}, r.Apply(ctx, cm, client.FieldOwner(fieldOwner), client.ForceOwnership)
 }
 
@@ -109,20 +132,40 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 		}
 		rules = append(rules, rule)
 	}
+	// The platform API as tools for a person's own assistant (E-142): the
+	// operations the contract opens to assistants, called with the
+	// person's token, which the API checks as for any other call. The
+	// contract is a file of its own: the gateway expands $ in its
+	// configuration, and the contract's $ref would break it.
+	targets = append(targets, map[string]any{
+		"name":     apiTarget,
+		"openapi":  map[string]any{"host": "http://cell-api." + cell.SystemNamespace + ".svc.cluster.local:80", "schema": map[string]any{"file": "/config/" + apiContract}},
+		"policies": map[string]any{"backendAuth": map[string]any{"passthrough": map[string]any{}}},
+	})
+	rules = append(rules, "mcp.tool.target == "+strconv.Quote(apiTarget)+" && has(jwt.groups) && !("+strconv.Quote(cell.AgentGroup)+" in jwt.groups)")
 	// The gateway passes the client's headers on to the app. Apps behind
 	// the login proxy may trust its headers, so the gateway sets them from
 	// the token: the username, the rest removed. The token itself stays at
-	// the gateway (it checks it before any transformation).
-	remove := []string{"authorization"}
+	// the gateway: the MCP login check takes it off after checking it, and
+	// only the API gets it back (passthrough).
+	var remove []string
 	for _, h := range proxyHeaders[1:] {
 		remove = append(remove, strings.ToLower(h))
 	}
 	identity := "/application/o/" + GatewayClient + "/"
+	issuer := "https://" + cfg.Host("auth") + identity
+	jwks := map[string]any{"url": "http://" + authentikSvc + "." + cell.SystemNamespace + ".svc.cluster.local" + identity + "jwks/"}
 	conf := map[string]any{
 		"gateways": map[string]any{"default": map[string]any{"port": 3000}, "agents": map[string]any{"port": cell.AppToolsPort}},
 		"routes": append([]any{map[string]any{
 			"gateways": []string{"default"},
-			"matches":  []any{map[string]any{"path": map[string]any{"exact": "/mcp"}}},
+			// The OAuth metadata lets an MCP client (Claude, ...) find the
+			// cell's login on its own (E-140).
+			"matches": []any{
+				map[string]any{"path": map[string]any{"exact": "/mcp"}},
+				map[string]any{"path": map[string]any{"pathPrefix": "/.well-known/oauth-protected-resource"}},
+				map[string]any{"path": map[string]any{"pathPrefix": "/.well-known/oauth-authorization-server"}},
+			},
 			"backends": []any{map[string]any{"mcp": map[string]any{
 				// Each request stands alone, so a gateway restart loses nothing;
 				// an app that is down drops out instead of failing the rest.
@@ -133,11 +176,33 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 				"targets":    targets,
 			}}},
 			"policies": map[string]any{
+				// Reads the token's claims for the username header, which
+				// runs before the MCP login check. It refuses nothing, so a
+				// missing or expired token reaches that check, whose answer
+				// tells the client where to log in.
 				"jwtAuth": map[string]any{
+					"mode":          "permissive",
+					"preserveToken": true,
+					"issuer":        issuer,
+					"audiences":     []string{GatewayClient},
+					"jwks":          jwks,
+				},
+				// The login check: every request needs a valid token from
+				// the identity for the gateway's client. Clients register as
+				// that one public client (authentik has no dynamic
+				// registration).
+				"mcpAuthentication": map[string]any{
 					"mode":      "strict",
-					"issuer":    "https://" + cfg.Host("auth") + identity,
+					"issuer":    issuer,
 					"audiences": []string{GatewayClient},
-					"jwks":      map[string]any{"url": "http://" + authentikSvc + "." + cell.SystemNamespace + ".svc.cluster.local" + identity + "jwks/"},
+					"jwks":      jwks,
+					"provider":  map[string]any{"authentik": map[string]any{}},
+					"clientId":  GatewayClient,
+					"resourceMetadata": map[string]any{
+						"resource":               "https://" + cfg.Host("mcp") + "/mcp",
+						"scopesSupported":        []string{"openid", "profile", "email", "offline_access"},
+						"bearerMethodsSupported": []string{"header"},
+					},
 				},
 				"transformations": map[string]any{"request": map[string]any{
 					"set":    map[string]string{strings.ToLower(proxyHeaders[0]): "jwt.preferred_username"},
@@ -149,4 +214,44 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 	}
 	out, err := yaml.Marshal(conf)
 	return string(out), err
+}
+
+// assistantContract is the API contract cut down to the operations it
+// marks for assistants (x-assistant), without servers: the gateway calls
+// the API's in-cluster address.
+func assistantContract() (string, error) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(apidoc.OpenAPI, &doc); err != nil {
+		return "", err
+	}
+	delete(doc, "servers")
+	paths, _ := doc["paths"].(map[string]any)
+	for path, v := range paths {
+		item, _ := v.(map[string]any)
+		ops := 0
+		for method, op := range item {
+			if !slices.Contains([]string{"get", "put", "post", "delete", "patch", "head", "options", "trace"}, method) {
+				continue
+			}
+			if o, _ := op.(map[string]any); o["x-assistant"] == true {
+				ops++
+			} else {
+				delete(item, method)
+			}
+		}
+		if ops == 0 {
+			delete(paths, path)
+		}
+	}
+	out, err := yaml.Marshal(doc)
+	return string(out), err
+}
+
+// trustBundle is the public roots and, on a self-signed cell, the cell CA.
+func trustBundle(systemCAs, cellCA []byte) string {
+	bundle := string(systemCAs)
+	if len(cellCA) > 0 {
+		bundle += "\n" + string(cellCA)
+	}
+	return bundle
 }

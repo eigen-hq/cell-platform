@@ -58,7 +58,13 @@ type Caller struct {
 	Username string   `json:"username"`
 	Role     string   `json:"role"`
 	Groups   []string `json:"groups"`
+	// Via is ViaAssistant for a call of the person's own assistant.
+	Via string `json:"via,omitempty"`
 }
+
+// ViaAssistant marks a call a person's assistant makes through the MCP
+// gateway (E-141).
+const ViaAssistant = "assistant"
 
 // RoleOf maps identity groups to an API role: admins may do everything,
 // managers decide on their departments' changes, auditors read the record,
@@ -103,6 +109,8 @@ type Identity interface {
 	GetMail(ctx context.Context) (*authentik.Mail, error)
 	InviteUser(ctx context.Context, username string, valid time.Duration) (authentik.Invite, error)
 	CheckAccess(ctx context.Context, app, username string) (bool, error)
+	AssistantSignIns(ctx context.Context, username, client string) (int, error)
+	SignOutAssistants(ctx context.Context, username, client string) (int, error)
 }
 
 type Server struct {
@@ -243,6 +251,8 @@ func (s *Server) routes() []route {
 		{"PUT", "/v0/backup-target", RoleAdmin, s.setBackupTarget},
 		{"GET", "/v0/apps/{name}/tools", RoleAgent, s.listAppTools},
 		{"POST", "/v0/apps/{name}/tools/{tool}", RoleAgent, s.callAppTool},
+		{"GET", "/v0/me/assistants", RoleNone, s.getAssistants},
+		{"DELETE", "/v0/me/assistants", RoleNone, s.signOutAssistants},
 	}
 }
 
@@ -282,6 +292,10 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 					return
 				}
 				s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "needs role %s, you are %s", rt.role, c.Role))
+				return
+			}
+			if c.Via == ViaAssistant && !forAssistants(rt) {
+				s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "an assistant may not call %s %s: do it in the console", rt.method, rt.path))
 				return
 			}
 			if c.Role == RoleAgent {

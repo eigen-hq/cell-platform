@@ -112,7 +112,7 @@ func run() error {
 	if err := (&controller.ChangeReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.GatewayReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.GatewayReconciler{Client: mgr.GetClient(), SystemCAs: systemCAs}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	admins := func(ctx context.Context) ([]string, error) {

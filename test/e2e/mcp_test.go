@@ -26,7 +26,7 @@ import (
 func TestMCPGateway(t *testing.T) {
 	tc := newTestCell(t)
 	admin := tc.adminAPI(t)
-	member := admin.account(t, "e2e-mcp-member", "e2e-Mcp-member-1", "e2e-mcp-team")
+	member := admin.account(t, "e2e-mcp-member", "e2e-Mcp-member-1", "e2e-mcp-team", "cell-viewers")
 	outsider := admin.account(t, "e2e-mcp-outsider", "e2e-Mcp-outsider-1")
 	admin.installedAs(t, "notes", map[string]any{"catalog": "memos", "name": "notes", "subdomain": "notes"}, 10*time.Minute)
 	admin.installedAs(t, "journal", map[string]any{"catalog": "memos", "name": "journal", "subdomain": "journal",
@@ -57,11 +57,11 @@ func TestMCPGateway(t *testing.T) {
 		t.Fatalf("outsider: HTTP %d %v", code, msg)
 	}
 	for _, n := range names {
-		if !strings.HasPrefix(n, "notes_") {
+		if !strings.HasPrefix(n, "notes_") && !strings.HasPrefix(n, "cell-api_") {
 			t.Errorf("outsider sees %s", n)
 		}
 	}
-	t.Logf("an account outside the group sees %d tools, all of notes", len(names))
+	t.Logf("an account outside the group sees %d tools, all of notes and the API", len(names))
 
 	// A call to an app the account may not use does not reach the app.
 	code, msg = tc.mcp(t, outsiderToken, "tools/call", map[string]any{"name": call, "arguments": map[string]any{}})
@@ -78,21 +78,51 @@ func TestMCPGateway(t *testing.T) {
 	}
 
 	// Only tokens for the gateway count: none, or one for the API, is
-	// refused, and a token for the gateway does not work at the API.
+	// refused.
 	for _, token := range []string{"", member.bearer(t)} {
 		if code, _ := tc.mcp(t, token, "tools/list", nil); code != http.StatusUnauthorized {
 			t.Errorf("tools/list with token %.10q: HTTP %d, want 401", token, code)
 		}
 	}
-	req, _ := http.NewRequest(http.MethodGet, "https://"+tc.cfg.Host("api")+"/v0/apps", nil)
-	req.Header.Set("Authorization", "Bearer "+memberToken)
-	resp, err := tc.akHTTP.Do(req)
-	if err != nil {
-		t.Fatal(err)
+	tc.assistantSignIn(t)
+
+	// A person's own assistant (E-141, E-142): the API's tools act as the person,
+	// with the person's token, and only for the operations the contract
+	// opens to assistants.
+	code, msg = tc.mcp(t, memberToken, "tools/call", map[string]any{"name": "cell-api_whoami", "arguments": map[string]any{}})
+	if text, _ := json.Marshal(field(msg, "result", "content")); code != http.StatusOK || field(msg, "result", "isError") == true ||
+		!strings.Contains(string(text), "e2e-mcp-member") || !strings.Contains(string(text), "assistant") {
+		t.Errorf("member calls cell-api_whoami: HTTP %d %v", code, msg)
 	}
-	if body := readBody(t, resp); resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("API with a gateway token: HTTP %d %.200s", resp.StatusCode, body)
+	// A path parameter reaches the API: a viewer reads one app.
+	code, msg = tc.mcp(t, memberToken, "tools/call", map[string]any{"name": "cell-api_getApp", "arguments": map[string]any{"path": map[string]any{"name": "notes"}}})
+	if text, _ := json.Marshal(field(msg, "result", "content")); code != http.StatusOK || field(msg, "result", "isError") == true ||
+		!strings.Contains(string(text), "phase") || !strings.Contains(string(text), "notes.") {
+		t.Errorf("member calls cell-api_getApp for notes: HTTP %d %v", code, msg)
 	}
+	for path, want := range map[string]int{"/v0/whoami": http.StatusOK, "/v0/me/assistants": http.StatusForbidden} {
+		method := http.MethodGet
+		if want == http.StatusForbidden {
+			method = http.MethodDelete // signing assistants out is the person's, in the console
+		}
+		req, _ := http.NewRequest(method, "https://"+tc.cfg.Host("api")+path, nil)
+		req.Header.Set("Authorization", "Bearer "+memberToken)
+		resp, err := tc.akHTTP.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body := readBody(t, resp); resp.StatusCode != want {
+			t.Errorf("%s %s with a gateway token: HTTP %d %.200s, want %d", method, path, resp.StatusCode, body, want)
+		}
+	}
+	if n, ok := field(member.do(t, http.MethodGet, "/v0/me/assistants", nil, http.StatusOK), "signedIn").(float64); !ok || n < 0 {
+		t.Errorf("signed-in assistants: %v", n)
+	}
+	member.do(t, http.MethodDelete, "/v0/me/assistants", nil, http.StatusOK)
+	if n := field(member.do(t, http.MethodGet, "/v0/me/assistants", nil, http.StatusOK), "signedIn"); n != 0.0 {
+		t.Errorf("signed-in assistants after signing them out: %v", n)
+	}
+	t.Logf("the member's assistant calls cell-api_whoami as the member; its token opens only the assistant's operations at the API")
 
 	// An agent reaches app tools only through the API, in a task and for
 	// the person who opened it (E-143); its own token gets none of them at
@@ -167,6 +197,46 @@ func (tc *testCell) mcp(t *testing.T, token, method string, params any) (int, ma
 		msg = nil
 	}
 	return resp.StatusCode, msg
+}
+
+// assistantSignIn checks what an MCP client finds the cell's login by: the
+// answer to a call without a token points to the resource's metadata, which
+// names the identity as its authorization server (E-140).
+func (tc *testCell) assistantSignIn(t *testing.T) {
+	t.Helper()
+	resp, err := tc.akHTTP.Post("https://"+tc.cfg.Host("mcp")+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readBody(t, resp)
+	if challenge := resp.Header.Get("WWW-Authenticate"); resp.StatusCode != http.StatusUnauthorized || !strings.Contains(challenge, "resource_metadata=") {
+		t.Errorf("/mcp without a token: HTTP %d, WWW-Authenticate %q", resp.StatusCode, challenge)
+	}
+	get := func(url string) map[string]any {
+		resp, err := tc.akHTTP.Get(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc map[string]any
+		if body := readBody(t, resp); resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &doc) != nil {
+			t.Errorf("%s: HTTP %d %.300s", url, resp.StatusCode, body)
+		}
+		return doc
+	}
+	resource := get("https://" + tc.cfg.Host("mcp") + "/.well-known/oauth-protected-resource/mcp")
+	if servers, _ := resource["authorization_servers"].([]any); resource["resource"] != "https://"+tc.cfg.Host("mcp")+"/mcp" || len(servers) == 0 {
+		t.Errorf("protected resource metadata: %v", resource)
+	}
+	// The gateway reads the identity's metadata at its public address, which
+	// a pod cannot reach on a cell under .localhost.
+	if strings.HasSuffix(tc.cfg.Domain, ".localhost") || tc.cfg.Domain == "localhost" {
+		t.Logf("authorization server metadata not checked on %s", tc.cfg.Domain)
+		return
+	}
+	server := get("https://" + tc.cfg.Host("mcp") + "/.well-known/oauth-authorization-server/mcp")
+	if auth, _ := server["authorization_endpoint"].(string); !strings.HasPrefix(auth, "https://"+tc.cfg.Host("auth")+"/") || server["issuer"] == nil {
+		t.Errorf("authorization server metadata: %v", server)
+	}
 }
 
 // lifetime is how long a JWT is valid from its issue (exp - iat).

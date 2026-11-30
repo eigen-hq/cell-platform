@@ -622,9 +622,10 @@ func (c *Client) EnsureGroup(ctx context.Context, name string, members ...string
 // issues JWTs to users who log in with username and app password
 // (client credentials grant). Its issuer is <authentik>/application/o/<slug>/.
 // A tokenValidity (authentik's format, e.g. "minutes=5") sets how long its
-// access tokens last; empty keeps authentik's default. allGroups puts
-// inherited groups in the token, not only direct ones.
-func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity string, allGroups bool) error {
+// access tokens last; empty keeps authentik's default. gateway marks the
+// MCP gateway's client: its tokens carry inherited groups, not only direct
+// ones, and a person's own assistant signs in with it (E-140).
+func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity string, gateway bool) error {
 	authz, invalidation, err := c.flows(ctx)
 	if err != nil {
 		return err
@@ -641,7 +642,7 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 		}
 		mappings = append(mappings, pk)
 	}
-	if allGroups {
+	if gateway {
 		pk, err := c.ensure(ctx, "propertymappings/provider/scope/", "pk", url.Values{"name": {allGroupsMapping}},
 			map[string]any{"name": allGroupsMapping, "scope_name": "profile", "expression": allGroupsExpression})
 		if err != nil {
@@ -663,12 +664,45 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 	if tokenValidity != "" {
 		provider["access_token_validity"] = tokenValidity
 	}
+	if gateway {
+		// An assistant (Claude, Claude Code, ...) signs the person in
+		// with code and PKCE, asks them to consent, and keeps a refresh
+		// token the person can revoke. App passwords keep working.
+		offline, err := c.pk(ctx, "propertymappings/provider/scope/", url.Values{"managed": {"goauthentik.io/providers/oauth2/scope-offline_access"}})
+		if err != nil {
+			return err
+		}
+		consent, err := c.pk(ctx, "flows/instances/", url.Values{"slug": {"default-provider-authorization-explicit-consent"}})
+		if err != nil {
+			return err
+		}
+		provider["property_mappings"] = append(mappings, offline)
+		provider["authorization_flow"] = consent
+		provider["grant_types"] = []string{"client_credentials", "authorization_code", "refresh_token"}
+		provider["refresh_token_validity"] = "days=30"
+		provider["redirect_uris"] = assistantRedirects
+	}
 	providerPK, err := c.ensure(ctx, "providers/oauth2/", "pk", url.Values{"name": {slug}}, provider)
 	if err != nil {
 		return err
 	}
 	return c.ensureApplication(ctx, slug, title, "", providerPK)
 }
+
+// assistantRedirects are where an assistant may receive the person's
+// sign-in: claude.ai's connectors, and any port on the person's own device
+// (Claude Code, MCP Inspector, ...; RFC 8252). A web client with another
+// callback needs an entry here.
+var assistantRedirects = []map[string]string{
+	{"matching_mode": "strict", "url": "https://claude.ai/api/mcp/auth_callback", "redirect_uri_type": "authorization"},
+	{"matching_mode": "strict", "url": "https://claude.com/api/mcp/auth_callback", "redirect_uri_type": "authorization"},
+	{"matching_mode": "regex", "url": loopbackRedirect, "redirect_uri_type": "authorization"},
+}
+
+// loopbackRedirect allows the loopback host itself, not a name that starts
+// like it (localhost.evil.example) or one hidden behind credentials
+// (localhost:1@evil.example).
+const loopbackRedirect = `^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?(/[^#]*)?$`
 
 // EnsureAccess limits an application to members of the given groups. No
 // groups means everyone may use it (authentik passes without bindings).

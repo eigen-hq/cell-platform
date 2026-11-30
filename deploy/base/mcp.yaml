@@ -23,6 +23,11 @@ spec:
         - name: gateway
           image: cr.agentgateway.dev/agentgateway:${AGENTGATEWAY_VERSION}
           args: [-f, /config/config.yaml]
+          # The gateway reads the identity's metadata at its public address:
+          # public roots plus, on a self-signed cell, the cell CA (E-142).
+          env:
+            - name: SSL_CERT_FILE
+              value: /config/ca-certificates.crt
           ports:
             - name: http
               containerPort: 3000

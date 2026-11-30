@@ -1,8 +1,8 @@
 // `npm run mock`: the console without a cell. A Vite plugin answers the
 // platform API (/v0/*) from the made-up cell in data.ts and signs the page in
 // with a token that is no token, so design work needs no cluster. Reads are
-// complete; of the writes only a decision on a change and starting or
-// stopping a task are played, in memory. Every other write says so.
+// complete; of the writes only a decision on a change, starting or stopping
+// a task and signing out assistants are played, in memory. Every other write says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { cell, usage, type Cell } from "./data.ts";
@@ -24,6 +24,7 @@ class Refused extends Error {
 }
 
 let state: Cell | undefined;
+let assistants = 2; // signed in with the person's account (E-140)
 const streams = new Set<ServerResponse>();
 const tell = (e: object) => streams.forEach((s) => s.write(`data: ${JSON.stringify(e)}\n\n`));
 
@@ -41,6 +42,13 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
   switch (key) {
     case "GET whoami":
       return me;
+    case "GET me/:name":
+      return { signedIn: assistants };
+    case "DELETE me/:name": {
+      const signedOut = assistants;
+      assistants = 0;
+      return { signedOut };
+    }
     case "GET apps":
       return c.apps;
     case "GET apps/:name":

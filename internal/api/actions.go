@@ -124,6 +124,7 @@ func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller
 		s.fail(sw, r, err)
 	}
 	outcome, detail := outcomeOf(err, sw.status, note.detail)
+	detail = via(c, detail)
 	if note.failed && outcome == store.Succeeded {
 		outcome = store.Failed
 	}
@@ -150,6 +151,17 @@ func (s *Server) actionOf(rt route, r *http.Request, c *Caller) store.Action {
 		a.ActorKind = store.ByAgent
 	}
 	return a
+}
+
+// via adds to a call's detail that the person's assistant made it.
+func via(c *Caller, detail string) string {
+	switch {
+	case c.Via == "":
+		return detail
+	case detail == "":
+		return "via " + c.Via
+	}
+	return "via " + c.Via + ": " + detail
 }
 
 // outcomeOf is how a call that ended with err and status is recorded, with
@@ -186,6 +198,7 @@ func (s *Server) refuse(rt route, w http.ResponseWriter, r *http.Request, c *Cal
 	}
 	a := s.actionOf(rt, r, c)
 	a.Outcome, a.Detail = outcomeOf(err, sw.status, "")
+	a.Detail = via(c, a.Detail)
 	a.EndedAt = &a.StartedAt
 	// One row per caller and operation a minute: a caller who repeats a
 	// refused call cannot flood the record.

@@ -21,8 +21,16 @@ import (
 // the agents' tools (E-96), the only calls an agent makes in a task (E-97);
 // the id names any call in the action record.
 type operation struct {
-	ID    string `json:"operationId"`
-	Agent bool   `json:"x-agent"`
+	ID        string `json:"operationId"`
+	Agent     bool   `json:"x-agent"`
+	Assistant bool   `json:"x-assistant"`
+}
+
+// forAssistants tells whether the contract opens an operation to a
+// person's assistant (E-141); one it does not name is closed.
+func forAssistants(rt route) bool {
+	ops, err := operations()
+	return err == nil && ops[rt.method+" "+rt.path].Assistant
 }
 
 // operations maps "METHOD /path" of every operation to it.
@@ -110,6 +118,31 @@ type agentView struct {
 	Apps         []string `json:"apps"`
 	Tools        []string `json:"tools"`
 	Instructions string   `json:"instructions"`
+}
+
+// AssistantClient is the identity's client a person's own assistant signs
+// in with, through the MCP gateway (E-140).
+const AssistantClient = "cell-mcp"
+
+// getAssistants counts the caller's assistants that are signed in.
+func (s *Server) getAssistants(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	n, err := s.Identity.AssistantSignIns(r.Context(), c.Username, AssistantClient)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"signedIn": n})
+	return nil
+}
+
+// signOutAssistants ends the caller's assistants' sign-ins.
+func (s *Server) signOutAssistants(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	affects(r.Context(), "user/"+c.Username)
+	n, err := s.Identity.SignOutAssistants(r.Context(), c.Username, AssistantClient)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"signedOut": n})
+	return nil
 }
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request, c *Caller) error {
