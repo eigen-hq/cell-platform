@@ -2,6 +2,7 @@
   // The audit log: what people, agents and the operator did in the cell,
   // newest first, over a period. Export gives the whole period as CSV,
   // with the filter that is picked.
+  import { onMount } from "svelte";
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { auditCsv, fits, type Filter } from "../lib/audit";
@@ -76,8 +77,8 @@
       more = false;
     }
   }
-  $effect(() => {
-    load();
+  onMount(() => {
+    void load();
   });
 
   let shown = $derived((rows ?? []).filter((a) => fits(a, filter)));
