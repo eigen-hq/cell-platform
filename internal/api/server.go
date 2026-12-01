@@ -278,6 +278,8 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/apps/{name}/tools/{tool}", RoleAgent, s.callAppTool},
 		{"GET", "/v0/me/assistants", RoleNone, s.getAssistants},
 		{"DELETE", "/v0/me/assistants", RoleNone, s.signOutAssistants},
+		{"GET", "/v0/agents", RoleAdmin, s.listAgents},
+		{"PATCH", "/v0/agents/{name}", RoleAdmin, s.pauseAgent},
 		{"GET", "/v0/agents/{name}/a2a/.well-known/agent-card.json", "", s.agentCard},
 		{"POST", "/v0/agents/{name}/a2a", RoleAdmin, s.callAgent},
 		{"GET", "/v0/remote-agents", RoleAgent, s.listRemoteAgents},

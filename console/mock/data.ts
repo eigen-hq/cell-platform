@@ -28,6 +28,7 @@ export type Cell = {
   actions: S["Action"][];
   context: Omit<S["ContextEntry"], "mine">[];
   remoteAgents: S["RemoteAgent"][];
+  agents: S["Agent"][];
 };
 
 const GB = 1024 ** 3;
@@ -407,6 +408,10 @@ export function cell(now: number, domain: string): Cell {
   };
 
   return {
+    agents: [
+      { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
+      { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "" },
+    ],
     remoteAgents: [{ name: "supplier-desk", url: "https://agents.supplier.example/a2a", description: "The supplier's order desk: stock, delivery dates and order status.", agents: ["ops"], credential: true }],
     apps,
     catalog,

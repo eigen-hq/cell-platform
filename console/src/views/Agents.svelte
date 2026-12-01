@@ -50,9 +50,12 @@ import Composer from "./Composer.svelte";
 
   type App = components["schemas"]["App"];
   type Entry = components["schemas"]["TranscriptEntry"];
+  type Agent = components["schemas"]["Agent"];
 
   let { open }: { open?: string } = $props();
   let tasks = $state<Task[] | null>(null);
+  // The cell's agents (E-160), for admins; others see the fixed crew.
+  let roster = $state<Agent[] | null>(null);
   let apps = $state<App[]>([]);
   let changes = $state<Change[]>([]);
   let titles = $state<Map<string, string>>(new Map());
@@ -86,10 +89,11 @@ import Composer from "./Composer.svelte";
   const listGuard = newest();
   async function loadList() {
     try {
-      const answer = await listGuard(Promise.all([api.GET("/v0/tasks"), context()]));
+      const answer = await listGuard(Promise.all([api.GET("/v0/tasks"), context(), api.GET("/v0/agents")]));
       if (answer === STALE) return;
       tasks = must(answer[0]);
       keep(answer[1]);
+      roster = answer[2].response.status === 403 ? null : must(answer[2]);
       failed = "";
     } catch (e) {
       failed = msg(e);
@@ -199,7 +203,31 @@ import Composer from "./Composer.svelte";
       .sort((x, y) => Number(asking(y)) - Number(asking(x)) || (y.finishedAt ?? y.createdAt).localeCompare(x.finishedAt ?? x.createdAt)),
   );
   let questions = $derived(finished.filter(asking).length);
-  const count = (kinds: Task["kind"][], live: boolean) => (tasks ?? []).filter((x) => kinds.includes(x.kind) && running(x) === live).length;
+  // Each agent once: the cell's when the API lists them, else the fixed crew.
+  const shown = $derived(
+    roster
+      ? roster.map((a) => ({
+          id: a.name,
+          name: a.name.charAt(0).toUpperCase() + a.name.slice(1),
+          does: crew.find((c) => c.name.toLowerCase() === a.name)?.does ?? `takes ${a.kinds.join(", ")} tasks`,
+          kinds: a.kinds,
+          paused: !!a.paused,
+        }))
+      : crew.map((c) => ({ ...c, id: c.name, paused: false })),
+  );
+  let pausing = $state("");
+  async function pause(name: string, paused: boolean) {
+    pausing = name;
+    try {
+      const a = must(await api.PATCH("/v0/agents/{name}", { params: { path: { name } }, body: { paused } }));
+      roster = roster?.map((x) => (x.name === a.name ? a : x)) ?? null;
+    } catch (e) {
+      failed = msg(e);
+    } finally {
+      pausing = "";
+    }
+  }
+  const count = (kinds: string[], live: boolean) => (tasks ?? []).filter((x) => kinds.includes(x.kind) && running(x) === live).length;
   const asker = (x: Task) => (x.requester.kind === "Operator" ? "the platform" : x.requester.kind === "Human" ? x.requester.name : `the ${x.requester.name} agent`);
 
   let lede = $derived(
@@ -495,17 +523,22 @@ import Composer from "./Composer.svelte";
     <div class="composer"><Composer {suggestions} /></div>
 
     <section class="sec" aria-labelledby="h-crew">
-      <div class="sec-head"><h2 id="h-crew">The crew</h2><span>{plural(crew.length, "agent")}</span></div>
+      <div class="sec-head"><h2 id="h-crew">The crew</h2><span>{plural(shown.length, "agent")}</span></div>
       <ul class="crew">
-        {#each crew as c (c.name)}
+        {#each shown as c (c.id)}
           {@const now = count(c.kinds, true)}
-          <li>
-            <Tile icon={agentIcon(c.name)} tone="agent" size={36} pulse={now > 0} />
-            <span class="cn"><strong>{c.name}</strong><small>{c.does}</small></span>
+          <li class:paused={c.paused}>
+            <Tile icon={agentIcon(c.name)} tone="agent" size={36} pulse={now > 0 && !c.paused} />
+            <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}</small></span>
             <span class="nums">
               <span><span class="big">{now}</span>running</span>
               <span><span class="big">{count(c.kinds, false)}</span>done</span>
             </span>
+            {#if roster}
+              <Button kind="outline" size="sm" disabled={pausing === c.id} aria-label="{c.paused ? 'Resume' : 'Pause'} {c.name}" onclick={() => pause(c.id, !c.paused)}
+                >{c.paused ? "Resume" : "Pause"}</Button
+              >
+            {/if}
           </li>
         {/each}
       </ul>
@@ -592,6 +625,13 @@ import Composer from "./Composer.svelte";
   .cn {
     flex: 1;
     min-width: 0;
+  }
+  .cn strong :global(.tag) {
+    margin-left: 8px;
+    vertical-align: 1px;
+  }
+  .crew li.paused :global(.tile) {
+    opacity: 0.45;
   }
   .cn strong,
   .cn small,

@@ -1289,6 +1289,47 @@ paths:
                   signedOut: {type: integer, description: Refresh tokens that went.}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/agents:
+    get:
+      operationId: listAgents
+      description: >-
+        The cell's agents (E-160): the kinds of tasks each takes, the apps whose tasks it
+        takes, the tools it may call, its added instructions, whether it is paused, and
+        the address of its A2A card when it answers over A2A.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The agents.
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Agent"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/agents/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    patch:
+      operationId: pauseAgent
+      description: >-
+        Pauses an agent or lets it work again (E-160). A paused agent runs no pod; its
+        tasks wait for another agent that takes them.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paused]
+              properties:
+                paused: {type: boolean}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The agent.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Agent"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /v0/agents/{name}/a2a/.well-known/agent-card.json:
     get:
       operationId: getAgentCard
@@ -2436,6 +2477,19 @@ components:
         vendor: {type: string, enum: [nextcloud, owncloud, other], description: "webdav; default: other."}
         prefix: {type: string, description: "Path in the target (below the bucket or share); default: the current one (the cell's domain)."}
         privateNetwork: {type: boolean, description: "Allows a plain http endpoint, on purpose: its host must be an IP address of a private network (10/8, 172.16/12, 192.168/16, loopback, link-local, 100.64/10, fc00::/7), never a host name. Ignored for https."}
+    Agent:
+      type: object
+      additionalProperties: false
+      description: "One agent of the cell (E-97, E-160)."
+      required: [name, kinds, apps, tools, instructions]
+      properties:
+        name: {type: string}
+        kinds: {type: array, items: {type: string}, description: "Kinds of tasks it takes: diagnose, package, ask."}
+        apps: {type: array, items: {type: string}, description: "Apps whose tasks it takes; * for all and for tasks about the whole cell."}
+        tools: {type: array, items: {type: string}, description: "The operations it may call; * for all marked x-agent."}
+        instructions: {type: string}
+        paused: {type: boolean, description: "It runs no pod; its tasks wait for another agent."}
+        card: {type: string, description: "Its A2A card, when it answers over A2A."}
     RemoteAgent:
       type: object
       additionalProperties: false
