@@ -2662,6 +2662,7 @@ components:
         tools: {type: array, items: {type: string}, description: "The operations it may call; * for all marked x-agent."}
         instructions: {type: string}
         paused: {type: boolean, description: "It runs no pod; its tasks wait for another agent."}
+        maxTasks: {type: integer, description: "How many tasks it works on at once (E-164)."}
         card: {type: string, description: "Its A2A card, when it answers over A2A."}
     RemoteAgent:
       type: object

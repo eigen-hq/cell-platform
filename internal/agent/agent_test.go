@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -458,6 +459,38 @@ func TestLargeBacklog(t *testing.T) {
 	for i := range 20 {
 		if got, _ := c.task(t, fmt.Sprintf("app%d-package-1", i)); got.Status.Phase != cellv1.RunFailed {
 			t.Errorf("task %d %+v", i, got.Status.Phase)
+		}
+	}
+}
+
+// An agent with a limit of 2 works on two tasks at once: each task's first
+// model turn waits until the other's has come.
+func TestTasksAtOnce(t *testing.T) {
+	var tasks []client.Object
+	for i := range 2 {
+		tasks = append(tasks, &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("q%d", i)},
+			Spec: cellv1.TaskSpec{Kind: "ask", Input: "how are you", Requester: cellv1.Requester{Kind: "Human", Name: "admin"}}})
+	}
+	var both sync.WaitGroup
+	both.Add(2)
+	met := make(chan struct{})
+	go func() { both.Wait(); close(met) }()
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		both.Done()
+		select {
+		case <-met:
+			return agenttest.Turn{Text: "fine"}, nil
+		case <-time.After(5 * time.Second):
+			return agenttest.Turn{}, errors.New("the other task never started")
+		}
+	}, append(tasks, &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}, MaxTasks: 2}})...)
+	if err := c.agent.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if got, _ := c.task(t, fmt.Sprintf("q%d", i)); got.Status.Phase != cellv1.RunSucceeded {
+			t.Errorf("task %d: %s %s", i, got.Status.Phase, got.Status.Result)
 		}
 	}
 }
