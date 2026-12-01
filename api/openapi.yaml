@@ -761,6 +761,7 @@ paths:
       description: What all containers of the app used over a span, from the cell's metrics store (E-87).
       parameters:
         - {name: range, in: query, schema: {type: string, enum: [1h, 24h, 7d], default: 24h}}
+        - {name: end, in: query, description: "The end of the span; default now. Not in the future: an answer shows a reading as it was when the agent made it.", schema: {type: string, format: date-time}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -1087,6 +1088,7 @@ paths:
       description: What the machine used over a span, from the cell's metrics store (E-87).
       parameters:
         - {name: range, in: query, schema: {type: string, enum: [1h, 24h, 7d], default: 24h}}
+        - {name: end, in: query, description: "The end of the span; default now. Not in the future: an answer shows a reading as it was when the agent made it.", schema: {type: string, format: date-time}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -1843,6 +1845,35 @@ components:
           properties:
             change: {type: string, minLength: 1, maxLength: 253, description: "The change, as the news names it."}
             outcome: {type: string, enum: [worked, didNotWork, unclear], description: "worked: it applied and fixed what it was for (never for a change that rolled back or failed); didNotWork: it did not; unclear: the evidence does not tell yet."}
+        blocks:
+          type: array
+          maxItems: 6
+          description: "Evidence the person sees as a picture beside your text, drawn with the console's own components (E-126): each block shows what one of your steps read. Show the one to three readings that prove what you say (the memory chart that hits the limit, the log lines of the crash), not every step. The console reads them again with the person's rights."
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, component, step]
+            properties:
+              id: {type: string, pattern: "^[A-Za-z_][A-Za-z0-9_]{0,31}$", description: "Your name for the block, unique in the answer: a letter or _, then letters, digits or _."}
+              component:
+                type: string
+                enum: [UsageChart, AppState, Containers, LogExcerpt, Events, Change]
+                description: "What draws the step's reading, and what the step must have read. UsageChart: appUsage or nodeUsage, as processor and memory charts with the changes of the span. AppState: getApp, the app's state and its conditions. Containers: listPods, each container's state, restarts and use against its limits. LogExcerpt: appLogs, the log lines. Events: appEvents, what the cluster said. Change: getChange, the change, how it ended and its checks."
+              step: {type: integer, minimum: 1, description: "The step whose reading the block shows: every tool result starts with its step number, [step N]. It reads the app the task is about."}
+              title: {type: string, maxLength: 120, description: "A heading when the component's name says too little, such as Memory before the crash."}
+              figure: {type: string, enum: [memory, cpu], description: "UsageChart only: draw this figure alone; without it both."}
+              container: {type: string, maxLength: 63, description: "Containers only: show this container alone."}
+              find: {type: string, maxLength: 200, description: "LogExcerpt and Events only: mark the lines or events that contain this text, such as OOMKilled."}
+              read:
+                type: object
+                readOnly: true
+                additionalProperties: false
+                required: [operation, params, at]
+                description: "What the step read, for the console to read again: the operation, its path and query values, and when."
+                properties:
+                  operation: {type: string}
+                  params: {type: object, additionalProperties: {type: string}}
+                  at: {type: string, format: date-time}
     Node:
       type: object
       additionalProperties: false

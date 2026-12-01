@@ -107,6 +107,35 @@ type TaskAnswer struct {
 	// Receipt is the agent's verdict on a change the task proposed, once
 	// the change ended (E-109).
 	Receipt *TaskReceipt `json:"receipt,omitempty"`
+	// Blocks show readings of the task's steps with the console's own
+	// components (E-126).
+	// +kubebuilder:validation:MaxItems=6
+	Blocks []TaskBlock `json:"blocks,omitempty"`
+}
+
+// TaskBlock is one component of the answer in the A2UI shape: an id, the
+// component from the catalog and its properties. It shows what one step
+// of the task read; the console reads it again with the viewer's rights.
+type TaskBlock struct {
+	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]{0,31}$`
+	ID string `json:"id"`
+	// +kubebuilder:validation:Enum=UsageChart;AppState;Containers;LogExcerpt;Events;Change
+	Component string `json:"component"`
+	// Step is the number of the step (from 1) whose reading the block shows.
+	// +kubebuilder:validation:Minimum=1
+	Step int32 `json:"step"`
+	// +kubebuilder:validation:MaxLength=120
+	Title string `json:"title,omitempty"`
+	// Figure is what a UsageChart draws.
+	// +kubebuilder:validation:Enum=memory;cpu
+	Figure string `json:"figure,omitempty"`
+	// Container narrows Containers to one container.
+	// +kubebuilder:validation:MaxLength=63
+	Container string `json:"container,omitempty"`
+	// Find marks the lines of a LogExcerpt or the events of Events that
+	// contain it.
+	// +kubebuilder:validation:MaxLength=200
+	Find string `json:"find,omitempty"`
 }
 
 // TaskReceipt says whether a change did what the agent proposed it for:
@@ -164,6 +193,9 @@ type TaskStep struct {
 	// Call is the method and path (with query) of the API call.
 	// +kubebuilder:validation:MaxLength=1024
 	Call string `json:"call"`
+	// Code is the HTTP status the API answered the call with; 0 while it
+	// serves the call.
+	Code int32 `json:"code,omitempty"`
 }
 
 // +kubebuilder:object:root=true

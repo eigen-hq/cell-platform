@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeStore answers the store's query API: per query the result of the
@@ -82,7 +83,18 @@ func TestUsageHistory(t *testing.T) {
 			t.Errorf("app query %d: %v", i, q)
 		}
 	}
+	// A span can end in the past, so an answer shows a reading as the
+	// agent saw it (E-126).
+	store.asks = nil
+	h.server.Now = func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
+	if code, body := h.do("GET", "/v0/nodes/z-server/usage?range=1h&end=2026-11-30T10:00:00Z", "viewer", nil); code != 200 || len(store.asks) != 2 {
+		t.Fatalf("pinned history: %d %v", code, body)
+	}
+	if q := store.asks[0]; q.Get("end") != "1796032800" || q.Get("start") != "1796029200" {
+		t.Errorf("pinned span: %v", q)
+	}
 	for path, want := range map[string]int{
+		"/v0/nodes/z-server/usage?end=2999-01-01T00:00:00Z": 400, "/v0/nodes/z-server/usage?end=yesterday": 400,
 		"/v0/nodes/z-server/usage?range=5m": 400, "/v0/nodes/gone/usage": 404, "/v0/apps/gone/usage": 404,
 	} {
 		if code, _ := h.do("GET", path, "admin", nil); code != want {
