@@ -345,8 +345,13 @@
         {#if form.server === "storagebox"}
           <label class="field"
             >Storage Box user<input bind:value={form.user} required pattern={"u[0-9]+(-sub[0-9]+)?"} placeholder="u123456" autocomplete="off" spellcheck="false" />
-            <code class="endpoint mono">sftp://{storageBoxHost(form.user.trim() || "u123456")}:23</code>
+            <code class="endpoint mono">sftp://{storageBoxHost(form.user.trim() || "u123456")}:{form.boxPort}</code>
           </label>
+          <fieldset class="choice pills">
+            <legend>Port</legend>
+            <label class:on={form.boxPort === "22"}><input type="radio" bind:group={form.boxPort} value="22" />22, as delivered</label>
+            <label class:on={form.boxPort === "23"}><input type="radio" bind:group={form.boxPort} value="23" />23, with SSH support on</label>
+          </fieldset>
         {:else}
           <div class="pair">
             <label class="field">Host<input bind:value={form.host} required placeholder="backup.example.com" autocomplete="off" spellcheck="false" /></label>
@@ -364,7 +369,11 @@
         {:else}
           <label class="field"
             >Private key, without a passphrase<textarea bind:value={form.privateKey} required rows="5" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" autocomplete="off" spellcheck="false"></textarea>
-            <small>Its public key must be on the server first{form.server === "storagebox" ? ", in the Storage Box's authorized keys" : ""}.</small>
+            <small
+              >Its public key must be on the server first{form.server === "storagebox"
+                ? `, in the Storage Box's authorized keys in ${form.boxPort === "22" ? "RFC4716" : "OpenSSH"} format; install-ssh-key writes both`
+                : ""}.</small
+            >
           </label>
         {/if}
         <p class="note">At the check the cell reads the server's host key and from then on trusts only that one. Compare its fingerprint with the one your provider shows.</p>

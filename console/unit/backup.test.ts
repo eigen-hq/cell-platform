@@ -28,9 +28,13 @@ test("the form asks for Hetzner's endpoint of the region, or the one typed in", 
   assert.equal(other.privateNetwork, undefined);
 });
 
-test("a Storage Box is its user's host on port 23; a key replaces the password", () => {
+test("a Storage Box is its user's host on port 22, or 23 on request; a key replaces the password", () => {
   const box = { ...form, protocol: "sftp" as const, user: " u123456 ", password: " pw with spaces \n", prefix: "" };
-  assert.deepEqual(requestOf(box), { type: "sftp", host: "u123456.your-storagebox.de", port: 23, user: "u123456", password: " pw with spaces ", prefix: undefined });
+  assert.deepEqual(requestOf(box), { type: "sftp", host: "u123456.your-storagebox.de", port: 22, user: "u123456", password: " pw with spaces ", prefix: undefined });
+  const box23 = { ...box, boxPort: "23" as const };
+  assert.equal(requestOf(box23).port, 23, "a box with SSH support on, its key in OpenSSH format");
+  assert.equal(requestOf({ ...box23, server: "other" as const }).port, undefined, "the box's port stays the box's");
+  assert.equal(requestOf({ ...box23, protocol: "smb" as const }).port, undefined);
   const server = { ...box, server: "other" as const, host: " nas.example.com ", port: "2222", auth: "key" as const, privateKey: "KEY\n" };
   assert.deepEqual(requestOf(server), { type: "sftp", host: "nas.example.com", port: 2222, user: "u123456", privateKey: "KEY", prefix: undefined });
   assert.equal(requestOf({ ...server, port: "" }).port, undefined);
