@@ -48,6 +48,8 @@ type Conversation struct {
 	Turn int
 	// Tools are the names of the tools the agent offers.
 	Tools []string
+	// Effort is the reasoning effort the agent asked for.
+	Effort string
 }
 
 // stepped is the step number before a tool result, after "ERROR " for an
@@ -73,6 +75,7 @@ type request struct {
 			Name string `json:"name"`
 		} `json:"function"`
 	} `json:"tools"`
+	Effort string `json:"reasoning_effort"`
 }
 
 // Serve starts the model. Failures of the script, a turn whose reasoning
@@ -126,7 +129,7 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return nil, err
 	}
-	var c Conversation
+	c := Conversation{Effort: req.Effort}
 	for _, t := range req.Tools {
 		c.Tools = append(c.Tools, t.Function.Name)
 	}

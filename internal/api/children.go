@@ -31,7 +31,7 @@ var asking sync.Mutex
 // with getAgentTask.
 //
 // ponytail: stopping a parent does not stop its children, and a child that
-// asks back gets no answer; there is no token budget yet.
+// asks back gets no answer.
 func (s *Server) askAgent(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	var body struct {
 		Text string `json:"text"`
@@ -95,7 +95,7 @@ func (s *Server) newChild(ctx context.Context, c *Caller, parent taskRef, agent,
 	if n := len(slices.DeleteFunc(all.Items, func(x cellv1.Task) bool { return x.Spec.Parent != parent.Name })); n >= maxChildren {
 		return nil, errorf(http.StatusConflict, "task %s asked for %d child tasks, the most there can be: do the rest yourself", parent.Name, n)
 	}
-	return s.newTask(ctx, c, createTaskRequest{Kind: "ask", App: parent.App, Input: text, parent: &parent}, agent)
+	return s.newTask(ctx, c, createTaskRequest{Kind: "ask", App: parent.App, Input: text, Effort: parent.Effort, parent: &parent}, agent)
 }
 
 // getAgentTask reads a child task of the caller's task (E-165), waiting up
