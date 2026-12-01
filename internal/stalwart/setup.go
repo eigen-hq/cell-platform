@@ -50,11 +50,22 @@ var rules = []struct {
 // ErrNoCertificate, after all else is done, while the certificate is
 // missing.
 func (c *Client) Setup(ctx context.Context) error {
-	domain, err := c.domainID(ctx)
+	ds, err := c.domains(ctx)
 	if err != nil {
 		return err
 	}
-	if domain == "" {
+	domain := ds.id(c.Domain)
+	switch {
+	case domain != "":
+	case len(ds) == 1:
+		// The cell moved to another domain (E-151): its one mail domain
+		// takes the new name, and the mailboxes on it follow.
+		domain = ds[0].ID
+		if _, err := c.set(ctx, "Domain", map[string]any{"update": map[string]any{domain: map[string]any{"name": c.Domain}}}); err != nil {
+			return err
+		}
+		c.settled = false
+	default:
 		manual := map[string]any{"@type": "Manual"}
 		if domain, err = c.create(ctx, "Domain", map[string]any{"name": c.Domain,
 			"certificateManagement": manual, "dkimManagement": manual, "dnsManagement": manual}); err != nil {

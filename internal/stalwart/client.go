@@ -196,14 +196,24 @@ func (c *Client) action(ctx context.Context, kind string) error {
 
 // domainID is the id of the cell's mail domain, "" before setup made it.
 func (c *Client) domainID(ctx context.Context) (string, error) {
-	var ds []struct{ ID, Name string }
-	if err := c.list(ctx, "Domain", map[string]any{"properties": []string{"name"}}, &ds); err != nil {
-		return "", err
-	}
+	ds, err := c.domains(ctx)
+	return ds.id(c.Domain), err
+}
+
+type domains []struct{ ID, Name string }
+
+func (c *Client) domains(ctx context.Context) (domains, error) {
+	var ds domains
+	err := c.list(ctx, "Domain", map[string]any{"properties": []string{"name"}}, &ds)
+	return ds, err
+}
+
+// id is the id of the domain name, "" if there is none.
+func (ds domains) id(name string) string {
 	for _, d := range ds {
-		if strings.EqualFold(d.Name, c.Domain) {
-			return d.ID, nil
+		if strings.EqualFold(d.Name, name) {
+			return d.ID
 		}
 	}
-	return "", nil
+	return ""
 }
