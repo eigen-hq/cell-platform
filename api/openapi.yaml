@@ -2523,6 +2523,27 @@ components:
               claim: {type: string, maxLength: 1000, description: "One thing you found, in one or two sentences."}
               status: {type: string, enum: [confirmed, suspected, ruledOut], description: "confirmed: a result shows it; suspected: likely, not shown; ruledOut: a result shows it is not so."}
               steps: {type: array, maxItems: 20, items: {type: integer, minimum: 1}, description: "The numbers of the steps whose results show it: every tool result starts with its step number, [step N]. Name them for confirmed and ruled-out findings."}
+        affected:
+          type: array
+          maxItems: 8
+          description: "What the problem touches: apps, machines, people or data, a few words each, such as uploads since Monday. With healthy and unchecked it shows where your investigation stopped: fill the three when you investigated something."
+          items: {type: string, minLength: 1, maxLength: 200}
+        healthy:
+          type: array
+          maxItems: 8
+          description: "What you checked and found working, such as the database or the machine's disk. A suspected cause you disproved is a ruled-out finding instead."
+          items:
+            type: object
+            additionalProperties: false
+            required: [what]
+            properties:
+              what: {type: string, minLength: 1, maxLength: 200, description: "What you checked, in a few words."}
+              steps: {type: array, maxItems: 20, items: {type: integer, minimum: 1}, description: "The numbers of the steps whose results show it works: every tool result starts with its step number, [step N]."}
+        unchecked:
+          type: array
+          maxItems: 8
+          description: "What you did not check that could matter: what you could not read or left out, a few words each, such as the mail server."
+          items: {type: string, minLength: 1, maxLength: 200}
         options:
           type: array
           maxItems: 4

@@ -157,6 +157,8 @@ Status 2026-11-19: agent service (E-32), own model and key (E-33), `Task` resour
 | A task has an effort (quick, balanced, thorough) that sets the model's reasoning effort, what the agent checks and its model calls; the ask box picks it, a child gets its parent's (E-167) | `go test ./internal/agent -run TestEffort`; `go test ./internal/api -run TestAskAgent` | passed locally (2026-12-01); the provider side not yet on a cell |
 | A money budget a month for all agents and per agent: admins set it and model prices under Organization, agents record their tokens, and an agent at its budget ends its task and takes no new one (E-169) | `go test ./internal/api -run TestBudget`; `go test ./internal/agent -run TestBudget`; `make db-test`; `npm run check`; console mock | passed locally (2026-12-01); not yet on a cell |
 | Outside MCP servers for agents: admins register them and mark read-only tools, agents call only those (E-163) | `go test ./internal/api -run TestMCPServers` | passed locally (2026-12-01) |
+| Scope of an answer: what was affected, what was checked and found healthy with its steps, and what was not checked; the API checks them like findings, the console shows them at Reasoning depth (E-173) | `go test ./internal/api -run 'TestFinishAnswer|TestRenderScope'`; `npm run check`; `make console-mock` (Nextcloud diagnosis) | passed locally (2026-12-02) |
+| A tool result over 30000 bytes keeps a third from its start and the rest from its end, cut on whole characters, with a line between that says how many bytes were left out; the step stays first | `go test ./internal/agent -run TestCutMiddle` | passed locally (2026-12-02) |
 
 The model is scripted in the tests; a run with a real model needs a key (O-16).
 
