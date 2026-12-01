@@ -33,8 +33,10 @@ const (
 
 // reservedMailboxes are addresses the server or the cell needs for itself:
 // cell@ sends the cell's mail, postmaster@ and abuse@ are for other mail
-// servers (RFC 5321, RFC 2142).
-var reservedMailboxes = []string{"abuse", "admin", "cell", "hostmaster", "mailer-daemon", "noreply", "postmaster", "root", "webmaster"}
+// servers (RFC 5321, RFC 2142). admin@, administrator@, hostmaster@,
+// postmaster@ and webmaster@ are kept so no person receives CA
+// domain-validation mail for the cell domain (CA/Browser Forum BR 3.2.2.4.4).
+var reservedMailboxes = []string{"abuse", "admin", "administrator", "cell", "hostmaster", "mailer-daemon", "noreply", "postmaster", "root", "webmaster"}
 
 // mailboxName is a name that is a plain address: lowercase letters, digits
 // and . _ - inside.

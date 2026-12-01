@@ -105,7 +105,7 @@ func TestMailboxes(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/users/alice/mailbox", "admin", nil); code != 404 {
 		t.Errorf("mailbox without a person: %d", code)
 	}
-	for _, u := range []string{"alice", "postmaster", "a..b"} {
+	for _, u := range []string{"alice", "postmaster", "administrator", "a..b"} {
 		h.do("POST", "/v0/users", "admin", map[string]any{"username": u, "name": "Name of " + u})
 	}
 	f := h.server.Identity.(*fakeIdentity)
@@ -118,8 +118,10 @@ func TestMailboxes(t *testing.T) {
 			t.Errorf("mailbox for %s: %d", u, code)
 		}
 	}
-	if code, _ := h.do("POST", "/v0/users/postmaster/mailbox", "admin", nil); code != 409 {
-		t.Errorf("reserved name: %d", code)
+	for _, u := range []string{"postmaster", "administrator"} {
+		if code, _ := h.do("POST", "/v0/users/"+u+"/mailbox", "admin", nil); code != 409 {
+			t.Errorf("reserved name %s: %d", u, code)
+		}
 	}
 	if code, _ := h.do("POST", "/v0/users/a..b/mailbox", "admin", nil); code != 400 {
 		t.Errorf("no plain address: %d", code)
