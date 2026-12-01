@@ -1148,6 +1148,13 @@
     flex: 0 1 auto;
     justify-content: flex-end;
   }
+  /* A long list of names moves below the text instead of squeezing it. */
+  .finding {
+    flex-wrap: wrap;
+  }
+  .finding .who {
+    flex-basis: 16rem;
+  }
   .acts {
     flex: none;
     display: flex;
