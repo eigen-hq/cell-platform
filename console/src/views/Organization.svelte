@@ -120,7 +120,7 @@
   const tokens = (n: number) => n.toLocaleString("en");
   let usageMax = $derived(Math.max(1, ...(usage ?? []).map((a) => a.inputTokens + a.outputTokens)));
 
-  // What the agents may spend on models per month (E-168), and what they
+  // What the agents may spend on models per month (E-169), and what they
   // spent this month at the prices set now.
   let budget = $state<Budget | null>(null);
   let budgetFailed = $state("");

@@ -204,7 +204,7 @@ func poke(wake chan<- struct{}) {
 
 // ready is why the agent may make no model call now, or "": the cell has
 // no model provider, so the gateway serves no model, or the agent reached
-// its budget (E-168). Without provider only the budget counts: a task's
+// its budget (E-169). Without provider only the budget counts: a task's
 // model may be another gateway, as the scripted one of the e2e tests.
 // counts tells whether the API counts usage: one older than the agent,
 // while a cell updates, refuses it in a transcript post.
@@ -449,7 +449,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	msgs := append([]message{{Role: "system", Text: prompt}}, said...)
 	cuts := 0
 	for range effort.turns {
-		// Asked before each call: the budget may run out mid-task (E-168).
+		// Asked before each call: the budget may run out mid-task (E-169).
 		// ponytail: each running task may spend one call past the budget;
 		// a gateway that prices calls would stop it exactly.
 		why, counts, err := a.ready(ctx, false)

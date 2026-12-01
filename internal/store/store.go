@@ -106,7 +106,7 @@ var migrations = []string{
 	alter table context_entries alter column owner_id drop default;
 	alter table context_entries add constraint context_entries_owner_id_check check (owner_id <> '') not valid`,
 	// One row per model call of an agent, at the transcript position its
-	// turn starts at (E-168).
+	// turn starts at (E-169).
 	`create table model_usage (
 		task text not null,
 		seq integer not null,

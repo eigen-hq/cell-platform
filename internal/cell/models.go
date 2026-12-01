@@ -28,7 +28,7 @@ const (
 	// in the app's namespace (E-81).
 	AppModelsSecret = "cell-models"
 	AppModelsKey    = "apiKey"
-	// Budget holds what agents may spend on models (E-168), as JSON in key
+	// Budget holds what agents may spend on models (E-169), as JSON in key
 	// BudgetKey; only the API writes it.
 	Budget    = "cell-budget"
 	BudgetKey = "budget.json"

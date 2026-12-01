@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Usage is what one model call of an agent used (E-168).
+// Usage is what one model call of an agent used (E-169).
 type Usage struct {
 	// Task is the task's UID and Seq the transcript position the call's
 	// turn starts at: together they make a repeated record harmless.

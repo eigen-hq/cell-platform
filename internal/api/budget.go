@@ -22,7 +22,7 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
-// The money budget of the cell's agents (E-168). An admin sets what all
+// The money budget of the cell's agents (E-169). An admin sets what all
 // agents together and each named one may spend on models per calendar
 // month (UTC), and the prices per million tokens. An agent sends the tokens
 // of each model call with its transcript; spend is those tokens at the

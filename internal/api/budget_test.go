@@ -15,7 +15,7 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
-// An admin sets what the agents may spend on models (E-168); agents send
+// An admin sets what the agents may spend on models (E-169); agents send
 // the tokens of their model calls with their transcripts, and GET
 // /v0/models tells an agent when it reached its budget or the one of all.
 func TestBudget(t *testing.T) {

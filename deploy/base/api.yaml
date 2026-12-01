@@ -245,7 +245,7 @@ spec:
   policyName: cell-api-backup-target
   validationActions: [Deny]
 ---
-# What the agents may spend on models (E-168). It ships without data: the
+# What the agents may spend on models (E-169). It ships without data: the
 # API writes it, and applying the base again keeps what it wrote.
 apiVersion: v1
 kind: ConfigMap

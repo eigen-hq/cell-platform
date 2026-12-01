@@ -36,7 +36,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		writeJSON(w, http.StatusOK, v)
 		return nil
 	}
-	// An agent asks before each model call whether it may (E-168); the
+	// An agent asks before each model call whether it may (E-169); the
 	// field, empty or not, tells it that this API counts usage.
 	reached := ""
 	if v.Configured {
@@ -96,7 +96,7 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err := p.Check(); err != nil {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
-	// While a budget applies, agents wait on a model without a price (E-168).
+	// While a budget applies, agents wait on a model without a price (E-169).
 	b, err := s.budget(r.Context())
 	if err != nil {
 		return err

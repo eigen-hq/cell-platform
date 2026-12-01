@@ -139,7 +139,7 @@ type Server struct {
 	// nil answers 503.
 	ContextIndex ContextIndex
 	// Usage keeps the tokens of agents' model calls for their budget
-	// (E-168); nil records nothing and bounds nothing priced.
+	// (E-169); nil records nothing and bounds nothing priced.
 	Usage Usage
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS

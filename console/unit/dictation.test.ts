@@ -1,21 +1,10 @@
-// Live dictation: cutting speech at pauses, the recording as WAV, and the
-// dictated text in the box while the person edits it.
+// Live dictation: the recording as WAV, agreeing on what was said while it
+// grows, and the dictated text in the box while the person edits it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Cutter, RATE, down, follow, wav, write } from "../src/lib/dictation.ts";
+import { Agreement, RATE, follow, wav, write } from "../src/lib/dictation.ts";
 
-const batch = (level: number, seconds = 0.1) => new Float32Array(Math.round(seconds * RATE)).fill(level);
-const feed = (c: Cutter, level: number, seconds: number) => {
-  for (let i = 0; i < Math.round(seconds * 10); i++) c.push(batch(level));
-};
-const loud = 0.2;
-const hush = 0.001;
-
-test("down averages to the speech model's rate", () => {
-  assert.deepEqual([...down(Float32Array.of(1, 2, 3, 4, 5, 6), 3 * RATE)], [2, 5]);
-  const same = Float32Array.of(1, 2);
-  assert.equal(down(same, RATE), same);
-});
+const s = (start: number, end: number, text: string) => ({ start, end, text });
 
 test("wav is 16-bit mono PCM at the given rate", async () => {
   const blob = wav([Float32Array.of(0, 0.5), Float32Array.of(-1, 2)]);
@@ -29,53 +18,76 @@ test("wav is 16-bit mono PCM at the given rate", async () => {
   assert.deepEqual([0, 1, 2, 3].map((i) => v.getInt16(44 + 2 * i, true)), [0, 16383, -32767, 32767]);
 });
 
-test("silence before speech keeps only a short lead", () => {
-  const c = new Cutter();
-  feed(c, hush, 3);
-  assert.equal(c.pieces.length, 1);
-  assert.equal(c.open.voiced, false);
-  assert.ok(c.open.length <= 0.5 * RATE, `lead ${c.open.length}`);
+test("the first pass waits for two seconds of speech", () => {
+  const a = new Agreement();
+  assert.equal(a.ready(1.5 * RATE), false);
+  assert.equal(a.ready(2 * RATE), true);
 });
 
-test("a pause of a second ends a piece; shorter ones do not", () => {
-  const c = new Cutter();
-  feed(c, hush, 0.5);
-  feed(c, loud, 2);
-  feed(c, hush, 0.6);
-  feed(c, loud, 1);
-  assert.equal(c.pieces.length, 1);
-  feed(c, hush, 1);
-  assert.equal(c.pieces.length, 2);
-  const [done, open] = c.pieces;
-  assert.ok(done.closed && done.voiced);
-  assert.ok(done.length >= 4.6 * RATE && done.length <= 5.1 * RATE, `piece ${done.length / RATE} s`);
-  assert.equal(done.length, done.parts.reduce((n, p) => n + p.length, 0));
-  assert.ok(!open.closed && !open.voiced && open.length === 0);
+test("a sentence written the same twice, with more after it, is done", () => {
+  const a = new Agreement();
+  assert.deepEqual(a.pass([s(0.4, 2.9, "Kannst du bitte prüfen, warum")], 3 * RATE), { done: "", growing: "Kannst du bitte prüfen, warum" });
+  // Still the last sentence: it may go on.
+  assert.deepEqual(a.pass([s(0.4, 5.9, "Kannst du bitte prüfen?")], 6 * RATE), { done: "", growing: "Kannst du bitte prüfen?" });
+  assert.deepEqual(a.pass([s(0.4, 6.1, "Kannst du bitte prüfen?"), s(6.1, 6.9, "Schau dir")], 7 * RATE), {
+    done: "Kannst du bitte prüfen?",
+    growing: "Schau dir",
+  });
+  // The window starts after it, so it stays short.
+  assert.equal(a.from, 6.1 * RATE);
+  assert.equal(a.ready(8 * RATE), false);
+  assert.equal(a.ready(8.1 * RATE), true);
 });
 
-test("long speech is cut at its quietest moment, and the rest goes on", () => {
-  const c = new Cutter();
-  feed(c, loud, 13);
-  feed(c, 0.05, 0.1); // a breath, too short to end the piece
-  feed(c, loud, 2);
-  assert.equal(c.pieces.length, 2);
-  const [done, open] = c.pieces;
-  assert.equal(done.length, 13 * RATE);
-  assert.ok(open.voiced && !open.closed);
-  assert.equal(done.length + open.length, 15.1 * RATE);
+test("case and punctuation may change; the newer writing counts", () => {
+  const a = new Agreement();
+  a.pass([s(0, 2, "schau dir die logs"), s(2, 3, "an")], 3 * RATE);
+  assert.deepEqual(a.pass([s(0, 2, "Schau dir die Logs."), s(2, 4, "And")], 4 * RATE), { done: "Schau dir die Logs.", growing: "And" });
 });
 
-test("end closes what was said, reset drops it", () => {
-  const c = new Cutter();
-  feed(c, loud, 1);
-  c.end();
-  assert.equal(c.pieces.length, 2);
-  assert.ok(c.pieces[0].closed);
-  c.end(); // nothing said since: nothing to close
-  assert.equal(c.pieces.length, 2);
-  c.reset();
-  assert.equal(c.pieces.length, 1);
-  assert.equal(c.open.length, 0);
+test("a sentence that changed is not done", () => {
+  const a = new Agreement();
+  a.pass([s(0, 2, "Schau dir die Loks"), s(2, 3, "an")], 3 * RATE);
+  assert.deepEqual(a.pass([s(0, 2, "Schau dir die Logs"), s(2, 4, "an und")], 4 * RATE), { done: "", growing: "Schau dir die Logs an und" });
+  assert.equal(a.from, 0);
+});
+
+test("the last pass makes everything done", () => {
+  const a = new Agreement();
+  a.pass([s(0, 2, "Schau dir")], 3 * RATE);
+  assert.deepEqual(a.pass([s(0, 2, "Schau dir die Logs an."), s(2, 3, "Danke.")], 4 * RATE, true), { done: "Schau dir die Logs an. Danke.", growing: "" });
+  assert.equal(a.from, 4 * RATE);
+});
+
+test("a window too long is cut even without agreement", () => {
+  const a = new Agreement();
+  assert.deepEqual(a.pass([s(0, 20.5, "one long sentence")], 21 * RATE), { done: "one long sentence", growing: "" });
+  assert.equal(a.from, 20.5 * RATE);
+  const b = new Agreement();
+  assert.deepEqual(b.pass([s(0, 9, "one"), s(9, 18, "two"), s(18, 21, "three")], 21 * RATE), { done: "one two", growing: "three" });
+  assert.equal(b.from, 18 * RATE);
+});
+
+test("a long window with nothing said keeps only its last second", () => {
+  const a = new Agreement();
+  a.pass([], 4 * RATE);
+  assert.equal(a.from, 0);
+  a.pass([], 6 * RATE);
+  assert.equal(a.from, 5 * RATE);
+});
+
+test("drop forgets the words shown, not what was said after them", () => {
+  const a = new Agreement();
+  a.pass([s(0, 2, "Schau"), s(2, 2.5, "dir")], 3 * RATE);
+  a.drop();
+  assert.equal(a.from, 2.5 * RATE);
+  assert.deepEqual(a.pass([s(0, 2, "Schau"), s(2, 3, "dir")], 6 * RATE), { done: "", growing: "Schau dir" });
+  // After a sentence was done, up to the end of the growing words.
+  const b = new Agreement();
+  b.pass([s(0, 2, "One."), s(2, 3, "Two")], 4 * RATE);
+  b.pass([s(0, 2, "One."), s(2, 3.5, "Two three")], 5 * RATE);
+  b.drop();
+  assert.equal(b.from, 3.5 * RATE);
 });
 
 test("write puts dictated text between what is around it", () => {

@@ -79,7 +79,7 @@ type wireTool struct {
 	} `json:"function"`
 }
 
-// usage is what model calls used, as the API counts it (E-168), and the
+// usage is what model calls used, as the API counts it (E-169), and the
 // model the gateway named in its answer.
 // ponytail: cache reads count at the full input price and cache writes at
 // 1.25 times it, Anthropic's 5-minute cache: an upper bound but for 1-hour

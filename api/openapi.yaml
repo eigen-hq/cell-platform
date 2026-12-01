@@ -666,7 +666,7 @@ paths:
       operationId: getModelsBudget
       description: |
         What the agents may spend on models per calendar month (UTC), and
-        what they spent this month at the prices set now (E-168).
+        what they spent this month at the prices set now (E-169).
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The budget and this month's spend., content: {application/json: {schema: {$ref: "#/components/schemas/ModelsBudgetView"}}}}
@@ -975,10 +975,21 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [text]
+                required: [text, segments]
                 additionalProperties: false
                 properties:
                   text: {type: string, description: "What was said; empty when nothing was."}
+                  segments:
+                    description: What was said sentence by sentence, in order (E-168).
+                    type: array
+                    items:
+                      type: object
+                      required: [start, end, text]
+                      additionalProperties: false
+                      properties:
+                        start: {type: number, description: "Seconds from the recording's start."}
+                        end: {type: number, description: "Seconds from the recording's start."}
+                        text: {type: string}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -2468,7 +2479,7 @@ components:
         usage:
           type: object
           additionalProperties: false
-          description: What the model calls since the last post used; counted once per position (E-168).
+          description: What the model calls since the last post used; counted once per position (E-169).
           properties:
             model: {type: string, description: "The model the gateway named in its answers; default: the one the cell uses now."}
             inputTokens: {type: integer, format: int64, minimum: 0}
@@ -2660,7 +2671,7 @@ components:
         baseUrl: {type: string}
         model: {type: string}
         tokensPerHour: {type: integer, format: int64, description: "Tokens each agent and app may use per hour; absent means no limit."}
-        budgetReached: {type: string, description: "Only to an agent, always: why it may make no model call now, or empty (E-168)."}
+        budgetReached: {type: string, description: "Only to an agent, always: why it may make no model call now, or empty (E-169)."}
     ModelsBudget:
       type: object
       additionalProperties: false

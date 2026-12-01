@@ -66,7 +66,7 @@ func TestEffort(t *testing.T) {
 }
 
 // An agent asks before each model call whether it reached its budget
-// (E-168): each call here costs 1 USD, and ops may spend 3.
+// (E-169): each call here costs 1 USD, and ops may spend 3.
 func TestBudget(t *testing.T) {
 	pending := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
 		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}

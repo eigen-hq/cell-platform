@@ -97,7 +97,7 @@ type appendItemsRequest struct {
 	// after a lost answer, and the positions stored already stay.
 	From  int    `json:"from"`
 	Items []item `json:"items"`
-	// Usage is what the model calls since the last post used (E-168).
+	// Usage is what the model calls since the last post used (E-169).
 	Usage *tokens `json:"usage"`
 }
 

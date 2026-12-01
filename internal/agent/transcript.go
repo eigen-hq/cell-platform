@@ -105,7 +105,7 @@ type transcript struct {
 	path string
 	next int
 	// used is what model calls used since the last post; the next post
-	// carries it to the API, which counts it once per position (E-168).
+	// carries it to the API, which counts it once per position (E-169).
 	// ponytail: a call that fails, or a task that ends without a post after
 	// it, is not counted; post it on its own if that adds up.
 	used usage
