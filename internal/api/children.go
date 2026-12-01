@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -14,6 +15,14 @@ import (
 
 // maxDepth is how many agents deep tasks nest below a person's task (E-165).
 const maxDepth = 3
+
+// maxChildren is how many child tasks one task asks for, so an agent in a
+// loop does not fan out (E-165).
+var maxChildren = 10
+
+// asking serializes counting a task's children and creating one: an agent's
+// parallel tool calls must not both count below the cap.
+var asking sync.Mutex
 
 // askAgent hands part of the caller's task to another of the cell's agents
 // as a child task (E-165): an ask about the same app, for the same person,
@@ -66,11 +75,27 @@ func (s *Server) askAgent(w http.ResponseWriter, r *http.Request, c *Caller) err
 	if !target.Spec.Takes("ask", parent.App) {
 		return errorf(http.StatusForbidden, "agent %s does not take ask tasks about %q", target.Name, parent.App)
 	}
-	t, err := s.newTask(ctx, c, createTaskRequest{Kind: "ask", App: parent.App, Input: body.Text, parent: &parent}, target.Name)
+	t, err := s.newChild(ctx, c, parent, target.Name, body.Text)
 	if err != nil {
 		return err
 	}
 	return s.childAnswer(w, ctx, t)
+}
+
+// newChild makes a child task unless the parent has maxChildren already.
+// ponytail: one API replica and a list of every task; a lease and a field
+// index if either grows.
+func (s *Server) newChild(ctx context.Context, c *Caller, parent taskRef, agent, text string) (*cellv1.Task, error) {
+	asking.Lock()
+	defer asking.Unlock()
+	var all cellv1.TaskList
+	if err := s.Kube.List(ctx, &all); err != nil {
+		return nil, err
+	}
+	if n := len(slices.DeleteFunc(all.Items, func(x cellv1.Task) bool { return x.Spec.Parent != parent.Name })); n >= maxChildren {
+		return nil, errorf(http.StatusConflict, "task %s asked for %d child tasks, the most there can be: do the rest yourself", parent.Name, n)
+	}
+	return s.newTask(ctx, c, createTaskRequest{Kind: "ask", App: parent.App, Input: text, parent: &parent}, agent)
 }
 
 // getAgentTask reads a child task of the caller's task (E-165), waiting up

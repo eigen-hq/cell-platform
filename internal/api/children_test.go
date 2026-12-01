@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -110,6 +112,30 @@ func TestAskAgent(t *testing.T) {
 	if code, body := h.do("POST", "/v0/agents/narrow/messages", "agent-wide", map[string]any{"text": "back"}); code != http.StatusConflict {
 		t.Errorf("ask an agent above: %d %v", code, body)
 	}
+
+	// One task asks for at most maxChildren children.
+	max0 := maxChildren
+	maxChildren = 1
+	h.agentTask = "parent"
+	if code, body := h.do("POST", "/v0/agents/wide/messages", "agent-narrow", map[string]any{"text": "more"}); code != http.StatusConflict {
+		t.Errorf("one child too many: %d %v", code, body)
+	}
+	// Parallel asks do not overrun it: two more fit, the others wait.
+	maxChildren = 3
+	var wg sync.WaitGroup
+	var ok atomic.Int32
+	for range 4 {
+		wg.Go(func() {
+			if code, _ := h.do("POST", "/v0/agents/wide/messages", "agent-narrow", map[string]any{"text": "more"}); code == http.StatusOK {
+				ok.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if ok.Load() != 2 {
+		t.Errorf("parallel asks made %d children, want 2", ok.Load())
+	}
+	maxChildren = max0
 
 	// Tasks nest at most maxDepth agents deep.
 	// Two more tasks below the child make a chain three agents deep.
