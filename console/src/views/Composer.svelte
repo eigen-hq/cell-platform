@@ -33,6 +33,12 @@
   // How hard Ops works on a new task (E-167): how long it thinks, how many
   // steps it gets and how much it checks. A reply keeps the task's.
   let effort = $state<"low" | "medium" | "high">("high");
+  // Each level shows as rising bars, more lit for more work; the chosen one names itself.
+  const EFFORTS = [
+    { value: "low", label: "Quick", hint: "Quick: answers fast, up to 15 steps, checks only what the answer needs and says what it left out" },
+    { value: "medium", label: "Balanced", hint: "Balanced: up to 25 steps, checks what the answer rests on" },
+    { value: "high", label: "Thorough", hint: "Thorough: up to 40 steps, thinks longest, finds a second piece of evidence for the cause and checks each change" },
+  ] as const;
   let busy = $state(false);
   let note = $state<{ text: string; bad?: boolean; task?: string } | null>(null);
   let box: HTMLTextAreaElement;
@@ -218,14 +224,15 @@
         {/each}
         <span class="space"></span>
         {#if !reply}
-          <label class="effort" title="How hard Ops works: how long it thinks, how many steps it takes and how much it checks before it answers">
-            <span class="vh">Effort</span>
-            <select bind:value={effort}>
-              <option value="low">Quick</option>
-              <option value="medium">Balanced</option>
-              <option value="high">Thorough</option>
-            </select>
-          </label>
+          <div class="effort" role="radiogroup" aria-label="How hard Ops works">
+            {#each EFFORTS as e, i (e.value)}
+              <label class="lvl" class:on={effort === e.value} title={e.hint}>
+                <input class="vh" type="radio" name="effort" value={e.value} aria-label={e.label} bind:group={effort} />
+                <span class="bars" aria-hidden="true">{#each [0, 1, 2] as b (b)}<i class:lit={b <= i}></i>{/each}</span>
+                <span class="name" class:vh={effort !== e.value}>{e.label}</span>
+              </label>
+            {/each}
+          </div>
         {/if}
         {#if canSpeak}
           <button type="button" class="mic" class:on={mic} class:writing onclick={speak} disabled={starting || writing || busy} aria-pressed={!!mic} aria-label={writing ? "Writing down" : mic ? "Stop and write down" : "Speak"} title={writing ? "Writing down what you said" : mic ? "Stop and write down" : "Speak; the cell writes it down, no provider hears it"}>
@@ -361,20 +368,65 @@
     flex: 1;
   }
   .effort {
-    padding: 0;
-  }
-  .effort select {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
     height: 40px;
-    padding: 0 10px;
+    padding: 3px;
     border: 1px solid var(--color-chip-line);
     border-radius: var(--radius-tile);
-    background: transparent;
+  }
+  .lvl {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 100%;
+    padding: 0 9px;
+    border-radius: 9px;
     font-size: 13px;
     color: var(--color-muted);
+    cursor: pointer;
+    transition: background-color 0.16s ease, color 0.16s ease;
   }
-  .effort select:hover {
+  .lvl:hover {
     background: var(--color-hover);
     color: var(--color-ink);
+  }
+  .lvl.on {
+    background: var(--color-tile);
+    box-shadow: 0 0 0 1px var(--color-line);
+    color: var(--color-ink);
+    padding-right: 11px;
+  }
+  .lvl:has(:focus-visible) {
+    outline: 2px solid var(--color-agent);
+    outline-offset: 1px;
+  }
+  .bars {
+    display: inline-flex;
+    align-items: flex-end;
+    gap: 2px;
+    height: 13px;
+  }
+  .bars i {
+    width: 3px;
+    border-radius: 1px;
+    background: var(--color-line-strong);
+  }
+  .bars i:nth-child(1) {
+    height: 5px;
+  }
+  .bars i:nth-child(2) {
+    height: 9px;
+  }
+  .bars i:nth-child(3) {
+    height: 13px;
+  }
+  .bars i.lit {
+    background: currentColor;
+  }
+  .lvl.on .bars i.lit {
+    background: var(--color-agent);
   }
   .mic {
     display: inline-flex;
