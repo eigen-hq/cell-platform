@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"sigs.k8s.io/yaml"
 
@@ -325,11 +326,8 @@ func (a *Agent) call(ctx context.Context, method, path, task string, in any) (st
 	if err != nil {
 		return "", err
 	}
-	text := string(body)
-	if len(text) > maxResult {
-		text = text[len(text)-maxResult:] // the end of logs and lists matters most
-	}
-	// After the cut, which keeps the end: the answer names the step (E-100).
+	text := cutMiddle(string(body), maxResult)
+	// After the cut, so the step stays first: the answer names it (E-100).
 	step := ""
 	if n, err := strconv.Atoi(h.Get(StepHeader)); err == nil {
 		step = "[step " + strconv.Itoa(n) + "]\n"
@@ -338,4 +336,23 @@ func (a *Agent) call(ctx context.Context, method, path, task string, in any) (st
 		return "", fmt.Errorf("%sHTTP %d: %s", step, code, text)
 	}
 	return step + text, nil
+}
+
+// cutMiddle keeps at most n bytes of s: a third of them from its start and
+// the rest from its end, where logs and lists matter most, cut on whole
+// characters, with a line between that says how many bytes it left out.
+func cutMiddle(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	// The marker for all of s is the longest one the cut can need.
+	keep := n - len(fmt.Sprintf("\n[%d bytes left out]\n", len(s)))
+	i, j := keep/3, len(s)-(keep-keep/3)
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	for j < len(s) && !utf8.RuneStart(s[j]) {
+		j++
+	}
+	return fmt.Sprintf("%s\n[%d bytes left out]\n%s", s[:i], j-i, s[j:])
 }
