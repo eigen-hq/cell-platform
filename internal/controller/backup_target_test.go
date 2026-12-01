@@ -109,7 +109,7 @@ func TestBackupTargetCheck(t *testing.T) {
 	ctx := context.Background()
 	request := func(uid, secretKey string) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetRequest, UID: types.UID(uid)},
-			Data: map[string][]byte{"endpoint": []byte("https://fsn1.your-objectstorage.com"), "region": []byte("fsn1"), "bucket": []byte("bk"),
+			Data: map[string][]byte{"endpoint": []byte("https://fsn1.your-objectstorage.com"), "region": []byte("fsn1"), "bucket": []byte("bkt"),
 				"accessKey": []byte("AKID"), "secretKey": []byte(secretKey), "requester": []byte("ann"), "requestedAt": []byte("2026-11-25T10:00:00.5Z")}}
 	}
 	target := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetSecret},
@@ -141,32 +141,12 @@ func TestBackupTargetCheck(t *testing.T) {
 	}
 	finish := func(ok bool, message string) {
 		t.Helper()
-		var job batchv1.Job
-		if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: checkJobName}, &job); err != nil {
-			t.Fatal(err)
-		}
-		cond, code := batchv1.JobComplete, int32(0)
-		if !ok {
-			cond, code = batchv1.JobFailed, 1
-		}
-		job.Status.Conditions = []batchv1.JobCondition{{Type: cond, Status: corev1.ConditionTrue}}
-		if err := c.Status().Update(ctx, &job); err != nil {
-			t.Fatal(err)
-		}
-		// The fake client collects no garbage: the earlier Job's pod goes by hand.
-		_ = c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "check"}})
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "check",
-			Labels: map[string]string{"batch.kubernetes.io/controller-uid": string(job.UID)}},
-			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "rclone",
-				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Message: message}}}}}}
-		if err := c.Create(ctx, pod); err != nil {
-			t.Fatal(err)
-		}
+		finishCheck(t, c, ok, message)
 	}
 
 	s := step()
 	if s.Configured || s.Check == nil || s.Check.State != cell.CheckRunning || s.Check.By != "ann" ||
-		!s.Check.At.Equal(time.Date(2026, 11, 25, 10, 0, 0, 5e8, time.UTC)) || s.Check.Target != "https://fsn1.your-objectstorage.com/bk/cell.test" {
+		!s.Check.At.Equal(time.Date(2026, 11, 25, 10, 0, 0, 5e8, time.UTC)) || s.Check.Target != "https://fsn1.your-objectstorage.com/bkt/cell.test" {
 		t.Fatalf("checking: %+v %+v", s, s.Check)
 	}
 	finish(true, "")
@@ -177,7 +157,7 @@ func TestBackupTargetCheck(t *testing.T) {
 	}
 	rollOut(t, c)
 	s = step()
-	if !s.Configured || s.Kind != "s3" || s.Bucket != "bk" || s.Region != "fsn1" || s.AccessKey != "AKID" || s.Check.State != cell.CheckPassed || !s.Check.At.Equal(now) {
+	if !s.Configured || s.Kind != "s3" || s.Bucket != "bkt" || s.Region != "fsn1" || s.AccessKey != "AKID" || s.Check.State != cell.CheckPassed || !s.Check.At.Equal(now) {
 		t.Fatalf("passed: %+v %+v", s, s.Check)
 	}
 	if answered != "req-1" {
@@ -187,7 +167,7 @@ func TestBackupTargetCheck(t *testing.T) {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(target), &got); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(got.Data["rclone.conf"]), "\nsecret_access_key = s3cr3t\n") || string(got.Data["root"]) != "bk/cell.test" ||
+	if !strings.Contains(string(got.Data["rclone.conf"]), "\nsecret_access_key = s3cr3t\n") || string(got.Data["root"]) != "bkt/cell.test" ||
 		string(got.Data["password"]) != "pw" || string(got.Data["gatewayKey"]) != "gk" || string(got.Data["localVolume"]) != "emptyDir: {}" {
 		t.Errorf("target: %q", got.Data)
 	}
@@ -281,19 +261,39 @@ func TestBackupTargetCheck(t *testing.T) {
 	}
 }
 
-// The check Job takes its keys from the request secret, never as values,
-// and leaves its failure where the operator can read it.
+// The check Job reads the target's conf and SSH files from the request
+// secret, holds no secret itself, and leaves its failure where the
+// operator can read it.
 func TestCheckJob(t *testing.T) {
-	job := checkJob("rclone:test", `bk/cell.test`)
-	ctr := job.Spec.Template.Spec.Containers[0]
+	job := checkJob("rclone:test", `bkt/cell.test`)
+	spec := job.Spec.Template.Spec
+	ctr := spec.Containers[0]
 	if *job.Spec.BackoffLimit != 0 || job.Spec.ActiveDeadlineSeconds == nil || ctr.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError ||
 		ctr.Command[0] != "sh" || strings.Contains(ctr.Command[2], "bk/") {
 		t.Errorf("job: %+v", job.Spec)
 	}
 	for _, e := range ctr.Env {
-		if strings.Contains(e.Name, "KEY") && (e.Value != "" || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef.Name != cell.BackupTargetRequest) {
-			t.Errorf("%s is not from the request secret", e.Name)
+		if e.ValueFrom != nil || (e.Name == "RCLONE_CONFIG" && e.Value != "/target/rclone.conf") {
+			t.Errorf("env %s: %+v", e.Name, e)
 		}
+	}
+	files := map[string]string{}
+	for _, v := range spec.Volumes {
+		if v.Secret == nil || v.Secret.SecretName != cell.BackupTargetRequest || *v.Secret.DefaultMode != 0o400 || *v.Secret.Optional != (v.Name == "ssh") {
+			t.Errorf("volume %+v", v)
+			continue
+		}
+		for _, m := range ctr.VolumeMounts {
+			if m.Name != v.Name || !m.ReadOnly {
+				continue
+			}
+			for _, it := range v.Secret.Items {
+				files[it.Key] = m.MountPath + "/" + it.Path
+			}
+		}
+	}
+	if len(files) != 3 || files["rclone.conf"] != "/target/rclone.conf" || files["knownHosts"] != cell.KnownHostsFile || files["privateKey"] != cell.SSHKeyFile {
+		t.Errorf("files: %v", files)
 	}
 	failed := &batchv1.Job{Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue, Reason: batchv1.JobReasonDeadlineExceeded}}}}
 	if m := checkMessage(failed, ""); !strings.HasPrefix(m, "no answer within") {
@@ -308,7 +308,7 @@ func TestBackupTargetSwitchWaitsForRuns(t *testing.T) {
 	target := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetSecret},
 		Data: map[string][]byte{"password": []byte("pw"), "gatewayKey": []byte("gk"), "prefix": []byte("cell.test")}}
 	req := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetRequest, UID: "req-1"},
-		Data: map[string][]byte{"endpoint": []byte("https://s3.test"), "region": []byte("us-east-1"), "bucket": []byte("bk"),
+		Data: map[string][]byte{"endpoint": []byte("https://s3.test"), "region": []byte("us-east-1"), "bucket": []byte("bkt"),
 			"accessKey": []byte("AKID"), "secretKey": []byte("sk"), "requester": []byte("ann"), "requestedAt": []byte("2026-11-25T10:00:00Z")}}
 	running := &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "notes-1"}, Spec: cellv1.BackupSpec{App: "notes"},
 		Status: cellv1.BackupStatus{Phase: cellv1.RunRunning}}
@@ -455,7 +455,7 @@ func TestSwitchWaitsForEveryUser(t *testing.T) {
 	target := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetSecret},
 		Data: map[string][]byte{"password": []byte("pw"), "gatewayKey": []byte("gk"), "prefix": []byte("cell.test")}}
 	req := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetRequest, UID: "req-9"},
-		Data: map[string][]byte{"endpoint": []byte("https://s3.test"), "bucket": []byte("bk"), "accessKey": []byte("AKID"), "secretKey": []byte("sk"),
+		Data: map[string][]byte{"endpoint": []byte("https://s3.test"), "bucket": []byte("bkt"), "accessKey": []byte("AKID"), "secretKey": []byte("sk"),
 			"requester": []byte("ann"), "requestedAt": []byte("2026-11-25T10:00:00Z")}}
 	lock := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: gatewayLock},
 		Data: map[string]string{lockUsers: `["backup/b","backup/gone","change/cr","restore/done","restore/rs"]`}}
@@ -609,6 +609,33 @@ func passJob(t *testing.T, c client.Client) {
 	if err := c.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "check-" + job.Name,
 		Labels: map[string]string{"batch.kubernetes.io/controller-uid": string(job.UID)}},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{}}}}}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// finishCheck ends the check Job as the Job controller and kubelet would.
+func finishCheck(t *testing.T, c client.Client, ok bool, message string) {
+	t.Helper()
+	ctx := context.Background()
+	var job batchv1.Job
+	if err := c.Get(ctx, system(checkJobName), &job); err != nil {
+		t.Fatal(err)
+	}
+	cond, code := batchv1.JobComplete, int32(0)
+	if !ok {
+		cond, code = batchv1.JobFailed, 1
+	}
+	job.Status.Conditions = []batchv1.JobCondition{{Type: cond, Status: corev1.ConditionTrue}}
+	if err := c.Status().Update(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	// The fake client collects no garbage: the earlier Job's pod goes by hand.
+	_ = c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "check"}})
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "check",
+		Labels: map[string]string{"batch.kubernetes.io/controller-uid": string(job.UID)}},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "rclone",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Message: message}}}}}}
+	if err := c.Create(ctx, pod); err != nil {
 		t.Fatal(err)
 	}
 }

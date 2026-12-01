@@ -66,6 +66,13 @@ for c in "notfound|a cell without a mail server drains nothing|ok " \
   got=$(drained)
   check "$what" "$want" "$got $(cutover)"
 done
+for c in "notfound|a cell without its own mail server goes on|ok" \
+  "stalwart|a mail server an earlier run started stops the run|stopped" \
+  "down|no_mail_server aborts on API error|stopped"; do
+  IFS='|' read -r FAKE what want <<<"$c"
+  export FAKE
+  check "$what" "$want" "$( (CELL_INGRESS_IP=203.0.113.5 no_mail_server) >/dev/null 2>&1 && echo ok || echo stopped)"
+done
 export FAKE=down; check "secret_value aborts on API error" "1" "$( (secret_value ns s password >/dev/null 2>&1) && echo 0 || echo 1)"
 
 # node.sh's port check (node.sh runs on its own, so the function comes from there)
@@ -100,6 +107,12 @@ check "the private network card is found" 10.0.0.2 "$(private_addrs "$tmp/net" <
 check "no private network, no address" "" "$(private_addrs "$tmp/net" <<<"${addrs4/10.0.0.2/203.0.113.5}")"
 check "172.16/12 is private" 0 "$(private_ip 172.31.0.1; echo $?)"
 check "172.32 is not private" 1 "$(private_ip 172.32.0.1; echo $?)"
+check "mail from the cell's own address" 203.0.113.5 "$(mail_address 203.0.113.5 203.0.113.5)"
+check "mail from behind 1:1 NAT" 203.0.113.5 "$(mail_address 203.0.113.5 10.0.0.2)"
+check "no route, the cell's address" 203.0.113.5 "$(mail_address 203.0.113.5 '')"
+check "mail from another public address: no own server" "" "$(mail_address 203.0.113.5 198.51.100.7)"
+check "behind NAT: no own server" "" "$(mail_address 10.0.0.2 203.0.113.5)"
+check "a local cell: no own server" "" "$(mail_address 127.0.0.1 '')"
 check "a new cell is asked domain and email" "domain email" "$(unset CELL_DOMAIN CELL_ACME_EMAIL CELL_TLS CELL_NAME; questions "$tmp/none" | xargs)"
 check "a given domain is still asked the email" email "$(CELL_DOMAIN=c.example.com; unset CELL_ACME_EMAIL CELL_TLS CELL_NAME; questions "$tmp/none" | xargs)"
 check "acme without email is asked the email" email "$(CELL_DOMAIN=c.example.com CELL_TLS=acme; unset CELL_ACME_EMAIL CELL_NAME; questions "$tmp/none" | xargs)"
@@ -124,7 +137,7 @@ export FAKE=oldtarget
 check "a target from before the gateway is kept" "v v v" "$(stored_backup_target; echo "$CELL_BACKUP_S3_ENDPOINT $CELL_BACKUP_S3_SECRET_KEY $CELL_BACKUP_PASSWORD")"
 export FAKE=value
 check "a stored gateway target is kept" "secret-pw" "$(stored_backup_target; echo "$stored")"
-check "a target in the environment wins" "" "$(CELL_BACKUP_PATH=/b; stored_backup_target; echo "$stored")"
+check "a target in the environment wins" "" "$(CELL_BACKUP_S3_ENDPOINT=https://b; stored_backup_target; echo "$stored")"
 export FAKE=notfound
 check "no stored target" "" "$(stored_backup_target; echo "$stored${CELL_BACKUP_S3_ENDPOINT:-}")"
 export FAKE=down
@@ -503,10 +516,8 @@ check "another bucket alone asks the operator" "1|1|$s3a|bk/c.x|c.x" "$(CELL_BAC
 live_cell "$s3a" bk/from/console from/console
 check "without a prefix named, the cell's prefix counts" "|1|$s3a|bk/from/console|from/console" "$(CELL_BACKUP_S3_ENDPOINT=https://a again "$s3a" bk/c.x c.x)"
 check "a prefix named counts" "1|1|$s3a|bk/from/console|from/console" "$(CELL_BACKUP_S3_ENDPOINT=https://a CELL_BACKUP_PREFIX=c.x again "$s3a" bk/c.x c.x)"
-check "a directory instead of a stored target is refused" "refused" "$(CELL_BACKUP_PATH=/b again $'[target]\ntype = local' /backup/c.x c.x 'hostPath: {path: "/b", type: DirectoryOrCreate}')"
 live_cell "" "" c.x
 check "a cell without a target asks the operator for its first S3 one" "1|1|||c.x" "$(CELL_BACKUP_S3_ENDPOINT=https://b again "$s3b" bk/c.x c.x)"
-check "a cell with a gateway takes no directory, also without a target" "refused" "$(CELL_BACKUP_PATH=/b again $'[target]\ntype = local' /backup/c.x c.x 'hostPath: {path: "/b", type: DirectoryOrCreate}')"
 rm -rf "$tmp/bt"
 check "a fresh cell writes the target itself" "||$s3b|bk/c.x|c.x" "$(CELL_BACKUP_S3_ENDPOINT=https://b again "$s3b" bk/c.x c.x)"
 live_cell "$s3a" bk/c.x c.x

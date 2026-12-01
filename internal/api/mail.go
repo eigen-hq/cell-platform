@@ -22,6 +22,7 @@ import (
 
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/stalwart"
 )
 
 // System mail and invites (E-79): the cell sends through an SMTP server the
@@ -390,7 +391,46 @@ type inviteView struct {
 // inviteUser makes an invite link. It is a credential until it expires, so
 // it is never logged.
 func (s *Server) inviteUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	inv, err := s.Identity.InviteUser(r.Context(), r.PathValue("name"), inviteValid)
+	name := r.PathValue("name")
+	// The own mail server puts an invite to an address on its domain into
+	// that mailbox: another person's would let them set this one's password.
+	// The lock keeps the address as checked until the invite is out.
+	o, err := s.ownMail(r.Context())
+	if err != nil {
+		return err
+	}
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	if o != nil {
+		users, err := s.Identity.ListUsers(r.Context())
+		if err != nil {
+			return identityError(err)
+		}
+		i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == name })
+		if i < 0 {
+			return errorf(http.StatusNotFound, "no person %q", name)
+		}
+		// Mail servers take local parts in any case; usernames are exact.
+		e := users[i].Email
+		if l, d, _ := strings.Cut(e, "@"); strings.EqualFold(d, o.domain) {
+			if !mailboxName.MatchString(name) || strings.ToLower(l) != name {
+				return errorf(http.StatusConflict, "%s is another mailbox on this cell; give %s their own address or one elsewhere", e, name)
+			}
+			if s.Mailboxes == nil {
+				return errorf(http.StatusConflict, "the API cannot check whose mailbox %s is; give %s an address elsewhere", e, name)
+			}
+			list, err := s.Mailboxes.List(r.Context())
+			if err != nil {
+				return mailboxError(err)
+			}
+			if j := slices.IndexFunc(list, func(m stalwart.Mailbox) bool { return m.Name == name }); j >= 0 {
+				if _, ok := owner(users[i:i+1], list[j]); !ok {
+					return errorf(http.StatusConflict, "%s holds the mail of an earlier person of that name; remove the mailbox first", e)
+				}
+			}
+		}
+	}
+	inv, err := s.Identity.InviteUser(r.Context(), name, inviteValid)
 	if err != nil {
 		return identityError(err)
 	}

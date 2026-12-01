@@ -9,6 +9,7 @@
   import { newest, STALE } from "../lib/newest";
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
+  import { plural } from "../lib/text";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -68,7 +69,6 @@
     }
   }
 
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const host = (url?: string) => (url ? url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "");
   // The machines with a pod of the app: the API knows it per machine.
   const where = (name: string) => nodes.filter((n) => n.apps.includes(name)).map((n) => n.name).sort();

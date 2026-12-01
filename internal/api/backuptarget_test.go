@@ -68,6 +68,10 @@ func TestBackupTarget(t *testing.T) {
 		"plain http":      with("endpoint", "http://10.0.0.5:9000"),
 		"http host name":  map[string]any{"endpoint": "http://minio.lan", "privateNetwork": true, "bucket": "b-1", "accessKey": "AK", "secretKey": "k"},
 		"http public ip":  map[string]any{"endpoint": "http://203.0.113.5", "privateNetwork": true, "bucket": "b-1", "accessKey": "AK", "secretKey": "k"},
+		"unknown type":    map[string]any{"type": "ftp", "host": "nas.lan", "user": "u", "password": "p"},
+		"unknown field":   with("pasword", "p"),
+		"sftp no secret":  map[string]any{"type": "sftp", "host": "nas.lan", "user": "u"},
+		"smb public host": map[string]any{"type": "smb", "host": "203.0.113.5", "user": "u", "password": "p", "share": "s"},
 	} {
 		if code, _ := h.do("PUT", "/v0/backup-target", "admin", bad); code != 400 {
 			t.Errorf("%s: %d", name, code)
@@ -110,6 +114,22 @@ func TestBackupTarget(t *testing.T) {
 	}
 	if req.StringData["privateNetwork"] != "true" || req.StringData["endpoint"] != "http://10.0.0.5:9000" {
 		t.Errorf("private request: %v", req.StringData)
+	}
+
+	// A Storage Box over SFTP.
+	if err := h.kube.Delete(context.Background(), &req); err != nil {
+		t.Fatal(err)
+	}
+	box := map[string]any{"type": "sftp", "host": "u1.your-storagebox.de", "port": 23, "user": "u1", "password": "pass word", "prefix": "cell"}
+	code, body = h.do("PUT", "/v0/backup-target", "admin", box)
+	if code != 202 || field(body, "check", "target") != "sftp://u1.your-storagebox.de:23/cell" || strings.Contains(jsonOf(body), "pass word") {
+		t.Fatalf("sftp: %d %v", code, body)
+	}
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Namespace: "cell-system", Name: cell.BackupTargetRequest}, &req); err != nil {
+		t.Fatal(err)
+	}
+	if d := req.StringData; d["type"] != "sftp" || d["host"] != "u1.your-storagebox.de" || d["port"] != "23" || d["user"] != "u1" || d["password"] != "pass word" {
+		t.Errorf("sftp request: %v", d)
 	}
 }
 

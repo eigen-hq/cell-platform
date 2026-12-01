@@ -1,17 +1,18 @@
 <script lang="ts">
   // Where the backups go (E-47) and what was backed up: the target and its
   // last check, each app's last copy, and the copies newest first. Admins
-  // set an S3 target; the cell checks a new target before it uses it.
+  // set an S3 bucket, a Storage Box or SFTP server, a WebDAV folder or an
+  // SMB share; the cell checks a new target before it uses it.
   // Shows only what the API delivers.
   import { onMount } from "svelte";
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { checking, hetznerEndpoint, hetznerRegions, plainHttp, requestOf, shown, type TargetForm } from "../lib/backup";
+  import { checking, emptyForm, hetznerEndpoint, hetznerRegions, kindTitle, plainHttp, protocols, requestOf, shown, storageBoxHost } from "../lib/backup";
   import { lastBackup } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
-  import { ago, byDay, lastDays } from "../lib/time";
+  import { ago, byDay, clock24, lastDays } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
   import Icon from "../lib/ui/Icon.svelte";
@@ -97,14 +98,14 @@
     };
   });
 
-  let form = $state<TargetForm>({ provider: "hetzner", region: "fsn1", endpoint: "", otherRegion: "", bucket: "", accessKey: "", secretKey: "", prefix: "", privateNetwork: false });
+  let form = $state(emptyForm());
   let editing = $state(false);
   let sending = $state(false);
   let formError = $state("");
 
   function close() {
     editing = false;
-    form.secretKey = "";
+    form.secretKey = form.password = form.privateKey = "";
     formError = "";
   }
 
@@ -123,7 +124,6 @@
     }
   }
 
-  const kinds = { s3: "S3 bucket", local: "Directory on the first machine", other: "rclone remote" } as const;
   const phases = { "": "Waiting to start", Pending: "Waiting to start", Running: "Running", Completed: "Done", Failed: "Failed" } as const;
   const tone = (b: Backup) => (b.phase === "Completed" ? "ok" : b.phase === "Failed" ? "warn" : "neutral");
   const at = (b: Backup) => b.completedAt ?? b.createdAt;
@@ -145,7 +145,6 @@
   const marks = { ok: "backed up", warn: "failed", wait: "running", none: "no backup" } as const;
   const mark = (b: Backup | undefined): keyof typeof marks => (!b ? "none" : running(b) ? "wait" : b.phase === "Failed" ? "warn" : "ok");
   const count = (list: { mark: string }[], m: string) => list.filter((d) => d.mark === m).length;
-  const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
   let lede = $derived.by(() => {
     if (!target) return "";
@@ -179,8 +178,9 @@
       <div class="where">
         <Tile icon="backups" tone={target.configured ? "ok" : "warn"} size={40} />
         <span class="wn">
-          <strong>{target.configured ? (target.kind ? kinds[target.kind] : "Target set") : "No target yet"}</strong>
+          <strong>{target.configured ? kindTitle(target) : "No target yet"}</strong>
           <small>{target.configured ? target.where : "Backups have nowhere to go, so no app is backed up."}</small>
+          {#each target.hostKeys ?? [] as k (k)}<small class="key">Trusts host key <code class="mono">{k}</code></small>{/each}
         </span>
         {#if target.configured}<Tag tone="ok">in use</Tag>{:else}<Tag tone="warn">not set</Tag>{/if}
       </div>
@@ -276,7 +276,7 @@
             <ul>
               {#each g.items as b (`${b.app}/${b.name}`)}
                 <li class="hist">
-                  <time class="mono" datetime={at(b)} title={ago(at(b))}>{clock(at(b))}</time>
+                  <time class="mono" datetime={at(b)} title={ago(at(b))}>{clock24(at(b))}</time>
                   <Logo app={byName.get(b.app) ?? { name: b.app }} title={title(b.app)} size={24} />
                   <span class="ht">
                     <span>{title(b.app)}{#if b.reason}<small>, {b.reason}</small>{/if}</span>
@@ -302,42 +302,108 @@
 {#if editing && target}
   <Drawer
     title={target.configured ? "Move the backups" : "Set a target"}
-    subtitle="An S3 bucket. The cell checks it first: only if that works does the target change."
+    subtitle="Where the copies go. The cell checks it first: only if that works does the target change."
     onclose={close}
   >
     <form onsubmit={submit}>
       <fieldset class="choice two">
-        <legend>Provider</legend>
-        <label class:on={form.provider === "hetzner"}>
-          <input type="radio" bind:group={form.provider} value="hetzner" />
-          <strong>Hetzner Object Storage</strong><small>Germany and Finland</small>
-        </label>
-        <label class:on={form.provider === "other"}>
-          <input type="radio" bind:group={form.provider} value="other" />
-          <strong>Another S3 service</strong><small>endpoint and region</small>
-        </label>
+        <legend>Kind</legend>
+        {#each protocols as p (p.id)}
+          <label class:on={form.protocol === p.id}>
+            <input type="radio" bind:group={form.protocol} value={p.id} />
+            <strong>{p.title}</strong><small>{p.hint}</small>
+          </label>
+        {/each}
       </fieldset>
-      {#if form.provider === "hetzner"}
+      {#if form.protocol === "s3"}
         <fieldset class="choice pills">
-          <legend>Location</legend>
-          {#each hetznerRegions as r (r.id)}
-            <label class:on={form.region === r.id}><input type="radio" bind:group={form.region} value={r.id} />{r.city} <small>{r.id}</small></label>
-          {/each}
-          <code class="endpoint mono">{hetznerEndpoint(form.region)}</code>
+          <legend>Provider</legend>
+          <label class:on={form.provider === "hetzner"}><input type="radio" bind:group={form.provider} value="hetzner" />Hetzner Object Storage</label>
+          <label class:on={form.provider === "other"}><input type="radio" bind:group={form.provider} value="other" />Another S3 service</label>
         </fieldset>
-      {:else}
-        <label class="field">Endpoint<input type="url" bind:value={form.endpoint} required placeholder="https://s3.example.com" autocomplete="off" spellcheck="false" /></label>
-        <label class="field">Region, optional<input bind:value={form.otherRegion} placeholder="us-east-1" autocomplete="off" spellcheck="false" /></label>
-        {#if plainHttp(form)}
-          <label class="tick"><input type="checkbox" bind:checked={form.privateNetwork} />Plain http on a private network, on purpose <small>only to a private IP address</small></label>
+        {#if form.provider === "hetzner"}
+          <fieldset class="choice pills">
+            <legend>Location</legend>
+            {#each hetznerRegions as r (r.id)}
+              <label class:on={form.region === r.id}><input type="radio" bind:group={form.region} value={r.id} />{r.city} <small>{r.id}</small></label>
+            {/each}
+            <code class="endpoint mono">{hetznerEndpoint(form.region)}</code>
+          </fieldset>
+        {:else}
+          <label class="field">Endpoint<input type="url" bind:value={form.endpoint} required placeholder="https://s3.example.com" autocomplete="off" spellcheck="false" /></label>
+          <label class="field">Region, optional<input bind:value={form.otherRegion} placeholder="us-east-1" autocomplete="off" spellcheck="false" /></label>
         {/if}
+        <label class="field">Bucket<input bind:value={form.bucket} required placeholder="cell-backups" autocomplete="off" spellcheck="false" /></label>
+        <label class="field">Access key<input bind:value={form.accessKey} required autocomplete="off" spellcheck="false" /></label>
+        <label class="field">Secret key<input type="password" bind:value={form.secretKey} required autocomplete="new-password" /></label>
+      {:else if form.protocol === "sftp"}
+        <fieldset class="choice pills">
+          <legend>Server</legend>
+          <label class:on={form.server === "storagebox"}><input type="radio" bind:group={form.server} value="storagebox" />Hetzner Storage Box</label>
+          <label class:on={form.server === "other"}><input type="radio" bind:group={form.server} value="other" />Another SFTP server</label>
+        </fieldset>
+        {#if form.server === "storagebox"}
+          <label class="field"
+            >Storage Box user<input bind:value={form.user} required pattern={"u[0-9]+(-sub[0-9]+)?"} placeholder="u123456" autocomplete="off" spellcheck="false" />
+            <code class="endpoint mono">sftp://{storageBoxHost(form.user.trim() || "u123456")}:{form.boxPort}</code>
+          </label>
+          <fieldset class="choice pills">
+            <legend>Port</legend>
+            <label class:on={form.boxPort === "22"}><input type="radio" bind:group={form.boxPort} value="22" />22, as delivered</label>
+            <label class:on={form.boxPort === "23"}><input type="radio" bind:group={form.boxPort} value="23" />23, with SSH support on</label>
+          </fieldset>
+        {:else}
+          <div class="pair">
+            <label class="field">Host<input bind:value={form.host} required placeholder="backup.example.com" autocomplete="off" spellcheck="false" /></label>
+            <label class="field">Port<input bind:value={form.port} placeholder="22" inputmode="numeric" pattern={"[0-9]{1,5}"} autocomplete="off" /></label>
+          </div>
+          <label class="field">User<input bind:value={form.user} required autocomplete="off" spellcheck="false" /></label>
+        {/if}
+        <fieldset class="choice pills">
+          <legend>Sign in with</legend>
+          <label class:on={form.auth === "password"}><input type="radio" bind:group={form.auth} value="password" />Password</label>
+          <label class:on={form.auth === "key"}><input type="radio" bind:group={form.auth} value="key" />SSH key</label>
+        </fieldset>
+        {#if form.auth === "password"}
+          <label class="field">Password<input type="password" bind:value={form.password} required autocomplete="new-password" /></label>
+        {:else}
+          <label class="field"
+            >Private key, without a passphrase<textarea bind:value={form.privateKey} required rows="5" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" autocomplete="off" spellcheck="false"></textarea>
+            <small
+              >Its public key must be on the server first{form.server === "storagebox"
+                ? `, in the Storage Box's authorized keys in ${form.boxPort === "22" ? "RFC4716" : "OpenSSH"} format; install-ssh-key writes both`
+                : ""}.</small
+            >
+          </label>
+        {/if}
+        <p class="note">At the check the cell reads the server's host key and from then on trusts only that one. Compare its fingerprint with the one your provider shows.</p>
+      {:else if form.protocol === "webdav"}
+        <label class="field">URL<input type="url" bind:value={form.url} required placeholder="https://cloud.example.com/remote.php/dav/files/backup/" autocomplete="off" spellcheck="false" /></label>
+        <fieldset class="choice pills">
+          <legend>Server</legend>
+          <label class:on={form.vendor === "nextcloud"}><input type="radio" bind:group={form.vendor} value="nextcloud" />Nextcloud</label>
+          <label class:on={form.vendor === "owncloud"}><input type="radio" bind:group={form.vendor} value="owncloud" />ownCloud</label>
+          <label class:on={form.vendor === "other"}><input type="radio" bind:group={form.vendor} value="other" />Another</label>
+        </fieldset>
+        <label class="field">User<input bind:value={form.user} required autocomplete="off" spellcheck="false" /></label>
+        <label class="field">Password<input type="password" bind:value={form.password} required autocomplete="new-password" /></label>
+      {:else}
+        <div class="pair">
+          <label class="field">Address<input bind:value={form.host} required placeholder="192.168.1.20" autocomplete="off" spellcheck="false" /></label>
+          <label class="field">Port<input bind:value={form.port} placeholder="445" inputmode="numeric" pattern={"[0-9]{1,5}"} autocomplete="off" /></label>
+        </div>
+        <label class="field">Share<input bind:value={form.share} required placeholder="backups" autocomplete="off" spellcheck="false" /></label>
+        <label class="field">User<input bind:value={form.user} required autocomplete="off" spellcheck="false" /></label>
+        <label class="field">Password<input type="password" bind:value={form.password} required autocomplete="new-password" /></label>
+        <label class="field">Domain, optional<input bind:value={form.domain} placeholder="WORKGROUP" autocomplete="off" spellcheck="false" /></label>
+        <p class="note">SMB is not safe over the internet, so the cell reaches a share only at an IP address of its private network.</p>
       {/if}
-      <label class="field">Bucket<input bind:value={form.bucket} required placeholder="cell-backups" autocomplete="off" spellcheck="false" /></label>
-      <label class="field">Folder in the bucket, optional<input bind:value={form.prefix} placeholder={target.prefix || "the cell's domain"} autocomplete="off" spellcheck="false" /></label>
-      <label class="field">Access key<input bind:value={form.accessKey} required autocomplete="off" spellcheck="false" /></label>
-      <label class="field">Secret key<input type="password" bind:value={form.secretKey} required autocomplete="new-password" /></label>
+      {#if plainHttp(form)}
+        <label class="tick"><input type="checkbox" bind:checked={form.privateNetwork} />Plain http on a private network, on purpose <small>only to a private IP address</small></label>
+      {/if}
+      <label class="field">{form.protocol === "s3" ? "Folder in the bucket" : form.protocol === "smb" ? "Folder in the share" : "Folder"}, optional<input bind:value={form.prefix} placeholder={target.prefix || "the cell's domain"} autocomplete="off" spellcheck="false" /></label>
       {#if target.configured}
-        <p class="note">Backups made so far stay in the old target, and the cell restores only from the new one. Once the check passed, the next backups go to the new bucket.</p>
+        <p class="note">Backups made so far stay in the old target, and the cell restores only from the new one. Once the check passed, the next backups go to the new target.</p>
       {/if}
       {#if formError}<p class="fail" role="alert">{formError}</p>{/if}
       <div><Button type="submit" size="lg" disabled={sending || busy}>{busy ? "Checking..." : "Check and use"}</Button></div>
@@ -619,6 +685,23 @@
     border-radius: var(--radius-control);
   }
   .pills small {
+    color: var(--color-muted);
+  }
+  .key {
+    margin-top: 6px;
+    font-size: 12px;
+  }
+  .key code {
+    color: var(--color-muted);
+    overflow-wrap: anywhere;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 96px;
+    gap: 10px;
+  }
+  .field small {
+    font-size: 12px;
     color: var(--color-muted);
   }
   .endpoint {

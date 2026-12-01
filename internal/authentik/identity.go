@@ -115,6 +115,12 @@ func internalGroup(name string) bool {
 	return name == PlatformAccount || strings.HasPrefix(name, "authentik ")
 }
 
+// serviceAccount reports a machine account: authentik types them
+// service_account or internal_service_account, and Contains matches both.
+func serviceAccount(u map[string]any) bool {
+	return strings.Contains(fmt.Sprint(u["type"]), "service_account")
+}
+
 func names(objs any, key string) []string {
 	list, _ := objs.([]any)
 	var out []string
@@ -146,7 +152,7 @@ func (c *Client) ListUsers(ctx context.Context) ([]User, error) {
 
 func userFrom(o map[string]any) (User, error) {
 	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true, Superuser: o["is_superuser"] == true,
-		Machine: strings.Contains(fmt.Sprint(o["type"]), "service_account")}
+		Machine: serviceAccount(o)}
 	u.UID, _ = o["uid"].(string)
 	if s, _ := o["last_login"].(string); s != "" {
 		t, err := time.Parse(time.RFC3339Nano, s)
@@ -185,7 +191,7 @@ func (c *Client) person(ctx context.Context, username string) (map[string]any, e
 	if u == nil {
 		return nil, fmt.Errorf("user %q: %w", username, ErrNotFound)
 	}
-	if strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+	if serviceAccount(u) {
 		return nil, fmt.Errorf("user %q: %w", username, ErrNotPerson)
 	}
 	if u["is_superuser"] == true {
@@ -351,7 +357,7 @@ func (c *Client) RemoveUser(ctx context.Context, username string) error {
 	if u == nil {
 		return fmt.Errorf("user %q: %w", username, ErrNotFound)
 	}
-	if strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+	if serviceAccount(u) {
 		return fmt.Errorf("user %q: %w", username, ErrServiceAccount)
 	}
 	if u["is_superuser"] == true {
@@ -371,7 +377,7 @@ func (c *Client) RemoveServiceAccount(ctx context.Context, username string) erro
 	if err != nil || u == nil {
 		return err
 	}
-	if !strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+	if !serviceAccount(u) {
 		return fmt.Errorf("user %q is no service account: not removed", username)
 	}
 	return c.do(ctx, http.MethodDelete, fmt.Sprintf("core/users/%v/", u["pk"]), nil, nil)

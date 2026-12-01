@@ -11,7 +11,7 @@
   import { coalesce, newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
   import { agents, task, taskState, type Task } from "../lib/task";
-  import { machineName } from "../lib/text";
+  import { machineName, plural } from "../lib/text";
   import { ago } from "../lib/time";
   import Icon from "../lib/ui/Icon.svelte";
   import { agentIcon, type IconName } from "../lib/ui/icons";
@@ -112,7 +112,6 @@
     nodes.map((n) => ({ n, p: pct(n.diskUsed, n.disk) })).filter((x) => x.p !== undefined).sort((x, y) => y.p! - x.p!)[0],
   );
 
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const clock = (iso: string) => {
     const d = new Date(iso);
     if (d.toDateString() === new Date().toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });

@@ -2,7 +2,9 @@
 # credentials. Apps reach it over S3 with a key of their own; its auth proxy
 # turns that key into a backend rooted at <root>/apps/<app> of the target,
 # so an app sees and writes only its own backups. The target is any rclone
-# remote, named "target" in the rclone.conf of Secret backup-target.
+# remote, named "target" in the rclone.conf of Secret backup-target. An
+# SFTP target also has its host keys and maybe a private key there, which
+# the conf reads from /ssh (E-121).
 # An app's database archive is encrypted here, before it leaves the cell
 # (E-67); restic encrypts the volumes itself.
 apiVersion: v1
@@ -82,6 +84,7 @@ spec:
             tcpSocket: {port: s3}
           volumeMounts:
             - {name: target, mountPath: /target, readOnly: true}
+            - {name: ssh, mountPath: /ssh, readOnly: true}
             - {name: proxy, mountPath: /proxy, readOnly: true}
             - {name: local, mountPath: /backup}
           resources:
@@ -97,6 +100,15 @@ spec:
               - {key: root, path: root}
               - {key: gatewayKey, path: gatewayKey}
               - {key: password, path: password}
+        # Only for SFTP; a key that is missing is left out.
+        - name: ssh
+          secret:
+            secretName: backup-target
+            defaultMode: 0400
+            optional: true
+            items:
+              - {key: knownHosts, path: known_hosts}
+              - {key: privateKey, path: key}
         - name: proxy
           configMap: {name: backup-gateway, defaultMode: 0555}
         - name: local

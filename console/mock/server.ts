@@ -2,10 +2,14 @@
 // platform API (/v0/*) from the made-up cell in data.ts and signs the page in
 // with a token that is no token, so design work needs no cluster. Reads are
 // complete; of the writes only a decision on a change, starting or stopping
-// a task and the mailboxes are played, in memory. Every other write says so.
+// a task, the mailboxes and a new backup target are played, in memory. Every
+// other write says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { cell, usage, type Cell } from "./data.ts";
+import type { components } from "../src/lib/api/schema";
+
+type S = components["schemas"];
 
 const role = process.env.MOCK_ROLE === "viewer" ? "viewer" : "admin";
 const me = { username: role === "admin" ? "anna" : "paul", role, groups: [role === "admin" ? "cell-admins" : "cell-viewers"] };
@@ -153,6 +157,25 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
       c.tasks.unshift(task);
       tell({ type: "ADDED", kind: "Task", name: task.name, phase: task.phase });
       return task;
+    }
+    case "PUT backup-target": {
+      // Checked for a few seconds, then in use; the mock checks nothing.
+      if (c.backupTarget.check?.state === "checking") throw new Refused(409, "a backup target is being checked; wait for its result");
+      const q = body as S["BackupTargetRequest"];
+      const type = q.type ?? "s3";
+      const port = q.port ?? (type === "sftp" ? 22 : 445);
+      const root = [type === "s3" ? q.bucket : type === "smb" ? q.share : "", q.prefix || c.backupTarget.prefix].filter(Boolean).join("/");
+      const where = type === "sftp" || type === "smb" ? `${type}://${q.host}:${port}/${root}` : `${(q.endpoint ?? "").replace(/\/$/, "")}/${root}`;
+      const check = { state: "checking" as const, target: where, at: now, by: me.username };
+      c.backupTarget = { ...c.backupTarget, check };
+      setTimeout(() => {
+        const t: S["BackupTarget"] = { configured: true, kind: type, where, prefix: q.prefix || c.backupTarget.prefix };
+        if (type === "s3") Object.assign(t, { endpoint: q.endpoint, region: q.region ?? "us-east-1", bucket: q.bucket, accessKey: q.accessKey });
+        else Object.assign(t, { endpoint: q.endpoint, host: q.host, port: type === "webdav" ? undefined : port, user: q.user, share: q.share, domain: q.domain, vendor: q.vendor });
+        if (type === "sftp") t.hostKeys = ["ssh-ed25519 SHA256:pUQ4gk2Hn3mXxL3W8nX5vE0dYp9n1VQ6xqzK2mR7cJo", "ecdsa-sha2-nistp256 SHA256:Bq2m7xW0yJ4Vh1t8LkE3sZ9rN6cU5aP2dG7fQ0iHwXk"];
+        c.backupTarget = { ...t, check: { ...check, state: "passed", at: new Date().toISOString() } };
+      }, 4000);
+      return c.backupTarget;
     }
     case "POST tasks/:name/stop": {
       const task = find(c.tasks, b!, "task");

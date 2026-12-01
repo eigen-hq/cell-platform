@@ -6,12 +6,13 @@
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { backupOf, checkLine, deciders, checkState, ended, groupsOf, headline, onFail, open as underWay, people, reading, safety, trail, type Change } from "../lib/change";
-  import { csv } from "../lib/csv";
+  import { csv, download } from "../lib/csv";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
-  import { ago, byDay, lastDays } from "../lib/time";
+  import { plural } from "../lib/text";
+  import { ago, byDay, clock24, lastDays } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import Logo from "../lib/ui/Logo.svelte";
@@ -68,9 +69,6 @@
   const by = (c: Change) => (c.requester.kind === "Agent" ? "agent" : c.requester.kind === "Operator" ? "operator" : "person");
   const who = (c: Change) => (c.requester.kind === "Agent" ? `${c.requester.name.replace(/^./, (x) => x.toUpperCase())} agent` : c.requester.kind === "Operator" ? "Operator" : c.requester.name);
   const tone = (c: Change) => tagTone(ended(c).tone);
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-  // The day stands above each group of the log, so a row needs the time only.
-  const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   const MONTH = 30;
   const full = (iso: string) => new Date(iso).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
@@ -109,11 +107,7 @@
         c.approval.decision ?? "", c.risk, c.createdAt, c.finishedAt ?? "", ended(c).label, c.reason,
       ]),
     ]);
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([body], { type: "text/csv" }));
-    a.download = `changes-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+    download(`changes-${new Date().toISOString().slice(0, 10)}.csv`, body);
   }
 
   let current = $derived(open === undefined ? undefined : changes?.find((c) => c.name === open));
@@ -250,7 +244,7 @@
             <li class:first={i === 0}>
               <a class="row" href={itemPath("/changes", c.name)}>
                 <span class="d">{i === 0 ? g.day : ""}</span>
-                <time class="mono" datetime={c.createdAt} title={full(c.createdAt)}>{clock(c.createdAt)}</time>
+                <time class="mono" datetime={c.createdAt} title={full(c.createdAt)}>{clock24(c.createdAt)}</time>
                 <Logo app={byName.get(c.app) ?? { name: c.app }} title={title(c.app)} size={24} />
                 <span class="dt">{headline(c, title(c.app))}</span>
                 <span class="by {by(c)}"><span aria-hidden="true"></span>{who(c)}</span>

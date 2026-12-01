@@ -117,7 +117,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Restore over the current state | running | |
 | Restore as a copy | open | |
 | Set and change the backup target (console, API) | running | |
-| A Storage Box as backup target (SFTP, WebDAV or SMB with user and password or SSH key), set in the console and the API and switched to on a live cell; today these take only S3, and a folder or rclone remote works only at installation (E-60, E-69), although E-51 recommends a Storage Box with snapshots | open | |
+| A Storage Box as backup target: SFTP with password or SSH key, WebDAV and SMB, set in the console and the API and switched to on a live cell (E-121); a folder or another rclone remote no longer, also not at installation (E-123) | built, not yet verified on a cell: a backup and a restore through a real Storage Box (A-13) | |
 | Backup of the whole cell or selected apps at once | open | |
 | Include app-own backups (hooks in the manifest: app export, maintenance mode) | open | E-52 |
 | Restore test | open | |

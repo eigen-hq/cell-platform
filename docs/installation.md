@@ -117,7 +117,7 @@ The cell has its own mail server. It needs no outside service, but receivers tak
 3. **Add the DNS records.** The console shows each record under *System mail* with its exact value: SPF and DMARC as TXT records, the DKIM key as a TXT record at `mail._domainkey.cell.example.com`, the MX record for `cell.example.com` and an A record for `mail.cell.example.com` (the wildcard record from the installation usually covers it). Add them at your domain provider. Each record shows *Set* once DNS answers with it.
 4. **Switch on.** Give at least one person a mail address, then press *Use the cell's own server*. The cell first checks that it reaches the mail servers of your people's addresses on port 25. If it does not, it changes nothing and tells you why.
 
-A cell behind NAT, without a public address of its own, has no own mail server: use another server.
+A cell behind NAT, without a public address of its own, has no own mail server: use another server. The same holds when the server sends from another public address than the cell's (a second address, a different default route); the installer says so.
 
 ### Another mail server
 

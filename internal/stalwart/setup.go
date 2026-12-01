@@ -54,7 +54,7 @@ func (c *Client) Setup(ctx context.Context) error {
 	if domain == "" {
 		manual := map[string]any{"@type": "Manual"}
 		if domain, err = c.create(ctx, "Domain", map[string]any{"name": c.Domain,
-			"certificateManagement": manual, "dkimManagement": manual, "dnsManagement": manual}, nil); err != nil {
+			"certificateManagement": manual, "dkimManagement": manual, "dnsManagement": manual}); err != nil {
 			return err
 		}
 		c.settled = false
@@ -70,7 +70,7 @@ func (c *Client) Setup(ctx context.Context) error {
 		return d.DomainID == domain && d.Selector == selector
 	}) {
 		if _, err := c.create(ctx, "DkimSignature", map[string]any{"@type": "Dkim1RsaSha256", "domainId": domain, "selector": selector,
-			"privateKey": map[string]any{"@type": "File", "filePath": dkimKey}}, nil); err != nil {
+			"privateKey": map[string]any{"@type": "File", "filePath": dkimKey}}); err != nil {
 			return err
 		}
 		c.settled = false
@@ -82,7 +82,7 @@ func (c *Client) Setup(ctx context.Context) error {
 	}
 	if !slices.ContainsFunc(listeners, func(l struct{ Name string }) bool { return l.Name == Internal }) {
 		if _, err := c.create(ctx, "NetworkListener", map[string]any{"name": Internal, "protocol": "smtp",
-			"bind": map[string]bool{"[::]:587": true}, "useTls": false}, nil); err != nil {
+			"bind": map[string]bool{"[::]:587": true}, "useTls": false}); err != nil {
 			return err
 		}
 		c.settled = false
@@ -168,7 +168,7 @@ func (c *Client) certificate(ctx context.Context) (string, error) {
 	id, err := c.create(ctx, "Certificate", map[string]any{
 		"certificate": map[string]any{"@type": "File", "filePath": tlsCert},
 		"privateKey":  map[string]any{"@type": "File", "filePath": tlsKey},
-	}, nil)
+	})
 	// The server checks the files when it takes the certificate.
 	if err != nil && strings.Contains(err.Error(), "No such file") {
 		return "", fmt.Errorf("%w: %v", ErrNoCertificate, err)
