@@ -36,7 +36,7 @@ const DAY = 24 * HOUR;
 /** The cell as it stands at `now`, for the domain the console was opened on. */
 export function cell(now: number, domain: string): Cell {
   const at = (ago: number) => new Date(now - ago).toISOString();
-  const ready: S["Condition"][] = [{ type: "Ready", status: "True", reason: "HealthCheckPassed" }];
+  const ready: S["Condition"][] = [{ type: "Ready", status: "True", reason: "Healthy" }];
 
   const app = (name: string, title: string, version: string, source: object, groups: string[] = [], more: Partial<S["App"]> = {}): S["App"] => ({
     name,
@@ -59,12 +59,12 @@ export function cell(now: number, domain: string): Cell {
     app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"]),
     app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {
       phase: "NeedsAttention",
-      conditions: [{ type: "Ready", status: "False", reason: "HealthCheckFailed", message: "The health check fails: GET /alive answers 500 since the container restarted." }],
+      conditions: [{ type: "Ready", status: "False", reason: "Unhealthy", message: "The health check fails: GET /alive answers 500 since the container restarted." }],
     }),
     app("outline", "Outline", "1.4.0", { image: { repository: "docker.io/outlinewiki/outline" } }, [], {
       phase: "Updating",
       runningVersion: "1.3.2",
-      conditions: [{ type: "Ready", status: "True", reason: "HealthCheckPassed" }, { type: "Progressing", status: "True", reason: "Updating" }],
+      conditions: [{ type: "Ready", status: "True", reason: "Healthy" }, { type: "Progressing", status: "True", reason: "Updating" }],
     }),
   ];
 
@@ -121,6 +121,12 @@ export function cell(now: number, domain: string): Cell {
         { kind: "noRestarts", for: 900, state: "Passed", observed: 0, before: 0, at: at(26 * HOUR - 19 * MIN) },
       ],
       checkedFrom: at(26 * HOUR - 4 * MIN),
+    }),
+    change("nextcloud-update-3f8a", "nextcloud", "update", "Succeeded", 4 * DAY, {
+      patch: { version: "33.0.2" },
+      reason: "Maintenance release.",
+      approval: { required: true, decision: "Approved", by: "anna", at: at(4 * DAY - 30_000) },
+      backup: "nextcloud-pre-update-3f8a",
     }),
     change("paperless-restart-b7aa", "paperless", "restart", "Succeeded", 2 * DAY, { requester: { kind: "Operator", name: "operator" }, reason: "The consumer stopped taking files; a restart clears it." }),
     change("memos-access-51ce", "memos", "update", "Rejected", 3 * DAY, {
@@ -235,15 +241,24 @@ export function cell(now: number, domain: string): Cell {
           { title: "Raise the memory limit to 1 GiB", why: "Covers the measured peak of 700 MiB with room to spare. m2 has 9 GiB free. Rolls back by itself if the health check fails.", change: "nextcloud-memory-7k2p", recommended: true },
           { title: "Make previews at night only", why: "Keeps the limit, but people see no previews of new files until the next morning." },
         ],
+        // The API adds read to each block from its step (E-126).
+        blocks: [
+          { id: "state", component: "AppState", step: 1, read: { operation: "getApp", params: { name: "nextcloud" }, at: at(21 * MIN + 50_000) } },
+          { id: "memory", component: "UsageChart", step: 5, figure: "memory", title: "Memory this week", read: { operation: "appUsage", params: { name: "nextcloud", range: "7d" }, at: at(20 * MIN + 30_000) } },
+          { id: "crash", component: "LogExcerpt", step: 4, find: "SIGKILL", title: "The end of the run before", read: { operation: "appLogs", params: { name: "nextcloud", previous: "true" }, at: at(21 * MIN) } },
+          { id: "oom", component: "Events", step: 8, find: "out of memory", read: { operation: "appEvents", params: { name: "nextcloud" }, at: at(19 * MIN) } },
+          { id: "box", component: "Containers", step: 2, container: "nextcloud", read: { operation: "listPods", params: { name: "nextcloud" }, at: at(21 * MIN + 40_000) } },
+        ],
       },
       steps: [
         { at: at(21 * MIN + 50_000), call: "GET /v0/apps/nextcloud" },
         { at: at(21 * MIN + 40_000), call: "GET /v0/apps/nextcloud/pods" },
         { at: at(21 * MIN + 25_000), call: "GET /v0/changes?app=nextcloud" },
         { at: at(21 * MIN), call: "GET /v0/apps/nextcloud/logs?previous=true" },
-        { at: at(20 * MIN + 30_000), call: "GET /v0/apps/nextcloud/usage?range=24h" },
+        { at: at(20 * MIN + 30_000), call: "GET /v0/apps/nextcloud/usage?range=7d" },
         { at: at(20 * MIN), call: "GET /v0/nodes" },
         { at: at(19 * MIN + 30_000), call: "PATCH /v0/apps/nextcloud" },
+        { at: at(19 * MIN), call: "GET /v0/apps/nextcloud/events" },
       ],
       changes: ["nextcloud-memory-7k2p"],
     }),
@@ -254,13 +269,19 @@ export function cell(now: number, domain: string): Cell {
         summary: "Five changes ran this week. Four went through. The Vaultwarden update to 1.36.1 failed its health check and rolled back by itself; nothing was lost.",
         understood: "List the changes of the last seven days and say which need a look.",
         findings: [
-          { claim: "Forgejo was updated to 15.0.11 and Paperless-ngx restarted; both passed their health checks.", status: "confirmed", steps: [1] },
-          { claim: "Vaultwarden 1.36.1 did not pass its health check; version 1.36.0 is back.", status: "confirmed", steps: [1, 2] },
+          { claim: "Forgejo was updated to 15.0.11 and Paperless-ngx restarted; both passed their health checks.", status: "confirmed", steps: [1, 4] },
+          { claim: "Vaultwarden 1.36.1 did not pass its health check; version 1.36.0 is back.", status: "confirmed", steps: [1, 3] },
+        ],
+        blocks: [
+          { id: "rollback", component: "Change", step: 3, title: "The update that rolled back", read: { operation: "getChange", params: { name: "vaultwarden-update-0e4b" }, at: at(7 * HOUR - 40_000) } },
+          { id: "forgejo", component: "Change", step: 4, read: { operation: "getChange", params: { name: "forgejo-update-3fd8" }, at: at(7 * HOUR - 50_000) } },
         ],
       },
       steps: [
         { at: at(7 * HOUR - 10_000), call: "GET /v0/changes" },
         { at: at(7 * HOUR - 25_000), call: "GET /v0/apps/vaultwarden" },
+        { at: at(7 * HOUR - 40_000), call: "GET /v0/changes/vaultwarden-update-0e4b" },
+        { at: at(7 * HOUR - 50_000), call: "GET /v0/changes/forgejo-update-3fd8" },
       ],
     }),
     task("diagnose-paperless-m0vc", "diagnose", "paperless", "Failed", 2 * DAY, {
@@ -293,7 +314,7 @@ export function cell(now: number, domain: string): Cell {
 
   const notes: S["Note"][] = [
     { id: "n-01", scope: { kind: "cell", name: "" }, text: "Updates run after 18:00 only; the team works in the apps until then (anna, 2026-11-20).", writerKind: "person", writer: "anna", createdAt: at(9 * DAY) },
-    { id: "n-02", scope: { kind: "app", name: "nextcloud" }, text: "The preview generator peaks near 700 MiB (usage of 24 h, step 5 of diagnose-nextcloud-x4mq).", writerKind: "agent", writer: "ops", task: "diagnose-nextcloud-x4mq", createdAt: at(20 * MIN) },
+    { id: "n-02", scope: { kind: "app", name: "nextcloud" }, text: "The preview generator peaks near 700 MiB (usage of 7 days, step 5 of diagnose-nextcloud-x4mq).", writerKind: "agent", writer: "ops", task: "diagnose-nextcloud-x4mq", createdAt: at(20 * MIN) },
     { id: "n-03", scope: { kind: "app", name: "vaultwarden" }, text: "1.36.1 fails its health check on this cell: the admin page answers 500 until the config is migrated.", writerKind: "agent", writer: "ops", createdAt: at(5 * DAY) },
     { id: "n-04", scope: { kind: "cell", name: "" }, text: "m3 is the small machine; do not place new apps there.", writerKind: "person", writer: "jonas", createdAt: at(11 * DAY), retiredAt: at(2 * DAY), retiredBy: "anna" },
   ];

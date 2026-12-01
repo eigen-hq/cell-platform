@@ -48,6 +48,8 @@ type taskKey struct{}
 type taskRef struct {
 	Name, Kind, App string
 	Step            int
+	// At is when the step was recorded, to the second as it is stored.
+	At time.Time
 }
 
 // taskOf is the task the request's agent works in (zero for people).
@@ -82,7 +84,8 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 		if len(t.Status.Steps) >= maxSteps {
 			return errorf(http.StatusConflict, "task %s has %d steps, the most a task can have: finish it", name, maxSteps)
 		}
-		t.Status.Steps = append(t.Status.Steps, cellv1.TaskStep{At: metav1.NewTime(s.now()), Call: call})
+		ref.At = s.now().Truncate(time.Second)
+		t.Status.Steps = append(t.Status.Steps, cellv1.TaskStep{At: metav1.NewTime(ref.At), Call: call})
 		ref.Step = len(t.Status.Steps)
 		return s.Kube.Status().Update(r.Context(), t)
 	})
@@ -90,6 +93,32 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 		return nil, err
 	}
 	return context.WithValue(r.Context(), taskKey{}, ref), nil
+}
+
+// answered records the status the API answered a step with, so an answer
+// shows only readings that succeeded (E-126).
+func (s *Server) answered(ctx context.Context, sw *statusWriter) {
+	ref := taskOf(ctx)
+	// A handler that writes nothing, such as a read of an empty log,
+	// answers 200 (net/http).
+	code := sw.status
+	if code == 0 {
+		code = http.StatusOK
+	}
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		t, err := s.task(ctx, ref.Name)
+		if err != nil {
+			return err
+		}
+		if ref.Step > len(t.Status.Steps) {
+			return nil
+		}
+		t.Status.Steps[ref.Step-1].Code = int32(code)
+		return s.Kube.Status().Update(ctx, t)
+	})
+	if err != nil {
+		s.log().Error("recording a step's answer failed", "task", ref.Name, "step", ref.Step, "error", err)
+	}
 }
 
 func (s *Server) task(ctx context.Context, name string) (*cellv1.Task, error) {
@@ -121,8 +150,8 @@ type taskView struct {
 	FinishedAt *time.Time    `json:"finishedAt"`
 	Result     string        `json:"result"`
 	// Answer is the answer in parts, when the agent gave one (E-100).
-	Answer *cellv1.TaskAnswer `json:"answer"`
-	Reply  *replyView         `json:"reply"`
+	Answer *answerView `json:"answer"`
+	Reply  *replyView  `json:"reply"`
 	// Stopped: who stopped the task, while it stays stopped (E-101).
 	Stopped *stopView  `json:"stopped"`
 	Steps   []stepView `json:"steps"`
@@ -148,7 +177,7 @@ func viewTask(t *cellv1.Task) taskView {
 		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name},
 		Phase:     string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
-		Answer: t.Status.Answer, Steps: []stepView{}}
+		Answer: viewAnswer(t), Steps: []stepView{}}
 	if v.Phase == "" {
 		v.Phase = string(cellv1.RunPending)
 	}
@@ -506,6 +535,9 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 	if recommended > 1 {
 		return bad("at most one option is recommended")
 	}
+	if err := s.checkBlocks(ctx, t, a.Blocks); err != nil {
+		return err
+	}
 	return s.checkReceipt(ctx, t, a.Receipt)
 }
 
@@ -580,6 +612,7 @@ func render(a *cellv1.TaskAnswer) string {
 			b.WriteString(label + strings.Join(steps, ", ") + ")")
 		}
 	}
+	renderBlocks(&b, a.Blocks)
 	if len(a.Options) > 0 {
 		b.WriteString("\n\nOptions:")
 	}

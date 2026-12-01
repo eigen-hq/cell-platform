@@ -112,6 +112,60 @@ spec:
                   what it understood, what it found with the steps that show it, and
                   the options with the one it recommends.
                 properties:
+                  blocks:
+                    description: |-
+                      Blocks show readings of the task's steps with the console's own
+                      components (E-126).
+                    items:
+                      description: |-
+                        TaskBlock is one component of the answer in the A2UI shape: an id, the
+                        component from the catalog and its properties. It shows what one step
+                        of the task read; the console reads it again with the viewer's rights.
+                      properties:
+                        component:
+                          enum:
+                          - UsageChart
+                          - AppState
+                          - Containers
+                          - LogExcerpt
+                          - Events
+                          - Change
+                          type: string
+                        container:
+                          description: Container narrows Containers to one container.
+                          maxLength: 63
+                          type: string
+                        figure:
+                          description: Figure is what a UsageChart draws.
+                          enum:
+                          - memory
+                          - cpu
+                          type: string
+                        find:
+                          description: |-
+                            Find marks the lines of a LogExcerpt or the events of Events that
+                            contain it.
+                          maxLength: 200
+                          type: string
+                        id:
+                          pattern: ^[A-Za-z_][A-Za-z0-9_]{0,31}$
+                          type: string
+                        step:
+                          description: Step is the number of the step (from 1) whose
+                            reading the block shows.
+                          format: int32
+                          minimum: 1
+                          type: integer
+                        title:
+                          maxLength: 120
+                          type: string
+                      required:
+                      - component
+                      - id
+                      - step
+                      type: object
+                    maxItems: 6
+                    type: array
                   findings:
                     items:
                       description: |-
@@ -280,6 +334,12 @@ spec:
                         API call.
                       maxLength: 1024
                       type: string
+                    code:
+                      description: |-
+                        Code is the HTTP status the API answered the call with; 0 while it
+                        serves the call.
+                      format: int32
+                      type: integer
                   required:
                   - at
                   - call

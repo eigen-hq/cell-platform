@@ -10,6 +10,8 @@
   import { MAX_ASK } from "../lib/task";
   import Icon from "../lib/ui/Icon.svelte";
   import type { IconName } from "../lib/ui/icons";
+  import Signal, { type Stroke } from "../lib/ui/Signal.svelte";
+  import { canSpeak, listen, type Listening } from "../lib/voice";
 
   let {
     app,
@@ -30,6 +32,11 @@
   let busy = $state(false);
   let note = $state<{ text: string; bad?: boolean; task?: string } | null>(null);
   let box: HTMLTextAreaElement;
+  let wrap: HTMLDivElement;
+  let signal: Signal;
+  let focused = $state(false);
+  let mic = $state<Listening | null>(null);
+  let starting = $state(false);
 
   // Characters as the API counts them (code points, not UTF-16 units).
   const long = $derived([...input].length > MAX_ASK);
@@ -47,6 +54,7 @@
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     if (busy || !input.trim() || long) return;
+    mic?.cancel();
     busy = true;
     note = null;
     try {
@@ -74,26 +82,89 @@
       (e.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
     }
   }
+  // Each keystroke answers with a pulse around the box, by its kind.
+  let ruler: CanvasRenderingContext2D | null = null;
+  function typed(e: Event) {
+    const { inputType: t = "", data } = e as InputEvent;
+    const kind: Stroke = t.startsWith("delete")
+      ? "erase"
+      : t === "insertFromPaste" || t === "insertFromDrop"
+        ? "paste"
+        : t === "insertLineBreak" || t === "insertParagraph" || /^[.,!?;:]$/.test(data ?? "")
+          ? "break"
+          : data === " "
+            ? "space"
+            : "char";
+    // Where the caret is: the width of its line so far, wrapped to the box.
+    const at = box.selectionStart ?? box.value.length;
+    const line = box.value.slice(box.value.lastIndexOf("\n", at - 1) + 1, at);
+    ruler ??= document.createElement("canvas").getContext("2d");
+    if (ruler) ruler.font = getComputedStyle(box).font;
+    const width = ruler?.measureText(line).width ?? 0;
+    const [a, b] = [box.getBoundingClientRect(), wrap.getBoundingClientRect()];
+    signal.stroke(kind, a.left - b.left + (width % (box.clientWidth || 1)), a.top - b.top);
+  }
+
+  // Speaking fills the box; the fog around it follows the voice.
+  async function speak() {
+    if (mic) return mic.stop();
+    const lang = navigator.language || "en-US";
+    const base = input.trimEnd();
+    note = null;
+    starting = true;
+    try {
+      mic = await listen(lang, {
+        preparing: () => (note = { text: `Getting the speech model for ${lang}, once. It stays on this device.` }),
+        text: (said) => (input = base && said ? `${base} ${said}` : base || said),
+        end: (failure) => {
+          mic = null;
+          note = failure ? { text: failure, bad: true } : null;
+          box?.focus(); // gone when the page closed while listening
+        },
+      });
+      note = null;
+    } catch (err) {
+      note = { text: err instanceof Error ? err.message : String(err), bad: true };
+    } finally {
+      starting = false;
+    }
+  }
+  $effect(() => () => mic?.cancel());
+
   function pick(text: string) {
     input = text;
     box.focus();
   }
 </script>
 
-<div class="wrap" class:big>
+<div class="wrap" class:big bind:this={wrap}>
   {#if big}<div class="glow" aria-hidden="true"></div>{/if}
+  <Signal bind:this={signal} voice={mic?.level ?? null} {focused} />
   <form class="ring" class:ring-fast={busy} onsubmit={submit} aria-label={reply || app ? label : "Hand off to an agent"}>
     <div class="ring-spin" aria-hidden="true"></div>
     <div class="face">
       <label>
         <span class="vh">{label}</span>
-        <textarea bind:this={box} bind:value={input} onkeydown={key} rows="1" {placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
+        <textarea
+          bind:this={box}
+          bind:value={input}
+          onkeydown={key}
+          oninput={typed}
+          onfocus={() => (focused = true)}
+          onblur={() => (focused = false)}
+          rows="1"
+          placeholder={mic ? "Listening. Say what Ops should do." : placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
       </label>
       <div class="foot">
         {#each suggestions as s (s.text)}
           <button type="button" class="chip" onclick={() => pick(s.text)}><span class="ic"><Icon name={s.icon} size={13} stroke={2} /></span>{s.text}</button>
         {/each}
         <span class="space"></span>
+        {#if canSpeak}
+          <button type="button" class="mic" class:on={mic} onclick={speak} disabled={starting || busy} aria-pressed={!!mic} aria-label={mic ? "Stop listening" : "Speak"} title={mic ? "Stop listening" : "Speak; it stays on this device"}>
+            <Icon name="mic" size={17} stroke={2} />
+          </button>
+        {/if}
         <button type="submit" class="go-btn" disabled={busy || !input.trim() || long}>
           {reply ? (busy ? "Sending" : "Reply") : busy ? "Handing off" : "Hand off"}<Icon name="arrow" size={14} stroke={2.2} />
         </button>
@@ -194,6 +265,27 @@
   }
   .space {
     flex: 1;
+  }
+  .mic {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border: 1px solid var(--color-chip-line);
+    border-radius: var(--radius-tile);
+    background: transparent;
+    color: var(--color-muted);
+    transition: background-color 0.16s ease, color 0.16s ease;
+  }
+  .mic:hover {
+    background: var(--color-hover);
+    color: var(--color-ink);
+  }
+  .mic.on {
+    border-color: transparent;
+    background: var(--color-agent);
+    color: var(--color-on-ink);
   }
   .go-btn {
     display: inline-flex;

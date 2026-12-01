@@ -942,12 +942,15 @@ func TestTaskEvents(t *testing.T) {
 	if e := next(t, admin); e["kind"] != "Task" || e["name"] != "broken" || e["phase"] != "Pending" || e["app"] != "notes" || e["message"] != nil {
 		t.Errorf("admin, new task: %v", e)
 	}
-	// A step of the harness's agent moves its task.
+	// A step of the harness's agent moves its task: once when it is
+	// recorded, once when it is answered.
 	if code, _ := h.do("GET", "/v0/apps", "agent", nil); code != 200 {
 		t.Fatalf("agent step: %d", code)
 	}
-	if e := next(t, admin); e["kind"] != "Task" || e["name"] != agentWork || e["type"] != "MODIFIED" || e["phase"] != "Running" {
-		t.Errorf("admin, step: %v", e)
+	for range 2 {
+		if e := next(t, admin); e["kind"] != "Task" || e["name"] != agentWork || e["type"] != "MODIFIED" || e["phase"] != "Running" {
+			t.Errorf("admin, step: %v", e)
+		}
 	}
 	// So does what it said, which is no step.
 	items := map[string]any{"from": 0, "items": []any{map[string]any{"type": "message", "role": "assistant", "parts": []any{map[string]any{"mediaType": "text/plain", "text": "looking"}}}}}

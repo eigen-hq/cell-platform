@@ -41,7 +41,8 @@
     offered,
     onchange,
   }: { app: App; admin: boolean; machines: string[]; offered: string; onchange: () => void } = $props();
-  let backups = $state<Backup[]>([]);
+  // null until the list loads; the app's own last backup stands in until then.
+  let backups = $state<Backup[] | null>(null);
   let changes = $state<Change[]>([]);
   let events = $state<AppEvent[]>([]);
   let pods = $state<Pod[] | null>(null);
@@ -229,6 +230,26 @@
   const host = $derived(app.url?.replace(/^https?:\/\//, "").replace(/\/$/, "") ?? "");
   const trouble = $derived(app.conditions.filter((c) => c.status === "False" && c.message));
   const ready = $derived(app.conditions.find((c) => c.type === "Ready"));
+  // Readiness: not ready only counts on a settled app, since an install,
+  // a change, a restore or the login proxy keep Ready false while they run.
+  const readiness = $derived.by(() => {
+    if (app.phase === "Removing") return { word: "Waiting", sub: "It is being removed." };
+    if (isUp(app)) return { word: "Ready", sub: "It passes its readiness checks. An update that breaks them rolls back by itself." };
+    // A restore that failed while replacing data keeps the app stopped.
+    if (ready?.reason === "NeedsAttention")
+      return { word: "Stopped", sub: ready.message ? `${ready.message[0]?.toUpperCase()}${ready.message.slice(1)}.` : "A restore failed while replacing its data." };
+    if (ready?.reason === "LoginProxyPending")
+      return { word: app.phase === "NeedsAttention" ? "Not ready" : "Almost", sub: "Its own check passes, but the login proxy in front of it fails its check." };
+    if (app.phase === "NeedsAttention" || (ready?.reason === "Unhealthy" && app.phase === "Ready"))
+      return { word: "Not ready", sub: "It fails its readiness checks." };
+    const why: Partial<Record<App["phase"], string>> = {
+      Installing: "It is being installed; the checks run once it starts.",
+      Updating: "A change is rolling out.",
+      RollingBack: "It is rolling back to the version before.",
+      Restoring: "It is coming back from a backup.",
+    };
+    return { word: "Waiting", sub: why[app.phase] ?? "It has not passed its readiness checks yet." };
+  });
   const sentence = $derived.by(() => {
     if (isDown(app)) return `${title} is down.`;
     if (app.phase === "Ready" && !isUp(app)) return `${title} does not answer.`;
@@ -239,7 +260,12 @@
   const runs = $derived(app.runningVersion || app.version);
   const waiting = $derived(changes.filter((c) => c.phase === "WaitingForApproval"));
   const recent = $derived(changes.filter((c) => c.phase !== "WaitingForApproval").slice(0, 8));
-  const lastOk = $derived(backups.find((b) => b.phase === "Completed"));
+  // The newest success by when it finished: a queued backup may finish
+  // after one that started later.
+  const doneAt = (b: Backup) => b.completedAt ?? b.createdAt;
+  const lastOk = $derived(
+    backups?.filter((b) => b.phase === "Completed").reduce<Backup | undefined>((n, b) => (!n || doneAt(b) > doneAt(n) ? b : n), undefined),
+  );
   const backupTone = (b: Backup) => (b.phase === "Completed" ? "ok" : b.phase === "Failed" ? "warn" : "neutral");
   const count = $derived(pods?.reduce((n, p) => n + p.containers.length, 0) ?? 0);
   // What an admin may want to ask Ops about this app right now.
@@ -272,16 +298,10 @@
   <div class="who">
     <p class="id">
       <span class="name">{title}</span>
-      <Tag tone={tagTone(s.tone)}>{s.label}</Tag>
       {#if host}<span class="chip mono"><Icon name="globe" size={12} stroke={2} />{host}</span>{/if}
       {#each machines as m (m)}<a class="chip mono" href="/machines"><Icon name="server" size={12} stroke={2} />{m}</a>{/each}
     </p>
     <h1>{sentence}</h1>
-    <p class="sum">
-      Version {runs}{app.runningVersion && app.runningVersion !== app.version ? `, asked for ${app.version}` : ""}.
-      {app.lastBackup ? `Backed up ${ago(app.lastBackup.at)}.` : "No backup yet."}
-      Open to {audience(app).join(", ")}.
-    </p>
   </div>
   <div class="acts">
     <!-- Every action is a write: viewers see the state only (E-63). -->
@@ -350,15 +370,15 @@
 
 <section class="facts" aria-label="{title} at a glance">
   <div class="fact">
-    <h2><Tile icon="pulse" tone={tagTone(s.tone)} size={26} />Health</h2>
-    <span class="big">{s.label}</span>
-    <span class="sub">{isUp(app) ? "The last health check passed." : ready?.message || "The health check does not pass yet."}</span>
+    <h2><Tile icon="pulse" tone={tagTone(s.tone)} size={26} />Readiness</h2>
+    <span class="big">{readiness.word}</span>
+    <span class="sub">{readiness.sub}</span>
   </div>
   <div class="fact">
     <h2><Tile icon="shield" size={26} />Version</h2>
     <span class="big">{runs}</span>
     <span class="sub">
-      {#if updating}An update waits or runs.{:else if admin && offered && offered !== app.version}The catalog has {offered}.{:else}An update backs up first and rolls back by itself if the health check fails.{/if}
+      {#if app.runningVersion && app.runningVersion !== app.version}Asked for {app.version}{updating ? "; the update waits or runs" : ""}.{:else if updating}An update waits or runs.{:else if admin && offered && offered !== app.version}The catalog has {offered}.{:else}An update backs up first and rolls back by itself if the health check fails.{/if}
     </span>
     {#if admin && nextVersion === null}
       <span class="more-links"><button class="go" onclick={() => (nextVersion = offered && offered !== app.version ? offered : app.version)}>Change version<Icon name="arrow" size={13} stroke={2.2} /></button></span>
@@ -366,8 +386,8 @@
   </div>
   <div class="fact">
     <h2><Tile icon="backups" size={26} />Last backup</h2>
-    <span class="big">{lastOk ? ago(lastOk.completedAt ?? lastOk.createdAt) : "none"}</span>
-    <span class="sub">{backups.length ? `${plural(backups.length, "backup")} kept.` : "Nothing backed up yet."}</span>
+    <span class="big">{lastOk ? ago(doneAt(lastOk)) : !backups && app.lastBackup ? ago(app.lastBackup.at) : "none"}</span>
+    <span class="sub">{lastOk && backups ? `${plural(backups.length, "backup")} kept.` : app.lastBackup ? (backups ? "No successful backup is kept." : "") : backups?.length ? "No successful backup yet." : "Nothing backed up yet."}</span>
     {#if admin}<span class="more-links"><button class="go" onclick={backupNow}>Back up now<Icon name="arrow" size={13} stroke={2.2} /></button><a href="/backups">All backups</a></span>{/if}
   </div>
 </section>
@@ -462,9 +482,9 @@
     <section class="sec" aria-labelledby="h-backups">
       <div class="sec-head">
         <h2 id="h-backups">Backups</h2>
-        <span>{backups.length ? `${backups.length}, newest first` : "none yet"}</span>
+        <span>{backups?.length ? `${backups.length}, newest first` : "none yet"}</span>
       </div>
-      {#if backups.length}
+      {#if backups?.length}
         <ul class="list">
           {#each backups.slice(0, 6) as b (b.name)}
             <li class="line">
@@ -601,11 +621,6 @@
     font-weight: 500;
     letter-spacing: -0.035em;
     text-wrap: balance;
-  }
-  .sum {
-    margin: 12px 0 0;
-    color: var(--color-text);
-    font-size: 15px;
   }
   .acts {
     position: relative;

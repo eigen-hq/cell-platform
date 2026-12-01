@@ -33,6 +33,19 @@ func TestOperations(t *testing.T) {
 	}
 }
 
+// The answer tool takes the contract's TaskAnswer without what only the
+// API's answers carry: what a block's step read (E-126).
+func TestAnswerSchema(t *testing.T) {
+	schema, err := answerSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(schema)
+	if s := string(raw); !strings.Contains(s, `"figure"`) || strings.Contains(s, `"read"`) || strings.Contains(s, "readOnly") {
+		t.Errorf("answer schema: %s", s)
+	}
+}
+
 func TestRequest(t *testing.T) {
 	ops, err := operations()
 	if err != nil {

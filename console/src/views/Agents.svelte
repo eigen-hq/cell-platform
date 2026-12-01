@@ -43,7 +43,8 @@
   import Segmented from "../lib/ui/Segmented.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
-  import Composer from "./Composer.svelte";
+  import AnswerBlocks from "./AnswerBlocks.svelte";
+import Composer from "./Composer.svelte";
   import Memory from "./Memory.svelte";
   import Slip from "./Slip.svelte";
 
@@ -346,6 +347,9 @@
               <span>How change {ans.receipt.change} went</span>
               <Tag tone={ans.receipt.outcome === "worked" ? "ok" : ans.receipt.outcome === "didNotWork" ? "warn" : "neutral"}>{receiptWord[ans.receipt.outcome]}</Tag>
             </p>
+          {/if}
+          {#if t && ans?.blocks?.length}
+            <AnswerBlocks task={t.name} blocks={ans.blocks} {title} {byName} onstep={(n) => t && toStep(t.name, n)} />
           {/if}
 
           <div class="depth"><span aria-hidden="true">Depth</span><Segmented label="Depth" options={depths} value={depth} onpick={pick} /></div>
