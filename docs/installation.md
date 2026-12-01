@@ -218,6 +218,7 @@ If an error occurs, the installation shows the failed step, the reason and the l
 | Mail from the cell lands in spam | A record under *System mail* shows *Missing*, or the PTR does not name `mail.cell.example.com`. |
 | Mail sent to a mailbox does not arrive | The MX record shows *Missing* under *System mail*, or inbound port 25 is closed. Check it from another computer with `nc -vz mail.cell.example.com 25`. |
 | Mail app cannot connect | Inbound port 465 or 993 is closed in the provider's firewall or the server's own. The login is the full address and a mail password from the console, not the cell password. |
+| Mail app receives but cannot send | The app saved its outgoing server without a login, which cells before 2026-12-01 caused on port 25 (E-150). Set the outgoing server to `mail.cell.example.com`, port 465, SSL/TLS, password authentication, with the full address and the mail password. |
 | Mail app warns about the certificate | The cell has self-signed certificates, or `mail.cell.example.com` has no A record to this server yet: the cell requests the certificate once DNS answers. |
 | Backup target: test fails | The console gives the reason, usually a wrong key, a wrong bucket name or a read-only key. |
 | Initial password not written down | On the server: `sudo k3s kubectl -n cell-system get secret identity -o jsonpath='{.data.AUTHENTIK_BOOTSTRAP_PASSWORD}' \| base64 -d` (valid until you change it) |
