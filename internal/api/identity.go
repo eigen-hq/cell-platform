@@ -101,8 +101,8 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 
 func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	name := r.PathValue("name")
-	if name == c.Username {
-		return errorf(http.StatusBadRequest, "you cannot remove yourself; another admin can")
+	if err := notYourself(name, c, "remove"); err != nil {
+		return err
 	}
 	// The mail passwords go first: a removed person is no retry target.
 	s.mailMu.Lock()
