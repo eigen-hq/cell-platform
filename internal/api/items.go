@@ -130,8 +130,9 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if len(req.Items) == 0 || req.From < 0 || req.From+len(req.Items) > maxItems {
 		return errorf(http.StatusBadRequest, "send 1 or more items at positions 0 to %d", maxItems-1)
 	}
-	if u := req.Usage; u != nil && (u.Input < 0 || u.Output < 0) {
-		return errorf(http.StatusBadRequest, "usage: 0 or more tokens")
+	// A bound far above any model call's keeps sums from overflowing.
+	if u := req.Usage; u != nil && (u.Input < 0 || u.Output < 0 || u.Input > 1e9 || u.Output > 1e9) {
+		return errorf(http.StatusBadRequest, "usage: 0 to 1e9 tokens")
 	}
 	raw := make([]json.RawMessage, len(req.Items))
 	for i, it := range req.Items {

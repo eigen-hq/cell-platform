@@ -2482,8 +2482,8 @@ components:
           description: What the model calls since the last post used; counted once per position (E-169).
           properties:
             model: {type: string, description: "The model the gateway named in its answers; default: the one the cell uses now."}
-            inputTokens: {type: integer, format: int64, minimum: 0}
-            outputTokens: {type: integer, format: int64, minimum: 0}
+            inputTokens: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
+            outputTokens: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
     TaskResult:
       type: object
       additionalProperties: false

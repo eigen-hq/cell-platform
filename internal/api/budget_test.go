@@ -63,6 +63,10 @@ func TestBudget(t *testing.T) {
 		"usage": map[string]any{"inputTokens": -1}}); code != 400 {
 		t.Errorf("negative usage: %d %v", code, body)
 	}
+	if code, body := h.do("POST", "/v0/tasks/notes-diagnose-1/items", "agent", map[string]any{"from": 1, "items": []any{msg},
+		"usage": map[string]any{"outputTokens": int64(1) << 62}}); code != 400 {
+		t.Errorf("usage past the bound: %d %v", code, body)
+	}
 
 	// A person sets it, never an agent; it must add up and price the model.
 	price := map[string]any{"m1": map[string]any{"input": 1, "output": 10}}
