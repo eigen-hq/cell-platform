@@ -28,11 +28,14 @@ var ErrNoCertificate = errors.New("no certificate yet")
 
 // rules are the server's expressions for mail through Internal: it may
 // relay without a login, is signed with DKIM and skips the spam filter.
-// Everything else keeps Stalwart's defaults, written out here.
+// Mail clients may log in on every port once TLS is on, port 25 too, as
+// most hosts allow: Apple Mail picks 25 first and sends without a login
+// where 25 offers none (E-150). The rest keeps Stalwart's defaults.
 var rules = []struct {
 	typ, prop string
 	value     string
 }{
+	{"MtaStageAuth", "saslMechanisms", `{"match":{"0":{"if":"is_tls","then":"[plain, login, oauthbearer, xoauth2]"}},"else":"false"}`},
 	{"MtaStageAuth", "require", `{"match":{"0":{"if":"listener == 'internal'","then":"false"}},"else":"local_port != 25"}`},
 	{"MtaStageRcpt", "allowRelaying", `{"match":{"0":{"if":"listener == 'internal'","then":"true"}},"else":"!is_empty(authenticated_as)"}`},
 	{"MtaStageData", "dkimSignDomain", `{"match":{"0":{"if":"is_local_domain(sender_domain) && (!is_empty(authenticated_as) || listener == 'internal')","then":"sender_domain"}},"else":"false"}`},
