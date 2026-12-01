@@ -33,6 +33,7 @@
     type Stage,
     type Task,
   } from "../lib/task";
+  import { plural } from "../lib/text";
   import { ago, stamp } from "../lib/time";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
@@ -199,7 +200,6 @@
   let questions = $derived(finished.filter(asking).length);
   const count = (kinds: Task["kind"][], live: boolean) => (tasks ?? []).filter((x) => kinds.includes(x.kind) && running(x) === live).length;
   const asker = (x: Task) => (x.requester.kind === "Operator" ? "the platform" : x.requester.kind === "Human" ? x.requester.name : `the ${x.requester.name} agent`);
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
   let lede = $derived(
     tasks

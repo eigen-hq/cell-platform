@@ -61,3 +61,6 @@ export function lastDays<T>(items: T[], at: (x: T) => string, n: number, now = D
 
 /** The time of day, with seconds, for log-like lists. */
 export const stamp = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+/** The time of day on a 24-hour clock, for rows under a day heading. */
+export const clock24 = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });

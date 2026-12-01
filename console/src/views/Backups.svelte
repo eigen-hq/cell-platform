@@ -12,7 +12,7 @@
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
-  import { ago, byDay, lastDays } from "../lib/time";
+  import { ago, byDay, clock24, lastDays } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
   import Icon from "../lib/ui/Icon.svelte";
@@ -145,7 +145,6 @@
   const marks = { ok: "backed up", warn: "failed", wait: "running", none: "no backup" } as const;
   const mark = (b: Backup | undefined): keyof typeof marks => (!b ? "none" : running(b) ? "wait" : b.phase === "Failed" ? "warn" : "ok");
   const count = (list: { mark: string }[], m: string) => list.filter((d) => d.mark === m).length;
-  const clock = (iso: string) => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
   let lede = $derived.by(() => {
     if (!target) return "";
@@ -277,7 +276,7 @@
             <ul>
               {#each g.items as b (`${b.app}/${b.name}`)}
                 <li class="hist">
-                  <time class="mono" datetime={at(b)} title={ago(at(b))}>{clock(at(b))}</time>
+                  <time class="mono" datetime={at(b)} title={ago(at(b))}>{clock24(at(b))}</time>
                   <Logo app={byName.get(b.app) ?? { name: b.app }} title={title(b.app)} size={24} />
                   <span class="ht">
                     <span>{title(b.app)}{#if b.reason}<small>, {b.reason}</small>{/if}</span>

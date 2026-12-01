@@ -9,6 +9,7 @@
   import type { components } from "../lib/api/schema";
   import { authMode } from "../lib/phase";
   import { itemPath } from "../lib/route";
+  import { plural } from "../lib/text";
   import { newest, STALE, turns } from "../lib/newest";
   import { replaced } from "../lib/draft";
   import { bytes } from "../lib/change";
@@ -491,7 +492,6 @@
   // The apps a group gets through its parent, a team's department.
   const inherited = (g: Group) => (g.parent ? (byGroup.get(g.parent) ?? []).filter((a) => !a.groups.includes(g.name)) : []);
   let admins = $derived(new Set(groups.find((g) => g.name === ADMINS)?.members ?? []).size);
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   let lede = $derived(
     `${plural(people.length, "person", "people")} in ${plural(teams.length, "group")}, ${plural(admins, "admin")}. Apps are attached to groups; everyone in a group gets them.`,
   );

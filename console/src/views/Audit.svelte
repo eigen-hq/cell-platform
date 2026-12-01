@@ -6,6 +6,7 @@
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { auditCsv, fits, type Filter } from "../lib/audit";
+  import { download } from "../lib/csv";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
   import Button from "../lib/ui/Button.svelte";
@@ -105,11 +106,7 @@
     exporting = true;
     try {
       const { name, body } = await auditCsv(async (s, before) => must(await page(s, 1000, before)), from, filter);
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob([body], { type: "text/csv" }));
-      link.download = name;
-      link.click();
-      URL.revokeObjectURL(link.href);
+      download(name, body);
       failed = "";
     } catch (e) {
       failed = message(e);
