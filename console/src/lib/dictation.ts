@@ -1,6 +1,6 @@
 // Live dictation (E-168): the speech model writes the recording down again
-// while it grows, so the words show up while the person speaks. The dictated
-// text stands in the box beside what the person types.
+// while it grows, so the words show up while the person speaks. The words go
+// to the end of the box (E-171), wherever the person types meanwhile.
 
 /** The rate the speech model hears at. */
 export const RATE = 16_000;
@@ -90,35 +90,29 @@ export class Agreement {
   }
 }
 
-/** Where dictation writes in the box: text still growing fills start to end. */
-export type Range = { start: number; end: number };
-
 const spaced = (before: string, text: string) => (text && before && !/\s$/.test(before) ? " " : "") + text;
 
-/** What replaces the range: the text now done, then the text still growing, with spaces to what is around them. */
-export function write(value: string, r: Range, done: string, growing: string): { put: string; range: Range } {
-  const before = value.slice(0, r.start);
-  let a = spaced(before, done);
-  let b = spaced(before + a, growing);
-  if ((a || b) && /^\S/.test(value.slice(r.end))) {
-    if (b) b += " ";
-    else a += " ";
-  }
-  return { put: a + b, range: { start: r.start + a.length, end: r.start + a.length + b.length } };
+/**
+ * The end of the box after a pass: the growing words there (tail) give way
+ * to the words now done and those still growing, each spaced from what is
+ * before it. put replaces the tail; the new tail is its growing part.
+ */
+export function append(value: string, tail: string, done: string, growing: string): { put: string; tail: string } {
+  const before = value.slice(0, value.length - tail.length);
+  const a = spaced(before, done);
+  const b = spaced(before + a, growing);
+  return { put: a + b, tail: b };
 }
 
 /**
- * Moves the range with the person's edit from old to now; caret is where
- * the edit left the caret. Null when the edit reaches into the range.
+ * The dictated text at the end of the box (said, in characters) after the
+ * person's edit from old to now; caret is where the edit left the caret, and
+ * the text after it did not change. An edit before the dictated text leaves
+ * it, one in it grows or shrinks it. took: the edit reached the growing
+ * words (the last tail characters), so they are the person's now.
  */
-export function follow(r: Range, old: string, now: string, caret: number): Range | null {
-  const oldEnd = old.length - (now.length - caret); // the edit replaced old[from, oldEnd)
-  let from = 0;
-  while (from < old.length && from < now.length && old[from] === now[from]) from++;
-  from = Math.min(from, caret, oldEnd);
-  if (oldEnd <= r.start) {
-    const d = now.length - old.length;
-    return { start: r.start + d, end: r.end + d };
-  }
-  return from >= r.end ? r : null;
+export function edit(said: number, tail: number, old: string, now: string, caret: number): { said: number; took: boolean } {
+  const after = now.length - caret;
+  if (after >= said) return { said, took: false };
+  return { said: Math.min(now.length, Math.max(after, said + now.length - old.length)), took: after < tail };
 }

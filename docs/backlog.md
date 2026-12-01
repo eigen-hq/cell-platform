@@ -292,9 +292,9 @@ The platform's own development and releases run on a cell, as the first real use
 | Releases, install address and platform images served from the cell | open | Git hosting, image registry |
 | Test runs keep their caches bounded on the cell's disk: the end-to-end runs on the test cell leave npm, Playwright and Go build caches under `/root` (3.5 GB on 2026-11-29, 2 GB of it from recent runs) | open | |
 
-### Native clients (E-171)
+### Native clients (E-172)
 
-Not needed yet. Each row is large product work of its own, measured in weeks to months, not a slice of a day; none starts before it is asked for. Stacks, scope and the reasons are in E-171. Until then the console in the browser is the only client.
+Not needed yet. Each row is large product work of its own, measured in weeks to months, not a slice of a day; none starts before it is asked for. Stacks, scope and the reasons are in E-172. Until then the console in the browser is the only client.
 
 | Feature | Status | Depends on |
 |---|---|---|

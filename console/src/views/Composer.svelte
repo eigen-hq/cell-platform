@@ -11,7 +11,7 @@
   import Icon from "../lib/ui/Icon.svelte";
   import type { IconName } from "../lib/ui/icons";
   import Signal, { type Stroke } from "../lib/ui/Signal.svelte";
-  import { follow, write, type Range } from "../lib/dictation";
+  import { append, edit } from "../lib/dictation";
   import { canSpeak, listen, type Listening } from "../lib/voice";
 
   let {
@@ -53,11 +53,14 @@
   // The recording went to the speech model, which writes it down.
   let writing = $state(false);
   let setup: AbortController | null = null;
-  // Where the words go while you speak, the box as dictation last saw it,
+  // How much of the box's end dictation wrote (shown as not yet yours), the
+  // words there that may still change, the box as dictation last saw it,
   // and whether anything was heard.
-  let range: Range | null = null;
+  let said = $state(0);
+  let tail = "";
   let last = "";
   let spoke = false;
+  let mirror = $state<HTMLElement>();
   // A submit, a suggestion or leaving the page drops a recording.
   function hush() {
     setup?.abort();
@@ -129,10 +132,12 @@
     const width = ruler?.measureText(line).width ?? 0;
     const [a, b] = [box.getBoundingClientRect(), wrap.getBoundingClientRect()];
     signal.stroke(kind, a.left - b.left + (width % (box.clientWidth || 1)), a.top - b.top);
-    if (range) {
-      const next = follow(range, last, box.value, box.selectionEnd);
-      if (next) range = next;
-      else adopt();
+    const next = edit(said, tail.length, last, box.value, box.selectionEnd);
+    said = next.said;
+    if (next.took) {
+      // You typed into the words still coming: they are yours and stop changing.
+      mic?.adopt();
+      tail = "";
     }
     last = box.value;
     typing = true;
@@ -141,9 +146,11 @@
   }
   $effect(() => () => clearTimeout(calm));
 
-  // Speaking writes into the box at the caret while you speak (E-168): you
-  // can type around the words, and the words still coming become yours once
-  // you click or type into them. The fog around the box follows the voice.
+  // Speaking writes into the box while you speak (E-168), always at its end
+  // (E-171): you can type anywhere meanwhile, and each new word takes the
+  // caret back to the end. The words show as not yet yours until you stop;
+  // the ones still coming become yours once you type into them. The fog
+  // around the box follows the voice.
   async function speak() {
     if (mic) return mic.stop();
     note = null;
@@ -152,27 +159,28 @@
     try {
       mic = await listen({
         heard: (done, growing) => {
-          if (!range) return;
           spoke ||= !!(done || growing);
-          const { put, range: next } = write(box.value, range, done, growing);
-          // The caret rides along at the end of the words, or stays where you put it.
-          const along = box.selectionStart === range.end && box.selectionEnd === range.end;
-          box.setRangeText(put, range.start, range.end, along ? "end" : "preserve");
+          const at = box.value.length - tail.length;
+          const { put, tail: rest } = append(box.value, tail, done, growing);
+          tail = rest;
+          if (put === box.value.slice(at)) return; // nothing new: the caret stays where you put it
+          said += put.length - (box.value.length - at);
+          box.setRangeText(put, at, box.value.length, "end");
+          box.scrollTop = box.scrollHeight;
           input = last = box.value;
-          range = next;
         },
         writing: () => (writing = true),
         end: (failure) => {
           mic = null;
           writing = false;
-          range = null;
+          said = 0;
+          tail = "";
           note = failure ? { text: failure, bad: true } : spoke ? null : { text: "Nothing was heard. Speak a little closer to the microphone." };
           box?.focus(); // gone when the page closed while listening
         },
       }, halt);
       spoke = false;
       last = box.value;
-      range = { start: box.selectionEnd, end: box.selectionEnd };
     } catch (err) {
       if (!halt.aborted) note = { text: err instanceof Error ? err.message : String(err), bad: true };
     } finally {
@@ -181,16 +189,11 @@
     }
   }
   $effect(() => () => hush());
-
-  // A click into the words still coming makes them yours: they stop
-  // changing, and the next words go to the caret.
-  function adopt() {
-    mic?.adopt();
-    range = { start: box.selectionEnd, end: box.selectionEnd };
-  }
-  function clicked() {
-    if (range && box.selectionEnd > range.start && box.selectionStart < range.end) adopt();
-  }
+  // The mirror scrolls with the box.
+  $effect(() => {
+    void input;
+    if (mirror) mirror.scrollTop = box.scrollTop;
+  });
 
   /** Starts the box with a text, for example what a reply is about. */
   export function pick(text: string) {
@@ -209,14 +212,21 @@
     <div class="face">
       <label>
         <span class="vh">{label}</span>
-        <textarea
-          bind:this={box}
-          bind:value={input}
-          onkeydown={key}
-          oninput={typed}
-          onclick={clicked}
-          rows="1"
-          placeholder={writing ? "Writing down what you said." : mic ? "Listening. Say what Ops should do, then stop." : placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
+        <span class="words">
+          <textarea
+            bind:this={box}
+            bind:value={input}
+            class:said={said > 0}
+            onkeydown={key}
+            oninput={typed}
+            onscroll={() => mirror && (mirror.scrollTop = box.scrollTop)}
+            rows="1"
+            placeholder={writing ? "Writing down what you said." : mic ? "Listening. Say what Ops should do, then stop." : placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
+          <!-- A textarea paints its text in one style: while dictating, this
+               copy paints it over the box, the dictated words grey and
+               slanted, and the box keeps only its caret and selection. -->
+          {#if said}<span class="mirror" bind:this={mirror} aria-hidden="true">{input.slice(0, input.length - said)}<span class="heard">{input.slice(input.length - said)}</span>{"\u200b"}</span>{/if}
+        </span>
       </label>
       <div class="foot">
         {#each suggestions as s (s.text)}
@@ -331,6 +341,47 @@
   }
   textarea::placeholder {
     color: var(--color-muted);
+  }
+  .words {
+    display: block;
+    position: relative;
+  }
+  /* The mirror wraps exactly as the box does, or the caret drifts off the
+     text: same box, padding, type and wrapping, scrolled with it. Geist has
+     no italic, so the slant is synthesized and keeps every letter's width. */
+  .mirror {
+    position: absolute;
+    inset: 0;
+    overflow: hidden auto;
+    scrollbar-color: transparent transparent;
+    padding: 8px 0;
+    font-size: 15px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    color: var(--color-ink);
+    pointer-events: none;
+  }
+  .big .mirror {
+    font-size: 18px;
+    letter-spacing: -0.01em;
+  }
+  /* As global.css sets it for the box on a phone. */
+  @media (max-width: 720px) {
+    .mirror {
+      font-size: 16px !important;
+    }
+  }
+  .heard {
+    color: var(--color-muted);
+    font-style: italic;
+  }
+  textarea.said {
+    color: transparent;
+    caret-color: var(--color-ink);
+  }
+  textarea.said::selection {
+    color: transparent;
   }
   .foot {
     display: flex;
