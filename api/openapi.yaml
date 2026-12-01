@@ -1269,7 +1269,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                arguments: {type: object, description: "The tool's arguments, as its input schema asks."}
+                arguments: {type: object, additionalProperties: true, description: "The tool's arguments, as its input schema asks."}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -1519,6 +1519,149 @@ paths:
         "200":
           description: The remote run.
           content: {application/json: {schema: {$ref: "#/components/schemas/RemoteRun"}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /v0/mcp-servers:
+    get:
+      operationId: listMCPServers
+      x-agent: true
+      description: >-
+        The MCP servers outside the cell whose tools the cell's agents may call (E-163).
+        An agent sees only those that list it. List a server's tools with listMCPTools.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The MCP servers.
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/MCPServer"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/mcp-servers/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    put:
+      operationId: setMCPServer
+      description: >-
+        Registers an outside MCP server or changes it (E-163). Registering it approves
+        that the listed agents call the tools in readOnly; the other tools an admin
+        calls. The token goes as a bearer token with each call and only to this URL:
+        omitted, it stays while the URL does; empty, it goes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url: {type: string, maxLength: 512, description: "The server's streamable HTTP endpoint, https. Kept in a Secret, as it may carry a key."}
+                description: {type: string, maxLength: 1024}
+                agents: {type: array, items: {type: string}, description: "The cell's agents that may call it; * for all."}
+                readOnly:
+                  type: array
+                  maxItems: 500
+                  items: {type: string, pattern: "^[A-Za-z0-9_.-]{1,128}$"}
+                  description: "The tools found to only read: the agents call these."
+                token: {type: string, maxLength: 4096}
+                version: {type: string, maxLength: 64, description: "The version of the server read last; empty for a new one."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The MCP server.
+          content: {application/json: {schema: {$ref: "#/components/schemas/MCPServer"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeMCPServer
+      description: Removes an outside MCP server and its token (E-163).
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/mcp-servers/{name}/tools:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    get:
+      operationId: listMCPTools
+      x-agent: true
+      description: >-
+        All tools of an outside MCP server (E-163), read page after page in one
+        session, at most 20 pages. An agent sees only those an admin marked read-only,
+        the readOnly of listMCPServers; as all of them may be long, an agent asks for
+        the one it calls with tool.
+      parameters:
+        - {name: tool, in: query, description: "Only the tool of this name.", schema: {type: string, pattern: "^[A-Za-z0-9_.-]{1,128}$"}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The server's tools, as its tools/list gives them.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tools]
+                properties:
+                  tools:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: true
+                      required: [name]
+                      properties:
+                        name: {type: string}
+                        description: {type: string}
+                        inputSchema: {type: object, additionalProperties: true}
+                        annotations:
+                          type: object
+                          additionalProperties: true
+                          properties:
+                            readOnlyHint: {type: boolean}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+  /v0/mcp-servers/{name}/tools/{tool}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+      - {name: tool, in: path, required: true, description: "The tool's name, as listMCPTools gives it.", schema: {type: string, pattern: "^[A-Za-z0-9_.-]{1,128}$"}}
+    post:
+      operationId: callMCPTool
+      x-agent: true
+      description: >-
+        Calls one tool of an outside MCP server with the cell's token for it (E-163).
+        An agent calls only a tool an admin marked read-only. The server does not
+        learn who asked. Each call is a step of the task and an action record.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                arguments: {type: object, additionalProperties: true, description: "The tool's arguments, as its input schema asks."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The server's answer to tools/call; isError marks a failed tool.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: true
+                properties:
+                  content: {type: array, items: {type: object, additionalProperties: true}}
+                  structuredContent: {description: "Any JSON value the tool gives."}
+                  isError: {type: boolean}
+        "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
@@ -2539,6 +2682,18 @@ components:
         contextId: {type: string}
         state: {type: string, description: "The A2A task state, such as TASK_STATE_WORKING or TASK_STATE_COMPLETED."}
         text: {type: string, description: "The run's text: its status message and artifacts."}
+    MCPServer:
+      type: object
+      additionalProperties: false
+      required: [name, url, description, agents, readOnly, credential, version]
+      properties:
+        name: {type: string}
+        url: {type: string, description: "Empty for an agent, as it may carry a key."}
+        description: {type: string}
+        agents: {type: array, items: {type: string}}
+        readOnly: {type: array, items: {type: string}, description: "The tools the agents call."}
+        credential: {type: boolean, description: "A token goes with each call."}
+        version: {type: string, description: "Changes with each change; a change names the version it read, or answers 409. Empty for an agent."}
     ContextEntry:
       type: object
       additionalProperties: false

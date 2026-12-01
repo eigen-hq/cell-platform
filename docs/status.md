@@ -151,6 +151,7 @@ Status 2026-11-19: agent service (E-32), own model and key (E-33), `Task` resour
 | Context index (E-147), shared with single people (E-161) | `go test ./internal/api -run TestContext`; `go test ./internal/store -run Context`; `make db-test` | passed locally (2026-12-01) |
 | Agent to agent, A2A 1.0 (E-145, E-146) | `go test ./internal/api -run 'TestA2A|TestRemoteAgents'`; `go test ./internal/agent -run TestAsk` | passed locally (2026-12-01) |
 | The cell's agents listed and paused by admins, with their A2A cards, API and console (E-160) | `go test ./internal/api -run TestAgentRoster`; `make console-mock`, Agents | passed locally (2026-12-01) |
+| Outside MCP servers for agents: admins register them and mark read-only tools, agents call only those (E-163) | `go test ./internal/api -run TestMCPServers` | passed locally (2026-12-01) |
 
 The model is scripted in the tests; a run with a real model needs a key (O-16).
 
@@ -210,6 +211,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Size | production build (2026-11-27) | JavaScript 235 KB (74 KB gzip), CSS 68 KB (11 KB gzip), fonts Geist and Geist Mono Latin 53 KB |
 | Knowledge: search and share with groups, single people (E-161) or everyone (E-147) | `npm run check` (`unit/mock.test.ts`); `TestConsoleLogin` (`knowledge.spec.ts`) | passed on the mock (2026-12-01), e2e not yet: daily run |
 | Outside agents drawer for admins (E-146) | `npm run check`; `make console-mock` | passed on the mock (2026-12-01) |
+| Outside tools drawer for admins: MCP servers, their tools and read-only marks (E-163) | `npm run check`; `make console-mock` | passed on the mock (2026-12-01) |
 
 ## Risks
 

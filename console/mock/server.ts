@@ -2,8 +2,9 @@
 // platform API (/v0/*) from the made-up cell in data.ts and signs the page in
 // with a token that is no token, so design work needs no cluster. Reads are
 // complete; of the writes only a decision on a change, starting or stopping
-// a task, signing out assistants, sharing knowledge, the mailboxes and a new
-// backup target are played, in memory. Every other write says so.
+// a task, signing out assistants, sharing knowledge, the mailboxes, outside
+// agents and tools and a new backup target are played, in memory. Every other
+// write says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv6 } from "node:net";
 import type { Plugin } from "vite";
@@ -222,6 +223,26 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "DELETE remote-agents/:name":
       c.remoteAgents.splice(c.remoteAgents.indexOf(find(c.remoteAgents, b!, "remote agent")), 1);
       return undefined;
+    case "GET mcp-servers":
+      return c.mcpServers;
+    case "PUT mcp-servers/:name": {
+      const { url, description = "", agents = [], readOnly = [], token, version = "" } = body as { url?: unknown; description?: unknown; agents?: unknown; readOnly?: unknown; token?: unknown; version?: unknown };
+      if (typeof url !== "string" || !url.startsWith("https://") || typeof description !== "string" || !Array.isArray(agents) || !Array.isArray(readOnly) || (token !== undefined && typeof token !== "string"))
+        throw new Refused(400, "url: the server's MCP endpoint, https; description, agents, readOnly and token as the API takes them");
+      const i = c.mcpServers.findIndex((r) => r.name === b);
+      const old = c.mcpServers[i];
+      if (version !== (old?.version ?? "")) throw new Refused(409, `MCP server ${b} changed meanwhile: read it again and change what it says now`);
+      const r = { name: b!, url, description, agents: agents.map(String), readOnly: readOnly.map(String), credential: token === undefined ? !!old?.credential && old.url === url : token !== "", version: String(Number(old?.version ?? 0) + 1) };
+      if (i < 0) c.mcpServers.push(r);
+      else c.mcpServers[i] = r;
+      return r;
+    }
+    case "DELETE mcp-servers/:name":
+      c.mcpServers.splice(c.mcpServers.indexOf(find(c.mcpServers, b!, "MCP server")), 1);
+      return undefined;
+    case "GET mcp-servers/:name/tools":
+      find(c.mcpServers, b!, "MCP server");
+      return { tools: c.mcpTools[b!] ?? [] };
     case "GET apps":
       return c.apps;
     case "GET apps/:name":

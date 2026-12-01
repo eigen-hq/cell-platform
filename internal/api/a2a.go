@@ -52,8 +52,9 @@ const (
 var a2aPoll = time.Second
 
 type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 func (e *rpcError) Error() string { return e.Message }
@@ -73,14 +74,14 @@ func (s *Server) rpcOf(r *http.Request, err error) *rpcError {
 	if errors.As(err, &e) && e.Status < 500 {
 		switch e.Status {
 		case http.StatusNotFound:
-			return &rpcError{a2aTaskNotFound, e.Msg}
+			return &rpcError{Code: a2aTaskNotFound, Message: e.Msg}
 		case http.StatusBadRequest:
-			return &rpcError{rpcInvalidParams, e.Msg}
+			return &rpcError{Code: rpcInvalidParams, Message: e.Msg}
 		}
-		return &rpcError{a2aUnsupported, e.Msg}
+		return &rpcError{Code: a2aUnsupported, Message: e.Msg}
 	}
 	s.log().Error("a2a call failed", "path", r.URL.Path, "error", err)
-	return &rpcError{rpcInternal, "internal error"}
+	return &rpcError{Code: rpcInternal, Message: "internal error"}
 }
 
 // a2aAgent is agent name if it answers over A2A: it exists, is not being

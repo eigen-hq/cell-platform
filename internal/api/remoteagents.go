@@ -58,6 +58,8 @@ var (
 type remoteCred struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
+	// ID binds an MCP server's endpoint to its resource (E-163).
+	ID string `json:"id,omitempty"`
 }
 
 type remoteAgentView struct {
@@ -79,10 +81,11 @@ func remoteView(ra *cellv1.RemoteAgent, creds map[string]remoteCred) remoteAgent
 		Credential: ok && c.URL == ra.Spec.URL}
 }
 
-// remoteCreds reads the credentials; a cell without any has no Secret.
-func (s *Server) remoteCreds(ctx context.Context) (map[string]remoteCred, error) {
+// creds reads the credentials in a Secret of the API, such as
+// remoteAgentsSecret; a cell without any has no Secret.
+func (s *Server) creds(ctx context.Context, secretName string) (map[string]remoteCred, error) {
 	var secret corev1.Secret
-	err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: remoteAgentsSecret}, &secret)
+	err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: secretName}, &secret)
 	if apierrors.IsNotFound(err) {
 		return map[string]remoteCred{}, nil
 	}
@@ -93,17 +96,17 @@ func (s *Server) remoteCreds(ctx context.Context) (map[string]remoteCred, error)
 	for name, v := range secret.Data {
 		var c remoteCred
 		if err := json.Unmarshal(v, &c); err != nil {
-			return nil, fmt.Errorf("secret %s, key %s: %w", remoteAgentsSecret, name, err)
+			return nil, fmt.Errorf("secret %s, key %s: %w", secretName, name, err)
 		}
 		out[name] = c
 	}
 	return out, nil
 }
 
-// setRemoteCred saves the credential of remote agent name, or removes it
-// for nil. Each call changes only its own key.
-func (s *Server) setRemoteCred(ctx context.Context, name string, c *remoteCred) error {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: remoteAgentsSecret}}
+// setCred saves the credential of name in a Secret of the API, or removes
+// it for nil. Each call changes only its own key.
+func (s *Server) setCred(ctx context.Context, secretName, name string, c *remoteCred) error {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: secretName}}
 	var v []byte
 	if c != nil {
 		var err error
@@ -136,7 +139,7 @@ func (s *Server) listRemoteAgents(w http.ResponseWriter, r *http.Request, _ *Cal
 	if err := s.Kube.List(r.Context(), &list); err != nil {
 		return err
 	}
-	creds, err := s.remoteCreds(r.Context())
+	creds, err := s.creds(r.Context(), remoteAgentsSecret)
 	if err != nil {
 		return err
 	}
@@ -154,39 +157,19 @@ func (s *Server) listRemoteAgents(w http.ResponseWriter, r *http.Request, _ *Cal
 // setRemoteAgent registers a remote agent or changes it. The token stays
 // only while the URL does: a new URL needs it again.
 func (s *Server) setRemoteAgent(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	var req struct {
-		URL         string   `json:"url"`
-		Description string   `json:"description"`
-		Agents      []string `json:"agents"`
-		// Token: omitted keeps it for the same URL, "" removes it.
-		Token *string `json:"token"`
-	}
+	var req outsideSpec
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
 	name := r.PathValue("name")
-	if !remoteName.MatchString(name) {
-		return errorf(http.StatusBadRequest, "name: a lowercase name of at most 40 characters")
-	}
-	u, err := url.Parse(req.URL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
-		u.Fragment != "" || len(req.URL) > 512 || strings.ContainsFunc(req.URL, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
-		return errorf(http.StatusBadRequest, "url: the agent's A2A endpoint, an https URL without login, query or fragment")
-	}
-	if len(req.Description) > 1024 {
-		return errorf(http.StatusBadRequest, "description: at most 1024 characters")
-	}
-	if i := slices.IndexFunc(req.Agents, func(a string) bool { return !remoteAgent.MatchString(a) }); i >= 0 {
-		return errorf(http.StatusBadRequest, "agents: names of the cell's agents or *, not %q", req.Agents[i])
-	}
-	if req.Token != nil && *req.Token != "" && (len(*req.Token) > 4096 || !remoteToken.MatchString(*req.Token)) {
-		return errorf(http.StatusBadRequest, "token: 1 to 4096 printable characters without spaces")
+	if err := req.check(name, "the agent's A2A endpoint", false); err != nil {
+		return err
 	}
 	ctx := r.Context()
 	remoteMu.Lock()
 	defer remoteMu.Unlock()
 	var ra cellv1.RemoteAgent
-	err = s.Kube.Get(ctx, client.ObjectKey{Name: name}, &ra)
+	err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &ra)
 	exists := err == nil
 	if err != nil && !apierrors.IsNotFound(err) {
 		return err
@@ -208,25 +191,69 @@ func (s *Server) setRemoteAgent(w http.ResponseWriter, r *http.Request, _ *Calle
 	if err != nil {
 		return err
 	}
-	creds, err := s.remoteCreds(ctx)
+	creds, err := s.saveCred(ctx, remoteAgentsSecret, name, req, exists, oldURL)
 	if err != nil {
-		return err
-	}
-	switch old, had := creds[name]; {
-	case req.Token != nil && *req.Token != "":
-		err = s.setRemoteCred(ctx, name, &remoteCred{URL: req.URL, Token: *req.Token})
-	case req.Token == nil && exists && had && oldURL == req.URL && old.URL == req.URL:
-	case had:
-		err = s.setRemoteCred(ctx, name, nil)
-	}
-	if err != nil {
-		return err
-	}
-	if creds, err = s.remoteCreds(ctx); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, remoteView(&ra, creds))
 	return nil
+}
+
+// outsideSpec is what an admin sets of something outside the cell that
+// the cell's agents call: a remote agent or an MCP server.
+type outsideSpec struct {
+	URL         string   `json:"url"`
+	Description string   `json:"description"`
+	Agents      []string `json:"agents"`
+	// Token: omitted keeps it for the same URL, "" removes it.
+	Token *string `json:"token"`
+}
+
+// check checks q for name. A URL with a query is only for an endpoint kept
+// in a Secret, as a query may carry a key.
+func (q outsideSpec) check(name, endpoint string, query bool) error {
+	if !remoteName.MatchString(name) {
+		return errorf(http.StatusBadRequest, "name: a lowercase name of at most 40 characters")
+	}
+	u, err := url.Parse(q.URL)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || !query && (u.RawQuery != "" || u.ForceQuery) ||
+		len(q.URL) > 512 || strings.ContainsFunc(q.URL, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
+		return errorf(http.StatusBadRequest, "url: %s, an https URL without login%s or fragment", endpoint, map[bool]string{false: ", query"}[query])
+	}
+	if len(q.Description) > 1024 {
+		return errorf(http.StatusBadRequest, "description: at most 1024 characters")
+	}
+	if i := slices.IndexFunc(q.Agents, func(a string) bool { return !remoteAgent.MatchString(a) }); i >= 0 {
+		return errorf(http.StatusBadRequest, "agents: names of the cell's agents or *, not %q", q.Agents[i])
+	}
+	if q.Token != nil && *q.Token != "" && (len(*q.Token) > 4096 || !remoteToken.MatchString(*q.Token)) {
+		return errorf(http.StatusBadRequest, "token: 1 to 4096 printable characters without spaces")
+	}
+	return nil
+}
+
+// saveCred applies the token of q after the resource it belongs to was
+// written: a token is saved for the URL, an omitted one stays only for the
+// same URL, "" removes it. It gives the credentials as they are now.
+func (s *Server) saveCred(ctx context.Context, secretName, name string, q outsideSpec, existed bool, oldURL string) (map[string]remoteCred, error) {
+	creds, err := s.creds(ctx, secretName)
+	if err != nil {
+		return nil, err
+	}
+	switch old, had := creds[name]; {
+	case q.Token != nil && *q.Token != "":
+		err = s.setCred(ctx, secretName, name, &remoteCred{URL: q.URL, Token: *q.Token})
+	case q.Token == nil && existed && had && oldURL == q.URL && old.URL == q.URL:
+		return creds, nil
+	case had:
+		err = s.setCred(ctx, secretName, name, nil)
+	default:
+		return creds, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.creds(ctx, secretName)
 }
 
 // removeRemoteAgent removes a remote agent, its credential first: one made
@@ -235,7 +262,7 @@ func (s *Server) removeRemoteAgent(w http.ResponseWriter, r *http.Request, _ *Ca
 	name := r.PathValue("name")
 	remoteMu.Lock()
 	defer remoteMu.Unlock()
-	if err := s.setRemoteCred(r.Context(), name, nil); err != nil {
+	if err := s.setCred(r.Context(), remoteAgentsSecret, name, nil); err != nil {
 		return err
 	}
 	err := s.Kube.Delete(r.Context(), &cellv1.RemoteAgent{ObjectMeta: metav1.ObjectMeta{Name: name}})
@@ -261,15 +288,25 @@ func (s *Server) remote(ctx context.Context, name string) (*cellv1.RemoteAgent, 
 	if a := agentOf(ctx); err != nil || !ra.DeletionTimestamp.IsZero() || a != nil && !ra.Spec.Allows(a.Name) {
 		return nil, remoteCred{}, errorf(http.StatusNotFound, "no remote agent %q", name)
 	}
-	creds, err := s.remoteCreds(ctx)
+	c, err := s.credFor(ctx, remoteAgentsSecret, "remote agent", name, ra.Spec.URL)
 	if err != nil {
 		return nil, remoteCred{}, err
 	}
-	c, ok := creds[name]
-	if ok && c.URL != ra.Spec.URL {
-		return nil, remoteCred{}, errorf(http.StatusConflict, "the token of remote agent %s was saved for another URL; an admin sets it again", name)
-	}
 	return &ra, c, nil
+}
+
+// credFor is the credential of name if it was saved for the URL it is
+// registered with now.
+func (s *Server) credFor(ctx context.Context, secretName, what, name, url string) (remoteCred, error) {
+	creds, err := s.creds(ctx, secretName)
+	if err != nil {
+		return remoteCred{}, err
+	}
+	c, ok := creds[name]
+	if ok && c.URL != url {
+		return remoteCred{}, errorf(http.StatusConflict, "the token of %s %s was saved for another URL; an admin sets it again", what, name)
+	}
+	return c, nil
 }
 
 // remoteRun is a run of a remote agent as the cell's agents read it.

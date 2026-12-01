@@ -212,7 +212,7 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Feature | Status | Depends on |
 |---|---|---|
 | A2A, the rest: streaming and push notifications for later results (E-145, E-146 built without; the cards are listed, E-160) | open | Agent to agent (E-145, E-146) |
-| Outside MCP servers for agents: an admin registers an MCP server outside the cell, its credential in a Secret; agents allowed to use it get its tools through the API; a tool an admin has not marked read-only is a proposal that needs approval and that the cell cannot undo | open | Tools per agent |
+| Outside MCP tools not marked read-only: an agent proposes the call, a person approves it, and the change log says the cell cannot undo it (agents call only read-only tools today, E-163) | open | Approval policy |
 
 ### Models
 

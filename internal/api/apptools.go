@@ -35,13 +35,14 @@ func (s *Server) listAppTools(w http.ResponseWriter, r *http.Request, c *Caller)
 // callAppTool calls one tool of an app's MCP endpoint (E-143).
 func (s *Server) callAppTool(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	var body struct {
-		Arguments map[string]any `json:"arguments"`
+		// Raw, so that a large number reaches the tool as it was written.
+		Arguments map[string]json.RawMessage `json:"arguments"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
 	}
 	if body.Arguments == nil {
-		body.Arguments = map[string]any{}
+		body.Arguments = map[string]json.RawMessage{}
 	}
 	if c.Role == RoleAgent {
 		if err := s.harmless(r, c, r.PathValue("tool")); err != nil {
@@ -155,40 +156,83 @@ func (s *Server) appTool(r *http.Request, c *Caller, method string, params any) 
 		return nil, errorf(http.StatusBadGateway, "app %s: %v", app.Name, err)
 	}
 	defer func() { _ = res.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	data, err := mcpBody(res, 1<<20)
 	if err != nil {
 		return nil, errorf(http.StatusBadGateway, "app %s: %v", app.Name, err)
 	}
 	if res.StatusCode/100 != 2 {
 		return nil, errorf(http.StatusBadGateway, "app %s answered %d: %.200s", app.Name, res.StatusCode, data)
 	}
-	var msg struct {
-		Result json.RawMessage `json:"result"`
-		Error  *struct {
-			Code    int    `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
-	// A streamable HTTP endpoint may answer as an event stream, with
-	// notifications before the answer: the answer is the first data line
-	// that carries a result or an error.
-	if strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		sc := bufio.NewScanner(bytes.NewReader(data))
-		sc.Buffer(nil, len(data)+1)
-		for sc.Scan() {
-			rest, ok := strings.CutPrefix(sc.Text(), "data:")
-			if ok && json.Unmarshal([]byte(rest), &msg) == nil && (msg.Result != nil || msg.Error != nil) {
-				break
-			}
-		}
-	} else if err := json.Unmarshal(data, &msg); err != nil {
-		return nil, errorf(http.StatusBadGateway, "app %s answered no MCP message: %v", app.Name, err)
+	msg, ok := mcpMessage(res.Header.Get("Content-Type"), data)
+	if !ok {
+		return nil, errorf(http.StatusBadGateway, "app %s answered no MCP message", app.Name)
 	}
 	if msg.Error != nil {
 		return nil, errorf(http.StatusBadGateway, "app %s: %s (%d)", app.Name, msg.Error.Message, msg.Error.Code)
 	}
-	if msg.Result == nil {
-		return nil, errorf(http.StatusBadGateway, "app %s answered without a result", app.Name)
-	}
 	return msg.Result, nil
+}
+
+// mcpBody reads at most limit bytes of an MCP server's answer. A server
+// may keep an event stream open after its answer, so reading stops there.
+func mcpBody(res *http.Response, limit int64) ([]byte, error) {
+	r := &io.LimitedReader{R: res.Body, N: limit}
+	if !strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		return io.ReadAll(r)
+	}
+	var data []byte
+	event := 0 // where the event being read starts
+	sc := bufio.NewScanner(r)
+	sc.Buffer(nil, int(limit)+1)
+	for sc.Scan() {
+		data = append(append(data, sc.Bytes()...), '\n')
+		if len(sc.Bytes()) > 0 {
+			continue
+		}
+		if _, ok := mcpMessage("text/event-stream", data[event:]); ok {
+			break
+		}
+		event = len(data)
+	}
+	return data, sc.Err()
+}
+
+// mcpAnswer is an MCP server's answer to a request: a result or an error.
+type mcpAnswer struct {
+	Result json.RawMessage `json:"result"`
+	Error  *rpcError       `json:"error"`
+}
+
+// mcpMessage reads an MCP server's answer. A streamable HTTP endpoint may
+// answer as an event stream, with notifications before the answer: the
+// answer is the first event whose data, its data lines joined, carries a
+// result or an error.
+func mcpMessage(contentType string, data []byte) (mcpAnswer, bool) {
+	answer := func(data []byte) (mcpAnswer, bool) {
+		var msg mcpAnswer
+		return msg, json.Unmarshal(data, &msg) == nil && (msg.Result != nil || msg.Error != nil)
+	}
+	if !strings.HasPrefix(contentType, "text/event-stream") {
+		return answer(data)
+	}
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, len(data)+1)
+	var lines []string
+	for {
+		more := sc.Scan()
+		if more && sc.Text() != "" {
+			if rest, ok := strings.CutPrefix(sc.Text(), "data:"); ok {
+				lines = append(lines, strings.TrimPrefix(rest, " "))
+			}
+			continue
+		}
+		// An event ends with an empty line, the last one with the stream.
+		if msg, ok := answer([]byte(strings.Join(lines, "\n"))); ok {
+			return msg, true
+		}
+		if !more {
+			return mcpAnswer{}, false
+		}
+		lines = nil
+	}
 }

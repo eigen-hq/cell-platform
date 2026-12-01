@@ -26,8 +26,8 @@ func TestOperations(t *testing.T) {
 			t.Errorf("appLogs offers agents to follow a log: %s", params)
 		}
 	}
-	want := []string{"appEvents", "appLogs", "appUsage", "callAppTool", "createNote", "deleteNote", "getApp", "getCatalogEntry", "getChange", "getContextEntry", "getRemoteTask", "installApp",
-		"listAppTools", "listApps", "listBackups", "listCatalog", "listChanges", "listNodes", "listPods", "listRemoteAgents", "nodeUsage", "removeApp", "restartApp",
+	want := []string{"appEvents", "appLogs", "appUsage", "callAppTool", "callMCPTool", "createNote", "deleteNote", "getApp", "getCatalogEntry", "getChange", "getContextEntry", "getRemoteTask", "installApp",
+		"listAppTools", "listApps", "listBackups", "listCatalog", "listChanges", "listMCPServers", "listMCPTools", "listNodes", "listPods", "listRemoteAgents", "nodeUsage", "removeApp", "restartApp",
 		"restoreApp", "searchContext", "sendRemoteMessage", "updateApp", "updateNote"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %q, want %q", names, want)
