@@ -22,6 +22,7 @@ export type Cell = {
   mailboxes: S["Mailboxes"];
   models: S["Models"];
   modelsUsage: S["ModelsUsage"];
+  modelsBudget: S["ModelsBudgetView"];
   backupTarget: S["BackupTarget"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
@@ -481,6 +482,13 @@ export function cell(now: number, domain: string): Cell {
     },
     models: { configured: true, provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", tokensPerHour: 2_000_000 },
     modelsUsage: { accounts: [{ account: "ops", inputTokens: 412_300, outputTokens: 38_900 }, { account: "packer", inputTokens: 96_100, outputTokens: 21_400 }] },
+    modelsBudget: {
+      currency: "USD",
+      monthly: 200,
+      agents: { ops: 120, packer: 40 },
+      prices: { "claude-opus-5-5": { input: 5, output: 25 } },
+      spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [] },
+    },
     backupTarget: {
       configured: true,
       kind: "s3",

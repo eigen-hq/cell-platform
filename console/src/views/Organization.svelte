@@ -30,6 +30,7 @@
   type Mail = components["schemas"]["Mail"];
   type Models = components["schemas"]["Models"];
   type Usage = components["schemas"]["ModelsUsage"]["accounts"];
+  type Budget = components["schemas"]["ModelsBudgetView"];
   type Security = components["schemas"]["Security"];
   type LoginPolicy = components["schemas"]["LoginPolicy"];
   type Mailboxes = components["schemas"]["Mailboxes"];
@@ -119,16 +120,53 @@
   const tokens = (n: number) => n.toLocaleString("en");
   let usageMax = $derived(Math.max(1, ...(usage ?? []).map((a) => a.inputTokens + a.outputTokens)));
 
+  // What the agents may spend on models per month (E-169), and what they
+  // spent this month at the prices set now.
+  let budget = $state<Budget | null>(null);
+  let budgetFailed = $state("");
+  const budgetGuard = newest();
+  async function loadBudget() {
+    try {
+      const answer = await budgetGuard(api.GET("/v0/models/budget"));
+      if (answer === STALE) return;
+      budget = must(answer);
+      budgetFailed = "";
+    } catch (e) {
+      budgetFailed = e instanceof Error ? e.message : String(e);
+    }
+  }
+  const money = (n: number) => n.toLocaleString("en", { style: "currency", currency: budget?.currency || "USD" });
+  let bounded = $derived(!!budget && (budget.monthly > 0 || Object.keys(budget.agents).length > 0));
+  let allReached = $derived(!!budget?.spent.reached);
+  // Each agent with a budget of its own or spend this month, against its
+  // own budget, else the one of all, else the most any agent spent.
+  let spendRows = $derived.by(() => {
+    if (!budget) return [];
+    const b = budget;
+    const names = [...new Set([...Object.keys(b.agents), ...Object.keys(b.spent.agents)])].sort();
+    const most = Math.max(0.01, ...Object.values(b.spent.agents));
+    return names.map((name) => {
+      const spent = b.spent.agents[name] ?? 0;
+      const cap = b.agents[name] ?? 0;
+      return { name, spent, cap, share: Math.min(1, spent / (cap || b.monthly || most)), reached: b.spent.agentsReached.includes(name) };
+    });
+  });
+  let price = $derived(budget && models?.model ? budget.prices[models.model] : undefined);
+
   $effect(() => {
     load();
     if (admin) {
       loadMail();
       loadModels();
       loadUsage();
+      loadBudget();
     }
     const t = setInterval(() => {
       load();
-      if (admin) loadUsage();
+      if (admin) {
+        loadUsage();
+        loadBudget();
+      }
     }, 15000);
     return () => clearInterval(t);
   });
@@ -461,6 +499,70 @@
       modelsNote = { text: msg(err), bad: true };
     } finally {
       savingModels = false;
+    }
+  }
+
+  // The budget form: amounts in the budget's currency, prices per million
+  // tokens for the model the cell uses, each model with a price, each used
+  // this month without one, which keeps budgeted agents waiting, and any an
+  // admin adds before the cell switches to it.
+  type PriceField = { input: number | null; output: number | null };
+  let editingBudget = $state(false);
+  let budgetAgents = $state<string[]>([]);
+  let budgetForm = $state({ currency: "USD", monthly: null as number | null, agents: {} as Record<string, number | null>, prices: {} as Record<string, PriceField> });
+  let bindsBudget = $derived(!!budgetForm.monthly || Object.values(budgetForm.agents).some(Boolean));
+  let budgetNote = $state<{ text: string; bad?: boolean } | null>(null);
+  let savingBudget = $state(false);
+  let newModel = $state("");
+  // A dated model name has the price of its base unless it has its own, as the API counts it.
+  function basePriced(m: string) {
+    const base = /^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$/.exec(m)?.[1];
+    const p = base ? budgetForm.prices[base] : undefined;
+    return p?.input != null && p?.output != null;
+  }
+  function addPrice() {
+    const m = newModel.trim();
+    if (m && !budgetForm.prices[m]) budgetForm.prices[m] = { input: null, output: null };
+    newModel = "";
+  }
+  async function editBudget() {
+    const b = budget;
+    const prices: Record<string, PriceField> = {};
+    for (const m of [models?.model ?? "", ...Object.keys(b?.prices ?? {}), ...(b?.spent.unpriced ?? [])].filter(Boolean)) {
+      prices[m] = { input: b?.prices[m]?.input ?? null, output: b?.prices[m]?.output ?? null };
+    }
+    budgetForm = { currency: b?.currency ?? "USD", monthly: b?.monthly || null, agents: { ...(b?.agents ?? {}) }, prices };
+    budgetAgents = Object.keys(budgetForm.agents).sort();
+    budgetNote = null;
+    newModel = "";
+    editingBudget = true;
+    try {
+      const names = must(await api.GET("/v0/agents")).map((a) => a.name);
+      budgetAgents = [...new Set([...budgetAgents, ...names])].sort();
+    } catch (err) {
+      budgetNote = { text: msg(err), bad: true };
+    }
+  }
+  async function saveBudget(e: SubmitEvent) {
+    e.preventDefault();
+    if (savingBudget) return;
+    savingBudget = true;
+    budgetNote = null;
+    try {
+      const f = budgetForm;
+      const agents: Record<string, number> = {};
+      for (const [name, v] of Object.entries(f.agents)) if (v) agents[name] = v;
+      const prices: Record<string, { input: number; output: number }> = {};
+      for (const [m, p] of Object.entries(f.prices)) if (p.input != null && p.output != null) prices[m] = { input: p.input, output: p.output };
+      budget = must(await api.PUT("/v0/models/budget", { body: { currency: f.currency.trim().toUpperCase(), monthly: f.monthly || 0, agents, prices } }));
+      // A guarded reload: a poll started before the save cannot bring the old budget back.
+      loadBudget();
+      editingBudget = false;
+      budgetNote = { text: "Saved. Agents keep to it from their next model call." };
+    } catch (err) {
+      budgetNote = { text: msg(err), bad: true };
+    } finally {
+      savingBudget = false;
     }
   }
 
@@ -893,6 +995,48 @@
     </div>
   </section>
 
+  <section class="sec" aria-labelledby="h-budget">
+    <div class="sec-head">
+      <h2 id="h-budget">Budget</h2>
+      <span>what the agents may spend on models each month</span>
+      <!-- Only from a loaded budget: an empty form would replace it. -->
+      {#if budget}<span class="end"><Button kind="outline" size="sm" onclick={editBudget} disabled={savingBudget}>{bounded ? "Change" : "Set up"}</Button></span>{/if}
+    </div>
+    {#if budgetNote && !editingBudget}<p class="note" class:fail={budgetNote.bad} role="status">{budgetNote.text}</p>{/if}
+    {#if budgetFailed}<p class="fail" role="alert">{budgetFailed}</p>{/if}
+    {#if budget}
+      {@const b = budget}
+      <div class="panel">
+        <p class="line">
+          <Tile icon="pulse" tone={allReached ? "warn" : "agent"} size={28} />
+          <span>
+            <strong class="mono">{money(b.spent.all)}</strong>
+            {#if b.monthly > 0}of {money(b.monthly)} spent this month by all agents.{#if allReached}{" "}Reached: agent tasks wait until next month or a higher budget.{/if}
+            {:else}spent this month. {bounded ? "No budget for all agents together." : "No budget yet: agents spend without a bound."}{/if}
+          </span>
+        </p>
+        {#if b.monthly > 0}
+          <span class="bar total" aria-hidden="true"><span class="spend" class:reached={allReached} style:width="{Math.min(1, b.spent.all / b.monthly) * 100}%"></span></span>
+        {/if}
+        {#if spendRows.length}
+          <ul class="usage" aria-label="Spend per agent this month">
+            {#each spendRows as r (r.name)}
+              <li>
+                <span class="acct">{r.name} agent</span>
+                <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached} style:width="{r.share * 100}%"></span></span>
+                <small class="mono" class:over={r.reached}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", reached" : ""}</small>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if b.spent.unpriced.length}
+          <p class={bounded ? "fail" : "hint"} role={bounded ? "alert" : undefined}>No price for {b.spent.unpriced.join(", ")}: its tokens are not counted{bounded ? ", so agents with a budget wait until it has one" : ""}.</p>
+        {/if}
+        <p class="hint">Since {new Date(b.spent.since).toLocaleDateString("en", { month: "long", day: "numeric", timeZone: "UTC" })} (UTC), at the prices set now{price ? `: ${money(price.input)} in, ${money(price.output)} out per million tokens of ${models?.model}` : ""}.</p>
+      </div>
+    {/if}
+  </section>
+
   {/if}
 
   {#if adding}
@@ -1011,6 +1155,37 @@
         <div class="buttons">
           <Button type="submit" disabled={savingModels}>{savingModels ? "Checking the key" : "Check and save"}</Button>
           <Button kind="plain" onclick={() => { editingModels = false; modelsNote = null; }}>Cancel</Button>
+        </div>
+      </form>
+    </Drawer>
+  {/if}
+
+  {#if editingBudget}
+    <Drawer title="Budget" subtitle="Per calendar month (UTC). An agent that reaches its budget, or the one of all, ends its task; new tasks wait." onclose={() => { editingBudget = false; budgetNote = null; }}>
+      <form class="form" onsubmit={saveBudget}>
+        {#if budgetNote?.bad}<p class="fail" role="alert">{budgetNote.text}</p>{/if}
+        <label class="field">Currency<input bind:value={budgetForm.currency} required minlength="3" maxlength="3" autocomplete="off" /></label>
+        <label class="field">All agents together<input type="number" min="0" step="0.01" bind:value={budgetForm.monthly} placeholder="no bound" /><small>a month; the agents' own budgets share it</small></label>
+        {#each budgetAgents as name (name)}
+          <label class="field">{name} agent<input type="number" min="0" step="0.01" bind:value={budgetForm.agents[name]} placeholder="no budget of its own" /></label>
+        {/each}
+        {#each Object.entries(budgetForm.prices) as [m, p] (m)}
+          <!-- Used tokens without a price stop all agents only under the budget of all. -->
+          {@const needed = bindsBudget && !basePriced(m) && (m === models?.model || (!!budgetForm.monthly && !!budget?.spent.unpriced.includes(m)))}
+          <fieldset class="prices">
+            <legend>Price of {m}, per million tokens{m === models?.model ? " (in use)" : ""}</legend>
+            <label class="field">Input<input type="number" min="0" step="0.001" bind:value={p.input} required={needed || p.output != null} /></label>
+            <label class="field">Output<input type="number" min="0" step="0.001" bind:value={p.output} required={needed || p.input != null} /></label>
+            {#if m === models?.model}<small>from the provider's price list; cache reads count at the full input price</small>{/if}
+          </fieldset>
+        {/each}
+        <div class="add-price">
+          <label class="field">Another model<input bind:value={newModel} placeholder="as the provider names it" autocomplete="off" onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); addPrice(); } }} /><small>price it before the cell switches to it</small></label>
+          <Button kind="outline" onclick={addPrice} disabled={!newModel.trim()}>Add a price</Button>
+        </div>
+        <div class="buttons">
+          <Button type="submit" disabled={savingBudget}>Save</Button>
+          <Button kind="plain" onclick={() => { editingBudget = false; budgetNote = null; }}>Cancel</Button>
         </div>
       </form>
     </Drawer>
@@ -1315,6 +1490,34 @@
   .usage small {
     font-size: 12px;
     color: var(--color-muted);
+  }
+  .bar.total {
+    height: 8px;
+    margin: 14px 0 0 40px;
+  }
+  .spend {
+    background: var(--color-agent);
+  }
+  .spend.reached {
+    background: var(--color-warn);
+  }
+  .usage small.over {
+    color: var(--color-warn-text);
+  }
+  .prices {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 16px;
+  }
+  .prices legend,
+  .prices small {
+    grid-column: 1 / -1;
+  }
+  .add-price {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+    align-items: center;
   }
   .form {
     display: grid;

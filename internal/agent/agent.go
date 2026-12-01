@@ -143,20 +143,20 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	defer func() { <-followed }()
 	defer a.wg.Wait() // the tasks being worked on end with ctx
-	waiting := false
+	waiting := ""
 	for {
-		ready, err := a.ready(ctx)
-		if err == nil && ready != !waiting {
-			waiting = !ready
-			if waiting {
-				a.Log.Warn("no model provider set (PUT /v0/models): tasks wait")
+		why, _, err := a.ready(ctx, true)
+		if err == nil && why != waiting {
+			if waiting = why; why != "" {
+				a.Log.Warn(why + ": tasks wait")
 			}
 		}
-		if err == nil && ready {
+		// A task left by a restart ends even while new ones wait.
+		if err == nil {
 			err = a.abandon(ctx)
-			if err == nil {
-				_, err = a.start(ctx, wake)
-			}
+		}
+		if err == nil && why == "" {
+			_, err = a.start(ctx, wake)
 		}
 		if err != nil {
 			a.Log.Error("tasks", "error", err)
@@ -202,14 +202,28 @@ func poke(wake chan<- struct{}) {
 	}
 }
 
-// ready tells whether the cell has a model provider: without one, the
-// gateway serves no model and a task would only fail.
-func (a *Agent) ready(ctx context.Context) (bool, error) {
+// ready is why the agent may make no model call now, or "": the cell has
+// no model provider, so the gateway serves no model, or the agent reached
+// its budget (E-169). Without provider only the budget counts: a task's
+// model may be another gateway, as the scripted one of the e2e tests.
+// counts tells whether the API counts usage: one older than the agent,
+// while a cell updates, refuses it in a transcript post.
+func (a *Agent) ready(ctx context.Context, provider bool) (why string, counts bool, err error) {
 	var v struct {
-		Configured bool `json:"configured"`
+		Configured    bool    `json:"configured"`
+		BudgetReached *string `json:"budgetReached"`
 	}
-	err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v)
-	return v.Configured, err
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v); err != nil {
+		return "", false, err
+	}
+	counts = v.BudgetReached != nil
+	switch {
+	case provider && !v.Configured:
+		return "no model provider set (PUT /v0/models)", counts, nil
+	case counts && *v.BudgetReached != "":
+		return "budget reached: " + *v.BudgetReached, counts, nil
+	}
+	return "", counts, nil
 }
 
 // abandon ends the tasks of this agent that are still running between two
@@ -435,24 +449,41 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	msgs := append([]message{{Role: "system", Text: prompt}}, said...)
 	cuts := 0
 	for range effort.turns {
-		reply, stop, err := a.Model.complete(ctx, msgs, tools, level)
+		// Asked before each call: the budget may run out mid-task (E-169).
+		// ponytail: each running task may spend one call past the budget;
+		// a gateway that prices calls would stop it exactly.
+		why, counts, err := a.ready(ctx, false)
+		if err != nil {
+			return failed("models: " + err.Error())
+		}
+		tr.counts = counts
+		if why != "" {
+			return failed(why)
+		}
+		reply, stop, used, err := a.Model.complete(ctx, msgs, tools, level)
 		if err != nil {
 			return failed("model: " + modelError(err))
 		}
+		tr.used.Model = used.Model
+		tr.used.Input += used.Input
+		tr.used.Output += used.Output
 		text := strings.TrimSpace(reply.Text)
 		// A turn cut at the token limit or by a filter may hold half a call,
 		// half an answer, or reasoning without its signature: it is dropped
 		// and the model, told so, does it again. A second cut in a row would
 		// likely repeat. Calls on a turn that ended as "stop" are whole; some
 		// OpenAI-compatible servers end every turn so.
+		// The note goes into the transcript even on the second cut: it
+		// carries the call's usage, and a reply that goes on from there
+		// tells the model what was lost.
 		if stop != "stop" && (stop != "tool_calls" || len(reply.Calls) == 0) {
-			if cuts++; cuts == 2 {
-				return failed(fmt.Sprintf("stopped before an answer (%s, twice in a row). %s", stop, text))
-			}
 			note := message{Role: "user", Text: fmt.Sprintf(cutNote, stop)}
 			msgs = append(msgs, note)
 			if err := tr.add(ctx, note); err != nil {
 				return failed(err.Error())
+			}
+			if cuts++; cuts == 2 {
+				return failed(fmt.Sprintf("stopped before an answer (%s, twice in a row). %s", stop, text))
 			}
 			continue
 		}

@@ -180,6 +180,7 @@ func run(log *slog.Logger) error {
 		A2A: &cellapi.A2A{URL: "https://" + cellCfg.Host("api"), OpenIDConfig: authOrigin + "/application/o/" + apiClient + "/.well-known/openid-configuration"}, Log: log,
 		Transcripts:  db,
 		Notes:        db,
+		Usage:        db,
 		Actions:      db,
 		ContextIndex: db,
 	}

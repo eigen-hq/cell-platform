@@ -65,7 +65,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 			Spec: cellv1.AgentSpec{Kinds: []string{"diagnose", "package", "ask"}, Apps: []string{"*"}, Tools: []string{"*"}}})
 	}
 	// The operator tells that a provider is set.
-	objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"}, Data: map[string]string{"models.json": `{"configured":true}`}})
+	objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"}, Data: map[string]string{"models.json": `{"configured":true,"model":"scripted"}`}})
 	// The fake gives no UIDs; a transcript is keyed by its task's.
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithStatusSubresource(&cellv1.App{}, &cellv1.Task{}, &cellv1.ChangeRequest{}).
@@ -75,7 +75,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 		}}).Build()
 	items := &store.Memory{}
 	api := httptest.NewServer((&cellapi.Server{
-		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: catalog.FS, OpenAPI: apidoc.OpenAPI, Transcripts: items, Notes: items,
+		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: catalog.FS, OpenAPI: apidoc.OpenAPI, Transcripts: items, Notes: items, Usage: items,
 		Authenticate: func(_ context.Context, token string) (*cellapi.Caller, error) {
 			if token == "admin-token" {
 				return &cellapi.Caller{Username: "alice", Role: cellapi.RoleAdmin}, nil
@@ -366,6 +366,10 @@ func TestCutTurn(t *testing.T) {
 			if got.Status.Phase != phase || !strings.HasPrefix(got.Status.Result, result) || len(calls) != 0 || len(c.changes(t)) != 0 {
 				t.Errorf("%s, again %v: task %+v, steps %q", finish, again, got.Status, calls)
 			}
+			// Both calls count, the second cut too.
+			if spent, err := c.items.Spent(context.Background(), time.Time{}); err != nil || len(spent) != 1 || spent[0].Input != 2 || spent[0].Output != 2 {
+				t.Errorf("%s, again %v: usage %+v, %v", finish, again, spent, err)
+			}
 		}
 	}
 }
@@ -582,9 +586,12 @@ func TestWakes(t *testing.T) {
 func TestNoProvider(t *testing.T) {
 	pending := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
 		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
+	// A task an earlier run left ends even while new ones wait.
+	left := pending.DeepCopy()
+	left.Name, left.Status = "board-diagnose-2", cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}
 	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
 		return agenttest.Turn{}, errors.New("the model must not run")
-	}, pending)
+	}, pending, left)
 	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"}, Data: map[string]string{"models.json": `{"configured":false}`}}
 	if err := c.kube.Update(context.Background(), status); err != nil {
 		t.Fatal(err)
@@ -597,6 +604,42 @@ func TestNoProvider(t *testing.T) {
 	}
 	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Phase != "" || got.Status.Assignee != "" {
 		t.Errorf("task without a provider %+v", got.Status)
+	}
+	if got, _ := c.task(t, "board-diagnose-2"); got.Status.Phase != cellv1.RunFailed {
+		t.Errorf("task left running %+v", got.Status)
+	}
+}
+
+// An answer without token usage counts the most the call could use.
+// Output counts reasoning that Gemini leaves out of completion_tokens.
+func TestUsage(t *testing.T) {
+	answer := `{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(srv.Close)
+	m := &Model{URL: srv.URL, Key: "test", Name: "default", HTTP: http.DefaultClient}
+	if reply, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high"); err != nil ||
+		reply.Text != "hi" || used.Input < 50 || used.Output != 16000 {
+		t.Errorf("answer without usage: %+v, %+v, %v", reply, used, err)
+	}
+	answer = `{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`
+	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high"); err != nil || used.Input < 50 || used.Output != 16000 {
+		t.Errorf("answer with zero usage: %+v, %v", used, err)
+	}
+	answer = `{"model":"gemini-3-pro","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],` +
+		`"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":40}}`
+	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high"); err != nil ||
+		used != (usage{Model: "gemini-3-pro", Input: 10, Output: 30}) {
+		t.Errorf("usage %+v, %v", used, err)
+	}
+	// Cache writes cost a quarter more than input.
+	answer = `{"model":"claude-sonnet-4-5","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],` +
+		`"usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105,"cache_creation_input_tokens":80}}`
+	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high"); err != nil ||
+		used != (usage{Model: "claude-sonnet-4-5", Input: 120, Output: 5}) {
+		t.Errorf("usage with cache writes %+v, %v", used, err)
 	}
 }
 
@@ -619,7 +662,7 @@ func TestTokenLimit(t *testing.T) {
 	ask := func(h map[string]string) (int32, error) {
 		calls.Store(0)
 		header.Store(h)
-		_, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "x"}}, nil, "high")
+		_, _, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "x"}}, nil, "high")
 		return calls.Load(), err
 	}
 	start := time.Now()
@@ -942,6 +985,10 @@ func TestStop(t *testing.T) {
 	}
 	if got := c.transcript(t, "board-ask-1"); !slices.Equal(got, []string{"message:user"}) {
 		t.Errorf("transcript %q: the stopped turn is not in it", got)
+	}
+	// Its model call was paid for: it counts.
+	if spent, err := c.items.Spent(context.Background(), time.Time{}); err != nil || len(spent) != 1 || spent[0].Input != 1 || spent[0].Output != 1 {
+		t.Errorf("usage of the stopped turn %+v, %v", spent, err)
 	}
 	c.reply(t, "board-ask-1", "alice", "Only read.")
 	c.once(t)

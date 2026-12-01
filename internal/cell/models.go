@@ -28,6 +28,10 @@ const (
 	// in the app's namespace (E-81).
 	AppModelsSecret = "cell-models"
 	AppModelsKey    = "apiKey"
+	// Budget holds what agents may spend on models (E-169), as JSON in key
+	// BudgetKey; only the API writes it.
+	Budget    = "cell-budget"
+	BudgetKey = "budget.json"
 	// ModelsMetricsURL is the gateway's Prometheus endpoint: tokens per
 	// account since the gateway started.
 	ModelsMetricsURL = "http://cell-models.cell-system.svc.cluster.local:15020/metrics"

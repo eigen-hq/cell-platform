@@ -104,6 +104,13 @@ type transcript struct {
 	a    *Agent
 	path string
 	next int
+	// used is what model calls used since the last post; the next post
+	// carries it to the API, which counts it once per position (E-169).
+	// ponytail: a call that fails, or a task that ends without a post after
+	// it, is not counted; post it on its own if that adds up.
+	used usage
+	// counts tells whether the API counts usage (ready).
+	counts bool
 }
 
 // postSize bounds the items of one post: the API reads at most 1 MiB, and
@@ -130,10 +137,14 @@ func (tr *transcript) add(ctx context.Context, turns ...message) error {
 			}
 			size += len(b)
 		}
-		if err := tr.a.send(ctx, tr.path, map[string]any{"from": tr.next, "items": items[:n]}, http.StatusNoContent, 7); err != nil {
+		post := map[string]any{"from": tr.next, "items": items[:n]}
+		if tr.used != (usage{}) && tr.counts {
+			post["usage"] = tr.used
+		}
+		if err := tr.a.send(ctx, tr.path, post, http.StatusNoContent, 7); err != nil {
 			return fmt.Errorf("transcript: %w", err)
 		}
-		tr.next += n
+		tr.next, tr.used = tr.next+n, usage{}
 		items = items[n:]
 	}
 	return nil

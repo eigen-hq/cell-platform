@@ -661,6 +661,34 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/models/budget:
+    get:
+      operationId: getModelsBudget
+      description: |
+        What the agents may spend on models per calendar month (UTC), and
+        what they spent this month at the prices set now (E-169).
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The budget and this month's spend., content: {application/json: {schema: {$ref: "#/components/schemas/ModelsBudgetView"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    put:
+      operationId: setModelsBudget
+      description: |
+        Replaces the budget. An agent that reached its own budget or the one
+        of all agents makes no more model calls this month: its task fails,
+        and new tasks wait. A budget needs a price for the model the cell
+        uses; tokens of a model without a price stop the agents too, since
+        their spend is unknown.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/ModelsBudget"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The budget and this month's spend., content: {application/json: {schema: {$ref: "#/components/schemas/ModelsBudgetView"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/groups:
     get:
       operationId: listGroups
@@ -2448,6 +2476,14 @@ components:
       properties:
         from: {type: integer, minimum: 0, description: The position of the first item.}
         items: {type: array, minItems: 1, items: {$ref: "#/components/schemas/TranscriptItem"}}
+        usage:
+          type: object
+          additionalProperties: false
+          description: What the model calls since the last post used; counted once per position (E-169).
+          properties:
+            model: {type: string, description: "The model the gateway named in its answers; default: the one the cell uses now."}
+            inputTokens: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
+            outputTokens: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
     TaskResult:
       type: object
       additionalProperties: false
@@ -2635,6 +2671,49 @@ components:
         baseUrl: {type: string}
         model: {type: string}
         tokensPerHour: {type: integer, format: int64, description: "Tokens each agent and app may use per hour; absent means no limit."}
+        budgetReached: {type: string, description: "Only to an agent, always: why it may make no model call now, or empty (E-169)."}
+    ModelsBudget:
+      type: object
+      additionalProperties: false
+      required: [currency]
+      properties:
+        currency: {type: string, pattern: "^[A-Z]{3}$", description: The currency of all amounts and prices.}
+        monthly: {type: number, minimum: 0, description: "What all agents together may spend per month; 0 or absent means no bound."}
+        agents:
+          type: object
+          description: What each named agent may spend per month; together at most monthly when it is set.
+          additionalProperties: {type: number, minimum: 0, exclusiveMinimum: true}
+        prices: {$ref: "#/components/schemas/ModelPrices"}
+    ModelPrices:
+      type: object
+      description: Price per million tokens, by model.
+      additionalProperties:
+        type: object
+        additionalProperties: false
+        required: [input, output]
+        properties:
+          input: {type: number, minimum: 0}
+          output: {type: number, minimum: 0}
+    ModelsBudgetView:
+      type: object
+      additionalProperties: false
+      required: [currency, monthly, agents, prices, spent]
+      properties:
+        currency: {type: string}
+        monthly: {type: number}
+        agents: {type: object, additionalProperties: {type: number}}
+        prices: {$ref: "#/components/schemas/ModelPrices"}
+        spent:
+          type: object
+          additionalProperties: false
+          required: [since, all, agents, unpriced, reached, agentsReached]
+          properties:
+            since: {type: string, format: date-time, description: The start of this month.}
+            all: {type: number}
+            agents: {type: object, additionalProperties: {type: number}}
+            unpriced: {type: array, items: {type: string}, description: Models used this month without a price; their tokens are not in the sums.}
+            reached: {type: boolean, description: All agents together reached the monthly budget.}
+            agentsReached: {type: array, items: {type: string}, description: The agents that reached their own budget.}
     ModelsUsage:
       type: object
       additionalProperties: false
