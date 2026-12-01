@@ -21,8 +21,10 @@ export const hetznerRegions = [
 
 export const hetznerEndpoint = (region: string) => `https://${region}.your-objectstorage.com`;
 
-// A Storage Box (and each sub-account) answers SFTP at its user's host, on
-// port 23.
+// A Storage Box (and each sub-account) answers SFTP at its user's host:
+// on port 22 as delivered, on port 23 once its SSH support is on. A key
+// works on a port only in that port's format (RFC4716 on 22, OpenSSH on
+// 23), so a box whose key is set up for 23 can stay there.
 const BOX = ".your-storagebox.de";
 export const storageBoxHost = (user: string) => `${user.trim()}${BOX}`;
 
@@ -38,6 +40,7 @@ export type TargetForm = {
   secretKey: string;
   // SFTP, WebDAV, SMB
   server: "storagebox" | "other"; // SFTP's
+  boxPort: "22" | "23"; // a Storage Box's
   url: string; // WebDAV's
   vendor: "nextcloud" | "owncloud" | "other";
   host: string;
@@ -62,6 +65,7 @@ export const emptyForm = (): TargetForm => ({
   accessKey: "",
   secretKey: "",
   server: "storagebox",
+  boxPort: "22",
   url: "",
   vendor: "nextcloud",
   host: "",
@@ -104,7 +108,7 @@ export function requestOf(f: TargetForm): Request {
       };
     }
     case "sftp": {
-      const where = f.server === "storagebox" ? { host: storageBoxHost(f.user), port: 23 } : { host: f.host.trim(), ...port };
+      const where = f.server === "storagebox" ? { host: storageBoxHost(f.user), port: Number(f.boxPort) } : { host: f.host.trim(), ...port };
       const secret = f.auth === "key" ? { privateKey: f.privateKey.trim() } : { password: login.password };
       return { type: "sftp", ...where, user: login.user, ...secret, prefix };
     }
