@@ -239,6 +239,7 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | Check from outside whether 25, 465 and 993 reach the cell, so the console can say which port the customer's firewall still blocks | open | Mailboxes |
 | Removing a person offers to remove their mailbox in the same step, so a later person under the same username starts empty | open | Mailboxes |
 | Switching on the own mail server checks only addresses that can take mail: the delivery check skips the cell's own domain (the start admin's `admin@<domain>`, which the send-only server never receives) and domains with a null MX, and when none is left it says that a person needs a real mail address instead of blaming port 25 | open | System mail |
+| Bug: removing the cell's own mail server (the installer's E-122 stop, `deploy/lib.sh` `no_mail_server`) leaves the Secret `cell-mail-admin`, so the API keeps its Stalwart client on: removing a person then fails with 502, locking a person and resetting a second factor fail with 502 halfway. Drop the Secret (or switch the API's mail off without a `mail` deployment) and restart the API | open | |
 
 ### Distributed cell
 
