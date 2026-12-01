@@ -9,8 +9,10 @@
   import type { components } from "../lib/api/schema";
   import { authMode } from "../lib/phase";
   import { itemPath } from "../lib/route";
+  import { plural } from "../lib/text";
   import { newest, STALE, turns } from "../lib/newest";
   import { replaced } from "../lib/draft";
+  import { bytes } from "../lib/change";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -30,6 +32,7 @@
   type Usage = components["schemas"]["ModelsUsage"]["accounts"];
   type Security = components["schemas"]["Security"];
   type LoginPolicy = components["schemas"]["LoginPolicy"];
+  type Mailboxes = components["schemas"]["Mailboxes"];
 
   const ADMINS = "cell-admins";
   const AGENTS = "cell-agents";
@@ -57,6 +60,7 @@
       failed = e instanceof Error ? e.message : String(e);
     }
     loadSecurity();
+    if (admin && mail?.ownServer) loadBoxes();
   }
 
   // Admins, people without a second factor and unused accounts, and the
@@ -83,6 +87,7 @@
     try {
       mail = must(await api.GET("/v0/mail"));
       mailFailed = "";
+      if (mail.ownServer) loadBoxes();
     } catch (e) {
       mailFailed = e instanceof Error ? e.message : String(e);
     }
@@ -344,7 +349,7 @@
       must(await api.DELETE("/v0/users/{name}", { params: { path: { name: u.username } } }));
       removing = null;
       about = null;
-      personNote = { text: `${u.name || u.username} is removed: their account, sessions and app passwords are gone.` };
+      personNote = { text: `${u.name || u.username} is removed: their account, sessions and app passwords are gone.${hasBox(u.username) ? " Their mailbox and its mail stay under Mailboxes until you remove them." : ""}` };
       await load();
     } catch (err) {
       removing = null;
@@ -487,7 +492,6 @@
   // The apps a group gets through its parent, a team's department.
   const inherited = (g: Group) => (g.parent ? (byGroup.get(g.parent) ?? []).filter((a) => !a.groups.includes(g.name)) : []);
   let admins = $derived(new Set(groups.find((g) => g.name === ADMINS)?.members ?? []).size);
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   let lede = $derived(
     `${plural(people.length, "person", "people")} in ${plural(teams.length, "group")}, ${plural(admins, "admin")}. Apps are attached to groups; everyone in a group gets them.`,
   );
@@ -518,6 +522,117 @@
         ]
       : [],
   );
+
+  // People's mailboxes on the cell's own mail server (E-120), for admins.
+  // One opens in a drawer: its mail passwords, a new one shown only once,
+  // and removing it with its mail.
+  let boxes = $state<Mailboxes | null>(null);
+  let boxesFailed = $state("");
+  const boxesGuard = newest();
+  async function loadBoxes() {
+    try {
+      const answer = await boxesGuard(api.GET("/v0/mailboxes"));
+      if (answer === STALE) return;
+      boxes = must(answer);
+      boxesFailed = "";
+    } catch (e) {
+      boxesFailed = msg(e);
+    }
+  }
+  const hasBox = (name: string) => !!boxes?.mailboxes.some((m) => m.name === name);
+  let withoutBox = $derived(people.filter((u) => u.active && !hasBox(u.username)));
+  let boxNote = $state<{ text: string; bad?: boolean } | null>(null);
+  let boxError = $state("");
+  let boxBusy = $state(false);
+  let addingBox = $state(false);
+  let boxPerson = $state("");
+  let boxOpen = $state<string | null>(null);
+  let box = $derived(boxes?.mailboxes.find((m) => m.name === boxOpen));
+  let passwordFor = $state("");
+  let secret = $state<{ id: string; description: string; value: string } | null>(null);
+  let removingBox = $state(false);
+  function openBox(name: string) {
+    boxOpen = name;
+    passwordFor = "";
+    secret = null;
+    boxError = "";
+    removingBox = false;
+  }
+  function closeBox() {
+    boxOpen = null;
+    secret = null;
+  }
+  async function addBox(e: SubmitEvent) {
+    e.preventDefault();
+    const name = boxPerson;
+    if (boxBusy || !name) return;
+    boxBusy = true;
+    boxError = "";
+    try {
+      must(await api.POST("/v0/users/{name}/mailbox", { params: { path: { name } } }));
+      addingBox = false;
+      await loadBoxes();
+      openBox(name);
+    } catch (err) {
+      boxError = msg(err);
+    } finally {
+      boxBusy = false;
+    }
+  }
+  async function addMailPassword(e: SubmitEvent) {
+    e.preventDefault();
+    const name = boxOpen;
+    if (!name || boxBusy) return;
+    boxBusy = true;
+    boxError = "";
+    secret = null;
+    try {
+      const p = must(await api.POST("/v0/users/{name}/mailbox/passwords", { params: { path: { name } }, body: { description: passwordFor.trim() } }));
+      // A drawer closed meanwhile drops the secret; the password can go.
+      if (boxOpen === name) {
+        secret = { id: p.id, description: p.description, value: p.secret };
+        passwordFor = "";
+      }
+      await loadBoxes();
+    } catch (err) {
+      boxError = msg(err);
+    } finally {
+      boxBusy = false;
+    }
+  }
+  async function removeMailPassword(id: string) {
+    const name = boxOpen;
+    if (!name || boxBusy) return;
+    boxBusy = true;
+    boxError = "";
+    try {
+      must(await api.DELETE("/v0/users/{name}/mailbox/passwords/{id}", { params: { path: { name, id } } }));
+      if (secret?.id === id) secret = null;
+      await loadBoxes();
+    } catch (err) {
+      boxError = msg(err);
+    } finally {
+      boxBusy = false;
+    }
+  }
+  async function removeBox() {
+    const name = boxOpen;
+    const address = box?.address ?? name;
+    if (!name || boxBusy) return;
+    boxBusy = true;
+    boxError = "";
+    try {
+      must(await api.DELETE("/v0/users/{name}/mailbox", { params: { path: { name } } }));
+      closeBox();
+      boxNote = { text: `${address} is removed with its mail. Mail to it bounces now.` };
+      await loadBoxes();
+    } catch (err) {
+      boxError = msg(err);
+      removingBox = false;
+    } finally {
+      boxBusy = false;
+    }
+  }
 </script>
 
 <!-- A failed poll keeps what is on screen, open edits included. -->
@@ -711,6 +826,41 @@
     </div>
   </section>
 
+  {#if mail?.ownServer}
+  <section class="sec" aria-labelledby="h-mailboxes">
+    <div class="sec-head">
+      <h2 id="h-mailboxes">Mailboxes</h2>
+      <span>{boxes ? `${boxes.mailboxes.length} on ${boxes.domain}` : "on the cell's domain"}</span>
+      <span class="end"><Button kind="outline" size="sm" disabled={!boxes || !withoutBox.length} onclick={() => { addingBox = true; boxPerson = withoutBox[0]?.username ?? ""; boxError = ""; boxNote = null; }}>Add a mailbox</Button></span>
+    </div>
+    {#if boxNote}<p class="note" class:fail={boxNote.bad} role="status">{boxNote.text}</p>{/if}
+    {#if boxesFailed}<p class="fail" role="alert">{boxesFailed}</p>{/if}
+    {#if boxes}
+      <div class="panel">
+        <p class="line"><Tile icon="mail" tone={boxes.mailboxes.length ? "ok" : "neutral"} size={28} /><span>Mail apps sign in at <Tag mono>{boxes.host}</Tag> with the address and a mail password made here: IMAP on port {boxes.imapPort}, SMTP on port {boxes.smtpPort}, both with TLS.</span></p>
+      </div>
+      <ul class="list">
+        {#each boxes.mailboxes as m (m.name)}
+          <li>
+            <div class="person row">
+              <Avatar name={m.description || m.name} size={30} />
+              <span class="who"><strong>{m.description || m.name}</strong><small class="mono">{m.address}</small></span>
+              <span class="in">
+                {#if m.person === "locked"}<Tag tone="warn">Locked</Tag>{:else if m.person === "removed"}<Tag tone="warn">Person removed</Tag>{/if}
+                <Tag>{m.passwords.length ? plural(m.passwords.length, "mail app") : "No mail app yet"}</Tag>
+                <Tag>{bytes(m.used)}</Tag>
+              </span>
+              <span class="acts"><Button kind="plain" size="sm" onclick={() => openBox(m.name)}>Open</Button></span>
+            </div>
+          </li>
+        {:else}
+          <li class="empty">No mailbox yet. Add one for a person, and mail to their address lands there.</li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+  {/if}
+
   <section class="sec" aria-labelledby="h-models">
     <div class="sec-head">
       <h2 id="h-models">Models</h2>
@@ -777,7 +927,7 @@
       <section class="help" aria-labelledby="h-help">
         <h3 id="h-help">Account help</h3>
         {#if confirming === "lock"}
-          <p class="ask">Lock {who}? They cannot sign in, and their sessions, app passwords and open invite end. Unlocking later does not bring the app passwords back.</p>
+          <p class="ask">Lock {who}? They cannot sign in, and their sessions, app passwords{hasBox(u.username) ? ", mail passwords" : ""} and open invite end. Unlocking later does not bring the passwords back.</p>
           <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "lock")}>Lock</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
         {:else if confirming === "factor"}
           <p class="ask">Remove every second factor of {who}? Their password, app passwords and sessions end too, and the reset link the cell makes next is the only way back in. With a second factor required, their next sign-in sets up a new one.</p>
@@ -866,6 +1016,64 @@
     </Drawer>
   {/if}
 
+  {#if addingBox && boxes}
+    <Drawer title="Add a mailbox" subtitle={`The address is the person's username at ${boxes.domain}.`} onclose={() => (addingBox = false)}>
+      <form class="form" onsubmit={addBox}>
+        {#if boxError}<p class="fail" role="alert">{boxError}</p>{/if}
+        <label class="field">Person
+          <select bind:value={boxPerson} required>
+            {#each withoutBox as u (u.username)}<option value={u.username}>{u.name || u.username}, {u.username}@{boxes.domain}</option>{/each}
+          </select>
+        </label>
+        <div class="buttons"><Button type="submit" disabled={boxBusy}>Add</Button><Button kind="plain" onclick={() => (addingBox = false)}>Cancel</Button></div>
+      </form>
+    </Drawer>
+  {/if}
+
+  {#if box}
+    {@const m = box}
+    <Drawer title={m.address} subtitle={`${m.description || m.name}, ${bytes(m.used)} of mail`} onclose={closeBox}>
+      {#if boxError}<p class="fail" role="alert">{boxError}</p>{/if}
+      {#if secret}
+        <div class="token" role="status">
+          <p><strong>Mail password for {secret.description}</strong>, shown only now. In the mail app: login {m.address} with this password, server {boxes?.host}, IMAP port {boxes?.imapPort} and SMTP port {boxes?.smtpPort}, both with TLS.</p>
+          <div class="copy">
+            <code class="mono">{secret.value}</code>
+            <Button kind="outline" size="sm" onclick={() => copy(secret!.value)}>{copied || "Copy"}</Button>
+            <Button kind="plain" size="sm" onclick={() => (secret = null)}>Done</Button>
+          </div>
+        </div>
+      {/if}
+      {#if m.person === "active"}
+        <form class="form" onsubmit={addMailPassword}>
+          <label class="field">New mail password<input bind:value={passwordFor} required maxlength="100" placeholder="where it is used, e.g. Phone" autocomplete="off" /><small>one for each device, so one can go without the others</small></label>
+          <div class="buttons"><Button type="submit" disabled={boxBusy}>Make a password</Button></div>
+        </form>
+      {:else}
+        <p class="hint">{m.person === "locked" ? `${m.description || m.name} is locked: no mail password until an admin unlocks them.` : "The person is removed. Their mail stays here until the mailbox is removed."}</p>
+      {/if}
+      <section class="help" aria-labelledby="h-mail-passwords">
+        <h3 id="h-mail-passwords">Mail apps</h3>
+        <ul>
+          {#each m.passwords as p (p.id)}
+            <li><span><strong>{p.description}</strong><small>password made {new Date(p.created).toLocaleDateString()}</small></span><Button kind="outline" size="sm" disabled={boxBusy} onclick={() => removeMailPassword(p.id)}>Remove</Button></li>
+          {:else}
+            <li><span><small>None yet: mail arrives, but no mail app can read it.</small></span></li>
+          {/each}
+        </ul>
+      </section>
+      <section class="help" aria-labelledby="h-mailbox-remove">
+        <h3 id="h-mailbox-remove">Remove the mailbox</h3>
+        {#if removingBox}
+          <p class="ask">Remove {m.address} and every mail in it? This cannot be undone, and mail to it bounces.</p>
+          <div class="buttons"><Button kind="warn" size="sm" disabled={boxBusy} onclick={removeBox}>Remove</Button><Button kind="plain" size="sm" onclick={() => (removingBox = false)}>Keep</Button></div>
+        {:else}
+          <ul><li><span><strong>{bytes(m.used)} of mail</strong><small>Gone for good with the mailbox.</small></span><Button kind="warn" size="sm" disabled={boxBusy} onclick={() => (removingBox = true)}>Remove</Button></li></ul>
+        {/if}
+      </section>
+    </Drawer>
+  {/if}
+
   {#if current && admin}
     {#key current.name}
     <GroupDrawer
@@ -939,6 +1147,13 @@
   .in {
     flex: 0 1 auto;
     justify-content: flex-end;
+  }
+  /* A long list of names moves below the text instead of squeezing it. */
+  .finding {
+    flex-wrap: wrap;
+  }
+  .finding .who {
+    flex-basis: 16rem;
   }
   .acts {
     flex: none;

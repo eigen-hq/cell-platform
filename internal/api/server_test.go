@@ -54,6 +54,11 @@ type fakeIdentity struct {
 	policy  authentik.LoginPolicy
 	// access holds who passes which app's login, as {username, app}.
 	access map[[2]string]bool
+	// made counts the accounts made, for their fixed ids.
+	made int
+	// inviting and release, if set, hold InviteUser before it reads the
+	// person.
+	inviting, release chan struct{}
 }
 
 func newFakeIdentity() *fakeIdentity {
@@ -77,6 +82,8 @@ func (f *fakeIdentity) CreateUser(_ context.Context, u authentik.User, _ string)
 		return u, &authentik.Error{Status: http.StatusBadRequest, Body: `{"username":["user with this username already exists."]}`}
 	}
 	u.Active = true
+	f.made++
+	u.UID = fmt.Sprint("uid-", f.made)
 	f.users[u.Username] = u
 	return u, nil
 }
@@ -173,6 +180,10 @@ func (f *fakeIdentity) setMail(m authentik.Mail) {
 }
 
 func (f *fakeIdentity) InviteUser(_ context.Context, username string, valid time.Duration) (authentik.Invite, error) {
+	if f.inviting != nil {
+		f.inviting <- struct{}{}
+		<-f.release
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	u, ok := f.users[username]
@@ -1058,12 +1069,15 @@ func TestTokens(t *testing.T) {
 	if err != nil || c.Username != "alice" || c.ID != "u1" || c.Role != RoleAgent {
 		t.Fatalf("good token: %+v %v", c, err)
 	}
-	if _, err := tokens.Check(context.Background(), good); err != nil || calls != 1 {
-		t.Errorf("cached check: %v, %d userinfo calls", err, calls)
+	checked := now
+	now = now.Add(10 * time.Second)
+	// A cached login keeps the time of its check: a followed log counts from it.
+	if c, err := tokens.Check(context.Background(), good); err != nil || calls != 1 || !c.Checked.Equal(checked) {
+		t.Errorf("cached check: %v, %d userinfo calls, checked %v", err, calls, c)
 	}
-	now = now.Add(31 * time.Second)
-	if _, err := tokens.Check(context.Background(), good); err != nil || calls != 2 {
-		t.Errorf("after the TTL: %v, %d userinfo calls", err, calls)
+	now = now.Add(21 * time.Second)
+	if c, err := tokens.Check(context.Background(), good); err != nil || calls != 2 || !c.Checked.Equal(now) {
+		t.Errorf("after the TTL: %v, %d userinfo calls, checked %v", err, calls, c)
 	}
 	if _, err := tokens.Check(context.Background(), otherApp); err == nil || !strings.Contains(err.Error(), "not for [cell-api cell-console]") {
 		t.Errorf("token of another app: %v", err)

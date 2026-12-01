@@ -242,7 +242,7 @@ func (c *Client) SecondFactors(ctx context.Context) (map[string]int, error) {
 	out := map[string]int{}
 	for _, u := range users {
 		name := fmt.Sprint(u["username"])
-		if internalUser(name) || strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+		if internalUser(name) || serviceAccount(u) {
 			continue
 		}
 		var devices []map[string]any

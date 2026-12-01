@@ -1,12 +1,19 @@
 package api
 
 import (
+	"bufio"
 	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -309,9 +316,28 @@ func TestDiagnosisReads(t *testing.T) {
 	if code, body := h.do("GET", "/v0/apps/notes/logs?tail=10&previous=true", "agent", nil); code != 200 || body != "fake logs" {
 		t.Errorf("logs: %d %v", code, body)
 	}
+	// People follow a log as it grows. A run that ended does not grow.
+	if code, body := h.do("GET", "/v0/apps/notes/logs?follow=true", "admin", nil); code != 200 || body != "fake logs" {
+		t.Errorf("followed log: %d %v", code, body)
+	}
+	// HEAD goes through the GET handler: a followed log would stay open behind its headers.
+	head, _ := http.NewRequest("HEAD", h.srv.URL+"/v0/apps/notes/logs?follow=true", nil)
+	head.Header.Set("Authorization", "Bearer admin")
+	if resp, err := h.srv.Client().Do(head); err != nil {
+		t.Fatal(err)
+	} else if _ = resp.Body.Close(); resp.StatusCode != 400 {
+		t.Errorf("HEAD of a followed log: %d", resp.StatusCode)
+	}
+	for path, want := range map[string]int{"/v0/apps/notes/logs?follow=true&previous=true": 400, "/v0/apps/notes/logs?follow=maybe": 400} {
+		if code, _ := h.do("GET", path, "admin", nil); code != want {
+			t.Errorf("%s: %d, want %d", path, code, want)
+		}
+	}
 	for path, want := range map[string]int{
 		"/v0/apps/notes/logs?pod=nope": 404, "/v0/apps/notes/logs?tail=0": 400,
 		"/v0/apps/notes/logs?previous=maybe": 400,
+		// An agent's call must end: it reads the end of a log.
+		"/v0/apps/notes/logs?follow=true": 400,
 		// Only the app the agent's task is about.
 		"/v0/apps/gone/logs": 403, "/v0/apps/other/pods": 403, "/v0/apps/other/events": 403, "/v0/apps/other": 403,
 	} {
@@ -415,4 +441,124 @@ func TestInstallFromManifest(t *testing.T) {
 	if len(created) != 0 {
 		t.Errorf("the API created apps: %v", created)
 	}
+}
+
+// A followed log that breaks after its first lines must not end like a
+// whole one, and no error text may land in it.
+func TestBrokenLogStream(t *testing.T) {
+	s := &Server{Log: slog.New(slog.DiscardHandler)}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = s.live(r.Context(), w, r, io.MultiReader(strings.NewReader("one\n"), iotest.ErrReader(errors.New("upstream broke"))))
+	}))
+	defer srv.Close()
+	resp, err := srv.Client().Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err == nil || string(body) != "one\n" {
+		t.Errorf("broken stream read as %q, %v; want the first line and an error", body, err)
+	}
+}
+
+// A followed log ends when its time is up, cleanly: the client asks again.
+// A line the log had buffered by then stays unsent.
+func TestFollowedLogTimesOut(t *testing.T) {
+	s := &Server{Log: slog.New(slog.DiscardHandler)}
+	read := make(chan struct{}) // the client has the first line
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, timeUp := context.WithCancel(r.Context())
+		defer timeUp()
+		pr, pw := io.Pipe()
+		defer func() { _ = pr.Close() }()
+		go func() {
+			_, _ = pw.Write([]byte("one\n"))
+			select {
+			case <-read:
+			case <-ctx.Done():
+			}
+			timeUp()
+			_, _ = pw.Write([]byte("late\n"))
+			_ = pw.CloseWithError(ctx.Err())
+		}()
+		_ = s.live(ctx, w, r, pr)
+	}))
+	defer srv.Close()
+	client := srv.Client()
+	client.Timeout = 10 * time.Second
+	resp, err := client.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	br := bufio.NewReader(resp.Body)
+	first, err := br.ReadString('\n')
+	close(read)
+	if err != nil || first != "one\n" {
+		t.Fatalf("first line: %q, %v", first, err)
+	}
+	if rest, err := io.ReadAll(br); err != nil || len(rest) > 0 {
+		t.Errorf("after the time was up: %q, %v; want nothing and a clean end", rest, err)
+	}
+}
+
+// A client that stops reading cannot keep a followed log open past its time.
+func TestFollowedLogStalledReader(t *testing.T) {
+	s := &Server{Log: slog.New(slog.DiscardHandler)}
+	done := make(chan error, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Millisecond)
+		defer cancel()
+		done <- s.live(ctx, w, r, endless{})
+	}))
+	defer srv.Close()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "GET / HTTP/1.1\r\nHost: cell\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	select { // the client never reads
+	case err := <-done:
+		if err != nil {
+			t.Errorf("live: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stalled reader held the followed log open")
+	}
+}
+
+// A GET has no body. One that announces a body and never sends it is
+// refused at once, before its login: Go would wait for that body first.
+func TestWithheldBody(t *testing.T) {
+	h := newHarness(t, installed("notes", "oidc"))
+	for _, auth := range []string{"Authorization: Bearer admin\r\n", ""} {
+		conn, err := net.Dial("tcp", h.srv.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		if _, err := io.WriteString(conn, "GET /v0/apps/notes/logs?follow=true HTTP/1.1\r\nHost: cell\r\n"+auth+"Content-Length: 10\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if status, err := bufio.NewReader(conn).ReadString('\n'); err != nil {
+			t.Errorf("%q: no answer while the body is withheld: %v", auth, err)
+		} else if !strings.HasPrefix(status, "HTTP/1.1 400") {
+			t.Errorf("%q: %q, want 400", auth, status)
+		}
+	}
+}
+
+// endless is a log that never stops growing.
+type endless struct{}
+
+func (endless) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	return len(p), nil
 }

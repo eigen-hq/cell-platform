@@ -52,7 +52,11 @@ func TestActionRecordKeepsRefusals(t *testing.T) {
 		{"POST", "/v0/apps/notes/restart", "forged"},
 		{"POST", "/v0/apps/wiki/restart", "viewer"}, // a repeat in the same minute
 	} {
-		if code, _ := h.do(call.method, call.path, call.token, map[string]any{}); code != 401 && code != 403 {
+		var body any // a GET has none
+		if call.method == "POST" {
+			body = map[string]any{}
+		}
+		if code, _ := h.do(call.method, call.path, call.token, body); code != 401 && code != 403 {
 			t.Fatalf("%s %s as %q: %d", call.method, call.path, call.token, code)
 		}
 	}
@@ -257,7 +261,7 @@ func TestAssistantCalls(t *testing.T) {
 		t.Errorf("ask: %d %v", code, body)
 	}
 	for _, call := range [][2]string{{"GET", "/v0/users"}, {"POST", "/v0/apps/notes/restart"}, {"POST", "/v0/changes/x/approve"}} {
-		if code, body := h.do(call[0], call[1], "assistant", map[string]any{}); code != 403 || !strings.Contains(fmt.Sprint(body), "an assistant may not") {
+		if code, body := h.do(call[0], call[1], "assistant", nil); code != 403 || !strings.Contains(fmt.Sprint(body), "an assistant may not") {
 			t.Errorf("%s %s: %d %v", call[0], call[1], code, body)
 		}
 	}

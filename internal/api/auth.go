@@ -94,7 +94,7 @@ func (t *Tokens) Check(ctx context.Context, token string) (*Caller, error) {
 	if via != "" && slices.Contains(info.Groups, cell.AgentGroup) {
 		return nil, errors.New("an agent's account has no assistant: it calls the API with a token of its own")
 	}
-	caller := Caller{ID: info.Sub, Username: info.Username, Groups: info.Groups, Role: RoleOf(info.Groups), Via: via}
+	caller := Caller{ID: info.Sub, Username: info.Username, Groups: info.Groups, Role: RoleOf(info.Groups), Via: via, Checked: now}
 	if caller.Groups == nil {
 		caller.Groups = []string{}
 	}

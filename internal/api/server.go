@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -63,6 +64,8 @@ type Caller struct {
 	Groups   []string `json:"groups"`
 	// Via is ViaAssistant for a call of the person's own assistant.
 	Via string `json:"via,omitempty"`
+	// Checked is when the identity last vouched for the login; zero when not known.
+	Checked time.Time `json:"-"`
 }
 
 // ViaAssistant marks a call a person's assistant makes through the MCP
@@ -154,6 +157,9 @@ type Server struct {
 	CheckDelivery func(ctx context.Context, domains []string) error
 	// DNS looks up the own mail server's records; nil means the system's.
 	DNS Resolver
+	// Mailboxes keeps people's mailboxes on the own mail server (E-120);
+	// nil answers 409.
+	Mailboxes Mailboxes
 	// CheckModels checks a model provider's key before it is taken; nil
 	// means a real request to the provider.
 	CheckModels func(ctx context.Context, p cell.ModelProvider) error
@@ -171,6 +177,12 @@ type Server struct {
 
 	grown  grown
 	rights rights
+	// mailMu keeps a new mail password and a person's lock, removal or
+	// second-factor reset apart, so none is made after its revocation, and
+	// an invite and a change of the address it goes to.
+	// ponytail: one lock for all people in the one API replica; per person
+	// or in the store if either grows.
+	mailMu sync.Mutex
 }
 
 // route is one operation of the API; the tests check the table against
@@ -214,6 +226,11 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/users/{name}/unlock", RoleAdmin, s.unlockUser},
 		{"DELETE", "/v0/users/{name}/sessions", RoleAdmin, s.endSessions},
 		{"DELETE", "/v0/users/{name}/authenticators", RoleAdmin, s.resetSecondFactor},
+		{"GET", "/v0/mailboxes", RoleAdmin, s.listMailboxes},
+		{"POST", "/v0/users/{name}/mailbox", RoleAdmin, s.createMailbox},
+		{"DELETE", "/v0/users/{name}/mailbox", RoleAdmin, s.removeMailbox},
+		{"POST", "/v0/users/{name}/mailbox/passwords", RoleAdmin, s.createMailPassword},
+		{"DELETE", "/v0/users/{name}/mailbox/passwords/{id}", RoleAdmin, s.removeMailPassword},
 		{"GET", "/v0/security", RoleAdmin, s.security},
 		{"GET", "/v0/actions", RoleAdmin, s.listActions},
 		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},
@@ -294,6 +311,18 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) wrap(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// A GET has no body. Go would wait for an announced one before any
+		// answer, so it is refused at once: the read ends now, and the
+		// connection closes after the answer.
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength != 0 {
+			if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+				writeError(w, errorf(http.StatusInternalServerError, "%v", err))
+				return
+			}
+			_ = r.Body.Close() // fails at once on a body not yet sent; the answer is the same
+			writeError(w, errorf(http.StatusBadRequest, "a %s request has no body", r.Method))
+			return
+		}
 		var c *Caller
 		if rt.role != "" {
 			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")

@@ -165,7 +165,7 @@ func TestRemoteAgents(t *testing.T) {
 	h.agentTask = "other-work"
 	for _, try := range []struct {
 		method, path string
-		body         map[string]any
+		body         any
 	}{
 		{"GET", "/v0/remote-agents/peer/tasks/r-1", nil},
 		{"POST", "/v0/remote-agents/peer/messages", map[string]any{"text": "more", "taskId": "r-1"}},

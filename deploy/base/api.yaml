@@ -373,6 +373,13 @@ spec:
                   name: mesh-oidc
                   key: client_secret
                   optional: true
+            # The own mail server's admin (E-120); without it, no mailboxes.
+            - name: MAIL_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cell-mail-admin
+                  key: password
+                  optional: true
           ports:
             - name: http
               containerPort: 8080

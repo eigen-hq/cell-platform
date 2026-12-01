@@ -556,7 +556,7 @@ func TestRevokeAppPasswords(t *testing.T) {
 // group change through the API.
 func TestPlatformAccountHidden(t *testing.T) {
 	api := newFakeAPI()
-	api.objects["core/users/"] = []map[string]any{{"pk": 7, "username": PlatformAccount}, {"pk": 9, "username": "alice", "groups_obj": []any{map[string]any{"name": "finance"}, map[string]any{"name": "authentik Admins"}}}}
+	api.objects["core/users/"] = []map[string]any{{"pk": 7, "username": PlatformAccount}, {"pk": 9, "uid": "u9", "username": "alice", "type": "service_account", "groups_obj": []any{map[string]any{"name": "finance"}, map[string]any{"name": "authentik Admins"}}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		q.Del("include_users")
@@ -567,7 +567,7 @@ func TestPlatformAccountHidden(t *testing.T) {
 	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
 	ctx := context.Background()
 	users, err := c.ListUsers(ctx)
-	if err != nil || len(users) != 1 || users[0].Username != "alice" || len(users[0].Groups) != 1 || users[0].Groups[0] != "finance" {
+	if err != nil || len(users) != 1 || users[0].Username != "alice" || users[0].UID != "u9" || !users[0].Machine || len(users[0].Groups) != 1 || users[0].Groups[0] != "finance" {
 		t.Errorf("users %v, err %v", users, err)
 	}
 	if _, err := c.CreateAppPassword(ctx, PlatformAccount); !errors.Is(err, ErrNotFound) {

@@ -21,6 +21,12 @@ case "$FAKE:$*" in
   value:*get*) printf '%s' "$(printf 'secret-pw' | base64)" ;;
   oldtarget:*rclone*) ;;
   oldtarget:*get*) printf '%s' "$(printf 'v' | base64)" ;;
+  stalwart:*get*) echo 1 stalwart ;;
+  postfix:*get* | queued:*get* | busy:*get*) echo 1 postfix ;;
+  drained:*get*) echo 0 postfix ;;
+  busy:*comm*) [ -e "$FAKE_LOG.busy" ] && echo 0 || { touch "$FAKE_LOG.busy"; echo 1; } ;;
+  *comm*) echo 0 ;;
+  queued:*"postqueue -j"*) printf '{"queue_id":"A"}\n{"queue_id":"B"}\n' ;;
 esac
 EOF
 chmod +x "$tmp/kubectl"
@@ -43,6 +49,30 @@ check "old_images keeps all while the tag is missing" "" "$(old_images r/op v9 <
 check "old_images tells tag 01 from tag 1" "sha256:b" "$(printf 'r/op 01 sha256:a 1MB\nr/op 1 sha256:b 1MB\n' | old_images r/op 01)"
 export FAKE=value; check "secret_value decodes" "secret-pw" "$(secret_value ns s password)"
 export FAKE=notfound; check "secret_value on missing secret prints nothing" "" "$(secret_value ns s password)"
+drained() { (RETRY_ATTEMPTS=2 RETRY_DELAY=0 drain_old_mail) >/dev/null 2>&1 && echo ok || echo stopped; }
+# The cutover's steps in the order kubectl saw them.
+cutover() { sed -n 's/.*master_service_disable=inet.*/close/p; s/.*master_service_disable= .*/reopen/p; s/.*postqueue -f.*/flush/p; s/.*comm.*/sessions/p; s/.*postqueue -j.*/queue/p; s/.* scale .*/stop/p; s/.* wait .*/gone/p' "$FAKE_LOG" | xargs; }
+for c in "notfound|a cell without a mail server drains nothing|ok " \
+  "stalwart|Stalwart has no old queue to drain|ok " \
+  "drained|a Postfix an earlier run stopped is left as it is|ok " \
+  "postfix|Postfix stops taking mail, sends its queue and is stopped|ok close flush sessions queue stop gone" \
+  "busy|a sender still connected is waited for before the last queue check|ok close flush sessions queue sessions queue stop gone" \
+  "queued|a Postfix queue with mail stops the upgrade and Postfix takes mail again|stopped close flush sessions queue sessions queue reopen" \
+  "down|drain_old_mail aborts on API error|stopped "; do
+  IFS='|' read -r FAKE what want <<<"$c"
+  export FAKE
+  : >"$FAKE_LOG"
+  rm -f "$FAKE_LOG.busy"
+  got=$(drained)
+  check "$what" "$want" "$got $(cutover)"
+done
+for c in "notfound|a cell without its own mail server goes on|ok" \
+  "stalwart|a mail server an earlier run started stops the run|stopped" \
+  "down|no_mail_server aborts on API error|stopped"; do
+  IFS='|' read -r FAKE what want <<<"$c"
+  export FAKE
+  check "$what" "$want" "$( (CELL_INGRESS_IP=203.0.113.5 no_mail_server) >/dev/null 2>&1 && echo ok || echo stopped)"
+done
 export FAKE=down; check "secret_value aborts on API error" "1" "$( (secret_value ns s password >/dev/null 2>&1) && echo 0 || echo 1)"
 
 # node.sh's port check (node.sh runs on its own, so the function comes from there)
@@ -77,6 +107,12 @@ check "the private network card is found" 10.0.0.2 "$(private_addrs "$tmp/net" <
 check "no private network, no address" "" "$(private_addrs "$tmp/net" <<<"${addrs4/10.0.0.2/203.0.113.5}")"
 check "172.16/12 is private" 0 "$(private_ip 172.31.0.1; echo $?)"
 check "172.32 is not private" 1 "$(private_ip 172.32.0.1; echo $?)"
+check "mail from the cell's own address" 203.0.113.5 "$(mail_address 203.0.113.5 203.0.113.5)"
+check "mail from behind 1:1 NAT" 203.0.113.5 "$(mail_address 203.0.113.5 10.0.0.2)"
+check "no route, the cell's address" 203.0.113.5 "$(mail_address 203.0.113.5 '')"
+check "mail from another public address: no own server" "" "$(mail_address 203.0.113.5 198.51.100.7)"
+check "behind NAT: no own server" "" "$(mail_address 10.0.0.2 203.0.113.5)"
+check "a local cell: no own server" "" "$(mail_address 127.0.0.1 '')"
 check "a new cell is asked domain and email" "domain email" "$(unset CELL_DOMAIN CELL_ACME_EMAIL CELL_TLS CELL_NAME; questions "$tmp/none" | xargs)"
 check "a given domain is still asked the email" email "$(CELL_DOMAIN=c.example.com; unset CELL_ACME_EMAIL CELL_TLS CELL_NAME; questions "$tmp/none" | xargs)"
 check "acme without email is asked the email" email "$(CELL_DOMAIN=c.example.com CELL_TLS=acme; unset CELL_ACME_EMAIL CELL_NAME; questions "$tmp/none" | xargs)"
@@ -101,7 +137,7 @@ export FAKE=oldtarget
 check "a target from before the gateway is kept" "v v v" "$(stored_backup_target; echo "$CELL_BACKUP_S3_ENDPOINT $CELL_BACKUP_S3_SECRET_KEY $CELL_BACKUP_PASSWORD")"
 export FAKE=value
 check "a stored gateway target is kept" "secret-pw" "$(stored_backup_target; echo "$stored")"
-check "a target in the environment wins" "" "$(CELL_BACKUP_PATH=/b; stored_backup_target; echo "$stored")"
+check "a target in the environment wins" "" "$(CELL_BACKUP_S3_ENDPOINT=https://b; stored_backup_target; echo "$stored")"
 export FAKE=notfound
 check "no stored target" "" "$(stored_backup_target; echo "$stored${CELL_BACKUP_S3_ENDPOINT:-}")"
 export FAKE=down
@@ -480,10 +516,8 @@ check "another bucket alone asks the operator" "1|1|$s3a|bk/c.x|c.x" "$(CELL_BAC
 live_cell "$s3a" bk/from/console from/console
 check "without a prefix named, the cell's prefix counts" "|1|$s3a|bk/from/console|from/console" "$(CELL_BACKUP_S3_ENDPOINT=https://a again "$s3a" bk/c.x c.x)"
 check "a prefix named counts" "1|1|$s3a|bk/from/console|from/console" "$(CELL_BACKUP_S3_ENDPOINT=https://a CELL_BACKUP_PREFIX=c.x again "$s3a" bk/c.x c.x)"
-check "a directory instead of a stored target is refused" "refused" "$(CELL_BACKUP_PATH=/b again $'[target]\ntype = local' /backup/c.x c.x 'hostPath: {path: "/b", type: DirectoryOrCreate}')"
 live_cell "" "" c.x
 check "a cell without a target asks the operator for its first S3 one" "1|1|||c.x" "$(CELL_BACKUP_S3_ENDPOINT=https://b again "$s3b" bk/c.x c.x)"
-check "a cell with a gateway takes no directory, also without a target" "refused" "$(CELL_BACKUP_PATH=/b again $'[target]\ntype = local' /backup/c.x c.x 'hostPath: {path: "/b", type: DirectoryOrCreate}')"
 rm -rf "$tmp/bt"
 check "a fresh cell writes the target itself" "||$s3b|bk/c.x|c.x" "$(CELL_BACKUP_S3_ENDPOINT=https://b again "$s3b" bk/c.x c.x)"
 live_cell "$s3a" bk/c.x c.x

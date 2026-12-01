@@ -316,7 +316,8 @@ paths:
       operationId: removeUser
       description: |
         Removes a person from the cell: their account, sessions, app
-        passwords and an open invite end. A token already checked keeps
+        passwords, mail passwords and an open invite end. Their mailbox
+        stays, with its mail, until `DELETE /v0/users/{name}/mailbox`. A token already checked keeps
         working until the API's short cache of it runs out. Admins cannot
         remove themselves (another admin can), superusers (managed in the
         identity itself) or service accounts (the platform's).
@@ -369,7 +370,9 @@ paths:
         person, also more than once; a new invite replaces it. Superusers
         and service accounts get none. An invite is also the reset link
         of someone who lost their password; a locked account gets none
-        (409) until it is unlocked.
+        (409) until it is unlocked. On a cell with its own mail server an
+        address on the cell's domain must be the person's own
+        (`<username>@<domain>`); another mailbox there gets no invite (409).
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: Invited., content: {application/json: {schema: {$ref: "#/components/schemas/Invite"}}}}
@@ -384,7 +387,8 @@ paths:
       operationId: lockUser
       description: |
         Locks a person out: no sign-in, and their open invite, app
-        passwords, tokens and identity sessions end. Apps keep their own
+        passwords, mail passwords, tokens and identity sessions end; their
+        mail stays. Apps keep their own
         sessions until those run out, and a token already checked keeps
         working until the API's short cache of it runs out. Admins cannot
         lock themselves; superusers and service accounts are refused.
@@ -433,7 +437,8 @@ paths:
         app passwords and the sessions end too: the way back in is a reset
         link (`POST /v0/users/{name}/invite`), which sets a new password;
         with a second factor required, the next sign-in sets up a new one.
-        Someone without a device keeps their password. Not on oneself.
+        Someone without a device keeps their password. Their mailbox's
+        passwords end in any case; the mail stays. Not on oneself.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: Removed., content: {application/json: {schema: {$ref: "#/components/schemas/Removed"}}}}
@@ -441,6 +446,84 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/mailboxes:
+    get:
+      operationId: listMailboxes
+      description: |
+        The people's mailboxes on the cell's own mail server, by name, and
+        the server mail clients use: IMAP and SMTP, both with TLS, the
+        address as login and an app password of the mailbox. 409 on a cell
+        without its own mail server.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The mailboxes., content: {application/json: {schema: {$ref: "#/components/schemas/Mailboxes"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/mailbox:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: createMailbox
+      description: |
+        Gives a person the mailbox `<username>@<cell domain>`, without a
+        password yet. The username must be a plain address (lowercase
+        letters, digits and . _ -); names the mail server needs itself,
+        such as postmaster, are refused, as are superusers and machine
+        accounts. Mail reaches it once the domain's MX record points at the
+        server (`GET /v0/mail`).
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: Created., content: {application/json: {schema: {$ref: "#/components/schemas/Mailbox"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeMailbox
+      description: Removes a mailbox with all its mail. It cannot be undone.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/mailbox/passwords:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: createMailPassword
+      description: |
+        Makes a password for one mail client of the person's mailbox. The
+        answer holds it, once; nothing shows it again. Refused while the
+        person is locked, and for a mailbox an earlier person of the same
+        username left (listed as removed): remove that mailbox first.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/MailPasswordRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: Created., content: {application/json: {schema: {$ref: "#/components/schemas/NewMailPassword"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/users/{name}/mailbox/passwords/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+      - {name: id, in: path, required: true, schema: {type: string, maxLength: 64}}
+    delete:
+      operationId: removeMailPassword
+      description: Ends one password of the mailbox; the mail client using it is out.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/security:
     get:
       operationId: getSecurity
@@ -660,6 +743,7 @@ paths:
         - {name: container, in: query, description: "Default: the pod's first container.", schema: {type: string}}
         - {name: tail, in: query, schema: {type: integer, minimum: 1, maximum: 5000, default: 200}}
         - {name: previous, in: query, description: The container's previous run (after a crash)., schema: {type: boolean, default: false}}
+        - {name: follow, in: query, x-agent: false, description: "Keep the answer open and send each new line as it comes, until the caller hangs up or 15 minutes after the last check of the login (then ask again). For people only (an agent's call must end), not with previous.", schema: {type: boolean, default: false}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -1083,9 +1167,13 @@ paths:
     put:
       operationId: setBackupTarget
       description: |
-        Sets an S3 bucket as the backup target. The cell first checks it: it
-        writes and deletes a small object under `<bucket>/<prefix>`. Only
-        if that works does the target change; otherwise it stays as it was.
+        Sets the backup target: an S3 bucket, an SFTP server (such as a
+        Hetzner Storage Box), a WebDAV folder or an SMB share on a private
+        network. The cell first checks it: it writes and deletes a small
+        object under the target's path. For SFTP it first reads the
+        server's host keys and trusts only those from then on (`hostKeys`).
+        Only if the check works does the target change; otherwise it stays
+        as it was.
         The switch waits for running backups, restores and changes, and
         new ones wait until the gateway runs the new target. Follow the check at `GET /v0/backup-target`
         (`check.state`).
@@ -1747,6 +1835,51 @@ components:
       required: [removed]
       properties:
         removed: {type: integer, description: Second-factor devices removed.}
+    Mailboxes:
+      type: object
+      additionalProperties: false
+      required: [domain, host, imapPort, smtpPort, mailboxes]
+      properties:
+        domain: {type: string, description: "The domain of every address: <username>@<domain>."}
+        host: {type: string, description: "The server mail clients set for IMAP and SMTP."}
+        imapPort: {type: integer, description: "IMAP with TLS."}
+        smtpPort: {type: integer, description: "SMTP with TLS, for sending."}
+        mailboxes: {type: array, items: {$ref: "#/components/schemas/Mailbox"}}
+    Mailbox:
+      type: object
+      additionalProperties: false
+      required: [name, address, description, created, used, passwords, person]
+      properties:
+        name: {type: string, description: "The person's username."}
+        address: {type: string, description: "Also the login of mail clients."}
+        description: {type: string, description: "The person's name when the mailbox was made."}
+        created: {type: string, format: date-time}
+        used: {type: integer, description: "Bytes of mail."}
+        passwords: {type: array, items: {$ref: "#/components/schemas/MailPassword"}}
+        person: {type: string, enum: [active, locked, removed], description: "removed: the person is gone, the mail is left; also when a later person took over the username."}
+    MailPassword:
+      type: object
+      additionalProperties: false
+      required: [id, description, created]
+      properties:
+        id: {type: string}
+        description: {type: string, description: "Where it is used, such as Phone."}
+        created: {type: string, format: date-time}
+    NewMailPassword:
+      type: object
+      additionalProperties: false
+      required: [id, description, created, secret]
+      properties:
+        id: {type: string}
+        description: {type: string}
+        created: {type: string, format: date-time}
+        secret: {type: string, description: "The password; shown only here."}
+    MailPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [description]
+      properties:
+        description: {type: string, minLength: 1, maxLength: 100, description: "Where it is used, such as Phone."}
     UserRequest:
       type: object
       additionalProperties: false
@@ -2163,13 +2296,13 @@ components:
             from: {type: string, description: "Its sender."}
             records:
               type: array
-              description: The DNS records receivers check before they take its mail.
+              description: The DNS records receivers check before they take its mail, and MX, which brings mail for the domain to it.
               items:
                 type: object
                 additionalProperties: false
                 required: [type, name, value, set]
                 properties:
-                  type: {type: string, enum: [TXT, A, AAAA, PTR]}
+                  type: {type: string, enum: [TXT, A, AAAA, PTR, MX]}
                   name: {type: string, description: "The name, for PTR the address (set at the hosting provider)."}
                   value: {type: string}
                   set: {type: boolean, description: "DNS answers with it now."}
@@ -2225,11 +2358,18 @@ components:
       required: [configured]
       properties:
         configured: {type: boolean, description: Backups have somewhere to go.}
-        kind: {type: string, enum: [s3, local, other], description: "s3: a bucket; local: a directory on the first machine; other: another rclone remote."}
+        kind: {type: string, enum: [s3, sftp, webdav, smb, local, other], description: "s3: a bucket; sftp: an SFTP server; webdav: a WebDAV folder; smb: an SMB share; local: a directory on the first machine; other: another rclone remote."}
         where: {type: string, description: The target in words.}
-        endpoint: {type: string, description: s3 only.}
+        endpoint: {type: string, description: "s3: the endpoint; webdav: the folder's URL."}
         region: {type: string, description: s3 only.}
         bucket: {type: string, description: s3 only.}
+        host: {type: string, description: sftp and smb.}
+        port: {type: integer, description: sftp and smb.}
+        user: {type: string, description: "sftp, webdav and smb; not for viewers."}
+        share: {type: string, description: smb only.}
+        domain: {type: string, description: smb only.}
+        vendor: {type: string, description: webdav only.}
+        hostKeys: {type: array, items: {type: string}, description: "sftp only: the server's host keys the cell trusts, as type and SHA256 fingerprint (ssh-ed25519 SHA256:...). Compare them with the ones the provider publishes."}
         prefix: {type: string, description: "Path in the target, also without one: the default for the next."}
         accessKey: {type: string, description: "s3 only: the access key id; its secret stays in the cell."}
         check: {$ref: "#/components/schemas/BackupCheck"}
@@ -2247,14 +2387,23 @@ components:
     BackupTargetRequest:
       type: object
       additionalProperties: false
-      required: [endpoint, bucket, accessKey, secretKey]
+      description: "The fields of the chosen type; the API refuses a request that misses one (400)."
       properties:
-        endpoint: {type: string, description: "https URL with a host only, such as https://fsn1.your-objectstorage.com. Plain http only with privateNetwork and an address of a private network as the host."}
-        region: {type: string, description: "Default: us-east-1."}
-        bucket: {type: string}
-        accessKey: {type: string}
-        secretKey: {type: string, description: Stays in the cell; no answer holds it.}
-        prefix: {type: string, description: "Path in the bucket; default: the current one (the cell's domain)."}
+        type: {type: string, enum: [s3, sftp, webdav, smb], description: "Default: s3."}
+        endpoint: {type: string, description: "s3: an https URL with a host only, such as https://fsn1.your-objectstorage.com. webdav: the folder's https URL, such as https://cloud.example.com/remote.php/dav/files/backup/. Plain http only with privateNetwork and an address of a private network as the host."}
+        region: {type: string, description: "s3; default: us-east-1."}
+        bucket: {type: string, description: s3.}
+        accessKey: {type: string, description: s3.}
+        secretKey: {type: string, description: "s3; stays in the cell, no answer holds it."}
+        host: {type: string, description: "sftp: a host name or IP address, such as u123456.your-storagebox.de. smb: an IP address of a private network."}
+        port: {type: integer, minimum: 1, maximum: 65535, description: "sftp (default 22; a Storage Box: 23) and smb (default 445)."}
+        user: {type: string, description: "sftp, webdav and smb."}
+        password: {type: string, description: "sftp (or privateKey), webdav and smb; stays in the cell, no answer holds it."}
+        privateKey: {type: string, description: "sftp: an OpenSSH or PEM private key without a passphrase, the whole file; stays in the cell."}
+        share: {type: string, description: smb.}
+        domain: {type: string, description: "smb, optional; such as WORKGROUP."}
+        vendor: {type: string, enum: [nextcloud, owncloud, other], description: "webdav; default: other."}
+        prefix: {type: string, description: "Path in the target (below the bucket or share); default: the current one (the cell's domain)."}
         privateNetwork: {type: boolean, description: "Allows a plain http endpoint, on purpose: its host must be an IP address of a private network (10/8, 172.16/12, 192.168/16, loopback, link-local, 100.64/10, fc00::/7), never a host name. Ignored for https."}
     RemoteAgent:
       type: object

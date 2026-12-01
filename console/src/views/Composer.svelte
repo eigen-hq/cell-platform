@@ -209,12 +209,14 @@
   }
   .hint {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 7px;
     margin: 14px 0 0 4px;
     font-size: 12.5px;
     color: var(--color-muted);
+  }
+  .hint > :global(svg) {
+    flex: none;
   }
   .hint.warn {
     color: var(--color-warn-text);
