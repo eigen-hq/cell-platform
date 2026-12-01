@@ -186,6 +186,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Organization | `TestConsoleLogin` (`organization.spec.ts`); `TestIdentity`, `TestChangeGroupMembers` | passed (2026-11-27) |
 | Overview | `TestConsoleLogin` (`home.spec.ts`); `console/unit/home.test.ts` | passed (2026-11-27) |
 | Pods and logs per app | `TestConsoleLogin` (`apps.spec.ts`); `go test ./internal/api` `TestDiagnosisReads`, `TestPodUsage` | not yet: daily run; usage live on the test cell (2026-11-27) |
+| A container's log, followed live (people only, not agents) | `go test ./internal/api` `TestDiagnosisReads`, `TestBrokenLogStream`; `go test ./internal/agent` `TestOperations` | passed locally (2026-12-01); not yet: against a cell |
 | Update an app from the console | `TestConsoleLogin` (`apps.spec.ts`) | not yet: daily run |
 | Package from the console | `TestConsoleLogin` (`apps.spec.ts`); `console/unit/package.test.ts` | not yet: daily run |
 | Live events in the console | `TestConsoleLogin` (`home.spec.ts`); `console/unit/live.test.ts` | not yet: daily run |

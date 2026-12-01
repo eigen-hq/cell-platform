@@ -106,6 +106,9 @@ func parseOperation(doc map[string]any, method, path string, item, o map[string]
 	params, _ := item["parameters"].([]any)
 	more, _ := o["parameters"].([]any)
 	for _, p := range append(slices.Clone(params), more...) {
+		if raw, _ := p.(map[string]any); raw["x-agent"] == false {
+			continue // for people only
+		}
 		p, err := inline(doc, p, 0)
 		if err != nil {
 			return op, err

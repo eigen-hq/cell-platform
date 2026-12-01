@@ -184,6 +184,23 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 			return errorf(http.StatusBadRequest, "previous must be true or false")
 		}
 	}
+	// People follow a log as it grows. A run that ended does not grow, and
+	// an agent's call must end: it reads the end of a log.
+	follow := false
+	if v := q.Get("follow"); v != "" {
+		if follow, err = strconv.ParseBool(v); err != nil {
+			return errorf(http.StatusBadRequest, "follow must be true or false")
+		}
+	}
+	if follow && previous {
+		return errorf(http.StatusBadRequest, "the previous run has ended: it cannot be followed")
+	}
+	if follow && agentOf(r.Context()) != nil {
+		return errorf(http.StatusBadRequest, "an agent reads the end of a log; following it is for people")
+	}
+	if follow && r.Method == http.MethodHead { // the stream would stay open behind the headers
+		return errorf(http.StatusBadRequest, "a followed log has no end: ask for it with GET")
+	}
 	var pod *corev1.Pod
 	for i := range pods {
 		if q.Get("pod") == "" || pods[i].Name == q.Get("pod") {
@@ -201,18 +218,67 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 	if container == "" && len(pod.Spec.Containers) > 0 {
 		container = pod.Spec.Containers[0].Name
 	}
-	limit := int64(512 << 10)
-	stream, err := s.Pods.Pods(ns).GetLogs(pod.Name, &corev1.PodLogOptions{
-		Container: container, TailLines: &tail, Previous: previous, LimitBytes: &limit,
-	}).Stream(r.Context())
+	opts := &corev1.PodLogOptions{Container: container, TailLines: &tail, Previous: previous, Follow: follow}
+	if !follow { // a followed log has no end: the tail bounds what comes first
+		limit := int64(512 << 10)
+		opts.LimitBytes = &limit
+	}
+	stream, err := s.Pods.Pods(ns).GetLogs(pod.Name, opts).Stream(r.Context())
 	if err != nil {
 		return errorf(http.StatusBadRequest, "logs of %s/%s: %v", pod.Name, container, err)
 	}
 	defer func() { _ = stream.Close() }()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Cell-Pod", pod.Name)
-	_, err = io.Copy(w, stream)
-	return err
+	if !follow {
+		n, err := io.Copy(w, stream)
+		if err != nil && n > 0 && r.Context().Err() == nil {
+			s.broken(r, err)
+		}
+		if n > 0 {
+			return nil // the client went away
+		}
+		return err
+	}
+	s.live(w, r, stream)
+	return nil
+}
+
+// live sends a followed log piece by piece as it comes, the headers at
+// once, so a quiet container does not keep the client waiting for them.
+func (s *Server) live(w http.ResponseWriter, r *http.Request, stream io.Reader) {
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	rc := http.NewResponseController(w)
+	err := rc.Flush()
+	if err == nil {
+		_, err = io.Copy(flushing{w, rc}, stream)
+	}
+	if err != nil && r.Context().Err() == nil { // not just a client that went away
+		s.broken(r, err)
+	}
+}
+
+// broken ends an answer whose log broke after its first bytes went out: an
+// error can no longer replace the text, and JSON after it would read as
+// part of the log. The cut connection tells the client it is incomplete.
+func (s *Server) broken(r *http.Request, err error) {
+	s.log().Error("log stream broke", "path", r.URL.Path, "error", err)
+	panic(http.ErrAbortHandler)
+}
+
+// flushing sends every write to the client at once.
+type flushing struct {
+	w  io.Writer
+	rc *http.ResponseController
+}
+
+func (f flushing) Write(p []byte) (int, error) {
+	n, err := f.w.Write(p)
+	if err == nil {
+		err = f.rc.Flush()
+	}
+	return n, err
 }
 
 type eventView struct {

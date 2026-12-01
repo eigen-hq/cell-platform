@@ -2,11 +2,16 @@ package api
 
 import (
 	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -309,9 +314,28 @@ func TestDiagnosisReads(t *testing.T) {
 	if code, body := h.do("GET", "/v0/apps/notes/logs?tail=10&previous=true", "agent", nil); code != 200 || body != "fake logs" {
 		t.Errorf("logs: %d %v", code, body)
 	}
+	// People follow a log as it grows. A run that ended does not grow.
+	if code, body := h.do("GET", "/v0/apps/notes/logs?follow=true", "admin", nil); code != 200 || body != "fake logs" {
+		t.Errorf("followed log: %d %v", code, body)
+	}
+	// HEAD goes through the GET handler: a followed log would stay open behind its headers.
+	head, _ := http.NewRequest("HEAD", h.srv.URL+"/v0/apps/notes/logs?follow=true", nil)
+	head.Header.Set("Authorization", "Bearer admin")
+	if resp, err := h.srv.Client().Do(head); err != nil {
+		t.Fatal(err)
+	} else if _ = resp.Body.Close(); resp.StatusCode != 400 {
+		t.Errorf("HEAD of a followed log: %d", resp.StatusCode)
+	}
+	for path, want := range map[string]int{"/v0/apps/notes/logs?follow=true&previous=true": 400, "/v0/apps/notes/logs?follow=maybe": 400} {
+		if code, _ := h.do("GET", path, "admin", nil); code != want {
+			t.Errorf("%s: %d, want %d", path, code, want)
+		}
+	}
 	for path, want := range map[string]int{
 		"/v0/apps/notes/logs?pod=nope": 404, "/v0/apps/notes/logs?tail=0": 400,
 		"/v0/apps/notes/logs?previous=maybe": 400,
+		// An agent's call must end: it reads the end of a log.
+		"/v0/apps/notes/logs?follow=true": 400,
 		// Only the app the agent's task is about.
 		"/v0/apps/gone/logs": 403, "/v0/apps/other/pods": 403, "/v0/apps/other/events": 403, "/v0/apps/other": 403,
 	} {
@@ -414,5 +438,24 @@ func TestInstallFromManifest(t *testing.T) {
 	}
 	if len(created) != 0 {
 		t.Errorf("the API created apps: %v", created)
+	}
+}
+
+// A followed log that breaks after its first lines must not end like a
+// whole one, and no error text may land in it.
+func TestBrokenLogStream(t *testing.T) {
+	s := &Server{Log: slog.New(slog.DiscardHandler)}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.live(w, r, io.MultiReader(strings.NewReader("one\n"), iotest.ErrReader(errors.New("upstream broke"))))
+	}))
+	defer srv.Close()
+	resp, err := srv.Client().Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err == nil || string(body) != "one\n" {
+		t.Errorf("broken stream read as %q, %v; want the first line and an error", body, err)
 	}
 }
