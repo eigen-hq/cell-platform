@@ -199,9 +199,8 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Tool gateway for all apps | API running | O-18, O-19, O-20 |
 | Tools from the API contract: every operation in `api/openapi.yaml` marked for agents is a tool with its description and schema; one catalog for the loop and for MCP; replaces the 12 hand-written tools | running for the loop (E-96); MCP with Interop | Neutral model API |
 | Agents as accounts with permissions per app: an `Agent` resource with its own account, instructions, tools, apps, model and budget; Ops and Packer become two of them; an agent can hand part of a task to another (a child task, with at most the rights and the remaining budget of its parent, nested to a fixed depth); every call in a task has only the rights that both the agent and the requester have | API running for accounts, kinds, apps, tools and instructions (E-97); open: model and budget per agent, child tasks, requester rights, console screen | Tools from the API contract |
-| Tools per agent (E-143, E-144): each agent gets the MCP tools of the apps it may use, changing with apps and permissions; calls go through the API, which records them | built, not yet verified on a cell | Tool gateway, agents as accounts |
 | Autonomy levels: agents apply changes the operator can undo themselves, with snapshot, checks and automatic rollback; a person decides deleting data or backups, uninstalling, restoring over the current state, unreviewed manifests, patches to source, needs or subdomain, spend, anything outside the cell and every widening of rights (E-95, replaces A-10); admins tighten per agent and kind of change | open | Checks on a change, agents as accounts |
-| Context index: people share entries (a text, a link or both) with everyone, groups or single people; people, their assistants and the agents working for them search what they may read (E-147) | built, not yet verified on a cell | Platform database |
+| Context index, the rest: share with single people, not only groups; agents read what other people wrote, within the requester's rights (E-147 reads only admins' entries) | open | Context index (E-147) |
 | Context from the apps: documents, tickets, people and their references across all apps, in the platform's database and storage; own apps write directly, third-party apps are indexed | open | Context index, data access per app |
 | Evals with real models: scenarios with a score per model and prompt | deliberately not now (E-89) | |
 
@@ -209,8 +208,7 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 
 | Feature | Status | Depends on |
 |---|---|---|
-| Your own assistant over MCP: platform tools and task tools (open, reply, read the answer) at `mcp.<domain>/mcp`; Claude and other MCP clients sign in through the cell's login (OAuth with refresh tokens); the person's token reaches the API, which accepts it only on the routes for assistants, records person and assistant, and refuses approving; checked with a real connector that registers, signs in and refreshes its token (E-140 to E-142) | built, not yet verified on a cell or with a real connector | Tools from the API contract, conversations |
-| Agent to agent (A2A): an agent card per agent of the cell; an adapter in the API maps a task of the cell to an A2A context and each run of the agent to an A2A task; a follow-up is a new A2A task in the same context, later results go out as push notifications; agents call outside agents an admin registered | open | Agents as accounts, conversations |
+| A2A, the rest: streaming and push notifications for later results; an API that lists the cell's agents and their cards (E-145, E-146 built without) | open | Agent to agent (E-145, E-146) |
 | Outside MCP servers for agents: an admin registers an MCP server outside the cell, its credential in a Secret; agents allowed to use it get its tools through the API; a tool an admin has not marked read-only is a proposal that needs approval and that the cell cannot undo | open | Tools per agent |
 
 ### Models
@@ -301,7 +299,7 @@ Only what the platform provides for it is listed here.
 | Try out a requested feature for yourself first | Personal trial version |
 | Give agents jobs in your own words | Tasks through the API |
 | Guided flows: someone joins, someone leaves, a team needs a tool, create a team, give a department an app, something is broken, get something back | Requests API; execution and approval in the platform |
-| Connect your own assistant | Tool gateway, tokens; later "Your own assistant over MCP" (platform and task tools, sign-in through the cell's login) |
+| Connect your own assistant | Tool gateway, tokens, your own assistant over MCP (E-140) |
 | Appearance per customer | - |
 | Mail, mailboxes, central launcher for all tools | - |
 
