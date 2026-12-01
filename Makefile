@@ -13,7 +13,7 @@ K3D := $(BIN)/k3d-$(K3D_VERSION)
 KUBECTL := $(BIN)/kubectl-$(KUBECTL_VERSION)
 FLUX := $(BIN)/flux-$(FLUX_VERSION)
 
-.PHONY: help tools cell-up cell-down status lint test e2e demo lima vm-test generate dr-test db-test console console-mock console-browser release
+.PHONY: help tools cell-up cell-down status lint check test test-pkg e2e demo lima vm-test generate dr-test db-test console console-mock console-browser release
 
 help:
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -62,14 +62,23 @@ console-browser: console
 lint: ## Static analysis (golangci-lint, default linters)
 	golangci-lint run ./...
 
-test: console lint ## Lint, unit and controller tests (envtest), console type check
+ENVTEST_ASSETS = KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/envtest -p path)"
+
+check: ## Fast check of what changed: format, vet, lint, unit tests, build (seconds, no cell)
+	test/check.sh
+
+test: console lint ## Full suite for a finished feature: lint, unit and envtest suites, console check (10-20 min)
 	deploy/lib_test.sh
 	go vet ./...
 # ponytail: the envtest suite runs about 10m serially; run tests in parallel if it grows
-	KUBEBUILDER_ASSETS="$$(go tool setup-envtest use $(ENVTEST_K8S_VERSION) --bin-dir $(BIN)/envtest -p path)" go test -timeout 20m ./...
+	$(ENVTEST_ASSETS) go test -timeout 20m ./...
 
-e2e: console-browser ## End-to-end tests against the local cell (with a browser for the console)
-	go test -tags e2e -count=1 -timeout 60m ./test/e2e/...
+test-pkg: ## One package with envtest: make test-pkg PKG=./internal/controller [RUN=TestName]
+	@[ -n "$(PKG)" ] || { echo "usage: make test-pkg PKG=./internal/controller [RUN=TestName]" >&2; exit 1; }
+	$(ENVTEST_ASSETS) go test -count=1 -timeout 20m -run '$(RUN)' $(PKG)
+
+e2e: console-browser ## End-to-end tests against the local cell; RUN=TestName runs one
+	go test -tags e2e -count=1 -timeout 60m -run '$(RUN)' ./test/e2e/...
 
 demo: cell-up ## Target demo on the local cell, step by step (docs/status.md)
 	test/demo.sh
