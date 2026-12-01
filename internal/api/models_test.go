@@ -21,7 +21,8 @@ import (
 func TestSetModels(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
-	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false {
+	// An agent gets budgetReached even then: it tells that usage counts.
+	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false || field(body, "budgetReached") != "" {
 		t.Fatalf("before: %d %v", code, body)
 	}
 	if code, _ := h.do("PUT", "/v0/models", "agent", map[string]any{"apiKey": "k1"}); code != 403 {

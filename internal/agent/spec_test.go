@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
@@ -60,6 +61,26 @@ func TestEffort(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got, _ := c.task(t, "board-diagnose-1"); turns != 15 || got.Status.Result != "stopped before an answer (15 model calls at low effort)" {
+		t.Errorf("%d turns: task %+v", turns, got.Status)
+	}
+}
+
+// An agent asks before each model call whether it reached its budget
+// (E-168): each call here costs 1 USD, and ops may spend 3.
+func TestBudget(t *testing.T) {
+	pending := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
+		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
+	budget := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-budget"},
+		Data: map[string]string{"budget.json": `{"currency":"USD","agents":{"ops":3},"prices":{"scripted":{"input":1000000,"output":0}}}`}}
+	turns := 0
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		turns++
+		return agenttest.Turn{Calls: []agenttest.Call{{Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
+	}, pending, budget)
+	if err := c.agent.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.task(t, "board-diagnose-1"); turns != 3 || got.Status.Result != "budget reached: agent ops spent 3.00 of its 3.00 USD this month" {
 		t.Errorf("%d turns: task %+v", turns, got.Status)
 	}
 }

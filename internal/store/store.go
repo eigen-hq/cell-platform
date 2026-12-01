@@ -105,6 +105,18 @@ var migrations = []string{
 	`alter table context_entries add column owner_id text not null default '';
 	alter table context_entries alter column owner_id drop default;
 	alter table context_entries add constraint context_entries_owner_id_check check (owner_id <> '') not valid`,
+	// One row per model call of an agent, at the transcript position its
+	// turn starts at (E-168).
+	`create table model_usage (
+		task text not null,
+		seq integer not null,
+		agent text not null,
+		model text not null,
+		input_tokens bigint not null check (input_tokens >= 0),
+		output_tokens bigint not null check (output_tokens >= 0),
+		at timestamptz not null default now(),
+		primary key (task, seq));
+	create index model_usage_at on model_usage (at)`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
@@ -466,6 +478,7 @@ type Memory struct {
 	notes   []Note
 	actions []Action
 	entries []ContextEntry
+	usage   []Usage
 	ids     int64
 }
 

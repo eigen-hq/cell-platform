@@ -287,6 +287,14 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.models;
     case "GET models/usage":
       return c.modelsUsage;
+    case "GET models/budget":
+      return c.modelsBudget;
+    case "PUT models/budget": {
+      // The mock checks nothing; the spend stays.
+      const { currency, monthly = 0, agents = {}, prices = {} } = body as S["ModelsBudget"];
+      c.modelsBudget = { currency, monthly, agents, prices, spent: c.modelsBudget.spent };
+      return c.modelsBudget;
+    }
     case "GET backup-target":
       return c.backupTarget;
     case "GET security":

@@ -79,10 +79,21 @@ type wireTool struct {
 	} `json:"function"`
 }
 
+// usage is what model calls used, as the API counts it (E-168), and the
+// model the gateway named in its answer.
+// ponytail: cache reads count at the full input price and cache writes at
+// 1.25 times it, Anthropic's 5-minute cache: an upper bound but for 1-hour
+// writes (2 times); price them apart when a provider's cache matters.
+type usage struct {
+	Model  string `json:"model,omitempty"`
+	Input  int64  `json:"inputTokens"`
+	Output int64  `json:"outputTokens"`
+}
+
 // complete asks the model for its next turn at an effort (low, medium,
 // high). stop is why the model ended it: "stop", "tool_calls", "length" or
-// "content_filter".
-func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effort string) (reply message, stop string, err error) {
+// "content_filter"; used is what the call used.
+func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effort string) (reply message, stop string, used usage, err error) {
 	req := struct {
 		Model     string        `json:"model"`
 		Messages  []wireMessage `json:"messages"`
@@ -107,23 +118,31 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 	}
 	body, err := json.Marshal(req)
 	if err != nil {
-		return message{}, "", err
+		return message{}, "", usage{}, err
 	}
 	out, err := m.post(ctx, body)
 	if err != nil {
-		return message{}, "", err
+		return message{}, "", usage{}, err
 	}
 	var res struct {
+		Model   string `json:"model"`
 		Choices []struct {
 			Message      wireMessage `json:"message"`
 			FinishReason string      `json:"finish_reason"`
 		} `json:"choices"`
+		Usage *struct {
+			Input  int64 `json:"prompt_tokens"`
+			Output int64 `json:"completion_tokens"`
+			Total  int64 `json:"total_tokens"`
+			// CacheWrite is in Input too: Anthropic's cache writes.
+			CacheWrite int64 `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
 	}
 	if err := json.Unmarshal(out, &res); err != nil {
-		return message{}, "", fmt.Errorf("answer of the gateway: %w", err)
+		return message{}, "", usage{}, fmt.Errorf("answer of the gateway: %w", err)
 	}
 	if len(res.Choices) == 0 {
-		return message{}, "", errors.New("answer of the gateway without a choice")
+		return message{}, "", usage{}, errors.New("answer of the gateway without a choice")
 	}
 	w := res.Choices[0].Message
 	reply = message{Role: "assistant", Text: w.Content, Reasoning: w.ReasoningContent, Signature: w.ReasoningSignature}
@@ -134,7 +153,16 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 		}
 		reply.Calls = append(reply.Calls, toolCall{ID: c.ID, Name: c.Function.Name, Args: args})
 	}
-	return reply, res.Choices[0].FinishReason, nil
+	// Gemini counts reasoning in total_tokens but not in completion_tokens;
+	// the gateway's own count takes the larger, as here. An answer without
+	// usage, or with no tokens in it, counts the most the call could use, so
+	// a budget still stops it: a token is at least a byte, and the output at
+	// most MaxTokens.
+	used = usage{Model: res.Model, Input: int64(len(body)), Output: int64(req.MaxTokens)}
+	if u := res.Usage; u != nil && u.Input+u.Output+u.Total > 0 {
+		used.Input, used.Output = u.Input+(u.CacheWrite+3)/4, max(u.Output, u.Total-u.Input)
+	}
+	return reply, res.Choices[0].FinishReason, used, nil
 }
 
 // post sends one request, again while the gateway is busy or unreachable.

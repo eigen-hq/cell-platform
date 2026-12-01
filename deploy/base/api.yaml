@@ -245,6 +245,14 @@ spec:
   policyName: cell-api-backup-target
   validationActions: [Deny]
 ---
+# What the agents may spend on models (E-168). It ships without data: the
+# API writes it, and applying the base again keeps what it wrote.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cell-budget
+  namespace: cell-system
+---
 # The model provider (E-80): the API reads what the operator tells about it
 # and writes the provider; it never reads the provider's key back.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -255,8 +263,12 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-models-status, cell-mail-dns]
+    resourceNames: [cell-models-status, cell-mail-dns, cell-budget]
     verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [cell-budget]
+    verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]
     resourceNames: [cell-agent-llm, cell-mail]

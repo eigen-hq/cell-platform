@@ -31,7 +31,23 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, v)
+	a := agentOf(r.Context())
+	if a == nil {
+		writeJSON(w, http.StatusOK, v)
+		return nil
+	}
+	// An agent asks before each model call whether it may (E-168); the
+	// field, empty or not, tells it that this API counts usage.
+	reached := ""
+	if v.Configured {
+		if reached, err = s.budgetReached(r.Context(), a.Name, v.Model); err != nil {
+			return err
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		cell.ModelsView
+		BudgetReached string `json:"budgetReached"`
+	}{v, reached})
 	return nil
 }
 
@@ -79,6 +95,14 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	p := cell.ReadModelProvider(map[string][]byte{"provider": []byte(req.Provider), "baseUrl": []byte(req.BaseURL), "model": []byte(req.Model), "apiKey": []byte(req.APIKey), "tokensPerHour": limit})
 	if err := p.Check(); err != nil {
 		return errorf(http.StatusBadRequest, "%v", err)
+	}
+	// While a budget applies, agents wait on a model without a price (E-168).
+	b, err := s.budget(r.Context())
+	if err != nil {
+		return err
+	}
+	if err := b.check(p.Model); err != nil {
+		return errorf(http.StatusBadRequest, "budget: %v; set its price under Budget first", err)
 	}
 	if p.Provider == cell.ProviderOpenAI && p.BaseURL == "" {
 		return errorf(http.StatusBadRequest, "baseUrl: the address of the OpenAI-compatible API, such as https://api.openai.com/v1")

@@ -37,7 +37,7 @@ func TestDBContext(t *testing.T) {
 	}
 	t.Cleanup(db.Close)
 	// From version 5, whose entries name their owner by username only.
-	for _, sql := range append(append([]string{"drop table if exists context_entries, actions, notes, task_items, schema_version"}, migrations[:5]...),
+	for _, sql := range append(append([]string{"drop table if exists model_usage, context_entries, actions, notes, task_items, schema_version"}, migrations[:5]...),
 		"create table schema_version (version integer not null); insert into schema_version values (5)",
 		"insert into context_entries (title, body, owner, readers) values ('Old', 'x', 'alice', '{*}')") {
 		if _, err := db.pool.Exec(ctx, sql); err != nil {

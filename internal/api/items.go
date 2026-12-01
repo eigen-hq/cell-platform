@@ -97,6 +97,8 @@ type appendItemsRequest struct {
 	// after a lost answer, and the positions stored already stay.
 	From  int    `json:"from"`
 	Items []item `json:"items"`
+	// Usage is what the model calls since the last post used (E-168).
+	Usage *tokens `json:"usage"`
 }
 
 func (s *Server) transcripts() (Transcripts, error) {
@@ -128,6 +130,9 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if len(req.Items) == 0 || req.From < 0 || req.From+len(req.Items) > maxItems {
 		return errorf(http.StatusBadRequest, "send 1 or more items at positions 0 to %d", maxItems-1)
 	}
+	if u := req.Usage; u != nil && (u.Input < 0 || u.Output < 0) {
+		return errorf(http.StatusBadRequest, "usage: 0 or more tokens")
+	}
 	raw := make([]json.RawMessage, len(req.Items))
 	for i, it := range req.Items {
 		it.clean()
@@ -145,12 +150,20 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if err != nil {
 		return err
 	}
-	if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
+	if t.Status.Assignee != c.Username {
 		return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
 	}
 	key, err := transcriptOf(t)
 	if err != nil {
 		return err
+	}
+	// A call that ended after a person stopped the task was paid for all
+	// the same: its usage counts, its turn does not go in.
+	if err := s.recordUsage(r.Context(), key, req); err != nil {
+		return err
+	}
+	if t.Status.Phase != cellv1.RunRunning {
+		return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
 	}
 	if err := ts.Append(r.Context(), key, req.From, raw); err != nil {
 		if errors.Is(err, store.ErrGap) {
@@ -161,6 +174,25 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	s.grown.send(t.Name)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// recordUsage keeps what the agent's model calls used, once per position:
+// an agent that sends again after a lost answer is not counted twice.
+func (s *Server) recordUsage(ctx context.Context, task string, req appendItemsRequest) error {
+	a := agentOf(ctx)
+	if req.Usage == nil || s.Usage == nil || a == nil || req.Usage.Input+req.Usage.Output == 0 {
+		return nil
+	}
+	model := req.Usage.Model
+	if model == "" {
+		v, _, err := s.models(ctx)
+		if err != nil {
+			return err
+		}
+		model = v.Model
+	}
+	return s.Usage.RecordUsage(ctx, store.Usage{Task: task, Seq: req.From, Agent: a.Name, Model: model,
+		Input: req.Usage.Input, Output: req.Usage.Output})
 }
 
 // listItems is a task's transcript, for people who may read the task and

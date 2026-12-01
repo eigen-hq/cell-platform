@@ -1,0 +1,309 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/store"
+)
+
+// The money budget of the cell's agents (E-168). An admin sets what all
+// agents together and each named one may spend on models per calendar
+// month (UTC), and the prices per million tokens. An agent sends the tokens
+// of each model call with its transcript; spend is those tokens at the
+// prices set now. Before each model call the agent asks GET /v0/models,
+// which tells it when it reached its budget: it stops then.
+//
+// ponytail: the agent enforces it, not the gateway, whose limits count
+// tokens; a hard stop needs a gateway that prices calls. The call that
+// crosses the budget is spent, one per running task.
+
+// Usage keeps the tokens of agents' model calls; nil records nothing.
+type Usage interface {
+	RecordUsage(ctx context.Context, u store.Usage) error
+	Spent(ctx context.Context, since time.Time) ([]store.Spend, error)
+}
+
+// Budget is what the cell's agents may spend on models per month.
+type Budget struct {
+	Currency string `json:"currency"`
+	// Monthly bounds all agents together; 0 is no bound.
+	Monthly float64 `json:"monthly"`
+	// Agents bound each named agent: a share of Monthly when it is set.
+	Agents map[string]float64 `json:"agents"`
+	// Prices are per million tokens, by model.
+	Prices map[string]Price `json:"prices"`
+}
+
+type Price struct {
+	Input  float64 `json:"input"`
+	Output float64 `json:"output"`
+}
+
+// UnmarshalJSON wants both rates: a missing one is no free one.
+func (p *Price) UnmarshalJSON(b []byte) error {
+	var v struct{ Input, Output *float64 }
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	if v.Input == nil || v.Output == nil {
+		return errors.New("a price needs input and output, per million tokens")
+	}
+	p.Input, p.Output = *v.Input, *v.Output
+	return nil
+}
+
+// cent is far below what a budget tells apart and far above the rounding
+// of a float64 sum, so 80.20 and 20.10 fit into 100.30.
+const cent = 1e-6
+
+// Spent is what the agents spent this month at the prices set now.
+type Spent struct {
+	Since  time.Time          `json:"since"`
+	All    float64            `json:"all"`
+	Agents map[string]float64 `json:"agents"`
+	// Unpriced are the models used without a price: their tokens are not in.
+	Unpriced []string `json:"unpriced"`
+	// Reached tells whether all agents together reached their budget;
+	// AgentsReached are the agents that reached their own.
+	Reached       bool     `json:"reached"`
+	AgentsReached []string `json:"agentsReached"`
+	// unpricedOf are the unpriced models by agent.
+	unpricedOf map[string][]string
+}
+
+type budgetView struct {
+	Budget
+	Spent Spent `json:"spent"`
+}
+
+// tokens are what model calls used, and the model the gateway named in
+// its answers; without one, the model the cell uses now.
+type tokens struct {
+	Model  string `json:"model"`
+	Input  int64  `json:"inputTokens"`
+	Output int64  `json:"outputTokens"`
+}
+
+var currency = regexp.MustCompile(`^[A-Z]{3}$`)
+
+// check refuses a budget that does not add up, or one that bounds spend
+// without a price for model, the model the cell uses.
+func (b Budget) check(model string) error {
+	if !currency.MatchString(b.Currency) {
+		return fmt.Errorf("currency: a three-letter code such as USD or EUR")
+	}
+	if b.Monthly < 0 {
+		return fmt.Errorf("monthly: 0 for no bound, or more")
+	}
+	sum := 0.0
+	for name, v := range b.Agents {
+		if v <= 0 {
+			return fmt.Errorf("agents.%s: more than 0; leave the agent out for no budget of its own", name)
+		}
+		sum += v
+	}
+	if b.Monthly > 0 && sum > b.Monthly+cent {
+		return fmt.Errorf("the agents' budgets add up to %.2f, more than the %.2f of all agents", sum, b.Monthly)
+	}
+	for m, p := range b.Prices {
+		if p.Input < 0 || p.Output < 0 {
+			return fmt.Errorf("prices.%s: 0 or more", m)
+		}
+	}
+	if _, ok := b.Prices[model]; (b.Monthly > 0 || len(b.Agents) > 0) && model != "" && !ok {
+		return fmt.Errorf("prices: no price for model %s, which the cell uses", model)
+	}
+	return nil
+}
+
+// budget reads the budget; a cell without one has no bound.
+func (s *Server) budget(ctx context.Context) (Budget, error) {
+	b := Budget{Currency: "USD"}
+	var cm corev1.ConfigMap
+	err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.Budget}, &cm)
+	if apierrors.IsNotFound(err) || err == nil && cm.Data[cell.BudgetKey] == "" {
+		return b, nil
+	}
+	if err != nil {
+		return b, err
+	}
+	if err := json.Unmarshal([]byte(cm.Data[cell.BudgetKey]), &b); err != nil {
+		return b, fmt.Errorf("ConfigMap %s: %w", cell.Budget, err)
+	}
+	return b, nil
+}
+
+// over tells whether spent reached a budget; cent absorbs float sums.
+func over(spent, budget float64) bool { return budget > 0 && spent+cent >= budget }
+
+// dated is a model name with the date of its version, as providers name
+// what they served: gpt-5-2025-08-07, claude-sonnet-4-5-20250929.
+var dated = regexp.MustCompile(`^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$`)
+
+// price is the price of a model a provider named: its own, or that of the
+// name without the date of its version.
+func (b Budget) price(model string) (Price, bool) {
+	if p, ok := b.Prices[model]; ok {
+		return p, true
+	}
+	if m := dated.FindStringSubmatch(model); m != nil {
+		p, ok := b.Prices[m[1]]
+		return p, ok
+	}
+	return Price{}, false
+}
+
+// spent is what the agents spent of b this month.
+func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
+	now := s.now().UTC()
+	sp := Spent{Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Agents: map[string]float64{}, Unpriced: []string{}, AgentsReached: []string{}, unpricedOf: map[string][]string{}}
+	if s.Usage == nil {
+		return sp, nil
+	}
+	rows, err := s.Usage.Spent(ctx, sp.Since)
+	if err != nil {
+		return sp, err
+	}
+	for _, r := range rows {
+		p, ok := b.price(r.Model)
+		if !ok {
+			if !slices.Contains(sp.Unpriced, r.Model) {
+				sp.Unpriced = append(sp.Unpriced, r.Model)
+			}
+			if !slices.Contains(sp.unpricedOf[r.Agent], r.Model) {
+				sp.unpricedOf[r.Agent] = append(sp.unpricedOf[r.Agent], r.Model)
+			}
+			continue
+		}
+		cost := (float64(r.Input)*p.Input + float64(r.Output)*p.Output) / 1e6
+		sp.Agents[r.Agent] += cost
+		sp.All += cost
+	}
+	sp.Reached = over(sp.All, b.Monthly)
+	for name, own := range b.Agents {
+		if over(sp.Agents[name], own) {
+			sp.AgentsReached = append(sp.AgentsReached, name)
+		}
+	}
+	slices.Sort(sp.AgentsReached)
+	return sp, nil
+}
+
+// budgetReached is why agent may not call model now, or "".
+func (s *Server) budgetReached(ctx context.Context, agent, model string) (string, error) {
+	b, err := s.budget(ctx)
+	if err != nil {
+		return "", err
+	}
+	own := b.Agents[agent]
+	if b.Monthly == 0 && own == 0 {
+		return "", nil
+	}
+	sp, err := s.spent(ctx, b)
+	if err != nil {
+		return "", err
+	}
+	// Only its own budget: only its own spend must be known.
+	missing := sp.Unpriced
+	if b.Monthly == 0 {
+		missing = sp.unpricedOf[agent]
+	}
+	if _, ok := b.Prices[model]; !ok && !slices.Contains(missing, model) {
+		missing = append(missing, model)
+	}
+	switch {
+	case len(missing) > 0:
+		return fmt.Sprintf("no price for model %s, so spend is unknown: an admin sets one under Organization, Models", strings.Join(missing, ", ")), nil
+	case over(sp.Agents[agent], own):
+		return fmt.Sprintf("agent %s spent %.2f of its %.2f %s this month", agent, sp.Agents[agent], own, b.Currency), nil
+	case sp.Reached:
+		return fmt.Sprintf("the agents spent %.2f of their %.2f %s this month", sp.All, b.Monthly, b.Currency), nil
+	}
+	return "", nil
+}
+
+func (s *Server) getBudget(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	b, err := s.budget(r.Context())
+	if err != nil {
+		return err
+	}
+	return s.writeBudget(w, r.Context(), b)
+}
+
+func (s *Server) writeBudget(w http.ResponseWriter, ctx context.Context, b Budget) error {
+	sp, err := s.spent(ctx, b)
+	if err != nil {
+		return err
+	}
+	if b.Agents == nil {
+		b.Agents = map[string]float64{}
+	}
+	if b.Prices == nil {
+		b.Prices = map[string]Price{}
+	}
+	writeJSON(w, http.StatusOK, budgetView{Budget: b, Spent: sp})
+	return nil
+}
+
+// setBudget replaces the budget. A person decides it, never an agent (E-95).
+func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var b Budget
+	if err := readJSON(r, &b); err != nil {
+		return err
+	}
+	v, _, err := s.models(r.Context())
+	if err != nil {
+		return err
+	}
+	if err := b.check(v.Model); err != nil {
+		return errorf(http.StatusBadRequest, "%v", err)
+	}
+	// A cap needs an agent of the cell, else it bounds nobody; one kept as
+	// it was stays, for an agent that went and may come back.
+	before, err := s.budget(r.Context())
+	if err != nil {
+		return err
+	}
+	var l cellv1.AgentList
+	if err := s.Kube.List(r.Context(), &l); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(l.Items))
+	for _, a := range l.Items {
+		names = append(names, a.Name)
+	}
+	for name, v := range b.Agents {
+		if !slices.Contains(names, name) && before.Agents[name] != v {
+			return errorf(http.StatusBadRequest, "agents.%s: the cell has no agent of the name; its agents are %s", name, strings.Join(names, ", "))
+		}
+	}
+	data, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	patch, err := json.Marshal(map[string]any{"data": map[string]string{cell.BudgetKey: string(data)}})
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.Budget}}
+	if err := s.Kube.Patch(r.Context(), cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return err
+	}
+	return s.writeBudget(w, r.Context(), b)
+}

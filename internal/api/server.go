@@ -138,6 +138,9 @@ type Server struct {
 	// ContextIndex keeps what people share with people and agents (E-147);
 	// nil answers 503.
 	ContextIndex ContextIndex
+	// Usage keeps the tokens of agents' model calls for their budget
+	// (E-168); nil records nothing and bounds nothing priced.
+	Usage Usage
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -243,6 +246,8 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/models", RoleAgent, s.getModels},
 		{"PUT", "/v0/models", RoleAdmin, s.setModels},
 		{"GET", "/v0/models/usage", RoleAdmin, s.modelsUsage},
+		{"GET", "/v0/models/budget", RoleAdmin, s.getBudget},
+		{"PUT", "/v0/models/budget", RoleAdmin, s.setBudget},
 		{"GET", "/v0/groups", RoleAdmin, s.listGroups},
 		{"POST", "/v0/groups", RoleAdmin, s.createGroup},
 		{"PATCH", "/v0/groups/{name}", RoleAdmin, s.setGroupStructure},
