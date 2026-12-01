@@ -41,8 +41,9 @@ export async function listen(
   on: { heard(done: string, growing: string): void; writing(): void; end(failure?: string): void },
   halt?: AbortSignal,
 ): Promise<Listening> {
-  // Made in the click, so Safari lets it run.
+  // Made and started in the click, so Safari lets it run.
   const audio = new AudioContext();
+  void audio.resume();
   let stream: MediaStream | undefined;
   const release = () => {
     stream?.getTracks().forEach((t) => t.stop());
@@ -61,7 +62,6 @@ export async function listen(
     release();
     throw err;
   }
-  void audio.resume();
   const source = audio.createMediaStreamSource(stream);
   const level = audio.createAnalyser();
   level.fftSize = 1024;

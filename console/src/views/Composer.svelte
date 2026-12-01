@@ -183,7 +183,8 @@
     if (range && box.selectionEnd > range.start && box.selectionStart < range.end) adopt();
   }
 
-  function pick(text: string) {
+  /** Starts the box with a text, for example what a reply is about. */
+  export function pick(text: string) {
     hush();
     input = text;
     box.focus();

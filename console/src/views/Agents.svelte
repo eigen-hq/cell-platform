@@ -62,6 +62,9 @@ import Composer from "./Composer.svelte";
   let failed = $state("");
   // The task page: the one task, loaded on its own.
   let t = $state<Task | null>(null);
+  // Act on an answer: the reply box starts with what the person means.
+  let composer = $state<Composer>();
+  const about = (text: string) => composer?.pick(text);
   let taskFailed = $state("");
   // Its transcript, from the platform database: the task shows without it.
   let entries = $state<Entry[] | null>(null);
@@ -370,7 +373,7 @@ import Composer from "./Composer.svelte";
           {:else if !running(t)}
             <p class="more">The agent left no answer.</p>
           {/if}
-          {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}</p>{/if}
+          {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}{#if !running(t)} <button type="button" class="ref" onclick={() => about(`You understood: "${ans?.understood}". I mean: `)}>Correct me</button>{/if}</p>{/if}
           {#if ans?.receipt}
             <p class="understood receipt">
               <span>How change {ans.receipt.change} went</span>
@@ -378,7 +381,7 @@ import Composer from "./Composer.svelte";
             </p>
           {/if}
           {#if t && ans?.blocks?.length}
-            <AnswerBlocks task={t.name} blocks={ans.blocks} {title} {byName} onstep={(n) => t && toStep(t.name, n)} />
+            <AnswerBlocks task={t.name} blocks={ans.blocks} {title} {byName} onstep={(n) => t && toStep(t.name, n)} onask={running(t) ? undefined : about} />
           {/if}
 
           <div class="depth"><span aria-hidden="true">Depth</span><Segmented label="Depth" options={depths} value={depth} onpick={pick} /></div>
@@ -390,6 +393,7 @@ import Composer from "./Composer.svelte";
                 <li class={f.status}>
                   <Tag tone={f.status === "confirmed" ? "agent" : "neutral"}>{findingState[f.status]}</Tag>
                   <span class="claim">{f.claim}</span>
+                  {#if !running(t)}<button type="button" class="ref" onclick={() => about(`About "${f.claim}": `)}>Ask about this</button>{/if}
                   <span class="refs">
                     {#each f.steps ?? [] as n, j (j)}
                       <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
@@ -428,7 +432,7 @@ import Composer from "./Composer.svelte";
           {:else}
             <!-- keyed by the task: a draft for one task must not reach another -->
             {#key t.name}
-              <div class="reply"><Composer reply={{ task: t.name, asked: asking(t) }} big={false} onsent={reloadTask} /></div>
+              <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: asking(t) }} big={false} onsent={reloadTask} /></div>
             {/key}
           {/if}
 
@@ -455,7 +459,7 @@ import Composer from "./Composer.svelte";
             {#if t.steps.length}
               <ol>
                 {#each t.steps as st, i (i)}
-                  <li id="step-{i + 1}" class:hit={jump?.task === t.name && jump.step === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code></li>
+                  <li id="step-{i + 1}" class:hit={jump?.task === t.name && jump.step === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code>{#if !running(t)}<button type="button" class="ref" onclick={() => about(`About step ${i + 1}, ${st.call}: `)}>Ask</button>{/if}</li>
                 {/each}
               </ol>
             {:else}
@@ -1117,6 +1121,11 @@ import Composer from "./Composer.svelte";
     gap: 14px;
     padding: 5px 0 5px 16px;
     font-size: 12.5px;
+  }
+  .steps li .ref {
+    margin-left: auto;
+    padding: 0 8px;
+    font-size: 11.5px;
   }
   .steps li.hit {
     background: var(--color-agent-wash);
