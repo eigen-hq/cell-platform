@@ -1,7 +1,7 @@
 <script lang="ts">
   // One figure over a span as a line (E-87): the axis runs from 0 to max,
   // a gap in the figures is a gap in the line. Pointer or arrow keys read
-  // one point.
+  // one point. Marks are moments on the span, such as the changes that ran.
   let {
     label,
     points,
@@ -10,6 +10,7 @@
     span,
     max,
     format,
+    marks = [],
   }: {
     label: string;
     points: { at: string; v: number }[];
@@ -18,6 +19,7 @@
     span: number; // ms
     max: number;
     format: (v: number) => string;
+    marks?: { at: number; label: string }[];
   } = $props();
 
   const H = 52;
@@ -97,6 +99,11 @@
       <svg width={w} height={H} aria-hidden="true">
         <line class="grid" x1="0" x2={w} y1="0.5" y2="0.5" />
         <line class="grid" x1="0" x2={w} y1={H - 0.5} y2={H - 0.5} />
+        {#each marks as m, i (i)}
+          {@const x = (w * (m.at - (end - span))) / span}
+          <line class="mark" x1={x} x2={x} y1="4" y2={H} />
+          <rect class="flag" x={x - 3} y="0" width="6" height="6" rx="1.5" transform="rotate(45 {x} 3)" />
+        {/each}
         <path class="area" d={area} />
         <path class="line" d={line} />
         {#if sel}
@@ -155,6 +162,14 @@
     stroke-width: 2;
     stroke-linejoin: round;
     stroke-linecap: round;
+  }
+  .mark {
+    stroke: var(--color-agent);
+    stroke-width: 1;
+    stroke-dasharray: 2 3;
+  }
+  .flag {
+    fill: var(--color-agent);
   }
   .cross {
     stroke: var(--color-line-strong);

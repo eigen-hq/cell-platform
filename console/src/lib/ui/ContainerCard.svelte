@@ -1,32 +1,40 @@
 <script lang="ts">
-  // One container at a glance: its state, what it uses of its limits and
-  // how it last ended. With onopen it is a button that opens the details.
-  // Knows nothing about the API, so an agent's answer can show it too.
-  import { dot, imageOf, mb, processor, tight, word, type Container, type Pod } from "../container";
+  // One container at a glance: its project's logo, its state, what it uses
+  // of its limits and how it last ended. With onopen it is a button that
+  // opens the details. Knows nothing about the API, so an agent's answer
+  // can show it too.
+  import { imageOf, logoKeysOf, mb, processor, status, tight, type Container, type Pod } from "../container";
   import { plural } from "../text";
   import { ago } from "../time";
   import Icon from "./Icon.svelte";
+  import Logo from "./Logo.svelte";
   import Meter from "./Meter.svelte";
+  import Tag from "./Tag.svelte";
 
   let { pod, container: c, onopen }: { pod: Pod; container: Container; onopen?: () => void } = $props();
-  const tone = $derived(dot(c));
+  const s = $derived(status(c));
 </script>
 
 {#snippet body()}
   <span class="top">
-    <span class="dot {tone}" aria-hidden="true"></span>
-    <strong class="name">{c.name}</strong>
-    <span class="word {tone}">{word(c)}</span>
+    <Logo keys={logoKeysOf(c)} icon="box" size={40} />
+    <span class="id">
+      <strong class="name">{c.name}</strong>
+      <span class="image" title="{c.image} in {pod.name}">{imageOf(c)}</span>
+    </span>
+    <Tag tone={s.tone}><Icon name={s.icon} size={12} stroke={2.4} />{s.word}</Tag>
     {#if onopen}<span class="chev" aria-hidden="true"><Icon name="right" size={14} stroke={2} /></span>{/if}
   </span>
-  <span class="meta mono" title="{c.image} in {pod.name}">{imageOf(c)}</span>
-  <span class="meta">started {ago(pod.createdAt)}{c.restarts ? `, ${plural(c.restarts, "restart")}` : ""}</span>
   <span class="meters">
-    <Meter label="Memory" used={c.memoryUsed} limit={c.memoryLimit} format={mb} hot={tight(c)} />
-    <Meter label="Processor" used={c.cpuUsed} limit={c.cpuLimit} format={processor} />
+    <Meter icon="mem" label="Memory" used={c.memoryUsed} limit={c.memoryLimit} format={mb} hot={tight(c)} />
+    <Meter icon="cpu" label="Processor" used={c.cpuUsed} limit={c.cpuLimit} format={processor} />
+  </span>
+  <span class="foot">
+    <span class="fact"><Icon name="clock" size={13} />started {ago(pod.createdAt)}</span>
+    {#if c.restarts}<span class="fact" class:bad={s.tone === "warn"}><Icon name="restart" size={13} />{plural(c.restarts, "restart")}</span>{/if}
   </span>
   {#if c.lastExit}
-    <span class="exit" class:bad={tone === "bad"}>Last exit {ago(c.lastExit.at)}: {c.lastExit.reason}, code {c.lastExit.exitCode}</span>
+    <span class="exit" class:bad={s.tone === "warn"}>Last exit {ago(c.lastExit.at)}: <strong>{c.lastExit.reason}</strong>, code {c.lastExit.exitCode}</span>
   {/if}
 {/snippet}
 
@@ -39,9 +47,10 @@
 <style>
   .card {
     display: grid;
-    gap: 4px;
+    gap: 16px;
+    align-content: start;
     width: 100%;
-    padding: 16px 18px 16px;
+    padding: 16px 18px;
     border: 0;
     border-radius: var(--radius-box);
     background: var(--color-surface);
@@ -52,7 +61,7 @@
   }
   button.card {
     cursor: pointer;
-    transition: box-shadow 0.16s ease, transform 0.16s ease;
+    transition: box-shadow 0.16s ease;
   }
   button.card:hover {
     box-shadow: inset 0 0 0 1px var(--color-line-strong), var(--shadow-raised);
@@ -68,77 +77,66 @@
   .top {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
     min-width: 0;
-    margin-bottom: 4px;
   }
-  .name {
+  .id {
+    flex: 1;
+    display: grid;
+    gap: 2px;
     min-width: 0;
+  }
+  .name,
+  .image {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .name {
     font-size: 15px;
     font-weight: 500;
     color: var(--color-ink);
   }
-  .dot {
-    flex: none;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--color-muted);
-  }
-  .dot.ok {
-    background: var(--color-ok);
-  }
-  .dot.bad {
-    background: var(--color-warn);
-    box-shadow: 0 0 0 3px var(--color-warn-bg);
-  }
-  .word {
-    flex: none;
-    padding: 1px 8px;
-    border-radius: var(--radius-chip);
-    background: var(--color-tile);
-    font-size: 12px;
-    color: var(--color-text);
-  }
-  .word.ok {
-    background: var(--color-ok-tile);
-    color: var(--color-ok);
-  }
-  .word.bad {
-    background: var(--color-warn-bg);
-    color: var(--color-warn-text);
+  .image {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--color-muted);
   }
   .chev {
-    margin-left: auto;
+    display: flex;
     color: var(--color-muted);
     transition: transform 0.16s ease, color 0.16s ease;
-  }
-  .meta {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12.5px;
-    color: var(--color-muted);
-  }
-  .meta.mono {
-    font-size: 12px;
-    color: var(--color-text);
   }
   .meters {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
-    margin-top: 12px;
+  }
+  .foot {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--color-hairline);
+  }
+  .fact {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+  .fact.bad {
+    color: var(--color-warn-ink);
   }
   .exit {
-    margin-top: 10px;
-    padding-top: 10px;
-    border-top: 1px solid var(--color-hairline);
+    margin-top: -8px;
     font-size: 12.5px;
     color: var(--color-text);
+  }
+  .exit strong {
+    font-weight: 500;
   }
   .exit.bad {
     color: var(--color-warn-ink);

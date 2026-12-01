@@ -159,6 +159,9 @@ function logLine(app: string, t: number, i: number, previous: boolean): string {
   return i % 9 === 8 ? `${ts} WARN  slow request ${600 + ((i * 37) % 400)} ms GET ${pages[i % pages.length]}` : `${ts} INFO  request served 200 GET ${pages[i % pages.length]} in ${8 + ((i * 13) % 40)} ms`;
 }
 
+// A usage span ends at end, or now.
+const end = (q: URLSearchParams) => (q.get("end") ? Date.parse(q.get("end")!) : Date.now());
+
 export function answer(c: Cell, method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): unknown {
   const parts = path.split("/");
   // The API has no route with an empty part or past /v0/<a>/<b>/<d>/<e>/<f>: /v0/context/7/ is none.
@@ -208,15 +211,17 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET apps/:name/logs":
       return Array.from({ length: 40 }, (_, i) => logLine(b!, Date.now() - (40 - i) * 7000, i, query.get("previous") === "true")).join("\n");
     case "GET apps/:name/usage":
-      return usage(Date.now(), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
+      return usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
     case "GET nodes":
       return c.nodes;
     case "GET nodes/:name/usage": {
       const n = find(c.nodes, b!, "machine");
-      return usage(Date.now(), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);
+      return usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);
     }
     case "GET changes":
       return c.changes.filter((x) => !query.get("app") || x.app === query.get("app"));
+    case "GET changes/:name":
+      return find(c.changes, b!, "change");
     case "GET tasks":
       return c.tasks;
     case "GET tasks/:name":

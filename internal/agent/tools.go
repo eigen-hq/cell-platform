@@ -186,6 +186,16 @@ func inline(doc map[string]any, v any, depth int) (any, error) {
 			if k == "nullable" || strings.HasPrefix(k, "x-") {
 				continue
 			}
+			// What only the API's answers carry is no argument.
+			if props, ok := x.(map[string]any); ok && k == "properties" {
+				kept := map[string]any{}
+				for name, p := range props {
+					if m, _ := p.(map[string]any); m["readOnly"] != true {
+						kept[name] = p
+					}
+				}
+				x = kept
+			}
 			x, err := inline(doc, x, depth+1)
 			if err != nil {
 				return nil, err
@@ -305,7 +315,7 @@ func (a *Agent) tools(task string, names []string) ([]tool, error) {
 // answerName is the tool that ends a task with the answer in parts (E-100).
 const answerName = "answer"
 
-const answerDescription = "End the task with your answer: the summary, what you understood, what you found with the steps that show it, and the options. " +
+const answerDescription = "End the task with your answer: the summary, what you understood, what you found with the steps that show it, the readings to show as blocks, and the options. " +
 	"Call it alone in your last turn, once the results it names are in; the task ends after this call's turn. " +
 	"The platform checks the answer against the task: an error says what to fix, then call it again."
 

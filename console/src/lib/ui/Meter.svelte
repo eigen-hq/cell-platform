@@ -1,18 +1,21 @@
 <script lang="ts">
   // How much of a limit is in use: a label, the numbers and a bar. Without
   // a limit it shows the use alone; without a use, the limit alone.
+  import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons";
   let {
     label,
     used,
     limit,
     format,
     hot = false,
-  }: { label: string; used?: number; limit?: number; format: (v: number) => string; hot?: boolean } = $props();
+    icon,
+  }: { label: string; used?: number; limit?: number; format: (v: number) => string; hot?: boolean; icon?: IconName } = $props();
   const pct = $derived(used === undefined || !limit ? null : Math.min(100, Math.max(2, (used / limit) * 100)));
 </script>
 
 <span class="meter" class:hot>
-  <span class="label">{label}</span>
+  <span class="label">{#if icon}<Icon name={icon} size={14} stroke={1.8} />{/if}{label}</span>
   <span class="nums">
     {#if used !== undefined}<strong>{format(used)}</strong>{:else}<strong class="none">not measured</strong>{/if}
     {#if limit}<span>{used !== undefined ? "of" : "limit"} {format(limit)}</span>{:else}<span>no limit</span>{/if}
@@ -28,6 +31,9 @@
     min-width: 0;
   }
   .label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     font-size: 12px;
     color: var(--color-muted);
   }

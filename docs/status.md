@@ -199,6 +199,8 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Task page with stages and depth (E-107) | `npm run check`; console suite on the test cell | passed (test cell 2026-11-29, build 9c0ab5a, 17 of 17) |
 | Checks in the console (E-108) | `npm run check` | passed locally (2026-11-29) |
 | The agent follows its change in the console (E-109) | `npm run check` | passed locally (2026-11-30) |
+| Ask box answers typing with a stepped signal and voice with a fog; speech becomes text on the device only (E-125) | `npm run check`; `make console-mock` with a simulated microphone | passed locally (2026-12-01); speech itself not yet: needs a browser with on-device recognition |
+| Answer blocks: an answer shows what its steps read with the console's own components, read again with the viewer's rights; a chart ends at its step and marks the span's changes (E-126) | `go test ./internal/api -run 'TestFinishBlocks|TestAnswered'`; `go test ./internal/agent`; `npm run check`; `make console-mock` (Nextcloud diagnosis, the week's changes) | passed locally (2026-12-01) |
 | Tokens | `TestTokens` | passed |
 | Types and contract | `make test` (`svelte-check`) | passed |
 | Third-party images pinned by digest | `go test ./deploy` (`images_test.go`); `deploy/lib_test.sh` (`pin_images`) | passed locally; not yet: on a live cell |

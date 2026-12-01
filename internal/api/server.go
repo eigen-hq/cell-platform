@@ -363,6 +363,16 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 				r = r.WithContext(ctx)
 				w.Header().Set(StepHeader, strconv.Itoa(taskOf(ctx).Step))
+				sw := &statusWriter{ResponseWriter: w}
+				defer func() {
+					// A call its handler aborted, such as a log stream that
+					// broke, has no answer: its step shows nothing.
+					if p := recover(); p != nil {
+						panic(p)
+					}
+					s.answered(context.WithoutCancel(ctx), sw)
+				}()
+				w = sw
 				// Checked on every call, after it is recorded: an agent whose
 				// spec an admin narrows stops at its next call. It reads and
 				// changes only the app its task is about: what one app's logs

@@ -116,7 +116,19 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, agg, prefix, se
 	}
 	step := span / 120
 	window := fmt.Sprintf("[%ds:%ds]", int(max(step, time.Minute).Seconds()), int(min(step, time.Minute).Seconds()))
+	// An agent's reading ends when its step was recorded, so an answer
+	// that shows the step reads the same span again (E-126).
 	end := s.now()
+	if at := taskOf(r.Context()).At; !at.IsZero() {
+		end = at
+	}
+	if at := r.URL.Query().Get("end"); at != "" {
+		t, err := time.Parse(time.RFC3339, at)
+		if err != nil || t.After(s.now()) {
+			return errorf(http.StatusBadRequest, "end must be a time (RFC 3339) that is not in the future")
+		}
+		end = t
+	}
 	params := func(q string) url.Values {
 		return url.Values{"query": {q}, "start": {strconv.FormatInt(end.Add(-span).Unix(), 10)},
 			"end": {strconv.FormatInt(end.Unix(), 10)}, "step": {strconv.Itoa(int(step.Seconds()))}}
