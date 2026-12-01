@@ -302,6 +302,18 @@ step "Cluster DNS"
 # browsers do, without hairpin NAT or public DNS. Only addresses: the other
 # records of the domain (the mail server's TXT, E-84) come from its DNS.
 domain_re=$(printf '%s' "$CELL_DOMAIN" | sed 's/[.]/\\./g')
+# The PTR of a public cell address comes from public DNS, as receivers see
+# it: k3s would answer it with the machine's name (NodeHosts), and the own
+# mail server's record check (E-120) would never find its name.
+ptr=
+if ! private_ip "$CELL_INGRESS_IP" && [ "$CELL_INGRESS_IP" != 127.0.0.1 ]; then
+  ptr="
+    $(awk -F. '{print $4 "." $3 "." $2 "." $1}' <<<"$CELL_INGRESS_IP").in-addr.arpa:53 {
+      errors
+      forward . /etc/resolv.conf
+      cache 30
+    }"
+fi
 dns=$(kubectl apply -f - <<EOF
 apiVersion: v1
 kind: ConfigMap
@@ -323,7 +335,7 @@ data:
       errors
       forward . /etc/resolv.conf
       cache 30
-    }
+    }$ptr
 EOF
 )
 case $dns in *unchanged*) ;; *) kubectl -n kube-system rollout restart deploy/coredns >/dev/null ;; esac
