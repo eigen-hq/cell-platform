@@ -89,7 +89,6 @@ export async function listen(
   let recorded = false; // the recorder handed over its last part
   let ended = false;
   let read = false; // the browser read its recording back once
-  let taken = false; // the person took the words still growing
   let round = 0; // counts takes: a pass begun before one is dropped
   const finish = (failure?: string) => {
     if (ended) return;
@@ -124,10 +123,6 @@ export async function listen(
         return;
       }
       read = true;
-      if (taken) {
-        agree.drop(samples.length);
-        taken = false;
-      }
       if (!final && !agree.ready(samples.length)) return;
       const open = samples.subarray(agree.from);
       const { segments } = open.length < CRUMB ? { segments: [] } : await transcribe(wav([open]), upload.signal);
@@ -174,7 +169,7 @@ export async function listen(
     stop,
     cancel: () => finish(),
     adopt: () => {
-      taken = true;
+      agree.drop();
       round++;
     },
   };

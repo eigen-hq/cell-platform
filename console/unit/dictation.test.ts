@@ -76,12 +76,18 @@ test("a long window with nothing said keeps only its last second", () => {
   assert.equal(a.from, 5 * RATE);
 });
 
-test("drop forgets the window and what it said", () => {
+test("drop forgets the words shown, not what was said after them", () => {
   const a = new Agreement();
-  a.pass([s(0, 2, "Schau"), s(2, 3, "dir")], 3 * RATE);
-  a.drop(3 * RATE);
-  assert.equal(a.from, 3 * RATE);
+  a.pass([s(0, 2, "Schau"), s(2, 2.5, "dir")], 3 * RATE);
+  a.drop();
+  assert.equal(a.from, 2.5 * RATE);
   assert.deepEqual(a.pass([s(0, 2, "Schau"), s(2, 3, "dir")], 6 * RATE), { done: "", growing: "Schau dir" });
+  // After a sentence was done, up to the end of the growing words.
+  const b = new Agreement();
+  b.pass([s(0, 2, "One."), s(2, 3, "Two")], 4 * RATE);
+  b.pass([s(0, 2, "One."), s(2, 3.5, "Two three")], 5 * RATE);
+  b.drop();
+  assert.equal(b.from, 3.5 * RATE);
 });
 
 test("write puts dictated text between what is around it", () => {

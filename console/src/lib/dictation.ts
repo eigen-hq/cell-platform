@@ -59,6 +59,7 @@ export class Agreement {
   /** Where the window starts, in samples of the recording. */
   from = 0;
   private last: string[] = []; // the sentences of the pass before
+  private shown = 0; // where the words of the pass before end, in samples
 
   /** A recording this long is worth a pass. */
   ready(length: number): boolean {
@@ -67,6 +68,7 @@ export class Agreement {
 
   /** Takes a pass over the window of a recording this long: what is done now, and what may still change. */
   pass(segments: Segment[], length: number, final = false): { done: string; growing: string } {
+    const at = this.from;
     const now = segments.map((x) => same(x.text));
     let k = final ? segments.length : 0;
     if (!final) {
@@ -77,12 +79,13 @@ export class Agreement {
     else if (k) this.from = Math.min(length, this.from + Math.round(segments[k - 1]!.end * RATE));
     else if (!segments.length && length - this.from > QUIET) this.from = length - RATE;
     this.last = final ? [] : now.slice(k);
+    this.shown = segments.length ? at + Math.round(segments.at(-1)!.end * RATE) : this.from;
     return { done: said(segments.slice(0, k)), growing: said(segments.slice(k)) };
   }
 
-  /** Forgets the window up to here: the person took what it said. */
-  drop(length: number) {
-    this.from = length;
+  /** Forgets the window up to the end of the words shown: the person took them. */
+  drop() {
+    this.from = Math.max(this.from, this.shown);
     this.last = [];
   }
 }
