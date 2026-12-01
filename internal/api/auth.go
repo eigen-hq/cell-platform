@@ -85,7 +85,7 @@ func (t *Tokens) Check(ctx context.Context, token string) (*Caller, error) {
 	if info.Username == "" {
 		return nil, errors.New("userinfo has no preferred_username")
 	}
-	caller := Caller{Username: info.Username, Groups: info.Groups, Role: RoleOf(info.Groups)}
+	caller := Caller{Username: info.Username, Groups: info.Groups, Role: RoleOf(info.Groups), Checked: now}
 	if caller.Groups == nil {
 		caller.Groups = []string{}
 	}
