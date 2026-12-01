@@ -71,7 +71,7 @@ func loadNamed(t *testing.T, k client.Client, file string, names ...string) {
 // expire within an hour, the operator deletes only join keys.
 func TestJoinKeyPolicies(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Fatal("KUBEBUILDER_ASSETS is not set: run `make test`")
+		t.Skip("KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./deploy runs this)")
 	}
 	env := &envtest.Environment{}
 	cfg, err := env.Start()
