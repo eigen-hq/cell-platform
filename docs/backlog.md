@@ -58,6 +58,8 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Feature | Status | Depends on |
 |---|---|---|
 | Installed apps with state, version, address | running | |
+| Bug: an app update rolls back when Flux is slow: the Forgejo update on the test cell (2026-11-27, change `forgejo-update-8hfdz`) rolled back because the HelmRelease's new generation was not observed within the 1m30s health window, not because the new version was unhealthy. The health clock should start once Flux has picked the change up | open | |
+| Bug: removing an app keeps its TLS Certificate in the retained namespace, so cert-manager keeps renewing a certificate for a host the app released; after the cell moved to another domain (E-151) the renewal fails. Delete the Certificate and its Secret with the other running parts | open | |
 | Install by IT: catalog, own manifest | running | |
 | Default set: apps a new cell starts with (among them parts of the office UI), installed and updated like any catalog app | open | First setup |
 | Own domain per app (e.g. the office UI on `eigen-office.com`): DNS check, certificate, login redirects and the app's base URL follow the domain; the cell address stays as a fallback | open | |
@@ -133,6 +135,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | What goes to the model provider | open | E-48 |
 | Who can open what, what leaves the cell | open | Data access per app |
 | Escalation to human support (only with consent, time-limited, logged) | open | |
+| Check and fix: the MCP gateway's agents listener (`internal/controller/gateway.go`, port `AppToolsPort`, routes `/apps/<name>/mcp`) may take tool calls from any pod in the cluster and trust identity headers the caller sets (`x-authentik-*`). Flagged by an automated review on 2026-12-01, not yet verified. If real: let only the API's pods reach the port (NetworkPolicy) and drop caller-set identity headers on that route | open | |
 
 ### Before the first customer cell (E-52)
 
@@ -240,6 +243,7 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | Removing a person offers to remove their mailbox in the same step, so a later person under the same username starts empty | open | Mailboxes |
 | Switching on the own mail server checks only addresses that can take mail: the delivery check skips the cell's own domain (the start admin's `admin@<domain>`, which the send-only server never receives) and domains with a null MX, and when none is left it says that a person needs a real mail address instead of blaming port 25 | open | System mail |
 | Bug: removing the cell's own mail server (the installer's E-122 stop, `deploy/lib.sh` `no_mail_server`) leaves the Secret `cell-mail-admin`, so the API keeps its Stalwart client on: removing a person then fails with 502, locking a person and resetting a second factor fail with 502 halfway. Drop the Secret (or switch the API's mail off without a `mail` deployment) and restart the API | open | |
+| Inside the cell every name under the cell domain except the apex, `www` and `mail` resolves to the ingress (CoreDNS view, E-151), also names the cell does not serve, such as `get.` (GitHub Pages). Harmless today; limit the rewrite to the hosts the cell serves once a pod needs such a name | open | |
 
 ### Distributed cell
 
