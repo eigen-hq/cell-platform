@@ -439,6 +439,25 @@ if [ "$CELL_INGRESS_IP" != 127.0.0.1 ]; then
   # Headscale reads its configuration (relay address, policy) only at start.
   if configured "$out" configmap/cell-mesh; then kubectl -n cell-system rollout restart deploy/cell-mesh >/dev/null; fi
   kubectl -n cell-system rollout status deploy/cell-mesh --timeout=5m >/dev/null
+  # A cell that moved to another domain (E-151): the router's state names
+  # the old mesh address, and once logged in it never takes the new one.
+  # It starts over: its node goes and it logs in with a new key.
+  router_url=$(kubectl -n cell-system get secret mesh-router-state -o json | python3 -c '
+import base64, json, sys
+d = json.load(sys.stdin).get("data") or {}
+p = base64.b64decode(d.get("_current-profile", "")).decode()
+print(json.loads(base64.b64decode(d[p])).get("ControlURL", "") if p in d else "")')
+  if [ -n "$router_url" ] && [ "$router_url" != "https://mesh.$CELL_DOMAIN" ]; then
+    # Stopped first, so it cannot write its old state back.
+    kubectl -n cell-system scale deploy/cell-mesh-router --replicas=0 >/dev/null
+    kubectl -n cell-system delete pod -l app.kubernetes.io/name=cell-mesh-router --wait --timeout=2m >/dev/null
+    for id in $(kubectl -n cell-system exec deploy/cell-mesh -c headscale -- headscale nodes list -o json |
+      python3 -c 'import json, sys; print(*[n["id"] for n in json.load(sys.stdin) if "tag:cell" in (n.get("tags") or [])])'); do
+      kubectl -n cell-system exec deploy/cell-mesh -c headscale -- headscale nodes delete --identifier "$id" --force >/dev/null
+    done
+    kubectl -n cell-system delete secret mesh-router >/dev/null
+    kubectl -n cell-system patch secret mesh-router-state --type json -p '[{"op": "remove", "path": "/data"}]' >/dev/null
+  fi
   # The router's first login: a one-time key, made once. Its state then
   # lives in mesh-router-state.
   # ponytail: a lost state needs the mesh-router secret deleted and a rerun.
@@ -448,6 +467,7 @@ if [ "$CELL_INGRESS_IP" != 127.0.0.1 ]; then
     [ -n "$key" ] || die "the mesh made an empty key for its router"
     data_manifest cell-system mesh-router authkey="$key" | kubectl apply -f - >/dev/null
   fi
+  kubectl -n cell-system scale deploy/cell-mesh-router --replicas=1 >/dev/null
   kubectl -n cell-system rollout status deploy/cell-mesh-router --timeout=5m >/dev/null
   # Running is not joined: the cell is in the mesh once its route is served.
   mesh_joined() {
