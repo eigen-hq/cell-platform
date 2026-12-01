@@ -64,6 +64,8 @@ type task struct {
 	Assignee  string    `json:"assignee"`
 	CreatedAt time.Time `json:"createdAt"`
 	Effort    string    `json:"effort"`
+	// Parent is the task whose agent asked for this one (E-165).
+	Parent string `json:"parent"`
 	// Reply is a person's reply to the agent's answer or question: the
 	// agent goes on from the task's transcript (E-99).
 	Reply *struct {
@@ -576,7 +578,13 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 			}
 		}
 	}
-	more = append(more, message{Role: "user", Name: t.Reply.By, Text: t.Reply.Text})
+	text := t.Reply.Text
+	// The agent that asked for a child answers its question (E-170): the
+	// model must not take that for the person's decision.
+	if t.Parent != "" && strings.HasPrefix(t.Reply.By, "cell-agent-") {
+		text = fmt.Sprintf("The agent of task %s answers, not a person:\n\n%s", t.Parent, text)
+	}
+	more = append(more, message{Role: "user", Name: t.Reply.By, Text: text})
 	tr.next = len(items)
 	return append(msgs, more...), tr.add(ctx, more...)
 }
@@ -589,6 +597,7 @@ const interruptedCall = "ERROR interrupted: this call may or may not have run; c
 var ask = tool{
 	Name: "ask",
 	Description: "Ask the person who gave you the task one question you cannot go on without: information or a decision only they have. " +
+		"In a task another agent asked for, the question goes to that agent, which asks the person in turn if it must. " +
 		"Your turn ends after this call's turn and the task waits for their reply, which comes as the next message. " +
 		"Never ask to approve a change: propose it, an admin approves it.",
 	Params: map[string]any{"type": "object", "required": []string{"question"}, "properties": map[string]any{
@@ -642,10 +651,14 @@ func brief(t task) string {
 	case "package":
 		return fmt.Sprintf("Task %s: package this Compose file as app %q and propose installing it.\n\n```yaml\n%s\n```", t.Name, t.App, t.Input)
 	case "ask":
-		if t.App == "" {
-			return fmt.Sprintf("Task %s: an admin asks about the cell:\n\n%s", t.Name, t.Input)
+		who := "an admin"
+		if t.Parent != "" {
+			who = "the agent of task " + t.Parent + ", not a person,"
 		}
-		return fmt.Sprintf("Task %s: an admin asks about app %q:\n\n%s", t.Name, t.App, t.Input)
+		if t.App == "" {
+			return fmt.Sprintf("Task %s: %s asks about the cell:\n\n%s", t.Name, who, t.Input)
+		}
+		return fmt.Sprintf("Task %s: %s asks about app %q:\n\n%s", t.Name, who, t.App, t.Input)
 	default:
 		return fmt.Sprintf("Task %s: app %q needs attention. The operator reports:\n\n%s\n\nFind the cause and propose the repair.", t.Name, t.App, t.Input)
 	}

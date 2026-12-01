@@ -850,6 +850,36 @@ func TestAsk(t *testing.T) {
 	}
 }
 
+// A child task (E-165) says the agent of its parent asked, and its answer
+// to the child's question comes as that agent's, not a person's (E-170).
+func TestChildAsks(t *testing.T) {
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		switch conv.Turn {
+		case 0:
+			if err := want(strings.HasPrefix(conv.Task, "Task board-ask-1: the agent of task board-diagnose-1, not a person, asks about app \"board\""), "task %q", conv.Task); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "ask", Input: map[string]any{"question": "Keep 7 or 14?"}}}}, nil
+		case 1:
+			if err := want(slices.Equal(conv.Notes, []string{"The agent of task board-diagnose-1 answers, not a person:\n\n14."}), "notes %q", conv.Notes); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "Keeps 14."}, nil
+		}
+		return agenttest.Turn{}, fmt.Errorf("turn %d", conv.Turn)
+	}, board.DeepCopy(), func() *cellv1.Task {
+		x := askTask("Which backups can go?")
+		x.Spec.Parent = "board-diagnose-1"
+		return x
+	}())
+	c.once(t)
+	c.reply(t, "board-ask-1", "cell-agent-ops.o-1", "14.")
+	c.once(t)
+	if got, _ := c.task(t, "board-ask-1"); got.Status.Phase != cellv1.RunSucceeded {
+		t.Errorf("task %+v", got.Status)
+	}
+}
+
 // A call that a restart of the agent cut off goes back as interrupted, so
 // the model checks before it repeats it; a reply to another agent's task
 // stays for that agent.

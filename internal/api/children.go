@@ -6,11 +6,13 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
 // maxDepth is how many agents deep tasks nest below a person's task (E-165).
@@ -28,13 +30,13 @@ var asking sync.Mutex
 // as a child task (E-165): an ask about the same app, for the same person,
 // with no more rights than the agents above it. It waits up to remoteWait
 // for the answer; a child still working comes back with its id, to read
-// with getAgentTask.
-//
-// ponytail: stopping a parent does not stop its children, and a child that
-// asks back gets no answer.
+// with getAgentTask. With taskId it answers that child's question instead
+// (E-170).
 func (s *Server) askAgent(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	var body struct {
-		Text string `json:"text"`
+		Text     string `json:"text"`
+		TaskID   string `json:"taskId"`
+		Question string `json:"question"`
 	}
 	if err := readJSON(r, &body); err != nil {
 		return err
@@ -42,6 +44,30 @@ func (s *Server) askAgent(w http.ResponseWriter, r *http.Request, c *Caller) err
 	ctx, parent := r.Context(), taskOf(r.Context())
 	if parent.Name == "" {
 		return errorf(http.StatusForbidden, "only an agent in a task asks another agent this way; people create a task")
+	}
+	if body.Question != "" && body.TaskID == "" {
+		return errorf(http.StatusBadRequest, "question needs the taskId of the child task that asks it")
+	}
+	if body.TaskID != "" {
+		// Only a question: a follow-up would restart a child a person
+		// stopped, past maxChildren.
+		t, err := s.reply(ctx, c, body.TaskID, body.Text, func(t *cellv1.Task) error {
+			if t.Spec.Parent != parent.Name || t.Spec.Agent != r.PathValue("name") {
+				return errorf(http.StatusNotFound, "no task %q of agent %s asked for in this task", t.Name, r.PathValue("name"))
+			}
+			if t.Status.Phase != cellv1.RunWaitingForInput {
+				return errorf(http.StatusConflict, "task %s asks nothing: read it with getAgentTask, or ask for a new task", t.Name)
+			}
+			if body.Question != questionID(t) {
+				return errorf(http.StatusConflict, "task %s asks another question now: read it with getAgentTask", t.Name)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		affects(ctx, "task/"+t.Name)
+		return s.childAnswer(w, ctx, t)
 	}
 	if len(parent.Ancestors) >= maxDepth {
 		return errorf(http.StatusConflict, "task %s is %d agents below a person's task, the most there can be: do the work yourself", parent.Name, len(parent.Ancestors))
@@ -92,6 +118,10 @@ func (s *Server) newChild(ctx context.Context, c *Caller, parent taskRef, agent,
 	if err := s.Kube.List(ctx, &all); err != nil {
 		return nil, err
 	}
+	// A person may have stopped the parent since the call began (E-170).
+	if i := slices.IndexFunc(all.Items, func(x cellv1.Task) bool { return x.Name == parent.Name }); i < 0 || all.Items[i].Status.Phase != cellv1.RunRunning {
+		return nil, errorf(http.StatusConflict, "task %s no longer runs", parent.Name)
+	}
 	if n := len(slices.DeleteFunc(all.Items, func(x cellv1.Task) bool { return x.Spec.Parent != parent.Name })); n >= maxChildren {
 		return nil, errorf(http.StatusConflict, "task %s asked for %d child tasks, the most there can be: do the rest yourself", parent.Name, n)
 	}
@@ -125,8 +155,21 @@ func (s *Server) childAnswer(w http.ResponseWriter, ctx context.Context, t *cell
 	if run.settled() {
 		run.Text = t.Status.Result
 	}
+	if t.Status.Phase == cellv1.RunWaitingForInput {
+		run.Question = questionID(t)
+	}
 	writeJSON(w, http.StatusOK, run)
 	return nil
+}
+
+// questionID names what a waiting task asks and when it asked, so the same
+// words asked again get a new id.
+func questionID(t *cellv1.Task) string {
+	at := ""
+	if t.Status.FinishedAt != nil {
+		at = t.Status.FinishedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return cell.NewsID(t.Status.Result + "\n" + at)
 }
 
 // ancestorsMay refuses a call that an agent above the task may not make,

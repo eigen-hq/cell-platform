@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 	"sync"
@@ -10,9 +11,11 @@ import (
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
 // An agent hands part of its task to another agent (E-165): the child is
@@ -155,5 +158,100 @@ func TestAskAgent(t *testing.T) {
 	h.agentTask = deep.Name
 	if code, body := h.do("POST", "/v0/agents/wide/messages", "agent-wide", map[string]any{"text": "deeper"}); code != http.StatusConflict {
 		t.Errorf("too deep: %d %v", code, body)
+	}
+}
+
+// Stopping a task stops the tasks it asked for, down to the last; the
+// parent answers a child that asks back (E-170).
+func TestChildStopAndAnswer(t *testing.T) {
+	narrow := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "narrow", UID: "narrow-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"askAgent", "getAgentTask", "getApp"}}}
+	wide := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "wide", UID: "wide-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}}}
+	task := func(name, parent string, phase cellv1.RunPhase, assignee string) *cellv1.Task {
+		return &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("u-" + name)},
+			Spec:   cellv1.TaskSpec{Kind: "ask", App: "notes", Agent: "wide", Parent: parent, Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
+			Status: cellv1.TaskStatus{Phase: phase, Assignee: assignee}}
+	}
+	parent := task("parent", "", cellv1.RunRunning, "cell-agent-narrow.narrow-1")
+	parent.Spec.Agent = ""
+	asks := task("asks", "parent", cellv1.RunWaitingForInput, "cell-agent-wide.wide-1")
+	asks.Status.Result = "Which disk?"
+	below := task("below", "asks", cellv1.RunRunning, "cell-agent-wide.wide-1")
+	done := task("done", "parent", cellv1.RunSucceeded, "cell-agent-wide.wide-1")
+	other := task("other", "elsewhere", cellv1.RunWaitingForInput, "cell-agent-wide.wide-1")
+	h := newHarness(t, installed("notes", "oidc"), narrow, wide, parent, asks, below, done, other)
+	mem := &store.Memory{}
+	h.server.Transcripts = mem
+	msg := json.RawMessage(`{"type":"message","role":"assistant","parts":[{"mediaType":"text/plain","text":"Which disk?"}]}`)
+	for _, x := range []string{"asks", "done", "other"} {
+		if err := mem.Append(t.Context(), "u-"+x, 0, []json.RawMessage{msg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait0, poll0 := remoteWait, a2aPoll
+	t.Cleanup(func() { remoteWait, a2aPoll = wait0, poll0 })
+	remoteWait, a2aPoll = 50*time.Millisecond, 5*time.Millisecond
+	get := func(name string) *cellv1.Task {
+		t.Helper()
+		var x cellv1.Task
+		if err := h.kube.Get(t.Context(), client.ObjectKey{Name: name}, &x); err != nil {
+			t.Fatal(err)
+		}
+		return &x
+	}
+
+	h.agentTask = "parent"
+	code, body := h.do("GET", "/v0/agents/wide/tasks/asks", "agent-narrow", nil)
+	q, _ := field(body, "question").(string)
+	if code != http.StatusOK || field(body, "state") != "TASK_STATE_INPUT_REQUIRED" || field(body, "text") != "Which disk?" || q == "" {
+		t.Fatalf("the child's question: %d %v", code, body)
+	}
+	for _, tc := range []struct {
+		agent, task, question string
+		code                  int
+	}{
+		{"wide", "other", q, http.StatusNotFound},   // another task's child
+		{"narrow", "asks", q, http.StatusNotFound},  // of another agent
+		{"wide", "nothing", q, http.StatusNotFound}, // no such task
+		{"wide", "done", q, http.StatusConflict},    // asks nothing
+		{"wide", "", q, http.StatusBadRequest},      // an answer to no task
+		{"wide", "asks", "0", http.StatusConflict},  // asks another question now
+		{"wide", "asks", q, http.StatusOK},          // the answer
+		{"wide", "asks", q, http.StatusConflict},    // asks nothing any more
+	} {
+		if code, body := h.do("POST", "/v0/agents/"+tc.agent+"/messages", "agent-narrow",
+			map[string]any{"text": "The second disk.", "taskId": tc.task, "question": tc.question}); code != tc.code {
+			t.Errorf("answer %s of %s: %d %v", tc.task, tc.agent, code, body)
+		}
+	}
+	if x := get("asks"); x.Status.Phase != cellv1.RunPending || x.Status.Reply == nil ||
+		x.Status.Reply.Text != "The second disk." || x.Status.Reply.By != "cell-agent-narrow.narrow-1" {
+		t.Errorf("answered child: %+v", x.Status)
+	}
+	// It asks the same words again: the old id answers nothing.
+	again := get("asks")
+	again.Status.Phase, again.Status.FinishedAt = cellv1.RunWaitingForInput, &metav1.Time{Time: time.Now().Add(time.Minute)}
+	if err := h.kube.Status().Update(t.Context(), again); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("POST", "/v0/agents/wide/messages", "agent-narrow",
+		map[string]any{"text": "The second disk.", "taskId": "asks", "question": q}); code != http.StatusConflict {
+		t.Errorf("an answer to the question asked before: %d %v", code, body)
+	}
+
+	// A person stops the parent: its children and theirs stop with it.
+	if code, body := h.do("POST", "/v0/tasks/parent/stop", "admin", nil); code != http.StatusOK {
+		t.Fatalf("stop: %d %v", code, body)
+	}
+	for name, want := range map[string]cellv1.RunPhase{"parent": cellv1.RunFailed, "asks": cellv1.RunFailed, "below": cellv1.RunFailed,
+		"done": cellv1.RunSucceeded, "other": cellv1.RunWaitingForInput} {
+		if x := get(name); x.Status.Phase != want || (want == cellv1.RunFailed) != (x.Status.Stopped != nil) {
+			t.Errorf("%s after the stop: %s, stopped %v", name, x.Status.Phase, x.Status.Stopped)
+		}
+	}
+	h.agentTask = "below"
+	if code, _ := h.do("GET", "/v0/apps/notes", "agent-wide", nil); code != http.StatusConflict {
+		t.Errorf("an agent in a stopped grandchild: %d", code)
 	}
 }
