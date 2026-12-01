@@ -316,6 +316,9 @@ type remoteRun struct {
 	ID        string `json:"id,omitempty"`
 	ContextID string `json:"contextId,omitempty"`
 	State     string `json:"state"`
+	// Question names what a child task asks (E-170): an answer names it
+	// back, so it cannot land on a later question.
+	Question string `json:"question,omitempty"`
 }
 
 // settled tells whether a run's state will not change without the caller:

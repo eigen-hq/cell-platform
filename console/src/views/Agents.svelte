@@ -14,6 +14,8 @@
   import { itemPath } from "../lib/route";
   import {
     agentFor,
+    agentName,
+    asksAgent,
     crew,
     depthFor,
     depthOf,
@@ -62,6 +64,8 @@ import Composer from "./Composer.svelte";
   let failed = $state("");
   // The task page: the one task, loaded on its own.
   let t = $state<Task | null>(null);
+  // The parent of a child that asks back: whether it still answers (E-170).
+  let parents = $state<Task[]>([]);
   // Act on an answer: the reply box starts with what the person means.
   let composer = $state<Composer>();
   const about = (text: string) => composer?.pick(text);
@@ -115,11 +119,16 @@ import Composer from "./Composer.svelte";
               entries && !entriesFailed && transcriptHolds(t, now)
                 ? Promise.resolve(entries)
                 : api.GET("/v0/tasks/{name}/items", { params: { path: { name } } }).then(must),
-          ),
+          ).then(async (x) => {
+            const up = x.task.phase === "WaitingForInput" ? x.task.parent : undefined;
+            const p = up ? await api.GET("/v0/tasks/{name}", { params: { path: { name: up } } }) : null;
+            return { ...x, parents: !p || p.response.status === 404 ? [] : [must(p)] };
+          }),
           context(),
         ]),
       );
       if (answer === STALE) return;
+      parents = answer[0].parents;
       t = answer[0].task;
       keep(answer[1]);
       entries = answer[0].items;
@@ -158,6 +167,7 @@ import Composer from "./Composer.svelte";
     const name = open;
     if (name) {
       t = null;
+      parents = [];
       taskFailed = "";
       stopFailed = "";
       entries = null;
@@ -177,7 +187,7 @@ import Composer from "./Composer.svelte";
     const stop = follow(
       (signal) => api.GET("/v0/events", { parseAs: "stream", signal }),
       (e) => {
-        if (!name || e.kind === "ChangeRequest" || (e.kind === "Task" && e.name === name)) later();
+        if (!name || e.kind === "ChangeRequest" || (e.kind === "Task" && (e.name === name || parents.some((p) => p.name === e.name)))) later();
       },
       (up) => {
         if (up && opened++) later();
@@ -195,14 +205,18 @@ import Composer from "./Composer.svelte";
   const title = (app: string) => titles.get(app) ?? app;
   const byName = $derived(new Map(apps.map((a) => [a.name, a])));
   const running = (x: Task) => x.phase === "Pending" || x.phase === "Running";
+  // A child that asked its parent's agent is still that agent's work (E-170):
+  // the task page reads its parent, the list the tasks it shows.
+  const toAgent = (x: Task) => asksAgent(x, open ? parents : (tasks ?? []));
+  const busy = (x: Task) => running(x) || toAgent(x);
   // The agent asked the person and waits for the reply (E-99).
-  const asking = (x: Task) => x.phase === "WaitingForInput";
+  const asking = (x: Task) => x.phase === "WaitingForInput" && !toAgent(x);
   const newestFirst = (x: Task, y: Task) => y.createdAt.localeCompare(x.createdAt);
-  let working = $derived((tasks ?? []).filter(running).sort(newestFirst));
+  let working = $derived((tasks ?? []).filter(busy).sort(newestFirst));
   // Questions first: they wait for you.
   let finished = $derived(
     (tasks ?? [])
-      .filter((x) => !running(x))
+      .filter((x) => !busy(x))
       .sort((x, y) => Number(asking(y)) - Number(asking(x)) || (y.finishedAt ?? y.createdAt).localeCompare(x.finishedAt ?? x.createdAt)),
   );
   let questions = $derived(finished.filter(asking).length);
@@ -231,7 +245,13 @@ import Composer from "./Composer.svelte";
       pausing = "";
     }
   }
-  const count = (kinds: string[], live: boolean) => (tasks ?? []).filter((x) => kinds.includes(x.kind) && running(x) === live).length;
+  // A task addressed to an agent counts for it, another for the agent of its kind.
+  // A task named for or taken by an agent counts for it, another for each agent of its kind.
+  const count = (c: { id: string; kinds: string[] }, live: boolean) =>
+    (tasks ?? []).filter((x) => {
+      const n = agentName(x);
+      return (n ? n === c.id.toLowerCase() : c.kinds.includes(x.kind)) && busy(x) === live;
+    }).length;
   const asker = (x: Task) => (x.requester.kind === "Operator" ? "the platform" : x.requester.kind === "Human" ? x.requester.name : `the ${x.requester.name} agent`);
 
   let lede = $derived(
@@ -334,7 +354,7 @@ import Composer from "./Composer.svelte";
   {#if taskFailed}<p class="fail" role="alert">{taskFailed}</p>{/if}
   {#if t}
     {@const a = agentFor(t)}
-    {@const s = taskState(t)}
+    {@const s = taskState(t, toAgent(t))}
     {@const last = t.steps.at(-1)}
     <div class="page">
       <div class="main">
@@ -351,7 +371,7 @@ import Composer from "./Composer.svelte";
             <h2 id="t-answer">{a.name} agent</h2>
             <span>{t.phase === "Succeeded" ? `answered${took(t) ? ` in ${took(t)}` : ""}` : t.phase === "Failed" ? s.label.toLowerCase() : asking(t) ? "asks you" : s.label.toLowerCase()}</span>
             {#if t.stopped}<Tag>Stopped</Tag>{:else if t.phase === "Failed"}<Tag tone="warn">Could not finish</Tag>{:else if asking(t)}<Tag tone="agent">Waiting for your reply</Tag>{/if}
-            {#if running(t) || asking(t)}<span class="stop"><Button kind="outline" size="sm" disabled={stopping} onclick={() => t && stop(t.name)}>{stopping ? "Stopping" : "Stop"}</Button></span>{/if}
+            {#if running(t) || t.phase === "WaitingForInput"}<span class="stop"><Button kind="outline" size="sm" disabled={stopping} onclick={() => t && stop(t.name)}>{stopping ? "Stopping" : "Stop"}</Button></span>{/if}
           </div>
           {#if stopFailed}<p class="fail" role="alert">{stopFailed}</p>{/if}
 
@@ -430,9 +450,13 @@ import Composer from "./Composer.svelte";
               <div class="track"><div class="flow"></div></div>
             </div>
           {:else}
+            {#if toAgent(t)}
+              <!-- The parent's agent answers; a decision for a person shows as the parent's question (E-170). -->
+              <p class="reply">The agent of <a class="go mono" href={itemPath("/agents", t.parent ?? "")}>{t.parent}</a> answers this, and a question for you shows on that task. Reply here only to decide in its place.</p>
+            {/if}
             <!-- keyed by the task: a draft for one task must not reach another -->
             {#key t.name}
-              <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: asking(t) }} big={false} onsent={reloadTask} /></div>
+              <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: t.phase === "WaitingForInput" }} big={false} onsent={reloadTask} /></div>
             {/key}
           {/if}
 
@@ -532,13 +556,13 @@ import Composer from "./Composer.svelte";
       <div class="sec-head"><h2 id="h-crew">The crew</h2><span>{plural(shown.length, "agent")}</span></div>
       <ul class="crew">
         {#each shown as c (c.id)}
-          {@const now = count(c.kinds, true)}
+          {@const now = count(c, true)}
           <li class:paused={c.paused}>
             <Tile icon={agentIcon(c.name)} tone="agent" size={36} pulse={now > 0 && !c.paused} />
             <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}{#if c.most && !c.paused}, up to {c.most} at once{/if}</small></span>
             <span class="nums">
               <span><span class="big">{now}</span>running</span>
-              <span><span class="big">{count(c.kinds, false)}</span>done</span>
+              <span><span class="big">{count(c, false)}</span>done</span>
             </span>
             {#if roster}
               <Button kind="outline" size="sm" disabled={pausing === c.id} aria-label="{c.paused ? 'Resume' : 'Pause'} {c.name}" onclick={() => pause(c.id, !c.paused)}
@@ -564,7 +588,7 @@ import Composer from "./Composer.svelte";
             <a class="task row" href={itemPath("/agents", x.name)}>
               <span class="who">
                 <Tile icon={agentIcon(a.name)} tone="agent" size={30} pulse />
-                <span><strong>{a.name} agent</strong><small class="shimmer">{taskState(x).label}</small></span>
+                <span><strong>{a.name} agent</strong><small class="shimmer">{taskState(x, toAgent(x)).label}</small></span>
               </span>
               <span class="what">
                 {#if x.app}<Logo app={byName.get(x.app) ?? { name: x.app }} title={title(x.app)} busy />{:else}<Tile icon="cell" size={36} />{/if}

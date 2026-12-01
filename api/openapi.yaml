@@ -1467,7 +1467,10 @@ paths:
         an ask about your task's app, for the same person, with no more rights than you.
         Waits up to 45 seconds for its answer; a child still working comes back with its
         id: read it later with getAgentTask. An unknown name answers with the agents you
-        can ask. Tasks nest at most three agents deep.
+        can ask. Tasks nest at most three agents deep. A child in TASK_STATE_INPUT_REQUIRED
+        asks you back (E-170): answer it here with its taskId and question id, only with what you know;
+        a decision only the person can make, ask them first (ask) and pass on their
+        answer. Stopping your task stops its children.
       requestBody:
         required: true
         content:
@@ -1477,7 +1480,9 @@ paths:
               additionalProperties: false
               required: [text]
               properties:
-                text: {type: string, maxLength: 4000, description: "What the other agent should do or find out."}
+                text: {type: string, maxLength: 4000, description: "What the other agent should do or find out, or your answer to its question."}
+                taskId: {type: string, maxLength: 253, description: "A child task in TASK_STATE_INPUT_REQUIRED that you answer; omitted, a new child task starts."}
+                question: {type: string, maxLength: 64, description: "With taskId: the question id the child task gave, so the answer goes to that question."}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -1495,7 +1500,10 @@ paths:
     get:
       operationId: getAgentTask
       x-agent: true
-      description: Reads a child task you asked for with askAgent (E-165), waiting up to 45 seconds while it works.
+      description: >-
+        Reads a child task you asked for with askAgent (E-165), waiting up to 45 seconds while
+        it works. In TASK_STATE_INPUT_REQUIRED its text is a question: answer it with askAgent
+        and this taskId.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -2314,7 +2322,7 @@ components:
           properties:
             kind: {type: string, enum: [Human, Agent, Operator]}
             name: {type: string}
-        phase: {type: string, enum: [Pending, Running, WaitingForInput, Succeeded, Failed], description: "WaitingForInput: the agent asked the person; result is the question."}
+        phase: {type: string, enum: [Pending, Running, WaitingForInput, Succeeded, Failed], description: "WaitingForInput: the agent asked the person, or for a child task the agent that asked for it (E-170); result is the question."}
         assignee: {type: string}
         agent: {type: string, description: "The only agent that may take the task: the one an A2A caller addressed (E-145)."}
         parent: {type: string, description: "The task whose agent asked for this one (E-165)."}
@@ -2824,6 +2832,7 @@ components:
         contextId: {type: string}
         state: {type: string, description: "The A2A task state, such as TASK_STATE_WORKING or TASK_STATE_COMPLETED."}
         text: {type: string, description: "The run's text: its status message and artifacts."}
+        question: {type: string, description: "A child task in TASK_STATE_INPUT_REQUIRED: the id of its question, which askAgent's answer names (E-170)."}
     MCPServer:
       type: object
       additionalProperties: false

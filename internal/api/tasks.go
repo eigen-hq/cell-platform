@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -774,8 +775,62 @@ func (s *Server) stopTask(w http.ResponseWriter, r *http.Request, c *Caller) err
 	return nil
 }
 
-// stop stops task name for c; check, if set, may refuse the task first.
+// stop stops task name for c, and the tasks it asked for down to the last
+// (E-170); check, if set, may refuse the task first.
 func (s *Server) stop(ctx context.Context, c *Caller, name string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
+	// A dropped connection must not leave the children running: a second
+	// stop finds the parent stopped and refuses.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	t, err := s.stopOne(ctx, c, name, check)
+	if err != nil {
+		return nil, err
+	}
+	// Under asking, so a child an agent asks for now is made before the
+	// list or refused after it: its parent no longer runs.
+	asking.Lock()
+	defer asking.Unlock()
+	var all cellv1.TaskList
+	if err := s.Kube.List(ctx, &all); err != nil {
+		return nil, fmt.Errorf("task %s stopped, the tasks it asked for not: %w", name, err)
+	}
+	below := map[string]bool{name: true}
+	for grew := true; grew; {
+		grew = false
+		for _, x := range all.Items {
+			if below[x.Spec.Parent] && !below[x.Name] {
+				below[x.Name], grew = true, true
+			}
+		}
+	}
+	var errs []error
+	for _, x := range all.Items {
+		if x.Name == name || !below[x.Name] || !stoppable(x.Status.Phase) {
+			continue
+		}
+		if _, err := s.stopOne(ctx, c, x.Name, nil); err != nil {
+			var e *Error
+			if errors.As(err, &e) && e.Status == http.StatusConflict {
+				continue // it ended meanwhile
+			}
+			errs = append(errs, fmt.Errorf("task %s, which it asked for: %w", x.Name, err))
+			continue
+		}
+		affects(ctx, "task/"+x.Name)
+	}
+	return t, errors.Join(errs...)
+}
+
+func stoppable(p cellv1.RunPhase) bool {
+	switch p {
+	case "", cellv1.RunPending, cellv1.RunRunning, cellv1.RunWaitingForInput:
+		return true
+	}
+	return false
+}
+
+// stopOne stops task name alone.
+func (s *Server) stopOne(ctx context.Context, c *Caller, name string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
 	var t *cellv1.Task
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var err error
@@ -787,9 +842,7 @@ func (s *Server) stop(ctx context.Context, c *Caller, name string, check func(*c
 				return err
 			}
 		}
-		switch t.Status.Phase {
-		case "", cellv1.RunPending, cellv1.RunRunning, cellv1.RunWaitingForInput:
-		default:
+		if !stoppable(t.Status.Phase) {
 			return errorf(http.StatusConflict, "task %s is %s: only a task that waits or runs can be stopped", t.Name, t.Status.Phase)
 		}
 		now := metav1.NewTime(s.now())

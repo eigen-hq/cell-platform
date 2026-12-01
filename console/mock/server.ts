@@ -431,10 +431,16 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     }
     case "POST tasks/:name/stop": {
       const task = find(c.tasks, b!, "task");
-      task.phase = "Failed";
-      task.finishedAt = now;
-      task.stopped = { by: me.username, at: now };
-      tell({ type: "MODIFIED", kind: "Task", name: task.name, phase: task.phase });
+      // As the API: the tasks it asked for stop with it, down to the last (E-170).
+      const stop = (t: typeof task) => {
+        if (t.phase === "Succeeded" || t.phase === "Failed") return;
+        t.phase = "Failed";
+        t.finishedAt = now;
+        t.stopped = { by: me.username, at: now };
+        tell({ type: "MODIFIED", kind: "Task", name: t.name, phase: t.phase });
+        c.tasks.filter((x) => x.parent === t.name).forEach(stop);
+      };
+      stop(task);
       return task;
     }
   }

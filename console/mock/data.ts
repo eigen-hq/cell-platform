@@ -223,6 +223,15 @@ export function cell(now: number, domain: string): Cell {
         { at: at(20_000), call: "GET /v0/apps/paperless/backups" },
       ],
     }),
+    // Ops asked another agent, which asks Ops back (E-170): not a question for a person.
+    task("ask-paperless-backups-r2kd", "ask", "paperless", "WaitingForInput", MIN, {
+      input: "Which Paperless backups can go to free disk on m3?",
+      requester: { kind: "Human", name: "anna" },
+      assignee: "backups",
+      agent: "backups",
+      parent: "ask-m3-disk-p9wn",
+      result: "Keep the last 7 nights or the last 14?",
+    }),
     task("package-plane-h3tz", "package", "plane", "WaitingForInput", 40 * MIN, {
       input: "services:\n  web:\n    image: makeplane/plane-frontend:v1.2.0\n  api:\n    image: makeplane/plane-backend:v1.2.0\n  redis:\n    image: valkey/valkey:8\n",
       result: "The Compose file brings its own Valkey. Shall Plane use the one the platform runs, which is backed up with the cell, or keep its own?",
@@ -415,6 +424,7 @@ export function cell(now: number, domain: string): Cell {
     agents: [
       { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
       { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "" },
+      { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "" },
     ],
     mcpServers: [
       { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1" },
