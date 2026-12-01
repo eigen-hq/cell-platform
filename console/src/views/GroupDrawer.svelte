@@ -187,6 +187,7 @@
   }
   h3 {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
     gap: 10px;
     margin: 0;
@@ -251,5 +252,16 @@
   }
   .note.warn {
     margin: 0;
+  }
+  @media (max-width: 720px) {
+    h3 {
+      gap: 2px 10px;
+    }
+    .buttons {
+      flex-wrap: wrap;
+    }
+    label.row {
+      min-height: 44px;
+    }
   }
 </style>

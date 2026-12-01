@@ -267,4 +267,47 @@
       width: 110px;
     }
   }
+  /* Phones: the action gets its own line; time, actor and state sit below it. */
+  @media (max-width: 720px) {
+    .log li {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      grid-template-areas:
+        "what what what task"
+        "time by tag .";
+      align-items: center;
+      gap: 4px 12px;
+      padding: 10px 0;
+    }
+    .what {
+      grid-area: what;
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+      overflow-wrap: anywhere;
+    }
+    .what span {
+      display: block;
+      margin-left: 0;
+    }
+    time {
+      grid-area: time;
+      width: auto;
+    }
+    .by {
+      grid-area: by;
+      width: auto;
+      min-width: 0;
+    }
+    .log li > :global(.tag) {
+      grid-area: tag;
+    }
+    .task {
+      grid-area: task;
+      width: 32px;
+      height: 32px;
+      align-items: center;
+      justify-content: center;
+    }
+  }
 </style>

@@ -1212,4 +1212,62 @@ import Composer from "./Composer.svelte";
       display: none;
     }
   }
+  @media (max-width: 720px) {
+    /* The board: the title wraps instead of being cut. */
+    a.done {
+      align-items: flex-start;
+      padding: 12px 16px;
+    }
+    .dt strong {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .task {
+      padding: 16px;
+    }
+    .last {
+      min-width: 0;
+    }
+    .card {
+      padding: 16px;
+    }
+    /* The stages: bars in one row, only the current stage says more below. */
+    .spine {
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+      gap: 4px;
+    }
+    .spine li {
+      display: contents;
+    }
+    .spine .seg {
+      grid-row: 1;
+      margin-bottom: 0;
+    }
+    .spine .sl,
+    .spine .sn {
+      grid-column: 1 / -1;
+      white-space: normal;
+    }
+    .spine .sl {
+      grid-row: 2;
+      margin-top: 8px;
+    }
+    .spine .sn {
+      grid-row: 3;
+    }
+    .spine li:not(.current) .sl,
+    .spine li:not(.current) .sn {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .steps li,
+    .talk li {
+      gap: 10px;
+    }
+  }
 </style>

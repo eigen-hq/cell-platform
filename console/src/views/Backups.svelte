@@ -763,4 +763,24 @@
       white-space: nowrap;
     }
   }
+  @media (max-width: 720px) {
+    /* By app: logo, name and chips on top, the strip of days full width below. */
+    .an {
+      flex: 1 1 120px;
+    }
+    .days {
+      order: 9;
+      flex: 1 1 100%;
+      margin: 2px 0 0;
+    }
+    .days span {
+      flex: 1 1 0;
+      min-width: 0;
+      width: auto;
+    }
+    .app time,
+    .never {
+      min-width: 0;
+    }
+  }
 </style>

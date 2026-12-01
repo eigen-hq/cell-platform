@@ -11,6 +11,9 @@
 }
 html {
   background: var(--color-bg);
+  /* What a view draws past the screen's edge (the ask box's signal) never
+     scrolls the page sideways. */
+  overflow-x: clip;
 }
 body {
   margin: 0;
@@ -26,6 +29,14 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+}
+/* Below 16px a phone zooms into a field on focus. */
+@media (max-width: 720px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }
 button {
   cursor: pointer;

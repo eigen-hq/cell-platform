@@ -612,6 +612,16 @@
     color: var(--color-muted);
     font-size: 11.5px;
   }
+  /* On a phone a title wraps instead of losing its end, and a check's
+     reading goes under its line. */
+  @media (max-width: 720px) {
+    .name {
+      white-space: normal;
+    }
+    .checks li > span:first-child {
+      flex-basis: 100%;
+    }
+  }
   @media (prefers-reduced-motion: reduce) {
     .block,
     .wait span {
