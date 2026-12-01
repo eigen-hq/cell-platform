@@ -17,6 +17,7 @@
   import Apps from "./views/Apps.svelte";
   import Assistants from "./views/Assistants.svelte";
   import RemoteAgents from "./views/RemoteAgents.svelte";
+  import MCPServers from "./views/MCPServers.svelte";
   import Backups from "./views/Backups.svelte";
   import Changes from "./views/Changes.svelte";
   import Home from "./views/Home.svelte";
@@ -113,6 +114,7 @@
   let menu = $state(false);
   let assistant = $state(false);
   let remote = $state(false);
+  let outsideTools = $state(false);
   onMount(() => {
     if (moved(location.pathname) !== location.pathname) history.replaceState(null, "", moved(location.pathname));
     path = location.pathname;
@@ -184,6 +186,7 @@
             {#if admin || role === "auditor"}<a href="/audit"><Icon name="logs" />Audit log</a>{/if}
             <button onclick={() => { assistant = true; menu = false; }}><Icon name="spark" />Your assistant</button>
             {#if admin}<button onclick={() => { remote = true; menu = false; }}><Icon name="globe" />Outside agents</button>{/if}
+            {#if admin}<button onclick={() => { outsideTools = true; menu = false; }}><Icon name="wrench" />Outside tools</button>{/if}
             <button onclick={() => tone.toggle()}><Icon name={tone.current === "night" ? "sun" : "moon"} />{tone.current === "night" ? "Paper tone" : "Night tone"}</button>
             <button onclick={() => leave(signOut)}><Icon name="out" />Sign out</button>
           </div>
@@ -217,6 +220,7 @@
   </main>
   {#if assistant}<Assistants {cell} onclose={() => (assistant = false)} />{/if}
   {#if remote}<RemoteAgents onclose={() => (remote = false)} />{/if}
+  {#if outsideTools}<MCPServers onclose={() => (outsideTools = false)} />{/if}
 {/if}
 
 <style>

@@ -28,6 +28,9 @@ export type Cell = {
   actions: S["Action"][];
   context: Omit<S["ContextEntry"], "mine">[];
   remoteAgents: S["RemoteAgent"][];
+  mcpServers: S["MCPServer"][];
+  // What each outside MCP server's tools/list answers.
+  mcpTools: Record<string, { name: string; description?: string; annotations?: { readOnlyHint?: boolean } }[]>;
   agents: S["Agent"][];
 };
 
@@ -412,6 +415,21 @@ export function cell(now: number, domain: string): Cell {
       { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
       { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "" },
     ],
+    mcpServers: [
+      { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1" },
+      { name: "tickets", url: "https://help.example.com/mcp", description: "", agents: ["*"], readOnly: [], credential: false, version: "1" },
+    ],
+    mcpTools: {
+      wiki: [
+        { name: "search", description: "Finds pages by words in them.", annotations: { readOnlyHint: true } },
+        { name: "read_page", description: "Reads one page." },
+        { name: "edit_page", description: "Changes a page and keeps its history." },
+      ],
+      tickets: [
+        { name: "list_tickets", description: "Open tickets, newest first.", annotations: { readOnlyHint: true } },
+        { name: "close_ticket", description: "Closes a ticket with a note." },
+      ],
+    },
     remoteAgents: [{ name: "supplier-desk", url: "https://agents.supplier.example/a2a", description: "The supplier's order desk: stock, delivery dates and order status.", agents: ["ops"], credential: true }],
     apps,
     catalog,

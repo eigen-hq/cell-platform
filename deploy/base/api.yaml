@@ -42,6 +42,10 @@ rules:
   - apiGroups: [cell.internal]
     resources: [remoteagents]
     verbs: [get, list, create, update, delete]
+  # Outside MCP servers (E-162): an admin registers them through the API.
+  - apiGroups: [cell.internal]
+    resources: [mcpservers]
+    verbs: [get, list, create, update, delete]
   # Checking a manifest before anyone approves it: dry runs only, see the
   # policy cell-api-dry-run below.
   - apiGroups: [cell.internal]
@@ -230,8 +234,8 @@ spec:
     - name: api
       expression: "request.userInfo.username == 'system:serviceaccount:cell-system:cell-api'"
   validations:
-    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail', 'cell-remote-agents'] && object.type == 'Opaque'"
-      message: "in cell-system the platform API only creates the request for a new backup target, the model provider, the mail server and the remote agents' tokens"
+    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail', 'cell-remote-agents', 'cell-mcp-servers'] && object.type == 'Opaque'"
+      message: "in cell-system the platform API only creates the request for a new backup target, the model provider, the mail server and the tokens of remote agents and MCP servers"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -462,8 +466,8 @@ spec:
                 name: cell-api
                 port: {name: http}
 ---
-# The remote agents' tokens (E-146): the API alone reads them, to call each
-# remote agent with its own.
+# The tokens of remote agents (E-146) and outside MCP servers (E-162): the
+# API alone reads them, to call each with its own.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -472,7 +476,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [cell-remote-agents]
+    resourceNames: [cell-remote-agents, cell-mcp-servers]
     verbs: [get, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

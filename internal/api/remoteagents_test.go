@@ -98,8 +98,10 @@ func TestRemoteAgents(t *testing.T) {
 		t.Helper()
 		return h.do("PUT", "/v0/remote-agents/peer", "admin", body)
 	}
-	if code, _ := put(map[string]any{"url": "http://peer.example/a2a", "agents": []string{"ops"}}); code != 400 {
-		t.Fatalf("plain http: %d, want 400", code)
+	for _, bad := range []string{"http://peer.example/a2a", "https://peer.example/a2a?key=x"} {
+		if code, _ := put(map[string]any{"url": bad, "agents": []string{"ops"}}); code != 400 {
+			t.Fatalf("%s: %d, want 400", bad, code)
+		}
 	}
 	if code, body := put(map[string]any{"url": endpoint, "agents": []string{"ops"}, "token": "t1"}); code != 200 || field(body, "credential") != true {
 		t.Fatalf("register: %d %v", code, body)
