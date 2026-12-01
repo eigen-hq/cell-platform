@@ -15,15 +15,18 @@ import (
 // ContextEntry is a piece of knowledge a person shares with the cell's
 // people and the agents working for them (E-147): a text, a link to where
 // the rest lives, or both. Readers name who may read it besides its owner:
-// ReadersAll, Group(name) or User(name).
+// ReadersAll or Group(name).
 type ContextEntry struct {
 	ID    int64  `json:"id,string"`
 	Title string `json:"title"`
 	Body  string `json:"body,omitempty"`
 	Ref   string `json:"ref,omitempty"`
 	// App is the app it is about, empty for the whole cell.
-	App       string    `json:"app,omitempty"`
-	Owner     string    `json:"owner"`
+	App   string `json:"app,omitempty"`
+	Owner string `json:"owner"`
+	// OwnerID is the owner's account id, which no later account of the
+	// same name gets.
+	OwnerID   string    `json:"-"`
 	Readers   []string  `json:"readers"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -34,19 +37,20 @@ type ContextEntry struct {
 // ReadersAll stands for every person of the cell.
 const ReadersAll = "*"
 
-// Group and User name a group's members and one person as readers.
+// Group names a group's members as readers.
 func Group(name string) string { return "group:" + name }
-func User(name string) string  { return "user:" + name }
 
 // ContextQuery picks the entries a reader sees: those whose readers share
-// one of Principals (ReadersAll, Group and User of the reader), or that
-// User owns. Text, if set, must match title or body, words also as
+// one of Principals (ReadersAll and the reader's groups), or that the
+// account User owns. Text, if set, must match title or body, words also as
 // prefixes; App, if set, picks one app's entries, Apps, if not nil, only
-// those of the apps it lists ("" is the cell). ID picks one entry.
+// those of the apps it lists ("" is the cell), Owners, if not nil, only
+// those these accounts own. ID picks one entry.
 type ContextQuery struct {
 	Text       string
 	App        string
 	Apps       []string
+	Owners     []string
 	Principals []string
 	User       string
 	ID         int64
@@ -56,11 +60,11 @@ type ContextQuery struct {
 // ErrNoEntry is an entry that is not there, or not the caller's.
 var ErrNoEntry = errors.New("no such entry")
 
-const entryCols = "id, title, body, ref, app, owner, readers, created_at, updated_at"
+const entryCols = "id, title, body, ref, app, owner, owner_id, readers, created_at, updated_at"
 
 func scanEntry(row pgx.CollectableRow) (ContextEntry, error) {
 	var e ContextEntry
-	err := row.Scan(&e.ID, &e.Title, &e.Body, &e.Ref, &e.App, &e.Owner, &e.Readers, &e.CreatedAt, &e.UpdatedAt, &e.Snippet)
+	err := row.Scan(&e.ID, &e.Title, &e.Body, &e.Ref, &e.App, &e.Owner, &e.OwnerID, &e.Readers, &e.CreatedAt, &e.UpdatedAt, &e.Snippet)
 	return e, err
 }
 
@@ -77,13 +81,14 @@ func (d *DB) ContextEntries(ctx context.Context, q ContextQuery) ([]ContextEntry
 	rows, err := d.pool.Query(ctx, "select "+entryCols+`,
 			case when $1 = '' then '' else ts_headline('simple', body, `+ctxQuery+`, 'MaxFragments=1, MaxWords=30, MinWords=10, StartSel="", StopSel=""') end
 		from context_entries
-		where (readers && $2::text[] or owner = $3)
+		where (readers && $2::text[] or owner_id = $3)
 		and ($4::text[] is null or app = any($4))
 		and ($5 = '' or app = $5)
 		and ($6 = 0 or id = $6)
+		and ($8::text[] is null or owner_id = any($8))
 		and ($1 = '' or search @@ `+ctxQuery+`)
 		order by case when $1 = '' then 0 else ts_rank(search, `+ctxQuery+`) end desc, id desc
-		limit $7`, q.Text, q.Principals, q.User, q.Apps, q.App, q.ID, q.Limit)
+		limit $7`, q.Text, q.Principals, q.User, q.Apps, q.App, q.ID, q.Limit, q.Owners)
 	if err != nil {
 		return nil, err
 	}
@@ -95,8 +100,8 @@ func (d *DB) AddContextEntry(ctx context.Context, e ContextEntry) (ContextEntry,
 	if err := d.migrate(ctx); err != nil {
 		return ContextEntry{}, err
 	}
-	rows, err := d.pool.Query(ctx, `insert into context_entries (title, body, ref, app, owner, readers)
-		values ($1, $2, $3, $4, $5, $6) returning `+entryCols+", ''", e.Title, e.Body, e.Ref, e.App, e.Owner, e.Readers)
+	rows, err := d.pool.Query(ctx, `insert into context_entries (title, body, ref, app, owner, owner_id, readers)
+		values ($1, $2, $3, $4, $5, $6, $7) returning `+entryCols+", ''", e.Title, e.Body, e.Ref, e.App, e.Owner, e.OwnerID, e.Readers)
 	if err != nil {
 		return ContextEntry{}, err
 	}
@@ -104,29 +109,29 @@ func (d *DB) AddContextEntry(ctx context.Context, e ContextEntry) (ContextEntry,
 }
 
 // UpdateContextEntry replaces what entry e.ID says and who reads it, if
-// e.Owner owns it.
+// the account e.OwnerID owns it.
 func (d *DB) UpdateContextEntry(ctx context.Context, e ContextEntry) (ContextEntry, error) {
 	if err := d.migrate(ctx); err != nil {
 		return ContextEntry{}, err
 	}
-	rows, err := d.pool.Query(ctx, `update context_entries set title = $3, body = $4, ref = $5, app = $6, readers = $7, updated_at = now()
-		where id = $1 and owner = $2 returning `+entryCols+", ''", e.ID, e.Owner, e.Title, e.Body, e.Ref, e.App, e.Readers)
+	rows, err := d.pool.Query(ctx, `update context_entries set title = $3, body = $4, ref = $5, app = $6, readers = $7, owner = $8, updated_at = now()
+		where id = $1 and owner_id = $2 returning `+entryCols+", ''", e.ID, e.OwnerID, e.Title, e.Body, e.Ref, e.App, e.Readers, e.Owner)
 	if err != nil {
 		return ContextEntry{}, err
 	}
 	out, err := pgx.CollectExactlyOneRow(rows, scanEntry)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ContextEntry{}, fmt.Errorf("%w: %d of %s", ErrNoEntry, e.ID, e.Owner)
+		return ContextEntry{}, fmt.Errorf("%w: %d of %s", ErrNoEntry, e.ID, e.OwnerID)
 	}
 	return out, err
 }
 
-// DeleteContextEntry deletes entry id, if owner owns it.
+// DeleteContextEntry deletes entry id, if the account owner owns it.
 func (d *DB) DeleteContextEntry(ctx context.Context, id int64, owner string) error {
 	if err := d.migrate(ctx); err != nil {
 		return err
 	}
-	tag, err := d.pool.Exec(ctx, "delete from context_entries where id = $1 and owner = $2", id, owner)
+	tag, err := d.pool.Exec(ctx, "delete from context_entries where id = $1 and owner_id = $2", id, owner)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = fmt.Errorf("%w: %d of %s", ErrNoEntry, id, owner)
 	}
@@ -146,8 +151,8 @@ func (m *Memory) ContextEntries(_ context.Context, q ContextQuery) ([]ContextEnt
 	defer m.mu.Unlock()
 	out := []ContextEntry{}
 	for _, e := range slices.Backward(m.entries) {
-		seen := e.Owner == q.User || slices.ContainsFunc(e.Readers, func(r string) bool { return slices.Contains(q.Principals, r) })
-		if !seen || (q.Apps != nil && !slices.Contains(q.Apps, e.App)) || (q.App != "" && e.App != q.App) || (q.ID != 0 && e.ID != q.ID) {
+		seen := e.OwnerID == q.User || slices.ContainsFunc(e.Readers, func(r string) bool { return slices.Contains(q.Principals, r) })
+		if !seen || (q.Apps != nil && !slices.Contains(q.Apps, e.App)) || (q.Owners != nil && !slices.Contains(q.Owners, e.OwnerID)) || (q.App != "" && e.App != q.App) || (q.ID != 0 && e.ID != q.ID) {
 			continue
 		}
 		have := words(e.Title + " " + e.Body)
@@ -165,7 +170,9 @@ func (m *Memory) ContextEntries(_ context.Context, q ContextQuery) ([]ContextEnt
 	return out, nil
 }
 
-func all[T any](s []T, f func(T) bool) bool { return !slices.ContainsFunc(s, func(v T) bool { return !f(v) }) }
+func all[T any](s []T, f func(T) bool) bool {
+	return !slices.ContainsFunc(s, func(v T) bool { return !f(v) })
+}
 
 func (m *Memory) AddContextEntry(_ context.Context, e ContextEntry) (ContextEntry, error) {
 	m.mu.Lock()
@@ -178,7 +185,7 @@ func (m *Memory) AddContextEntry(_ context.Context, e ContextEntry) (ContextEntr
 }
 
 func (m *Memory) entry(id int64, owner string) (int, error) {
-	i := slices.IndexFunc(m.entries, func(e ContextEntry) bool { return e.ID == id && e.Owner == owner })
+	i := slices.IndexFunc(m.entries, func(e ContextEntry) bool { return e.ID == id && e.OwnerID == owner })
 	if i < 0 {
 		return 0, fmt.Errorf("%w: %d of %s", ErrNoEntry, id, owner)
 	}
@@ -188,7 +195,7 @@ func (m *Memory) entry(id int64, owner string) (int, error) {
 func (m *Memory) UpdateContextEntry(_ context.Context, e ContextEntry) (ContextEntry, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	i, err := m.entry(e.ID, e.Owner)
+	i, err := m.entry(e.ID, e.OwnerID)
 	if err != nil {
 		return ContextEntry{}, err
 	}

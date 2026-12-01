@@ -1040,7 +1040,7 @@ func TestTokens(t *testing.T) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_, _ = io.WriteString(w, `{"preferred_username":"alice","groups":`+groups+`}`)
+		_, _ = io.WriteString(w, `{"sub":"u1","preferred_username":"alice","groups":`+groups+`}`)
 	}))
 	defer userinfo.Close()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
@@ -1055,7 +1055,7 @@ func TestTokens(t *testing.T) {
 	accept[good], accept[otherApp], accept[gateway], accept[console] = true, true, true, true
 
 	c, err := tokens.Check(context.Background(), good)
-	if err != nil || c.Username != "alice" || c.Role != RoleAgent {
+	if err != nil || c.Username != "alice" || c.ID != "u1" || c.Role != RoleAgent {
 		t.Fatalf("good token: %+v %v", c, err)
 	}
 	if _, err := tokens.Check(context.Background(), good); err != nil || calls != 1 {

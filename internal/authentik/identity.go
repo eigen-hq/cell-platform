@@ -45,6 +45,9 @@ func (e *Error) Duplicate() bool {
 }
 
 type User struct {
+	// ID is the account's id (authentik's uid), the sub of its tokens:
+	// a later account of the same name gets another.
+	ID                    string
 	Username, Name, Email string
 	Groups                []string
 	// Active is false for a locked account.
@@ -140,7 +143,8 @@ func (c *Client) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func userFrom(o map[string]any) (User, error) {
-	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true, Superuser: o["is_superuser"] == true}
+	uid, _ := o["uid"].(string)
+	u := User{ID: uid, Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true, Superuser: o["is_superuser"] == true}
 	if s, _ := o["last_login"].(string); s != "" {
 		t, err := time.Parse(time.RFC3339Nano, s)
 		if err != nil {
@@ -660,6 +664,8 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 		"property_mappings":  mappings,
 		"redirect_uris":      []map[string]string{},
 		"grant_types":        []string{"client_credentials"},
+		// See EnsureOIDC: sub is the account's id for the API.
+		"sub_mode": "hashed_user_id",
 	}
 	if tokenValidity != "" {
 		provider["access_token_validity"] = tokenValidity

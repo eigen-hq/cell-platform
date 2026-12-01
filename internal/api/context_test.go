@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -8,13 +9,27 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
-// People share entries with everyone, groups or single people; agents read
-// what every admin may read, about what the task is about (E-147). Only the
-// owner changes an entry.
+// People share entries with everyone or groups; agents read what every
+// admin may read and an admin wrote, about what the task is about (E-147).
+// Only the owner's account changes an entry.
 func TestContext(t *testing.T) {
 	h := newHarness(t)
+	// Accounts are keyed by id; later:<token> is a later account of the
+	// same name.
+	auth := h.server.Authenticate
+	h.server.Authenticate = func(ctx context.Context, token string) (*Caller, error) {
+		inner, later := strings.CutPrefix(token, "later:")
+		c, err := auth(ctx, inner)
+		if err == nil {
+			c.ID = "uid-" + c.Username
+			if later {
+				c.ID += "-2"
+			}
+		}
+		return c, err
+	}
 	id := h.server.Identity.(*fakeIdentity)
-	id.users["admin-user"] = authentik.User{Username: "admin-user", Active: true, Groups: []string{"sales-team"}}
+	id.users["admin-user"] = authentik.User{ID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{"sales-team", GroupAdmins}}
 	id.groups["sales"], id.groups["sales-team"] = []string{}, []string{"admin-user"}
 	id.structure["sales"] = authentik.Group{Name: "sales", Kind: "department"}
 	id.structure["sales-team"] = authentik.Group{Name: "sales-team", Kind: "team", Parent: "sales"}
@@ -48,7 +63,7 @@ func TestContext(t *testing.T) {
 	h.server.ContextIndex, h.server.Actions = &store.Memory{}, &store.Memory{}
 	vpn := share("viewer", "VPN", "", "group:sales")
 	share("admin", "Wiki theme", "wiki", "*")
-	share("admin", "Private", "")
+	private := share("admin", "Private", "")
 
 	// A team's member reads what is shared with its department.
 	if got := titles("none", ""); got != "Wiki theme" {
@@ -80,6 +95,7 @@ func TestContext(t *testing.T) {
 		{"title": "x", "body": strings.Repeat("a", maxEntryBody+1), "readers": []string{}},
 		{"title": "x", "body": "x", "app": "Not An App", "readers": []string{}},
 		{"title": "x", "body": "x", "readers": []string{"team:sales"}},
+		{"title": "x", "body": "x", "readers": []string{"user:viewer-user"}},
 	} {
 		if code, body := h.do("POST", "/v0/context", "admin", bad); code != 400 {
 			t.Errorf("%v: %d %v", bad, code, body)
@@ -89,7 +105,8 @@ func TestContext(t *testing.T) {
 	// What an agent reads, every admin reads in its task's transcript and
 	// may continue: so it reads only what every admin may, about the cell
 	// and its task's app; neither the private entry of the person who
-	// opened the task nor what that person's team shares.
+	// opened the task nor what that person's team shares. And only what an
+	// admin wrote: another person's text would steer it past their rights.
 	share("admin", "Runbook", "notes", "group:"+GroupAdmins)
 	if got := titles("agent", ""); got != "Runbook" {
 		t.Errorf("an agent in a task admin-user opened about notes: %q", got)
@@ -115,13 +132,25 @@ func TestContext(t *testing.T) {
 	if got := titles("none", "?q=hijack"); got != "VPN" {
 		t.Errorf("after sharing with everyone: %q", got)
 	}
-	if got := titles("agent", ""); got != "Runbook,VPN" {
-		t.Errorf("an agent after sharing with everyone: %q", got)
+	if got := titles("agent", ""); got != "Runbook" {
+		t.Errorf("an agent reads what a viewer shared with everyone: %q", got)
 	}
 	if code, _ := h.do("DELETE", "/v0/context/"+vpn, "viewer", nil); code != 204 {
 		t.Errorf("delete by the owner: %d", code)
 	}
 	if code, _ := h.do("GET", "/v0/context/"+vpn, "viewer", nil); code != 404 {
 		t.Errorf("after the deletion: %d", code)
+	}
+
+	// A later account of a name neither reads nor changes what the earlier
+	// one owns.
+	if got := titles("later:admin", ""); got != "Wiki theme" {
+		t.Errorf("a later admin-user reads: %q", got)
+	}
+	if code, _ := h.do("PUT", "/v0/context/"+private, "later:admin", change); code != 404 {
+		t.Errorf("update by a later admin-user: %d", code)
+	}
+	if code, _ := h.do("DELETE", "/v0/context/"+private, "later:admin", nil); code != 404 {
+		t.Errorf("delete by a later admin-user: %d", code)
 	}
 }

@@ -1371,8 +1371,8 @@ paths:
       description: >-
         Searches what the people of the cell shared (E-147): how-tos,
         policies, decisions, links to documents. A person reads what is
-        shared with them; an agent what is shared with everyone or the
-        admins, about what its task is about. Every word of q must
+        shared with them; an agent what the admins shared with everyone
+        or the admins, about what its task is about. Every word of q must
         appear in an entry's title or body, also as the start of a longer
         word (backup finds backups); "quotes" ask for a phrase, or for
         alternatives, -word excludes. Without q, the newest entries. The
@@ -2284,7 +2284,7 @@ components:
         ref: {type: string, description: "An http or https link to where the rest lives."}
         app: {type: string, description: "The app it is about; absent for the whole cell."}
         owner: {type: string, description: "The person who shared it, who alone changes it."}
-        readers: {type: array, items: {type: string}, description: "Who reads it besides the owner: * for everyone, group:<name> for a group's members and the members of its teams, user:<name> for one person."}
+        readers: {type: array, items: {type: string}, description: "Who reads it besides the owner: * for everyone, group:<name> for a group's members and the members of its teams."}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         snippet: {type: string, description: "Where the body matched the search, as plain text."}
@@ -2297,4 +2297,4 @@ components:
         body: {type: string, description: "At most 20,000 bytes; link a longer document by ref. An entry needs a body, a ref or both."}
         ref: {type: string, maxLength: 2048, description: "An http or https URL."}
         app: {type: string, maxLength: 40, description: "The app it is about; empty for the whole cell."}
-        readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|(group|user):[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>, user:<name>; none keeps it yours alone."}
+        readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|group:[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>; none keeps it yours alone."}

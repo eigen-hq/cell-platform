@@ -28,20 +28,36 @@ func TestDBContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	if err := db.migrate(ctx); err != nil {
-		t.Fatal(err)
+	// From version 5, whose entries name their owner by username only.
+	for _, sql := range append(append([]string{"drop table if exists context_entries, actions, notes, task_items, schema_version"}, migrations[:5]...),
+		"create table schema_version (version integer not null); insert into schema_version values (5)",
+		"insert into context_entries (title, body, owner, readers) values ('Old', 'x', 'alice', '{*}')") {
+		if _, err := db.pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, err := db.ContextEntries(ctx, ContextQuery{Principals: []string{ReadersAll}, User: "a1", Limit: 10})
+	if err != nil || len(old) != 1 || old[0].OwnerID != "" {
+		t.Fatalf("an entry from version 5: %+v, %v", old, err)
+	}
+	old[0].OwnerID = "a1"
+	if _, err := db.UpdateContextEntry(ctx, old[0]); !errors.Is(err, ErrNoEntry) {
+		t.Errorf("an entry from version 5 changed: %v", err)
+	}
+	if _, err := db.AddContextEntry(ctx, ContextEntry{Title: "No id", Body: "x", Owner: "alice", Readers: []string{}}); err == nil {
+		t.Error("an entry without an owner id was added")
 	}
 	if _, err := db.pool.Exec(ctx, "truncate context_entries"); err != nil {
 		t.Fatal(err)
 	}
 	testContext(t, db)
 	// The database ranks a title match first and cuts a snippet without markup.
-	got, err := db.ContextEntries(ctx, ContextQuery{Text: "vpn", User: "alice", Limit: 10})
+	got, err := db.ContextEntries(ctx, ContextQuery{Text: "vpn", User: "a1", Limit: 10})
 	if err != nil || len(got) != 2 || got[0].Title != "VPN setup" || !strings.HasPrefix(got[1].Snippet, "Backups run nightly; the VPN") {
 		t.Fatalf("ranked: %+v, %v", got, err)
 	}
 	// A query of only punctuation finds nothing and fails nothing.
-	if got, err := db.ContextEntries(ctx, ContextQuery{Text: "!!", User: "alice", Limit: 10}); err != nil || len(got) != 0 {
+	if got, err := db.ContextEntries(ctx, ContextQuery{Text: "!!", User: "a1", Limit: 10}); err != nil || len(got) != 0 {
 		t.Fatalf("punctuation: %+v, %v", got, err)
 	}
 }
@@ -69,61 +85,76 @@ func testContext(t *testing.T, s contextIndex) {
 		}
 		return strings.Join(out, ",")
 	}
-	vpn := add(ContextEntry{Title: "VPN setup", Body: "Install the client, then sign in.", Owner: "alice", Readers: []string{Group("sales")}})
-	add(ContextEntry{Title: "Backups", Body: "Backups run nightly; the VPN stays up.", Owner: "alice", Readers: []string{ReadersAll}})
-	add(ContextEntry{Title: "Wiki theme", Body: "Blue.", App: "wiki", Owner: "bob", Readers: []string{User("carol")}})
-	add(ContextEntry{Title: "Private", Body: "Mine.", Owner: "bob", Readers: []string{}})
+	// Accounts are keyed by id: a1 is alice, b1 bob, b2 a later bob.
+	vpn := add(ContextEntry{Title: "VPN setup", Body: "Install the client, then sign in.", Owner: "alice", OwnerID: "a1", Readers: []string{Group("sales")}})
+	add(ContextEntry{Title: "Backups", Body: "Backups run nightly; the VPN stays up.", Owner: "alice", OwnerID: "a1", Readers: []string{ReadersAll}})
+	add(ContextEntry{Title: "Wiki theme", Body: "Blue.", App: "wiki", Owner: "bob", OwnerID: "b1", Readers: []string{Group("design")}})
+	private := add(ContextEntry{Title: "Private", Body: "Mine.", Owner: "bob", OwnerID: "b1", Readers: []string{}})
 
-	everyone := []string{ReadersAll, User("dave")}
+	everyone := []string{ReadersAll}
 	for _, c := range []struct {
 		q    ContextQuery
 		want string
 	}{
-		{ContextQuery{Principals: everyone, User: "dave"}, "Backups"},
-		{ContextQuery{Principals: append(everyone, Group("sales")), User: "dave"}, "Backups,VPN setup"},
-		{ContextQuery{Principals: []string{ReadersAll, User("carol")}, User: "carol"}, "Wiki theme,Backups"},
-		{ContextQuery{Principals: everyone, User: "bob"}, "Private,Wiki theme,Backups"},
+		{ContextQuery{Principals: everyone, User: "d1"}, "Backups"},
+		{ContextQuery{Principals: append(everyone, Group("sales")), User: "d1"}, "Backups,VPN setup"},
+		{ContextQuery{Principals: append(everyone, Group("design")), User: "c1"}, "Wiki theme,Backups"},
+		{ContextQuery{Principals: everyone, User: "b1"}, "Private,Wiki theme,Backups"},
+		// A later account of a name owns nothing of the earlier one.
+		{ContextQuery{Principals: everyone, User: "b2"}, "Backups"},
 		// Words match as prefixes, every word must.
-		{ContextQuery{Text: "backup", Principals: everyone, User: "dave"}, "Backups"},
-		{ContextQuery{Text: "backup install", User: "alice"}, ""},
-		{ContextQuery{Text: "install sign", User: "alice"}, "VPN setup"},
+		{ContextQuery{Text: "backup", Principals: everyone, User: "d1"}, "Backups"},
+		{ContextQuery{Text: "backup install", User: "a1"}, ""},
+		{ContextQuery{Text: "install sign", User: "a1"}, "VPN setup"},
 		// Scope by app.
-		{ContextQuery{User: "bob", Apps: []string{""}}, "Private"},
-		{ContextQuery{User: "bob", Apps: []string{"", "wiki"}}, "Private,Wiki theme"},
-		{ContextQuery{User: "bob", App: "wiki"}, "Wiki theme"},
-		{ContextQuery{User: "alice", ID: vpn.ID}, "VPN setup"},
-		{ContextQuery{User: "dave", Principals: everyone, ID: vpn.ID}, ""},
+		{ContextQuery{User: "b1", Apps: []string{""}}, "Private"},
+		{ContextQuery{User: "b1", Apps: []string{"", "wiki"}}, "Private,Wiki theme"},
+		{ContextQuery{User: "b1", App: "wiki"}, "Wiki theme"},
+		{ContextQuery{User: "a1", ID: vpn.ID}, "VPN setup"},
+		// Only what some accounts own.
+		{ContextQuery{Principals: everyone, Owners: []string{}}, ""},
+		{ContextQuery{Principals: everyone, Owners: []string{"b1"}}, ""},
+		{ContextQuery{Principals: everyone, Owners: []string{"a1", "b1"}}, "Backups"},
+		{ContextQuery{User: "d1", Principals: everyone, ID: vpn.ID}, ""},
 	} {
 		if got := titles(c.q); got != c.want {
 			t.Errorf("%+v: got %q, want %q", c.q, got, c.want)
 		}
 	}
 
-	// Only the owner changes or deletes an entry.
-	vpn.Owner, vpn.Readers, vpn.Body = "bob", []string{ReadersAll}, "Hijacked."
+	// Only the owner's account changes or deletes an entry, not a later
+	// account of the same name.
+	private.OwnerID, private.Body = "b2", "Taken."
+	if _, err := s.UpdateContextEntry(ctx, private); !errors.Is(err, ErrNoEntry) {
+		t.Errorf("update by a later bob: %v", err)
+	}
+	if err := s.DeleteContextEntry(ctx, private.ID, "b2"); !errors.Is(err, ErrNoEntry) {
+		t.Errorf("delete by a later bob: %v", err)
+	}
+	vpn.OwnerID, vpn.Readers, vpn.Body = "b1", []string{ReadersAll}, "Hijacked."
 	if _, err := s.UpdateContextEntry(ctx, vpn); !errors.Is(err, ErrNoEntry) {
 		t.Errorf("update by another: %v", err)
 	}
-	if err := s.DeleteContextEntry(ctx, vpn.ID, "bob"); !errors.Is(err, ErrNoEntry) {
+	if err := s.DeleteContextEntry(ctx, vpn.ID, "b1"); !errors.Is(err, ErrNoEntry) {
 		t.Errorf("delete by another: %v", err)
 	}
-	vpn.Owner = "alice"
+	vpn.OwnerID = "a1"
 	got, err := s.UpdateContextEntry(ctx, vpn)
 	if err != nil || got.Body != "Hijacked." || got.UpdatedAt.Before(got.CreatedAt) {
 		t.Fatalf("update: %+v, %v", got, err)
 	}
-	if got := titles(ContextQuery{Principals: everyone, User: "dave"}); got != "Backups,VPN setup" {
+	if got := titles(ContextQuery{Principals: everyone, User: "d1"}); got != "Backups,VPN setup" {
 		t.Errorf("after sharing with everyone: %q", got)
 	}
-	if got := titles(ContextQuery{Text: "hijack", User: "alice"}); got != "VPN setup" {
+	if got := titles(ContextQuery{Text: "hijack", User: "a1"}); got != "VPN setup" {
 		t.Errorf("the search reads the new body: %q", got)
 	}
-	if err := s.DeleteContextEntry(ctx, vpn.ID, "alice"); err != nil {
+	if err := s.DeleteContextEntry(ctx, vpn.ID, "a1"); err != nil {
 		t.Fatal(err)
 	}
-	if got := titles(ContextQuery{User: "alice"}); got != "Backups" {
+	if got := titles(ContextQuery{User: "a1"}); got != "Backups" {
 		t.Errorf("after the deletion: %q", got)
 	}
 	// Put back for the ranking check of the database.
-	add(ContextEntry{Title: "VPN setup", Body: "Install the client.", Owner: "alice", Readers: []string{}})
+	add(ContextEntry{Title: "VPN setup", Body: "Install the client.", Owner: "alice", OwnerID: "a1", Readers: []string{}})
 }

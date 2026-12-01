@@ -55,6 +55,9 @@ var granted = map[string]map[string]bool{
 
 // Caller is the authenticated user of a request.
 type Caller struct {
+	// ID is the account's id, which a later account of the same name does
+	// not get.
+	ID       string   `json:"-"`
 	Username string   `json:"username"`
 	Role     string   `json:"role"`
 	Groups   []string `json:"groups"`

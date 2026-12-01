@@ -32,7 +32,7 @@ const (
 	maxEntryReaders = 50
 )
 
-var entryReader = regexp.MustCompile(`^(\*|(group|user):[^\x00-\x1f\x7f]{1,150})$`)
+var entryReader = regexp.MustCompile(`^(\*|group:[^\x00-\x1f\x7f]{1,150})$`)
 
 type contextRequest struct {
 	Title   string   `json:"title"`
@@ -49,33 +49,47 @@ func (s *Server) contextIndex() (ContextIndex, error) {
 	return s.ContextIndex, nil
 }
 
-// reader is whom a call reads the index as. A person reads what is shared
-// with them, their groups and the groups whose apps they may use (a team's
-// department). What an agent reads lands in its task's transcript, which
-// every admin reads and continues, so an agent reads only what every admin
-// may: what is shared with everyone or with the admins, about what its task
-// is about by the rule of the notes (noteScopes).
+// reader is whom a call reads the index as. A person reads what they own
+// and what is shared with everyone, their groups and the groups whose apps
+// they may use (a team's department). What an agent reads lands in its
+// task's transcript, which every admin reads and continues, so an agent
+// reads only what every admin may: what is shared with everyone or with the
+// admins, about what its task is about by the rule of the notes
+// (noteScopes). And an agent has more rights than most people, so it reads
+// only what an admin wrote: any other person's text would steer it past
+// that person's rights.
 // ponytail: asks the identity on every call; cache like rights if
 // searches get frequent.
 func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, error) {
 	if c.Role == RoleAgent {
-		q := store.ContextQuery{Principals: []string{store.ReadersAll, store.Group(GroupAdmins)}, Apps: []string{}}
+		users, err := s.Identity.ListUsers(ctx)
+		if err != nil {
+			return store.ContextQuery{}, identityError(err)
+		}
+		q := store.ContextQuery{Principals: []string{store.ReadersAll, store.Group(GroupAdmins)}, Apps: []string{}, Owners: []string{}}
 		read, _ := noteScopes(taskOf(ctx).App)
 		for _, sc := range read {
 			q.Apps = append(q.Apps, sc.Name)
 		}
+		for _, u := range users {
+			if u.ID != "" && slices.Contains(u.Groups, GroupAdmins) {
+				q.Owners = append(q.Owners, u.ID)
+			}
+		}
 		return q, nil
 	}
-	q := store.ContextQuery{User: c.Username}
+	if c.ID == "" {
+		return store.ContextQuery{}, errorf(http.StatusForbidden, "%s has no account id", c.Username)
+	}
 	all, err := s.Identity.ListGroups(ctx)
 	if err != nil {
-		return q, identityError(err)
+		return store.ContextQuery{}, identityError(err)
 	}
+	q := store.ContextQuery{User: c.ID, Principals: []string{store.ReadersAll}}
 	parent := map[string]string{}
 	for _, g := range all {
 		parent[g.Name] = g.Parent
 	}
-	q.Principals = []string{store.ReadersAll, store.User(q.User)}
 	seen := map[string]bool{}
 	for _, g := range c.Groups {
 		for ; g != "" && !seen[g]; g = parent[g] {
@@ -169,10 +183,13 @@ func entry(r *http.Request, c *Caller) (store.ContextEntry, error) {
 	}
 	e := store.ContextEntry{
 		Title: strings.TrimSpace(req.Title), Body: strings.TrimSpace(strings.ReplaceAll(req.Body, "\x00", "�")),
-		Ref: strings.TrimSpace(req.Ref), App: req.App, Owner: c.Username, Readers: slices.Compact(slices.Sorted(slices.Values(req.Readers))),
+		Ref: strings.TrimSpace(req.Ref), App: req.App, Owner: c.Username, OwnerID: c.ID, Readers: slices.Compact(slices.Sorted(slices.Values(req.Readers))),
 	}
 	if e.Readers == nil {
 		e.Readers = []string{}
+	}
+	if c.ID == "" {
+		return e, errorf(http.StatusForbidden, "%s has no account id", c.Username)
 	}
 	if n := utf8.RuneCountInString(e.Title); n == 0 || n > maxEntryTitle || strings.ContainsFunc(e.Title, func(ch rune) bool { return ch < 0x20 }) {
 		return e, errorf(http.StatusBadRequest, "title: 1 to %d characters on one line", maxEntryTitle)
@@ -197,7 +214,7 @@ func entry(r *http.Request, c *Caller) (store.ContextEntry, error) {
 	}
 	for _, rd := range e.Readers {
 		if !entryReader.MatchString(rd) {
-			return e, errorf(http.StatusBadRequest, "reader %q is none of *, group:<name>, user:<name>", rd)
+			return e, errorf(http.StatusBadRequest, "reader %q is neither * nor group:<name>", rd)
 		}
 	}
 	return e, nil
@@ -252,7 +269,7 @@ func (s *Server) deleteContextEntry(w http.ResponseWriter, r *http.Request, c *C
 	if err != nil {
 		return err
 	}
-	if err := ix.DeleteContextEntry(r.Context(), id, c.Username); err != nil {
+	if err := ix.DeleteContextEntry(r.Context(), id, c.ID); err != nil {
 		return entryError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)

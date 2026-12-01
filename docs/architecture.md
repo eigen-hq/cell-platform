@@ -194,7 +194,7 @@ The data of third-party apps stays in the apps. Only what is common to all is he
 2. **Tool directory** (built, minimal): every app names its MCP endpoint in the manifest. The gateway bundles all endpoints and checks the permissions of the calling account on every call.
 3. **Context index** (first cut built, E-147): entries people share with everyone, groups or single people, a text or a link to where the rest lives, searched in full text by people, their assistants and the agents working for them. Later: references to documents, tickets and people across all apps, written directly by apps from our own development and indexed from third-party apps.
 
-What agents learn while they operate the cell is a separate record: the notes of E-105, about the cell or one app, in the platform database and reached only through the API. The context index uses the same scopes (the cell, an app by name), so a task reads both through one rule: what it is about decides what it sees; of the context index, only what every admin may read, since every admin reads the task.
+What agents learn while they operate the cell is a separate record: the notes of E-105, about the cell or one app, in the platform database and reached only through the API. The context index uses the same scopes (the cell, an app by name), so a task reads both through one rule: what it is about decides what it sees; of the context index, only what an admin shared and every admin may read, since every admin reads the task and an agent must not act on a person's text past that person's rights.
 
 ## Interface to the UI
 

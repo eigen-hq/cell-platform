@@ -81,19 +81,20 @@ func (t *Tokens) Check(ctx context.Context, token string) (*Caller, error) {
 		return nil, fmt.Errorf("the identity does not accept it (HTTP %d)", resp.StatusCode)
 	}
 	var info struct {
+		Sub      string   `json:"sub"`
 		Username string   `json:"preferred_username"`
 		Groups   []string `json:"groups"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil {
 		return nil, fmt.Errorf("userinfo: %w", err)
 	}
-	if info.Username == "" {
-		return nil, errors.New("userinfo has no preferred_username")
+	if info.Username == "" || info.Sub == "" {
+		return nil, errors.New("userinfo lacks preferred_username or sub")
 	}
 	if via != "" && slices.Contains(info.Groups, cell.AgentGroup) {
 		return nil, errors.New("an agent's account has no assistant: it calls the API with a token of its own")
 	}
-	caller := Caller{Username: info.Username, Groups: info.Groups, Role: RoleOf(info.Groups), Via: via}
+	caller := Caller{ID: info.Sub, Username: info.Username, Groups: info.Groups, Role: RoleOf(info.Groups), Via: via}
 	if caller.Groups == nil {
 		caller.Groups = []string{}
 	}
