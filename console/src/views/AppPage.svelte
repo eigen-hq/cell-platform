@@ -11,7 +11,7 @@
   import { newest, STALE } from "../lib/newest";
   import { audience, authMode, tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
-  import { textOf } from "../lib/text";
+  import { plural, textOf } from "../lib/text";
   import { ago, stamp } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -259,7 +259,6 @@
   const waiting = $derived(changes.filter((c) => c.phase === "WaitingForApproval"));
   const recent = $derived(changes.filter((c) => c.phase !== "WaitingForApproval").slice(0, 8));
   const lastOk = $derived(backups.find((b) => b.phase === "Completed"));
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const backupTone = (b: Backup) => (b.phase === "Completed" ? "ok" : b.phase === "Failed" ? "warn" : "neutral");
   const backupWord = (b: Backup) => (b.phase === "Completed" ? "Done" : b.phase === "Failed" ? "Failed" : b.phase === "Running" ? "Running" : "Queued");
 </script>

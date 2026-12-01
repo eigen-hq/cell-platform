@@ -18,3 +18,6 @@ export function textOf(r: { data?: string; error?: unknown; response: { ok: bool
 
 /** A machine's name without the prefix of the local tools that made it. */
 export const machineName = (name: string) => name.replace(/^lima-|^k3d-/, "");
+
+/** A count with its noun: "1 app", "3 apps", "2 people". */
+export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
