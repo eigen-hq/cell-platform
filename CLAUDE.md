@@ -36,8 +36,9 @@ Read a doc when the task needs it, and only the part you need. Never read all of
 - Smallest working slice first. New logic gets a test first (red, then green); a trivial change needs none.
 - When something new runs: one line in `docs/status.md` (what runs, which test or demo step shows it).
 - A new architecture decision or a new dependency: an entry in `docs/decisions.md`.
+- Clean up when work is done: delete its merged branches locally and on the remote, remove its worktree, delete temporary files, and delete fully built rows from `docs/backlog.md` (`docs/status.md` holds what runs). Leave other sessions' branches and worktrees alone.
 - Assumptions (A-xx) may be used. If one turns out wrong or expensive: stop, state the finding and the alternative, do not rebuild silently.
-- Decide open points (O-xx) whose answer follows from the guardrails and earlier decisions; record them as E-xx and list them in your report. Ask only for real product or business choices (what customers pay, which customers, what comes first), as soon as they block the current work.
+- Decide open points (O-xx) whose answer follows from the guardrails and earlier decisions; record them as E-xx, delete the O-xx row, and list them in your report. Ask only for real product or business choices (what customers pay, which customers, what comes first), as soon as they block the current work.
 
 ## Testing
 
@@ -55,7 +56,7 @@ Run what the change needs, nothing more. Never start a cell (10+ minutes) to che
 
 ## Commit review: optional
 
-The commit gate always runs the secrets scan and `make check`. The counterpart review on top (GPT 6.2 Sol at xhigh) is optional here: skip it with `COMMIT_REVIEW=skip git commit ...` whenever it is not worth the time.
+The commit gate always runs the secrets scan and `make check`. The counterpart review on top (GPT 6.2 Sol at xhigh) is optional here: skip it whenever it is not worth the time. Stage first, then run exactly `COMMIT_REVIEW=skip git commit -m '<message>'` on its own (single quotes, no `-C`, nothing chained); the gate refuses any other form.
 
 Why: in the last two weeks a review took about 1 to 3 minutes when it passed and about 3 to 5 when it blocked. Blocks were frequent (over 250 blocked rounds), and each one costs another round of fixes and another review. That was about 15 hours of waiting in two weeks.
 

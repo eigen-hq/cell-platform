@@ -1,6 +1,6 @@
 # Decisions
 
-Three lists: what is settled, what counts as an assumption, what is open. Append new entries at the bottom. Do not renumber.
+Three lists: what is settled, what counts as an assumption, what is open. Append new entries at the bottom. Do not renumber. Delete an open point once it is decided; its E-xx holds the answer.
 
 ## Decided
 
