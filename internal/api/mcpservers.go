@@ -24,7 +24,7 @@ import (
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 )
 
-// Outside MCP servers (E-162): MCP servers outside the cell whose tools the
+// Outside MCP servers (E-163): MCP servers outside the cell whose tools the
 // cell's agents call. An admin registers one with the agents that may call
 // it and the tools found to only read; the agents call only those.
 

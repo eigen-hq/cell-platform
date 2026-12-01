@@ -42,7 +42,7 @@ rules:
   - apiGroups: [cell.internal]
     resources: [remoteagents]
     verbs: [get, list, create, update, delete]
-  # Outside MCP servers (E-162): an admin registers them through the API.
+  # Outside MCP servers (E-163): an admin registers them through the API.
   - apiGroups: [cell.internal]
     resources: [mcpservers]
     verbs: [get, list, create, update, delete]
@@ -466,7 +466,7 @@ spec:
                 name: cell-api
                 port: {name: http}
 ---
-# The tokens of remote agents (E-146) and outside MCP servers (E-162): the
+# The tokens of remote agents (E-146) and outside MCP servers (E-163): the
 # API alone reads them, to call each with its own.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

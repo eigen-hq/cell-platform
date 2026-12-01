@@ -75,6 +75,7 @@ A cell is a k3s cluster with everything a customer needs, on one or more machine
 | Platform database | Records that are not desired state: task conversations, notes agents keep across tasks (E-105), model usage, the context index (E-147) | CloudNativePG cluster `cell-db`, reached only by the API, except own apps writing to the context index (planned, E-92); today it holds the transcripts of tasks (E-98) |
 | MCP gateway | One endpoint for the tools of all apps, with permission check | agentgateway, configuration by the operator (E-36) |
 | Model gateway | One open model API for agents and apps, any provider behind it | agentgateway in standalone mode, `cell-models` (E-80) |
+| Speech model | Writes down what a person says to the ask box, on the CPU and offline | Parakeet TDT 0.6B v3 in `cell-speech` (achetronic/parakeet), reached only by the API (E-162) |
 | Ops agents | Diagnosis, asks, packaging; later more agents | Own development in Go: an own loop on one open model API, Chat Completions (E-88, E-94), see [Agent harness](#agent-harness) |
 
 ## Own resources

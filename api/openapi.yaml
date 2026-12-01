@@ -927,6 +927,36 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/transcriptions:
+    post:
+      operationId: transcribe
+      description: |
+        Turns a spoken request into text with the speech model in the cell
+        (E-162). The recording goes to no model provider and is not kept.
+        The model finds the language itself. 502 when the speech model
+        does not answer or fails.
+      requestBody:
+        required: true
+        description: The recording, as the browser records it (WebM, Ogg, MP4, WAV and other formats ffmpeg reads), up to 25 MiB.
+        content: {audio/*: {}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: What was said.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text]
+                additionalProperties: false
+                properties:
+                  text: {type: string, description: "What was said; empty when nothing was."}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "415": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
   /v0/notes:
     get:
       operationId: listNotes
@@ -1499,7 +1529,7 @@ paths:
       operationId: listMCPServers
       x-agent: true
       description: >-
-        The MCP servers outside the cell whose tools the cell's agents may call (E-162).
+        The MCP servers outside the cell whose tools the cell's agents may call (E-163).
         An agent sees only those that list it. List a server's tools with listMCPTools.
       responses:
         default: {$ref: "#/components/responses/Error"}
@@ -1514,7 +1544,7 @@ paths:
     put:
       operationId: setMCPServer
       description: >-
-        Registers an outside MCP server or changes it (E-162). Registering it approves
+        Registers an outside MCP server or changes it (E-163). Registering it approves
         that the listed agents call the tools in readOnly; the other tools an admin
         calls. The token goes as a bearer token with each call and only to this URL:
         omitted, it stays while the URL does; empty, it goes.
@@ -1548,7 +1578,7 @@ paths:
         "409": {$ref: "#/components/responses/Error"}
     delete:
       operationId: removeMCPServer
-      description: Removes an outside MCP server and its token (E-162).
+      description: Removes an outside MCP server and its token (E-163).
       responses:
         default: {$ref: "#/components/responses/Error"}
         "204": {description: Removed.}
@@ -1562,7 +1592,7 @@ paths:
       operationId: listMCPTools
       x-agent: true
       description: >-
-        All tools of an outside MCP server (E-162), read page after page in one
+        All tools of an outside MCP server (E-163), read page after page in one
         session, at most 20 pages. An agent sees only those an admin marked read-only,
         the readOnly of listMCPServers; as all of them may be long, an agent asks for
         the one it calls with tool.
@@ -1606,7 +1636,7 @@ paths:
       operationId: callMCPTool
       x-agent: true
       description: >-
-        Calls one tool of an outside MCP server with the cell's token for it (E-162).
+        Calls one tool of an outside MCP server with the cell's token for it (E-163).
         An agent calls only a tool an admin marked read-only. The server does not
         learn who asked. Each call is a step of the task and an action record.
       requestBody:

@@ -151,7 +151,7 @@ Status 2026-11-19: agent service (E-32), own model and key (E-33), `Task` resour
 | Context index (E-147), shared with single people (E-161) | `go test ./internal/api -run TestContext`; `go test ./internal/store -run Context`; `make db-test` | passed locally (2026-12-01) |
 | Agent to agent, A2A 1.0 (E-145, E-146) | `go test ./internal/api -run 'TestA2A|TestRemoteAgents'`; `go test ./internal/agent -run TestAsk` | passed locally (2026-12-01) |
 | The cell's agents listed and paused by admins, with their A2A cards, API and console (E-160) | `go test ./internal/api -run TestAgentRoster`; `make console-mock`, Agents | passed locally (2026-12-01) |
-| Outside MCP servers for agents: admins register them and mark read-only tools, agents call only those (E-162) | `go test ./internal/api -run TestMCPServers` | passed locally (2026-12-01) |
+| Outside MCP servers for agents: admins register them and mark read-only tools, agents call only those (E-163) | `go test ./internal/api -run TestMCPServers` | passed locally (2026-12-01) |
 
 The model is scripted in the tests; a run with a real model needs a key (O-16).
 
@@ -201,7 +201,8 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Task page with stages and depth (E-107) | `npm run check`; console suite on the test cell | passed (test cell 2026-11-29, build 9c0ab5a, 17 of 17) |
 | Checks in the console (E-108) | `npm run check` | passed locally (2026-11-29) |
 | The agent follows its change in the console (E-109) | `npm run check` | passed locally (2026-11-30) |
-| Ask box has one lit border: a turning comet with its own glow at rest, which steps back while the typing signal and the voice fog play on the border; speech becomes text on the device only (E-125) | `npm run check`; `make console-mock` with a simulated microphone | passed locally (2026-12-01); speech itself not yet: needs a browser with on-device recognition |
+| Ask box has one lit border: a turning comet with its own glow at rest, which steps back while the typing signal and the voice fog play on the border (E-125) | `npm run check`; `make console-mock` with a simulated microphone | passed locally (2026-12-01) |
+| Speech input: the ask box records up to 5 minutes, and the speech model in the cell (Parakeet TDT 0.6B v3 on the CPU, `cell-speech`) writes it down through `POST /v0/transcriptions`; no provider hears it (E-162) | `go test ./internal/api -run TestTranscribe`; `make console-mock` in Chromium with a fake microphone, whose recording the pinned image then wrote down; German and English webm and mp4, non-root on a read-only root; in 30 s windows 5 minutes of speech peak at 1.7 GiB, 15 minutes at 2 GiB | passed locally (2026-12-01); not yet on a cell, Safari not tried |
 | Every console view fits a phone (320 to 768 px wide): no sideways scroll, icon-only tabs, wrapping rows | Playwright overflow audit of all views at 320, 375, 600, 768 and 1280 px on `make console-mock` | passed locally (2026-12-01) |
 | Answer blocks: an answer shows what its steps read with the console's own components, read again with the viewer's rights; a chart ends at its step and marks the span's changes (E-126) | `go test ./internal/api -run 'TestFinishBlocks|TestAnswered'`; `go test ./internal/agent`; `npm run check`; `make console-mock` (Nextcloud diagnosis, the week's changes) | passed locally (2026-12-01) |
 | Tokens | `TestTokens` | passed |
@@ -210,7 +211,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Size | production build (2026-11-27) | JavaScript 235 KB (74 KB gzip), CSS 68 KB (11 KB gzip), fonts Geist and Geist Mono Latin 53 KB |
 | Knowledge: search and share with groups, single people (E-161) or everyone (E-147) | `npm run check` (`unit/mock.test.ts`); `TestConsoleLogin` (`knowledge.spec.ts`) | passed on the mock (2026-12-01), e2e not yet: daily run |
 | Outside agents drawer for admins (E-146) | `npm run check`; `make console-mock` | passed on the mock (2026-12-01) |
-| Outside tools drawer for admins: MCP servers, their tools and read-only marks (E-162) | `npm run check`; `make console-mock` | passed on the mock (2026-12-01) |
+| Outside tools drawer for admins: MCP servers, their tools and read-only marks (E-163) | `npm run check`; `make console-mock` | passed on the mock (2026-12-01) |
 
 ## Risks
 

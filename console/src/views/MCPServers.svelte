@@ -1,5 +1,5 @@
 <script lang="ts">
-  // Outside MCP servers (E-162): the tools of other systems that the cell's
+  // Outside MCP servers (E-163): the tools of other systems that the cell's
   // agents call. An agent calls only the tools an admin marked read-only.
   import type { components } from "../lib/api/schema";
   import { api, must } from "../lib/api/client";

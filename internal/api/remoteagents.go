@@ -58,7 +58,7 @@ var (
 type remoteCred struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
-	// ID binds an MCP server's endpoint to its resource (E-162).
+	// ID binds an MCP server's endpoint to its resource (E-163).
 	ID string `json:"id,omitempty"`
 }
 

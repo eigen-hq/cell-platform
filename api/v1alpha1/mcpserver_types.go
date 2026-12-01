@@ -7,7 +7,7 @@ import (
 )
 
 // MCPServer is an MCP server outside the cell whose tools the cell's
-// agents may call (E-162). An admin registering it is the approval: only
+// agents may call (E-163). An admin registering it is the approval: only
 // the agents it lists may call it, and only the tools it marks read-only.
 // Its endpoint and token are the key of its name in Secret
 // cell-mcp-servers, which only the API reads: an endpoint may carry a key
