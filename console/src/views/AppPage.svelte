@@ -1,8 +1,8 @@
 <script lang="ts">
   // One app on its own page: its state, address, version and who can open
   // it; what waits for a decision and what changed; its backups; for admins
-  // the ask box, the actions and what runs inside (pods, logs, events).
-  // Every action that changes the app is a change request.
+  // the ask box, the actions and what runs inside (containers with their
+  // live logs, events). Every action that changes the app is a change request.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { deciders, ended, headline, open, withChange, type Change } from "../lib/change";
@@ -11,10 +11,13 @@
   import { newest, STALE } from "../lib/newest";
   import { audience, authMode, tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
-  import { plural, textOf } from "../lib/text";
-  import { ago, stamp } from "../lib/time";
+  import { cores, mb, type Container, type Pod } from "../lib/container";
+  import { plural } from "../lib/text";
+  import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
+  import ContainerCard from "../lib/ui/ContainerCard.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
+  import EventList from "../lib/ui/EventList.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import Logo from "../lib/ui/Logo.svelte";
   import Tag from "../lib/ui/Tag.svelte";
@@ -23,14 +26,13 @@
   import UsageChart from "../lib/ui/UsageChart.svelte";
   import { series, spanMs, type Span, type Usage } from "../lib/usage";
   import Composer from "./Composer.svelte";
+  import ContainerPanel from "./ContainerPanel.svelte";
   import Slip from "./Slip.svelte";
 
   type App = components["schemas"]["App"];
   type Backup = components["schemas"]["Backup"];
   type AppEvent = components["schemas"]["AppEvent"];
   type Group = components["schemas"]["Group"];
-  type Pod = components["schemas"]["Pod"];
-  type Container = Pod["containers"][number];
 
   let {
     app,
@@ -208,40 +210,19 @@
     asking = false;
   }
 
-  // The end of a container's log, one click away.
-  let log = $state<{ pod: string; container: string; previous: boolean; text: string } | null>(null);
-  let logFailed = $state("");
-  let reading = $state(false);
-  async function readLog(pod: string, container: string, previous: boolean) {
-    reading = true;
-    logFailed = "";
-    try {
-      const r = await api.GET("/v0/apps/{name}/logs", { params: { path: { name: app.name }, query: { pod, container, previous, tail: 300 } }, parseAs: "text" });
-      log = { pod, container, previous, text: textOf(r) };
-    } catch (e) {
-      logFailed = why(e);
-    } finally {
-      reading = false;
-    }
-  }
+  // One container up close, in a panel over the page. The panel keeps the
+  // last known state of a pod that ended.
+  let inspect = $state.raw<{ pod: Pod; c: Container } | null>(null);
+  const inspected = $derived.by(() => {
+    if (!inspect) return null;
+    const p = pods?.find((x) => x.name === inspect!.pod.name);
+    const c = p?.containers.find((x) => x.name === inspect!.c.name);
+    return p && c ? { pod: p, c, gone: false } : { ...inspect, gone: true };
+  });
 
-  // A container that is not ready and has crashed before counts as failing.
-  const dot = (c: Container) => (c.ready ? "ok" : c.state === "terminated" || c.restarts > 0 ? "bad" : "wait");
-  const word = (c: Container) => (c.ready ? "ready" : c.reason ? c.reason : c.state === "terminated" ? "stopped" : c.state === "waiting" ? "waiting" : "starting");
-  // Use next to the most the container may take: memory past the limit
-  // ends it (OOMKilled), processor past it is only slowed.
-  const mb = (b: number) => (b >= 1 << 30 ? `${(b / (1 << 30)).toFixed(1)} GB` : `${Math.round(b / (1 << 20))} MB`);
-  const cores = (v: number) => (v < 0.1 ? v.toFixed(3) : v.toFixed(2)).replace(/\.?0+$/, "");
-  function usage(c: Container) {
-    const part = (used: string | undefined, limit: string | undefined, unit: string) =>
-      used ? `${used}${limit ? ` of ${limit}` : ""} ${unit}` : limit ? `at most ${limit} ${unit}` : "";
-    const mem = part(c.memoryUsed === undefined ? undefined : mb(c.memoryUsed), c.memoryLimit === undefined ? undefined : mb(c.memoryLimit), "memory");
-    const cpu = part(c.cpuUsed === undefined ? undefined : cores(c.cpuUsed), c.cpuLimit === undefined ? undefined : cores(c.cpuLimit), "cores");
-    return [mem, cpu].filter(Boolean).join(", ");
-  }
-  const tight = (c: Container) => c.memoryUsed !== undefined && c.memoryLimit !== undefined && c.memoryUsed >= 0.9 * c.memoryLimit;
-  // How full a limit is, in percent; null when either side is unknown.
-  const fill = (used?: number, limit?: number) => (used === undefined || !limit ? null : Math.min(100, Math.max(2, (used / limit) * 100)));
+  // The menu of rare actions; a pick closes it.
+  let menu = $state<HTMLDivElement>();
+  const picked = (run: () => void) => () => (menu?.hidePopover(), run());
 
   const title = $derived(app.title || app.name);
   const s = $derived(appState(app));
@@ -260,6 +241,16 @@
   const recent = $derived(changes.filter((c) => c.phase !== "WaitingForApproval").slice(0, 8));
   const lastOk = $derived(backups.find((b) => b.phase === "Completed"));
   const backupTone = (b: Backup) => (b.phase === "Completed" ? "ok" : b.phase === "Failed" ? "warn" : "neutral");
+  const count = $derived(pods?.reduce((n, p) => n + p.containers.length, 0) ?? 0);
+  // What an admin may want to ask Ops about this app right now.
+  const asks = $derived(
+    trouble.length || !isUp(app)
+      ? [
+          { text: `Why does ${title} fail?`, icon: "pulse" as const },
+          { text: `Read the logs of ${title}`, icon: "logs" as const },
+        ]
+      : [{ text: `Is ${title} close to its limits?`, icon: "cpu" as const }],
+  );
   const backupWord = (b: Backup) => (b.phase === "Completed" ? "Done" : b.phase === "Failed" ? "Failed" : b.phase === "Running" ? "Running" : "Queued");
 </script>
 
@@ -276,31 +267,64 @@
 
 <nav class="crumb" aria-label="Breadcrumb"><a href="/apps">Apps</a><span aria-hidden="true">/</span><span>{title}</span></nav>
 
-<header class="page-head head">
-  <div>
+<header class="hero">
+  <Logo {app} {title} size={64} />
+  <div class="who">
     <p class="id">
-      <Logo {app} {title} size={56} />
       <span class="name">{title}</span>
+      <Tag tone={tagTone(s.tone)}>{s.label}</Tag>
       {#if host}<span class="chip mono"><Icon name="globe" size={12} stroke={2} />{host}</span>{/if}
       {#each machines as m (m)}<a class="chip mono" href="/machines"><Icon name="server" size={12} stroke={2} />{m}</a>{/each}
     </p>
     <h1>{sentence}</h1>
-    <p>
+    <p class="sum">
       Version {runs}{app.runningVersion && app.runningVersion !== app.version ? `, asked for ${app.version}` : ""}.
       {app.lastBackup ? `Backed up ${ago(app.lastBackup.at)}.` : "No backup yet."}
       Open to {audience(app).join(", ")}.
     </p>
   </div>
-  {#if app.url}
-    <a class="open" href={app.url} target="_blank" rel="noopener noreferrer">Open {title}<Icon name="external" size={14} stroke={2} /></a>
-  {/if}
+  <div class="acts">
+    <!-- Every action is a write: viewers see the state only (E-63). -->
+    {#if admin}
+      {#if restarting}
+        <span class="busy">A restart is on its way</span>
+      {:else if !asking}
+        {@render confirm("restart", "Restart", restart)}
+      {/if}
+      <button class="more" popovertarget="app-more" aria-label="More actions" title="More actions"><Icon name="more" size={18} stroke={3} /></button>
+      <div
+        id="app-more"
+        class="menu"
+        popover
+        bind:this={menu}
+        ontoggle={(e) => (e as ToggleEvent).newState === "closed" && (confirming === "remove" || confirming === "purge") && (confirming = "")}
+      >
+        {#if !trouble.length}
+          <button class="item" onclick={picked(diagnose)}><Icon name="spark" size={15} stroke={2} /><span>Let Ops diagnose it<small>It only reads.</small></span></button>
+          <hr />
+        {/if}
+        {#each [["remove", "Remove, keep the data", false], ["purge", "Remove and delete the data", true]] as const as [key, label, danger] (key)}
+          {#if confirming === key}
+            <div class="ask" class:danger>
+              <p>{danger ? `${title} goes, and its data with it.` : `${title} goes; its data stays.`} The removal runs once someone approves it.</p>
+              <span class="sure">
+                <Button kind={danger ? "warn" : "primary"} size="sm" onclick={picked(() => remove(danger))}>Yes, {label.toLowerCase()}</Button>
+                <Button kind="plain" size="sm" onclick={() => (confirming = "")}>Cancel</Button>
+              </span>
+            </div>
+          {:else}
+            <button class="item" class:danger onclick={() => (confirming = key)}><Icon name={danger ? "x" : "box"} size={15} stroke={2} /><span>{label}</span></button>
+          {/if}
+        {/each}
+      </div>
+    {/if}
+    {#if app.url}
+      <a class="open" href={app.url} target="_blank" rel="noopener noreferrer">Open {title}<Icon name="external" size={14} stroke={2} /></a>
+    {/if}
+  </div>
 </header>
 
 {#if failed}<p class="fail" role="alert">{failed}</p>{/if}
-
-{#if admin}
-  <div class="composer"><Composer app={app.name} {title} big={false} /></div>
-{/if}
 
 {#if note}
   <p class={note.bad ? "fail" : "note"} role={note.bad ? "alert" : "status"}>
@@ -320,6 +344,10 @@
   </section>
 {/if}
 
+{#if admin}
+  <div class="composer"><Composer app={app.name} {title} big={false} suggestions={asks} /></div>
+{/if}
+
 <section class="facts" aria-label="{title} at a glance">
   <div class="fact">
     <h2><Tile icon="pulse" tone={tagTone(s.tone)} size={26} />Health</h2>
@@ -333,14 +361,14 @@
       {#if updating}An update waits or runs.{:else if admin && offered && offered !== app.version}The catalog has {offered}.{:else}An update backs up first and rolls back by itself if the health check fails.{/if}
     </span>
     {#if admin && nextVersion === null}
-      <span class="more"><button class="go" onclick={() => (nextVersion = offered && offered !== app.version ? offered : app.version)}>Change version<Icon name="arrow" size={13} stroke={2.2} /></button></span>
+      <span class="more-links"><button class="go" onclick={() => (nextVersion = offered && offered !== app.version ? offered : app.version)}>Change version<Icon name="arrow" size={13} stroke={2.2} /></button></span>
     {/if}
   </div>
   <div class="fact">
     <h2><Tile icon="backups" size={26} />Last backup</h2>
     <span class="big">{lastOk ? ago(lastOk.completedAt ?? lastOk.createdAt) : "none"}</span>
     <span class="sub">{backups.length ? `${plural(backups.length, "backup")} kept.` : "Nothing backed up yet."}</span>
-    {#if admin}<span class="more"><button class="go" onclick={backupNow}>Back up now<Icon name="arrow" size={13} stroke={2.2} /></button><a href="/backups">All backups</a></span>{/if}
+    {#if admin}<span class="more-links"><button class="go" onclick={backupNow}>Back up now<Icon name="arrow" size={13} stroke={2.2} /></button><a href="/backups">All backups</a></span>{/if}
   </div>
 </section>
 
@@ -358,161 +386,121 @@
   </section>
 {/if}
 
-<div class="cols">
-  <section class="sec" aria-labelledby="h-changes">
-    <div class="sec-head">
-      <h2 id="h-changes">Changes</h2>
-      <span>{recent.length ? "newest first" : ""}</span>
-      <span class="end"><a href="/changes">Change log</a></span>
-    </div>
-    {#if recent.length}
-      <ul class="list">
-        {#each recent as c (c.name)}
-          {@const e = ended(c)}
-          <li>
-            <a class="line row" href={itemPath("/changes", c.name)}>
-              <span class="txt">{headline(c, title)}<small>{c.requester.name}, {ago(c.createdAt)}</small></span>
-              <Tag tone={tagTone(e.tone)}>{e.label}</Tag>
-            </a>
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="empty plain">No change to {title} yet.</p>
-    {/if}
-  </section>
-
-  <section class="sec" aria-labelledby="h-backups">
-    <div class="sec-head">
-      <h2 id="h-backups">Backups</h2>
-      <span>{backups.length ? `${backups.length}, newest first` : "none yet"}</span>
-    </div>
-    {#if backups.length}
-      <ul class="list">
-        {#each backups.slice(0, 6) as b (b.name)}
-          <li class="line">
-            <span class="txt">{ago(b.completedAt ?? b.createdAt)}<small>{b.reason || b.message || b.name}</small></span>
-            <Tag tone={backupTone(b)}>{backupWord(b)}</Tag>
-            {#if admin && b.phase === "Completed"}{@render confirm(`restore:${b.name}`, "Bring back", () => restore(b))}{/if}
-          </li>
-        {/each}
-      </ul>
-    {:else}
-      <p class="empty plain">{title} has no backup yet.</p>
-    {/if}
-  </section>
-</div>
-
-<section class="sec" aria-labelledby="h-access">
-  <div class="sec-head">
-    <h2 id="h-access">Who can open it</h2>
-    <span>{authMode(app) === "none" ? "no sign-in of the cell" : app.groups.length ? plural(new Set(app.groups).size, "group") : "everyone with an account"}</span>
-    {#if admin && authMode(app) !== "none"}<span class="end"><button class="go" onclick={editAccess}>Change who can open it</button></span>{/if}
-  </div>
-  <p class="chips">
-    {#each audience(app) as g (g)}<Tag>{g}</Tag>{/each}
-  </p>
-  {#if authMode(app) === "none"}<p class="hint">This app has no sign-in of the cell, so it cannot be limited to groups.</p>{/if}
-</section>
-
-{#if admin}
-  <section class="sec" aria-labelledby="h-runs">
-    <div class="sec-head">
-      <h2 id="h-runs">What runs</h2>
-      <span>pods and their containers</span>
-      <span class="end"><Spans bind:value={span} /></span>
-    </div>
-    {#if history?.usage}
-      {@const cpu = series(history.usage, "cpu")}
-      {@const memory = series(history.usage, "memory")}
-      <div class="history">
-        <UsageChart label="Processor, all containers" points={cpu} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(cpu)} format={(v) => `${cores(v)} cores`} />
-        <UsageChart label="Memory, all containers" points={memory} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(memory)} format={mb} />
-      </div>
-    {:else if history?.failed}
-      <p class="quiet-note">No history: {history.failed}</p>
-    {/if}
-    {#if pods}
-      {#if pods.length}
-        <ul class="list">
-          {#each pods as p (p.name)}
-            <li class="pod">
-              <p class="ph"><strong class="mono" title={p.name}>{p.name}</strong><small>{p.phase.toLowerCase()}, started {ago(p.createdAt)}</small></p>
-              <ul class="containers">
+<div class="main" class:solo={!admin}>
+  {#if admin}
+    <div class="col">
+      <section class="sec" aria-labelledby="h-runs">
+        <div class="sec-head">
+          <h2 id="h-runs">What runs</h2>
+          <span>{pods ? `${plural(count, "container")} in ${plural(pods.length, "pod")}` : ""}</span>
+          <span class="end"><Spans bind:value={span} /></span>
+        </div>
+        {#if history?.usage}
+          {@const cpu = series(history.usage, "cpu")}
+          {@const memory = series(history.usage, "memory")}
+          <div class="history">
+            <UsageChart label="Processor, all containers" points={cpu} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(cpu)} format={(v) => `${cores(v)} cores`} />
+            <UsageChart label="Memory, all containers" points={memory} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(memory)} format={mb} />
+          </div>
+        {:else if history?.failed}
+          <p class="quiet-note">No history: {history.failed}</p>
+        {/if}
+        {#if pods}
+          {#each pods.filter((p) => p.message) as p (p.name)}<p class="quiet-note"><span class="mono">{p.name}</span>: {p.reason ? `${p.reason}, ` : ""}{p.message}</p>{/each}
+          {#if count}
+            <ul class="cards" aria-label="Containers">
+              {#each pods as p (p.name)}
                 {#each p.containers as c (c.name)}
-                  <li>
-                    <span class="cdot {dot(c)}" aria-hidden="true"></span>
-                    <span class="what">
-                      <strong>{c.name}</strong> <small>{word(c)}{c.restarts ? `, ${plural(c.restarts, "restart")}` : ""}</small>
-                      {#if c.lastExit}<small class="block">last exit {ago(c.lastExit.at)}: {c.lastExit.reason}, code {c.lastExit.exitCode}</small>{/if}
-                      {#if c.message}<small class="block">{c.message}</small>{/if}
-                      {#if usage(c)}<small class="block" class:tight={tight(c)}>{usage(c)}{tight(c) ? ", close to its memory limit" : ""}</small>{/if}
-                      {#if fill(c.memoryUsed, c.memoryLimit) !== null || fill(c.cpuUsed, c.cpuLimit) !== null}
-                        <span class="bars" aria-hidden="true">
-                          {#each [fill(c.memoryUsed, c.memoryLimit), fill(c.cpuUsed, c.cpuLimit)] as f, i (i)}
-                            {#if f !== null}<span class="track"><span class:hot={i === 0 && tight(c)} style:width="{f}%"></span></span>{/if}
-                          {/each}
-                        </span>
-                      {/if}
-                    </span>
-                    <span class="read">
-                      <Button kind="outline" size="sm" disabled={reading} onclick={() => readLog(p.name, c.name, false)}><Icon name="logs" size={13} stroke={2} />Log</Button>
-                      {#if c.restarts}<Button kind="plain" size="sm" disabled={reading} onclick={() => readLog(p.name, c.name, true)}>Before the restart</Button>{/if}
-                    </span>
-                  </li>
+                  <li><ContainerCard pod={p} container={c} onopen={() => (inspect = { pod: p, c })} /></li>
                 {/each}
-              </ul>
+              {/each}
+            </ul>
+            <p class="quiet-note tip">Open a container for its live log.</p>
+          {:else}
+            <p class="empty plain">Nothing runs right now.</p>
+          {/if}
+        {/if}
+      </section>
+
+      <section class="sec" aria-labelledby="h-events">
+        <div class="sec-head">
+          <h2 id="h-events">Events</h2>
+          <span>the newest first</span>
+        </div>
+        {#if events.length}
+          <EventList events={events.slice(0, 12)} label="Events of {title}" />
+        {:else}
+          <p class="empty plain">Nothing happened lately.</p>
+        {/if}
+      </section>
+    </div>
+  {/if}
+
+  <div class="side">
+    <section class="sec" aria-labelledby="h-changes">
+      <div class="sec-head">
+        <h2 id="h-changes">Changes</h2>
+        <span class="end"><a href="/changes">Change log</a></span>
+      </div>
+      {#if recent.length}
+        <ul class="list">
+          {#each recent as c (c.name)}
+            {@const e = ended(c)}
+            <li>
+              <a class="line row" href={itemPath("/changes", c.name)}>
+                <span class="txt">{headline(c, title)}<small>{c.requester.name}, {ago(c.createdAt)}</small></span>
+                <Tag tone={tagTone(e.tone)}>{e.label}</Tag>
+              </a>
             </li>
           {/each}
         </ul>
       {:else}
-        <p class="empty plain">Nothing runs right now.</p>
+        <p class="empty plain">No change to {title} yet.</p>
       {/if}
-    {/if}
-    {#if logFailed}<p class="fail" role="alert">{logFailed}</p>{/if}
-    {#if log}
-      <div class="logbox">
-        <p>
-          <span>{log.container} in {log.pod}{log.previous ? ", before the restart" : ""}, the last 300 lines</span>
-          <button class="go" disabled={reading} onclick={() => log && readLog(log.pod, log.container, log.previous)}>Reload</button>
-          <button class="go" onclick={() => (log = null)}>Close the log</button>
-        </p>
-        <pre class="mono">{log.text || "The log is empty."}</pre>
+    </section>
+
+    <section class="sec" aria-labelledby="h-backups">
+      <div class="sec-head">
+        <h2 id="h-backups">Backups</h2>
+        <span>{backups.length ? `${backups.length}, newest first` : "none yet"}</span>
       </div>
-    {/if}
-  </section>
+      {#if backups.length}
+        <ul class="list">
+          {#each backups.slice(0, 6) as b (b.name)}
+            <li class="line">
+              <span class="txt">{ago(b.completedAt ?? b.createdAt)}<small>{b.reason || b.message || b.name}</small></span>
+              <Tag tone={backupTone(b)}>{backupWord(b)}</Tag>
+              {#if admin && b.phase === "Completed"}{@render confirm(`restore:${b.name}`, "Bring back", () => restore(b))}{/if}
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="empty plain">{title} has no backup yet.</p>
+      {/if}
+    </section>
 
-  <section class="sec" aria-labelledby="h-events">
-    <div class="sec-head">
-      <h2 id="h-events">Events</h2>
-      <span>the newest first</span>
-    </div>
-    {#if events.length}
-      <ol class="log mono">
-        {#each events.slice(0, 12) as e, i (i)}
-          <li class:warn={e.type === "Warning"}><time datetime={e.last}>{stamp(e.last)}</time><span>{e.reason}: {e.message}</span></li>
-        {/each}
-      </ol>
-    {:else}
-      <p class="empty plain">Nothing happened lately.</p>
-    {/if}
-  </section>
+    <section class="sec" aria-labelledby="h-access">
+      <div class="sec-head">
+        <h2 id="h-access">Who can open it</h2>
+        <span>{authMode(app) === "none" ? "no sign-in of the cell" : app.groups.length ? plural(new Set(app.groups).size, "group") : "everyone with an account"}</span>
+      </div>
+      <div class="access">
+        <p class="chips">
+          {#each audience(app) as g (g)}<Tag>{g}</Tag>{/each}
+        </p>
+        {#if authMode(app) === "none"}<p class="hint">This app has no sign-in of the cell, so it cannot be limited to groups.</p>{/if}
+        {#if admin && authMode(app) !== "none"}<button class="go" onclick={editAccess}>Change who can open it<Icon name="arrow" size={13} stroke={2.2} /></button>{/if}
+      </div>
+    </section>
+  </div>
+</div>
 
-  <!-- Every action is a write: viewers see the state only (E-63). -->
-  <section class="sec" aria-labelledby="h-actions">
-    <div class="sec-head">
-      <h2 id="h-actions">Actions</h2>
-      <span>A restart or a removal is a change: it runs once someone approves it. A diagnosis only reads.</span>
-    </div>
-    <div class="actions">
-      {#if !trouble.length}<Button kind="outline" size="sm" onclick={diagnose}>Let Ops diagnose it</Button>{/if}
-      {#if !restarting && !asking}{@render confirm("restart", "Restart", restart)}{/if}
-      {@render confirm("remove", "Remove, keep the data", () => remove(false))}
-      {@render confirm("purge", "Remove and delete the data", () => remove(true), true)}
-    </div>
-  </section>
-{:else}
+{#if !admin}
   <p class="hint sec">Pods, events and logs are for admins: they can hold anything the app prints.</p>
+{/if}
+
+{#if admin && inspected}
+  <ContainerPanel app={app.name} pod={inspected.pod} container={inspected.c} gone={inspected.gone} {events} onclose={() => (inspect = null)} />
 {/if}
 
 {#if admin && nextVersion !== null}
@@ -555,6 +543,7 @@
   </Drawer>
 {/if}
 
+
 <style>
   .crumb {
     display: flex;
@@ -566,18 +555,28 @@
   .crumb span:last-child {
     color: var(--color-ink);
   }
-  .head {
+
+  /* The head: the app's face, the sentence of where it stands, its actions. */
+  .hero {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 18px 22px;
     margin-top: 24px;
   }
-  .page-head p.id {
+  .who {
+    min-width: 0;
+  }
+  .id {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
-    margin: 0 0 18px;
+    gap: 8px 10px;
+    margin: 4px 0 12px;
     font-size: 13px;
   }
   .name {
+    font-size: 15px;
     font-weight: 500;
     color: var(--color-ink);
   }
@@ -595,6 +594,32 @@
   a.chip:hover {
     color: var(--color-ink);
   }
+  h1 {
+    margin: 0;
+    font-size: 44px;
+    line-height: 1.05;
+    font-weight: 500;
+    letter-spacing: -0.035em;
+    text-wrap: balance;
+  }
+  .sum {
+    margin: 12px 0 0;
+    color: var(--color-text);
+    font-size: 15px;
+  }
+  .acts {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: end;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+  }
+  .busy {
+    font-size: 13px;
+    color: var(--color-muted);
+  }
   .open {
     display: inline-flex;
     align-items: center;
@@ -605,9 +630,103 @@
     background: var(--color-ink);
     color: var(--color-on-ink);
     font-weight: 500;
+    white-space: nowrap;
   }
+  .open:hover {
+    background: color-mix(in srgb, var(--color-ink) 88%, var(--color-bg));
+  }
+  .more {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: var(--color-surface);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+    color: var(--color-text);
+    anchor-name: --app-more;
+  }
+  .more:hover {
+    background: var(--color-hover);
+    color: var(--color-ink);
+  }
+  /* The menu of rare actions, under its button, on the top layer. */
+  .menu {
+    position-anchor: --app-more;
+    position-area: bottom span-left;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+    width: 300px;
+    margin: 6px 0;
+    padding: 6px;
+    border: 0;
+    border-radius: var(--radius-box);
+    background: var(--color-surface);
+    box-shadow: var(--shadow-menu);
+    color: var(--color-ink);
+  }
+  @supports not (anchor-name: --a) {
+    .menu {
+      inset: 120px 24px auto auto;
+    }
+  }
+  .item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 10px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: none;
+    color: var(--color-ink);
+    font-size: 13.5px;
+    text-align: left;
+  }
+  .item :global(svg) {
+    margin-top: 2px;
+    color: var(--color-muted);
+  }
+  .item:hover {
+    background: var(--color-hover);
+  }
+  .item small {
+    display: block;
+    font-size: 12px;
+    color: var(--color-muted);
+  }
+  .item.danger,
+  .item.danger :global(svg) {
+    color: var(--color-warn-ink);
+  }
+  .menu hr {
+    margin: 6px 4px;
+    border: 0;
+    border-top: 1px solid var(--color-hairline);
+  }
+  .ask {
+    display: grid;
+    gap: 10px;
+    padding: 10px;
+    border-radius: var(--radius-control);
+    background: var(--color-surface-2);
+    box-shadow: inset 0 0 0 1px var(--color-line);
+  }
+  .ask.danger {
+    background: var(--color-warn-bg);
+    box-shadow: inset 0 0 0 1px var(--color-warn-edge);
+  }
+  .ask p {
+    margin: 0;
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .ask.danger p {
+    color: var(--color-warn-text);
+  }
+
   .composer {
-    margin-top: 32px;
+    margin-top: 36px;
   }
   .note {
     margin: 16px 0 0;
@@ -644,10 +763,11 @@
   .trouble p {
     margin: 0;
   }
+
   .facts {
     display: flex;
     flex-wrap: wrap;
-    margin-top: 40px;
+    margin-top: 36px;
     border-radius: var(--radius-hero);
     background: var(--color-surface);
     border: 1px solid var(--color-line);
@@ -677,17 +797,13 @@
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
   }
-  .big.mono {
-    font-size: 40px;
-    letter-spacing: -0.03em;
-  }
   .sub {
     flex: 1;
     margin-top: 6px;
     font-size: 13px;
     color: var(--color-text);
   }
-  .more {
+  .more-links {
     display: flex;
     align-items: center;
     gap: 16px;
@@ -695,24 +811,65 @@
     font-size: 13px;
     color: var(--color-text);
   }
-  .more a:hover {
+  .more-links a:hover {
     color: var(--color-ink);
   }
-  .cols {
+
+  /* What runs on the left, the record on the right. */
+  .main {
     display: grid;
-    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(300px, 380px);
     gap: 0 40px;
     align-items: start;
   }
+  .main.solo {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .solo .side {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 40px;
+    align-items: start;
+  }
+  .solo .side > :last-child {
+    grid-column: 1 / -1;
+  }
+  .history {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px 28px;
+    margin-bottom: 14px;
+    padding: 18px 20px;
+    border-radius: var(--radius-panel);
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+  }
+  .cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 12px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .quiet-note {
+    margin: 0 0 12px;
+    font-size: 12.5px;
+    color: var(--color-muted);
+  }
+  .quiet-note.tip {
+    margin: 10px 0 0;
+  }
   .line {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 12px;
+    gap: 8px 12px;
     min-height: 54px;
     padding: 8px 18px;
   }
   .txt {
-    flex: 1;
+    flex: 1 1 140px;
     min-width: 0;
   }
   .txt small {
@@ -726,6 +883,15 @@
   .empty.plain {
     padding: 0;
   }
+  .access {
+    display: grid;
+    gap: 12px;
+    justify-items: start;
+    padding: 16px 18px;
+    border-radius: var(--radius-panel);
+    background: var(--color-surface-2);
+    border: 1px solid var(--color-line);
+  }
   .chips {
     display: flex;
     flex-wrap: wrap;
@@ -733,151 +899,21 @@
     margin: 0;
   }
   .hint {
-    margin: 8px 0 0;
+    margin: 0;
     font-size: 13px;
     color: var(--color-text);
   }
-  .pod {
-    padding: 14px 18px;
+  p.hint.sec {
+    margin-top: 48px;
   }
-  .ph {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 10px;
-    margin: 0 0 6px;
-  }
-  .ph strong {
-    font-size: 12.5px;
-    font-weight: 500;
-  }
-  small {
-    font-size: 12.5px;
-    color: var(--color-muted);
-  }
-  .containers {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-  .containers li {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: start;
-    gap: 10px;
-    padding: 6px 0;
-  }
-  .what strong {
-    font-weight: 500;
-  }
-  .block {
-    display: block;
-  }
-  .tight {
-    color: var(--color-warn-ink);
-  }
-  /* Memory first, processor second: the same meter as on Home. */
-  .bars {
-    display: flex;
+  .sure {
+    display: inline-flex;
     gap: 6px;
-    max-width: 260px;
-    margin-top: 6px;
-  }
-  .track {
-    flex: 1;
-    height: 4px;
-    border-radius: 2px;
-    background: var(--color-hairline);
-    overflow: hidden;
-  }
-  .track span {
-    display: block;
-    height: 100%;
-    background: var(--color-ok-dot);
-  }
-  .track span.hot {
-    background: var(--color-warn);
-  }
-  .cdot {
-    width: 8px;
-    height: 8px;
-    margin-top: 6px;
-    border-radius: 50%;
-    background: var(--color-muted);
-  }
-  .cdot.ok {
-    background: var(--color-ok);
-  }
-  .cdot.bad {
-    background: var(--color-warn);
-    box-shadow: 0 0 0 3px var(--color-warn-bg);
-  }
-  .read {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: end;
-    gap: 6px;
-  }
-  .logbox {
-    margin-top: 12px;
-  }
-  .logbox p {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px 16px;
-    margin: 0 0 6px;
-    font-size: 13px;
-    color: var(--color-text);
-  }
-  .logbox p span {
-    flex: 1;
-  }
-  pre {
-    max-height: 340px;
-    margin: 0;
-    padding: 14px 16px;
-    overflow: auto;
-    border-radius: var(--radius-tile);
-    background: var(--color-surface-2);
-    border: 1px solid var(--color-hairline);
-    font-size: 12px;
-    line-height: 1.6;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-  .log {
-    margin: 0;
-    padding: 14px 16px;
-    border-radius: var(--radius-panel);
-    background: var(--color-surface-2);
-    border: 1px solid var(--color-line);
-    list-style: none;
-    font-size: 12.5px;
-    line-height: 1.7;
-  }
-  .log li {
-    display: flex;
-    gap: 14px;
-  }
-  .log time {
-    flex: none;
-    color: var(--color-muted);
-  }
-  .log span {
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
-  .log .warn span {
-    color: var(--color-warn-ink);
   }
   .actions {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-  }
-  .sure {
-    display: inline-flex;
-    gap: 6px;
   }
   .form {
     display: grid;
@@ -912,27 +948,24 @@
     margin: 0;
     accent-color: var(--color-agent);
   }
-  @media (max-width: 860px) {
-    .cols {
+  @media (max-width: 1020px) {
+    .main {
       grid-template-columns: minmax(0, 1fr);
     }
-    .containers li {
+  }
+  @media (max-width: 860px) {
+    .hero {
       grid-template-columns: auto minmax(0, 1fr);
     }
-    .read {
-      grid-column: 2;
+    .acts {
+      grid-column: 1 / -1;
       justify-content: start;
     }
-  }
-  .history {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-    gap: 14px 28px;
-    margin-bottom: 18px;
-  }
-  .quiet-note {
-    margin: 0 0 14px;
-    font-size: 12.5px;
-    color: var(--color-muted);
+    h1 {
+      font-size: 34px;
+    }
+    .solo .side {
+      grid-template-columns: minmax(0, 1fr);
+    }
   }
 </style>

@@ -21,6 +21,10 @@ func TestOperations(t *testing.T) {
 		if op.Description == "" || strings.Contains(string(params), "$ref") || strings.Contains(string(params), "nullable") {
 			t.Errorf("%s: description %q, params %s", op.Name, op.Description, params)
 		}
+		// A parameter marked x-agent: false is for people only.
+		if op.Name == "appLogs" && strings.Contains(string(params), "follow") {
+			t.Errorf("appLogs offers agents to follow a log: %s", params)
+		}
 	}
 	want := []string{"appEvents", "appLogs", "appUsage", "createNote", "deleteNote", "getApp", "getCatalogEntry", "getChange", "installApp", "listApps",
 		"listBackups", "listCatalog", "listChanges", "listNodes", "listPods", "nodeUsage", "removeApp", "restartApp", "restoreApp", "updateApp", "updateNote"}

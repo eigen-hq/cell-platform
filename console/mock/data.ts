@@ -57,7 +57,10 @@ export function cell(now: number, domain: string): Cell {
     app("nextcloud", "Nextcloud", "33.0.2", { helm: { repo: "https://nextcloud.github.io/helm", chart: "nextcloud", version: "9.1.4" } }),
     app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }),
     app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"]),
-    app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }),
+    app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {
+      phase: "NeedsAttention",
+      conditions: [{ type: "Ready", status: "False", reason: "HealthCheckFailed", message: "The health check fails: GET /alive answers 500 since the container restarted." }],
+    }),
     app("outline", "Outline", "1.4.0", { image: { repository: "docker.io/outlinewiki/outline" } }, [], {
       phase: "Updating",
       runningVersion: "1.3.2",
@@ -309,35 +312,61 @@ export function cell(now: number, domain: string): Cell {
     kind: name.startsWith("cell-") ? "group" : "department",
   }));
 
-  const pods = Object.fromEntries(
-    apps.map((a) => {
-      const hungry = a.name === "nextcloud";
-      const pod: S["Pod"] = {
-        name: `${a.name}-6d9f7c5b8-xk2lp`,
-        phase: "Running",
-        createdAt: at(hungry ? 3 * HOUR : 6 * DAY),
-        containers: [
-          {
-            name: a.name,
-            image: `registry.example/${a.name}:${a.version}`,
-            ready: true,
-            restarts: hungry ? 4 : 0,
-            state: "running",
-            lastExit: hungry ? { reason: "OOMKilled", exitCode: 137, at: at(3 * HOUR) } : null,
-            cpuUsed: hungry ? 0.42 : 0.06,
-            memoryUsed: (hungry ? 470 : 180) * 1024 ** 2,
-            cpuRequest: 0.1,
-            cpuLimit: 1,
-            memoryRequest: 256 * 1024 ** 2,
-            memoryLimit: 512 * 1024 ** 2,
-          },
-        ],
-      };
-      return [a.name, [pod]];
-    }),
-  );
+  // One healthy pod per app; Nextcloud runs close to its memory limit,
+  // Vaultwarden crashes in a loop, Forgejo has two pods, one with a sidecar.
+  type Box = S["Pod"]["containers"][number];
+  const box = (name: string, image: string, more: Partial<Box> = {}): Box => ({
+    name,
+    image,
+    ready: true,
+    restarts: 0,
+    state: "running",
+    lastExit: null,
+    cpuUsed: 0.06,
+    memoryUsed: 180 * 1024 ** 2,
+    cpuRequest: 0.1,
+    cpuLimit: 1,
+    memoryRequest: 256 * 1024 ** 2,
+    memoryLimit: 512 * 1024 ** 2,
+    ...more,
+  });
+  const pod = (name: string, age: number, containers: Box[], more: Partial<S["Pod"]> = {}): S["Pod"] => ({ name, phase: "Running", createdAt: at(age), containers, ...more });
+  const pods: Cell["pods"] = Object.fromEntries(apps.map((a) => [a.name, [pod(`${a.name}-6d9f7c5b8-xk2lp`, 6 * DAY, [box(a.name, `registry.example/${a.name}:${a.version}`)])]]));
+  pods.nextcloud = [
+    pod("nextcloud-6d9f7c5b8-xk2lp", 3 * HOUR, [
+      box("nextcloud", "registry.example/nextcloud:33.0.2", { restarts: 4, lastExit: { reason: "OOMKilled", exitCode: 137, at: at(3 * HOUR) }, cpuUsed: 0.42, memoryUsed: 470 * 1024 ** 2 }),
+    ]),
+  ];
+  pods.vaultwarden = [
+    pod("vaultwarden-5c8b9d7f4-q7wzn", 2 * HOUR, [
+      box("vaultwarden", "ghcr.io/dani-garcia/vaultwarden:1.36.0", {
+        ready: false,
+        restarts: 12,
+        state: "waiting",
+        reason: "CrashLoopBackOff",
+        message: "back-off 5m0s restarting failed container=vaultwarden pod=vaultwarden-5c8b9d7f4-q7wzn",
+        lastExit: { reason: "Error", exitCode: 1, message: "Error loading config: ADMIN_TOKEN is plain text", at: at(4 * MIN) },
+        cpuUsed: undefined,
+        memoryUsed: undefined,
+      }),
+    ]),
+  ];
+  pods.forgejo = [
+    pod("forgejo-7f6d8c9b5-m4trs", 6 * DAY, [
+      box("forgejo", "code.forgejo.org/forgejo/forgejo:15.0.11", { cpuUsed: 0.18, memoryUsed: 310 * 1024 ** 2, memoryLimit: 1024 ** 3 }),
+      box("metrics", "registry.example/forgejo-exporter:0.4.2", { cpuUsed: 0.004, memoryUsed: 22 * 1024 ** 2, cpuLimit: 0.1, memoryLimit: 64 * 1024 ** 2, memoryRequest: 32 * 1024 ** 2 }),
+    ]),
+    pod("forgejo-postgresql-0", 6 * DAY, [box("postgresql", "docker.io/bitnami/postgresql:17.6.0", { cpuUsed: 0.03, memoryUsed: 96 * 1024 ** 2, memoryLimit: 256 * 1024 ** 2 })]),
+  ];
 
   const events: Cell["events"] = {
+    vaultwarden: [
+      { type: "Warning", reason: "BackOff", object: "Pod/vaultwarden-5c8b9d7f4-q7wzn", message: "Back-off restarting failed container vaultwarden in pod vaultwarden-5c8b9d7f4-q7wzn_app-vaultwarden(3f1c2b7e-9a41-4c55-8d2f-6b0e1a7c9d33)", count: 48, last: at(40_000) },
+      { type: "Warning", reason: "Unhealthy", object: "Pod/vaultwarden-5c8b9d7f4-q7wzn", message: "Readiness probe failed: HTTP probe failed with statuscode: 500", count: 31, last: at(4 * MIN) },
+      { type: "Normal", reason: "Pulled", object: "Pod/vaultwarden-5c8b9d7f4-q7wzn", message: 'Container image "ghcr.io/dani-garcia/vaultwarden:1.36.0" already present on machine', count: 13, last: at(4 * MIN + 5_000) },
+      { type: "Normal", reason: "Scheduled", object: "Pod/vaultwarden-5c8b9d7f4-q7wzn", message: "Successfully assigned app-vaultwarden/vaultwarden-5c8b9d7f4-q7wzn to m2", count: 1, last: at(2 * HOUR) },
+    ],
+    forgejo: [{ type: "Normal", reason: "Pulled", object: "Pod/forgejo-7f6d8c9b5-m4trs", message: 'Container image "code.forgejo.org/forgejo/forgejo:15.0.11" already present on machine', count: 1, last: at(6 * DAY) }],
     nextcloud: [
       { type: "Warning", reason: "OOMKilling", object: "Pod/nextcloud-6d9f7c5b8-xk2lp", message: "Memory cgroup out of memory: killed process 2211 (php-fpm)", count: 4, last: at(3 * HOUR) },
       { type: "Normal", reason: "Started", object: "Pod/nextcloud-6d9f7c5b8-xk2lp", message: "Started container nextcloud", count: 5, last: at(3 * HOUR - 20_000) },

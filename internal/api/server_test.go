@@ -1063,12 +1063,15 @@ func TestTokens(t *testing.T) {
 	if err != nil || c.Username != "alice" || c.Role != RoleAgent {
 		t.Fatalf("good token: %+v %v", c, err)
 	}
-	if _, err := tokens.Check(context.Background(), good); err != nil || calls != 1 {
-		t.Errorf("cached check: %v, %d userinfo calls", err, calls)
+	checked := now
+	now = now.Add(10 * time.Second)
+	// A cached login keeps the time of its check: a followed log counts from it.
+	if c, err := tokens.Check(context.Background(), good); err != nil || calls != 1 || !c.Checked.Equal(checked) {
+		t.Errorf("cached check: %v, %d userinfo calls, checked %v", err, calls, c)
 	}
-	now = now.Add(31 * time.Second)
-	if _, err := tokens.Check(context.Background(), good); err != nil || calls != 2 {
-		t.Errorf("after the TTL: %v, %d userinfo calls", err, calls)
+	now = now.Add(21 * time.Second)
+	if c, err := tokens.Check(context.Background(), good); err != nil || calls != 2 || !c.Checked.Equal(now) {
+		t.Errorf("after the TTL: %v, %d userinfo calls, checked %v", err, calls, c)
 	}
 	if _, err := tokens.Check(context.Background(), otherApp); err == nil || !strings.Contains(err.Error(), "not for [cell-api cell-console]") {
 		t.Errorf("token of another app: %v", err)

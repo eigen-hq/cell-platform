@@ -26,12 +26,16 @@ test("the admin sees the apps and one app on its page", async ({ page, baseURL }
     await expect(drawer.getByRole("button", { name: "Ask for the update" })).toBeDisabled();
     await drawer.getByRole("button", { name: "Cancel" }).click();
     await expect(page.getByLabel("New version")).toHaveCount(0);
-    await page.getByRole("button", { name: "Log", exact: true }).first().click();
-    await expect(page.getByText(/the last 300 lines/)).toBeVisible();
-    // Restarting and removing ask first.
+    // A container opens over the page with its log, followed live.
+    await page.getByRole("list", { name: "Containers" }).getByRole("button").first().click();
+    await expect(drawer.getByRole("log")).toBeVisible();
+    await drawer.getByRole("button", { name: "Close" }).click();
+    await expect(drawer).toHaveCount(0);
+    // Restarting and removing ask first; removing sits in the menu.
     await page.getByRole("button", { name: "Restart", exact: true }).click();
     await expect(page.getByRole("button", { name: "Yes, restart" })).toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).click();
+    await page.getByRole("button", { name: "More actions" }).click();
     await page.getByRole("button", { name: "Remove and delete the data" }).click();
     await expect(page.getByRole("button", { name: "Yes, remove and delete the data" })).toBeVisible();
     await page.getByRole("button", { name: "Cancel" }).click();

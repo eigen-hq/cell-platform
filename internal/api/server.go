@@ -59,6 +59,8 @@ type Caller struct {
 	Username string   `json:"username"`
 	Role     string   `json:"role"`
 	Groups   []string `json:"groups"`
+	// Checked is when the identity last vouched for the login; zero when not known.
+	Checked time.Time `json:"-"`
 }
 
 // RoleOf maps identity groups to an API role: admins may do everything,
@@ -272,6 +274,18 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) wrap(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// A GET has no body. Go would wait for an announced one before any
+		// answer, so it is refused at once: the read ends now, and the
+		// connection closes after the answer.
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength != 0 {
+			if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+				writeError(w, errorf(http.StatusInternalServerError, "%v", err))
+				return
+			}
+			_ = r.Body.Close() // fails at once on a body not yet sent; the answer is the same
+			writeError(w, errorf(http.StatusBadRequest, "a %s request has no body", r.Method))
+			return
+		}
 		var c *Caller
 		if rt.role != "" {
 			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
