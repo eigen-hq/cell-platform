@@ -227,16 +227,19 @@ export function mock(): Plugin {
           req.on("close", () => (clearInterval(beat), streams.delete(res)));
           return;
         }
-        // A followed log: its end, then a new line every second or two.
+        // A followed log: its end, then a new line every second or two. Like
+        // the API (after 15 minutes), it ends after a while: here 90 seconds.
         const logs = /^\/v0\/apps\/([^/]+)\/logs$/.exec(url.pathname);
         if (logs && url.searchParams.get("follow") === "true") {
           const app = decodeURIComponent(logs[1]!);
           res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" });
+          const n = Math.min(40, Number(url.searchParams.get("tail") ?? 40));
           let i = 0;
-          for (; i < 40; i++) res.write(logLine(app, Date.now() - (40 - i) * 7000, i, false) + "\n");
+          for (; i < n; i++) res.write(logLine(app, Date.now() - (n - i) * 7000, i, false) + "\n");
           const next = () => (beat = setTimeout(() => (res.write(logLine(app, Date.now(), i++, false) + "\n"), next()), 700 + Math.random() * 1600));
           let beat = setTimeout(next, 0);
-          req.on("close", () => clearTimeout(beat));
+          const end = setTimeout(() => (clearTimeout(beat), res.end()), 90_000);
+          req.on("close", () => (clearTimeout(beat), clearTimeout(end)));
           return;
         }
         const send = (status: number, body: unknown) => {

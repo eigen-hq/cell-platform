@@ -2,6 +2,7 @@
   // A container's log as it grows: the last lines first, then each line as
   // the app prints it. It stays at the newest line until the reader scrolls
   // up. The run before a restart has ended, so it is read once.
+  import { untrack } from "svelte";
   import { api } from "../lib/api/client";
   import { addPiece, lineOf } from "../lib/logtail";
   import { textOf } from "../lib/text";
@@ -23,6 +24,9 @@
   let copied = $state("");
   let pinned = $state(true);
   let box = $state<HTMLDivElement>();
+  // Set when the API ended a long stream: the next opening goes on from the
+  // last line instead of starting over.
+  let resuming = false;
 
   // Opens again for another container, another run, a restart, or a click.
   // The API ends a followed log after a while: a stream that lived long
@@ -32,23 +36,34 @@
     void restarts;
     void again;
     const ctrl = new AbortController();
-    let rest = "", pending = "", frame = 0;
+    const resume = resuming;
+    resuming = false;
+    // The last line comes again when the log opens again: drop it once.
+    let rest = "", pending = "", frame = 0, skip = resume ? untrack(() => lines.at(-1)) : undefined;
     const flush = () => {
       frame = 0;
+      if (skip !== undefined) {
+        const i = pending.indexOf("\n");
+        if (i < 0) return;
+        if (pending.slice(0, i) === skip) pending = pending.slice(i + 1);
+        skip = undefined;
+      }
       const s = addPiece(lines, rest, pending);
       pending = "";
       rest = s.rest;
       lines = s.lines;
     };
-    lines = [];
-    phase = "opening";
+    if (!resume) {
+      lines = [];
+      phase = "opening";
+      pinned = true;
+    }
     failed = "";
-    pinned = true;
     (async () => {
       const opened = Date.now();
       try {
         const r = await api.GET("/v0/apps/{name}/logs", {
-          params: { path: { name }, query: { pod: p, container: c, previous: before, follow: !before, tail: before ? 1000 : 300 } },
+          params: { path: { name }, query: { pod: p, container: c, previous: before, follow: !before, tail: before ? 1000 : resume ? 1 : 300 } },
           parseAs: "stream",
           signal: ctrl.signal,
         });
@@ -69,7 +84,10 @@
         flush();
         if (rest) lines = addPiece(lines, rest, "\n").lines;
         if (ctrl.signal.aborted) return;
-        if (!before && Date.now() - opened > 60_000) again++;
+        if (!before && Date.now() - opened > 60_000) {
+          resuming = true;
+          again++;
+        }
         else phase = "ended";
       } catch (e) {
         if (ctrl.signal.aborted) return;

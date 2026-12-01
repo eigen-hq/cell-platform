@@ -655,7 +655,7 @@
   .menu {
     position-anchor: --app-more;
     position-area: bottom span-left;
-    position-try-fallbacks: flip-block;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
     width: 300px;
     margin: 6px 0;
     padding: 6px;
