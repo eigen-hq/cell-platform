@@ -132,7 +132,7 @@
   }
   $effect(() => () => clearTimeout(calm));
 
-  // Speaking writes into the box at the caret while you speak (E-166): you
+  // Speaking writes into the box at the caret while you speak (E-167): you
   // can type around the words, and the words still coming become yours once
   // you click or type into them. The fog around the box follows the voice.
   async function speak() {

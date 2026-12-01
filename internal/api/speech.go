@@ -24,6 +24,19 @@ const maxRecording = 25 << 20
 // speechModel is the model the speech server loads (E-162).
 const speechModel = "parakeet-tdt-0.6b-v3"
 
+// transcription is what the speech model heard: all of it, and sentence by
+// sentence with its times in seconds from the recording's start.
+type transcription struct {
+	Text     string    `json:"text"`
+	Segments []segment `json:"segments"`
+}
+
+type segment struct {
+	Start float64 `json:"start"`
+	End   float64 `json:"end"`
+	Text  string  `json:"text"`
+}
+
 // transcribe turns a person's recording into text with the speech model in
 // the cell (E-162). The recording goes to no provider and is not kept.
 func (s *Server) transcribe(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -55,6 +68,11 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if err := form.WriteField("model", speechModel); err != nil {
 		return err
 	}
+	// With the sentences and their times, so the console can tell which
+	// words are done while a person still speaks (E-167).
+	if err := form.WriteField("response_format", "verbose_json"); err != nil {
+		return err
+	}
 	if err := form.Close(); err != nil {
 		return err
 	}
@@ -79,12 +97,14 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if resp.StatusCode != http.StatusOK {
 		return errorf(http.StatusBadGateway, "the speech model answered HTTP %d: %s", resp.StatusCode, bytes.TrimSpace(raw))
 	}
-	var out struct {
-		Text string `json:"text"`
-	}
+	out := transcription{Segments: []segment{}}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return errorf(http.StatusBadGateway, "the speech model's answer: %v", err)
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"text": strings.TrimSpace(out.Text)})
+	out.Text = strings.TrimSpace(out.Text)
+	for i := range out.Segments {
+		out.Segments[i].Text = strings.TrimSpace(out.Segments[i].Text)
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }

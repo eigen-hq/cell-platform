@@ -1,29 +1,9 @@
-// Live dictation (E-166): what is said is cut into pieces at pauses, and the
-// speech model writes each piece down again while it grows, so the words
-// show up while the person speaks. The dictated text stands in the box
-// beside what the person types.
+// Live dictation (E-167): the speech model writes the recording down again
+// while it grows, so the words show up while the person speaks. The dictated
+// text stands in the box beside what the person types.
 
 /** The rate the speech model hears at. */
 export const RATE = 16_000;
-/** A pause this long ends a piece. Pieces come back as sentences, so a short pause would end them mid-sentence. */
-const PAUSE = RATE;
-/** The longest piece: its writing down stays near a second, and the model's memory flat. */
-const MAX = 15 * RATE;
-/** Kept before the first word, so it is not clipped. */
-const LEAD = 0.4 * RATE;
-
-/** Averages the samples down to RATE: a box filter, enough for speech. */
-export function down(s: Float32Array, from: number): Float32Array {
-  const k = from / RATE;
-  if (k <= 1) return s;
-  const out = new Float32Array(Math.floor(s.length / k));
-  for (let i = 0; i < out.length; i++) {
-    const [a, b] = [Math.floor(i * k), Math.floor((i + 1) * k)];
-    out[i] = s.subarray(a, b).reduce((x, y) => x + y, 0) / (b - a);
-  }
-  return out;
-}
-
 /** Samples as a WAV file: 16-bit mono PCM. */
 export function wav(parts: Float32Array[], rate = RATE): Blob {
   const n = parts.reduce((a, p) => a + p.length, 0);
@@ -51,69 +31,59 @@ export function wav(parts: Float32Array[], rate = RATE): Blob {
   return new Blob([v.buffer], { type: "audio/wav" });
 }
 
-/** A stretch of speech. heard is how much of it text stands for; final once that is all of it after it closed. */
-export type Piece = { parts: Float32Array[]; length: number; voiced: boolean; closed: boolean; heard: number; text: string; final: boolean };
-const piece = (): Piece => ({ parts: [], length: 0, voiced: false, closed: false, heard: 0, text: "", final: false });
-const size = (parts: Float32Array[]) => parts.reduce((n, p) => n + p.length, 0);
+/** Speech before a pass: on less, the model guesses the language and the words. */
+const FIRST = 2 * RATE;
+/** The longest window: past it, its sentences count as done without agreeing. */
+const MAX = 20 * RATE;
+/** A window this long with nothing said in it keeps only its last second. */
+const QUIET = 5 * RATE;
 
-/** Cuts the microphone's samples into pieces; the last piece is open. */
-export class Cutter {
-  pieces: Piece[] = [piece()];
-  private levels: number[] = []; // per part of the open piece
-  private floor = 0.002; // the room's noise, followed slowly upwards
-  private quiet = 0; // samples since the last loud part
+/** A sentence of what the model wrote down, its times in seconds from the window's start. */
+export type Segment = { start: number; end: number; text: string };
 
-  get open(): Piece {
-    return this.pieces[this.pieces.length - 1]!;
+const same = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+const said = (s: Segment[]) =>
+  s
+    .map((x) => x.text.trim())
+    .filter(Boolean)
+    .join(" ");
+
+/**
+ * Agrees on what was said while the recording grows, by local agreement as
+ * ufal/whisper_streaming does it: the window of the recording from `from` on
+ * is written down again and again. A sentence written the same in two passes
+ * in a row, with more after it, is done; the window then starts after it, so
+ * it stays short.
+ */
+export class Agreement {
+  /** Where the window starts, in samples of the recording. */
+  from = 0;
+  private last: string[] = []; // the sentences of the pass before
+
+  /** A recording this long is worth a pass. */
+  ready(length: number): boolean {
+    return length - this.from >= FIRST;
   }
 
-  push(s: Float32Array) {
-    const p = this.open;
-    const level = Math.sqrt(s.reduce((a, x) => a + x * x, 0) / (s.length || 1));
-    const loud = level > Math.max(0.01, 3 * this.floor);
-    this.floor = level < this.floor ? level : this.floor + (level - this.floor) * 0.002;
-    p.parts.push(s);
-    p.length += s.length;
-    this.levels.push(level);
-    this.quiet = loud ? 0 : this.quiet + s.length;
-    if (loud) p.voiced = true;
-    if (!p.voiced) {
-      while (p.length - p.parts[0]!.length >= LEAD) {
-        p.length -= p.parts.shift()!.length;
-        this.levels.shift();
-      }
-    } else if (this.quiet >= PAUSE) this.cut(p.parts.length);
-    else if (p.length >= MAX) {
-      // At the quietest part of the last three seconds.
-      let at = p.parts.length - 1;
-      for (let i = at, n = 0; i > 0 && n < 3 * RATE; n += p.parts[i--]!.length) if (this.levels[i]! < this.levels[at]!) at = i;
-      this.cut(at);
+  /** Takes a pass over the window of a recording this long: what is done now, and what may still change. */
+  pass(segments: Segment[], length: number, final = false): { done: string; growing: string } {
+    const now = segments.map((x) => same(x.text));
+    let k = final ? segments.length : 0;
+    if (!final) {
+      while (k < segments.length - 1 && now[k] === this.last[k]) k++;
+      if (!k && segments.length && length - this.from > MAX) k = Math.max(1, segments.length - 1);
     }
+    if (final) this.from = length;
+    else if (k) this.from = Math.min(length, this.from + Math.round(segments[k - 1]!.end * RATE));
+    else if (!segments.length && length - this.from > QUIET) this.from = length - RATE;
+    this.last = final ? [] : now.slice(k);
+    return { done: said(segments.slice(0, k)), growing: said(segments.slice(k)) };
   }
 
-  /** Closes the open piece if anything was said in it. */
-  end() {
-    if (this.open.voiced) this.cut(this.open.parts.length);
-  }
-
-  /** Drops every piece. */
-  reset() {
-    this.pieces = [piece()];
-    this.levels = [];
-    this.quiet = 0;
-  }
-
-  private cut(at: number) {
-    const p = this.open;
-    const next = piece();
-    next.parts = p.parts.splice(at);
-    next.length = size(next.parts);
-    next.voiced = next.length > 0; // the rest of a long piece is speech
-    p.length -= next.length;
-    p.closed = true;
-    this.levels = this.levels.splice(at);
-    this.quiet = 0;
-    this.pieces.push(next);
+  /** Forgets the window up to here: the person took what it said. */
+  drop(length: number) {
+    this.from = length;
+    this.last = [];
   }
 }
 
