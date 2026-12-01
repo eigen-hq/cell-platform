@@ -21,7 +21,7 @@ Afterwards, as needed: [system mail](#set-up-system-mail), [mailboxes](#mailboxe
 | Server | Freshly installed, with root access over SSH |
 | Operating system | Ubuntu 24.04 LTS (recommended) |
 | Processor | x86_64, 4 cores (at least 2) |
-| Memory | 8 GB (at least 4) |
+| Memory | 8 GB (at least 6) |
 | Disk | 80 GB (at least 40) |
 | Domain | A domain or subdomain for which you can set DNS records, for example `cell.example.com` |
 | Email address | For the Let's Encrypt certificates |
