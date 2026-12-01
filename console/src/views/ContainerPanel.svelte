@@ -3,13 +3,16 @@
   // its live log (or the run before the restart) and what the cluster said
   // about its pod.
   import type { components } from "../lib/api/schema";
-  import { dot, imageOf, mb, processor, tight, word, type Container, type Pod } from "../lib/container";
+  import { imageOf, logoKeysOf, mb, processor, status, tight, type Container, type Pod } from "../lib/container";
   import { plural } from "../lib/text";
   import { ago } from "../lib/time";
   import Drawer from "../lib/ui/Drawer.svelte";
   import EventList from "../lib/ui/EventList.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
+  import Logo from "../lib/ui/Logo.svelte";
   import Meter from "../lib/ui/Meter.svelte";
   import Segmented from "../lib/ui/Segmented.svelte";
+  import Tag from "../lib/ui/Tag.svelte";
   import ContainerLog from "./ContainerLog.svelte";
 
   type AppEvent = components["schemas"]["AppEvent"];
@@ -24,36 +27,37 @@
 
   // This run, live; a container that restarted also has the run before.
   let run = $state<"now" | "before">("now");
-  const tone = $derived(dot(c));
+  const s = $derived(status(c));
   const mine = $derived(events.filter((e) => e.object === `Pod/${pod.name}`));
 </script>
 
 <Drawer wide title={c.name} subtitle="{imageOf(c)} in {pod.name}" {onclose}>
+  {#snippet lead()}<Logo keys={logoKeysOf(c)} icon="box" size={48} />{/snippet}
   <div class="facts">
     <div class="fact">
       <span class="k">State</span>
-      <span class="v"><span class="dot {tone}" aria-hidden="true"></span>{word(c)}</span>
+      <span class="v"><Tag tone={s.tone}><Icon name={s.icon} size={12} stroke={2.4} />{s.word}</Tag></span>
     </div>
     <div class="fact">
       <span class="k">Restarts</span>
-      <span class="v">{c.restarts}</span>
+      <span class="v" class:bad={c.restarts && s.tone === "warn"}><Icon name="restart" size={14} />{c.restarts}</span>
     </div>
     <div class="fact">
       <span class="k">Started</span>
-      <span class="v">{ago(pod.createdAt)}</span>
+      <span class="v"><Icon name="clock" size={14} />{ago(pod.createdAt)}</span>
     </div>
     <div class="fact">
-      <Meter label="Memory" used={c.memoryUsed} limit={c.memoryLimit} format={mb} hot={tight(c)} />
+      <Meter icon="mem" label="Memory" used={c.memoryUsed} limit={c.memoryLimit} format={mb} hot={tight(c)} />
     </div>
     <div class="fact">
-      <Meter label="Processor" used={c.cpuUsed} limit={c.cpuLimit} format={processor} />
+      <Meter icon="cpu" label="Processor" used={c.cpuUsed} limit={c.cpuLimit} format={processor} />
     </div>
   </div>
 
   {#if gone}<p class="note warn" role="status">This pod has ended. The page shows the pods that run now.</p>{/if}
   {#if c.message}<p class="note">{c.message}</p>{/if}
   {#if c.lastExit}
-    <p class="note" class:warn={tone === "bad"}>
+    <p class="note" class:warn={s.tone === "warn"}>
       Last exit {ago(c.lastExit.at)}: <strong>{c.lastExit.reason}</strong>, code {c.lastExit.exitCode}{c.lastExit.message ? `. ${c.lastExit.message}` : ""}
       {#if tight(c)}It is close to its memory limit.{/if}
     </p>
@@ -115,18 +119,12 @@
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
-  .dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--color-muted);
+  .v > :global(svg) {
+    color: var(--color-muted);
   }
-  .dot.ok {
-    background: var(--color-ok);
-  }
-  .dot.bad {
-    background: var(--color-warn);
-    box-shadow: 0 0 0 3px var(--color-warn-bg);
+  .v.bad,
+  .v.bad > :global(svg) {
+    color: var(--color-warn-ink);
   }
   .note {
     margin: 0;

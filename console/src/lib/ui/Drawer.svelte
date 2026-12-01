@@ -10,8 +10,9 @@
     subtitle = "",
     wide = false,
     onclose,
+    lead,
     children,
-  }: { title: string; subtitle?: string; wide?: boolean; onclose: () => void; children: Snippet } = $props();
+  }: { title: string; subtitle?: string; wide?: boolean; onclose: () => void; lead?: Snippet; children: Snippet } = $props();
   let dialog: HTMLDialogElement;
   // Only a press that starts on the backdrop closes: a text selection
   // dragged out of the panel ends in a click on the dialog too.
@@ -33,7 +34,8 @@
 >
   <div class="inner">
     <header>
-      <div>
+      {#if lead}{@render lead()}{/if}
+      <div class="titles">
         <h2>{title}</h2>
         {#if subtitle}<p>{subtitle}</p>{/if}
       </div>
@@ -82,8 +84,12 @@
   }
   header {
     display: flex;
-    justify-content: space-between;
+    align-items: flex-start;
     gap: 16px;
+  }
+  .titles {
+    flex: 1;
+    min-width: 0;
   }
   h2 {
     margin: 0;

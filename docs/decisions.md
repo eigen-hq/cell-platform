@@ -230,6 +230,7 @@ Pinned in `deploy/versions.env` (single source), checked on 2026-11-19 through G
 | TypeScript | 5.9.3 | not 7.x: svelte-check and openapi-typescript do not support it yet (peer ranges) |
 | openapi-typescript / openapi-fetch | 7.13.0 / 0.17.0 | console types and client from `api/openapi.yaml` |
 | Geist, Geist Mono | @fontsource-variable 5.3.0 (OFL-1.1) | console fonts, self-hosted (E-93) |
+| simple-icons | 16.39.0 (CC0-1.0 for the drawings; the marks stay their owners' trademarks) | console: logos of open source projects for apps and containers, a curated list of named imports in `console/src/lib/logos.ts`, so the build keeps only those |
 | Stalwart | stalwartlabs/stalwart v1.2.2 (AGPL-3.0 core) | the cell's own mail server with mailboxes (E-120), replaces Postfix (E-84) |
 | Playwright | 1.65.1 | tests only: sign-in in a real browser (`TestConsoleLogin`) |
 
