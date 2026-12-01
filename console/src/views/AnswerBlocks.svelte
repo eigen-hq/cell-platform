@@ -13,7 +13,7 @@
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import { machineName, textOf } from "../lib/text";
-  import { ago, clock24 } from "../lib/time";
+  import { ago, clock24, day } from "../lib/time";
   import { series, spanMs, spans, type Span, type Usage } from "../lib/usage";
   import ContainerCard from "../lib/ui/ContainerCard.svelte";
   import EventList from "../lib/ui/EventList.svelte";
@@ -94,7 +94,8 @@
   // few seconds must not read the evidence again.
   let shown = $state<Record<string, Shown>>({});
   const asked = new Set<string>();
-  const keyOf = (b: Block) => `${task}/${b.id}`;
+  // A follow-up answer may give an id to another step.
+  const keyOf = (b: Block) => `${task}/${b.id}/${b.step}`;
   async function load(b: Block, now: boolean) {
     const key = keyOf(b);
     shown[key] = { ...(shown[key] ?? {}), now, busy: true };
@@ -168,16 +169,32 @@
     if (i < text.length) out.push({ t: text.slice(i), hit: false });
     return out;
   }
+  // The end of a span: its time, and its day unless today.
+  function until(end: number): string {
+    const iso = new Date(end).toISOString();
+    const d = day(iso);
+    return d === "Today" ? clock24(iso) : `${d}, ${clock24(iso)}`;
+  }
   const roof = (pts: { v: number }[]) => 1.15 * pts.reduce((m, p) => Math.max(m, p.v), 0) || 1;
   // A chart and a log need the width; the rest pair up.
   const wide = (b: Block) => b.component === "UsageChart" || b.component === "LogExcerpt" || (b.component === "Containers" && !b.container);
+  // A block with no partner beside it takes the whole row: no hole.
+  const full = $derived.by(() => {
+    const out = blocks.map(wide);
+    let run = 0;
+    out.forEach((w, i) => {
+      if (w) run = 0;
+      else if (++run % 2 && (i === out.length - 1 || out[i + 1])) out[i] = true;
+    });
+    return out;
+  });
 </script>
 
 <div class="blocks" aria-label="What the agent shows">
-  {#each blocks as b (b.id)}
+  {#each blocks as b, i (b.id)}
     {@const s = shown[keyOf(b)]}
     {@const g = s?.got}
-    <figure class="block" class:wide={wide(b)} aria-busy={!s || s.busy}>
+    <figure class="block" class:wide={full[i]} aria-busy={!s || s.busy}>
       <figcaption>
         <span class="ic" aria-hidden="true"><Icon name={b.component === "UsageChart" && b.figure ? (b.figure === "memory" ? "mem" : "cpu") : icons[b.component]} size={14} stroke={2} /></span>
         <span class="name">{nameOf(b)}</span>
@@ -190,7 +207,7 @@
             title={s?.now ? "Show the span the agent read" : "Show the span up to now"}
             onclick={() => load(b, !s?.now)}
           >
-            <Icon name="clock" size={12} stroke={2} />{s?.now ? "Up to now" : `Until ${clock24(new Date(g.end).toISOString())}`}
+            <Icon name="clock" size={12} stroke={2} />{s?.now ? "Up to now" : `Until ${until(g.end)}`}
           </button>
         {:else if b.read && b.component !== "UsageChart"}
           <span class="when" title="Read again now; the agent read it at {clock24(b.read.at)}"><span class="dot" aria-hidden="true"></span>Now</span>

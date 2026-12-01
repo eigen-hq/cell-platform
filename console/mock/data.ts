@@ -243,6 +243,7 @@ export function cell(now: number, domain: string): Cell {
         ],
         // The API adds read to each block from its step (E-126).
         blocks: [
+          { id: "state", component: "AppState", step: 1, read: { operation: "getApp", params: { name: "nextcloud" }, at: at(21 * MIN + 50_000) } },
           { id: "memory", component: "UsageChart", step: 5, figure: "memory", title: "Memory this week", read: { operation: "appUsage", params: { name: "nextcloud", range: "7d" }, at: at(20 * MIN + 30_000) } },
           { id: "crash", component: "LogExcerpt", step: 4, find: "SIGKILL", title: "The end of the run before", read: { operation: "appLogs", params: { name: "nextcloud", previous: "true" }, at: at(21 * MIN) } },
           { id: "oom", component: "Events", step: 8, find: "out of memory", read: { operation: "appEvents", params: { name: "nextcloud" }, at: at(19 * MIN) } },
@@ -268,17 +269,19 @@ export function cell(now: number, domain: string): Cell {
         summary: "Five changes ran this week. Four went through. The Vaultwarden update to 1.36.1 failed its health check and rolled back by itself; nothing was lost.",
         understood: "List the changes of the last seven days and say which need a look.",
         findings: [
-          { claim: "Forgejo was updated to 15.0.11 and Paperless-ngx restarted; both passed their health checks.", status: "confirmed", steps: [1] },
+          { claim: "Forgejo was updated to 15.0.11 and Paperless-ngx restarted; both passed their health checks.", status: "confirmed", steps: [1, 4] },
           { claim: "Vaultwarden 1.36.1 did not pass its health check; version 1.36.0 is back.", status: "confirmed", steps: [1, 3] },
         ],
         blocks: [
           { id: "rollback", component: "Change", step: 3, title: "The update that rolled back", read: { operation: "getChange", params: { name: "vaultwarden-update-0e4b" }, at: at(7 * HOUR - 40_000) } },
+          { id: "forgejo", component: "Change", step: 4, read: { operation: "getChange", params: { name: "forgejo-update-3fd8" }, at: at(7 * HOUR - 50_000) } },
         ],
       },
       steps: [
         { at: at(7 * HOUR - 10_000), call: "GET /v0/changes" },
         { at: at(7 * HOUR - 25_000), call: "GET /v0/apps/vaultwarden" },
         { at: at(7 * HOUR - 40_000), call: "GET /v0/changes/vaultwarden-update-0e4b" },
+        { at: at(7 * HOUR - 50_000), call: "GET /v0/changes/forgejo-update-3fd8" },
       ],
     }),
     task("diagnose-paperless-m0vc", "diagnose", "paperless", "Failed", 2 * DAY, {
