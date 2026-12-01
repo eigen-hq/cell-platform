@@ -162,6 +162,23 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       assistants = 0;
       return { signedOut };
     }
+    case "GET remote-agents":
+      return c.remoteAgents;
+    case "PUT remote-agents/:name": {
+      const { url, description = "", agents = [], token } = body as { url?: unknown; description?: unknown; agents?: unknown; token?: unknown };
+      if (typeof url !== "string" || !url.startsWith("https://") || typeof description !== "string" || !Array.isArray(agents) || (token !== undefined && typeof token !== "string"))
+        throw new Refused(400, "url: the agent's A2A endpoint, https; description, agents and token as the API takes them");
+      const i = c.remoteAgents.findIndex((r) => r.name === b);
+      const old = c.remoteAgents[i];
+      // No token keeps the saved one while the URL stays; an empty one drops it.
+      const r = { name: b!, url, description, agents: agents.map(String), credential: token === undefined ? !!old?.credential && old.url === url : token !== "" };
+      if (i < 0) c.remoteAgents.push(r);
+      else c.remoteAgents[i] = r;
+      return r;
+    }
+    case "DELETE remote-agents/:name":
+      c.remoteAgents.splice(c.remoteAgents.indexOf(find(c.remoteAgents, b!, "remote agent")), 1);
+      return undefined;
     case "GET apps":
       return c.apps;
     case "GET apps/:name":

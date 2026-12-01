@@ -26,6 +26,7 @@ export type Cell = {
   loginPolicy: S["LoginPolicy"];
   actions: S["Action"][];
   context: Omit<S["ContextEntry"], "mine">[];
+  remoteAgents: S["RemoteAgent"][];
 };
 
 const GB = 1024 ** 3;
@@ -355,6 +356,7 @@ export function cell(now: number, domain: string): Cell {
   };
 
   return {
+    remoteAgents: [{ name: "supplier-desk", url: "https://agents.supplier.example/a2a", description: "The supplier's order desk: stock, delivery dates and order status.", agents: ["ops"], credential: true }],
     apps,
     catalog,
     changes,
