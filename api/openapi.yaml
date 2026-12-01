@@ -947,10 +947,21 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [text]
+                required: [text, segments]
                 additionalProperties: false
                 properties:
                   text: {type: string, description: "What was said; empty when nothing was."}
+                  segments:
+                    description: What was said sentence by sentence, in order (E-168).
+                    type: array
+                    items:
+                      type: object
+                      required: [start, end, text]
+                      additionalProperties: false
+                      properties:
+                        start: {type: number, description: "Seconds from the recording's start."}
+                        end: {type: number, description: "Seconds from the recording's start."}
+                        text: {type: string}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 )
 
@@ -32,7 +33,7 @@ func (h *harness) record(token, kind string, rec []byte) (int, map[string]any) {
 
 func TestTranscribe(t *testing.T) {
 	h := newHarness(t)
-	type got struct{ file, name, model string }
+	type got struct{ file, name, model, format string }
 	var seen []got
 	status := http.StatusOK
 	speech := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -45,18 +46,23 @@ func TestTranscribe(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, _ := io.ReadAll(f)
-		seen = append(seen, got{string(data), hdr.Filename, r.FormValue("model")})
+		seen = append(seen, got{string(data), hdr.Filename, r.FormValue("model"), r.FormValue("response_format")})
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"text":"  Restart the notes app. "}`)
+		_, _ = io.WriteString(w, `{"task":"transcribe","language":"en","duration":2.5,"text":"  Restart the notes app. Now. ",`+
+			`"segments":[{"id":0,"seek":0,"start":0.4,"end":1.9,"text":" Restart the notes app.","tokens":[1]},{"id":1,"start":1.9,"end":2.5,"text":" Now."}]}`)
 	}))
 	t.Cleanup(speech.Close)
 	h.server.Speech = speech.URL
 
 	code, out := h.record("admin", "audio/webm;codecs=opus", []byte("opus frames"))
-	if code != 200 || out["text"] != "Restart the notes app." {
+	want := map[string]any{"text": "Restart the notes app. Now.", "segments": []any{
+		map[string]any{"start": 0.4, "end": 1.9, "text": "Restart the notes app."},
+		map[string]any{"start": 1.9, "end": 2.5, "text": "Now."},
+	}}
+	if code != 200 || !reflect.DeepEqual(out, want) {
 		t.Fatalf("transcribe: %d %v", code, out)
 	}
-	if len(seen) != 1 || seen[0] != (got{"opus frames", "speech.webm", speechModel}) {
+	if len(seen) != 1 || seen[0] != (got{"opus frames", "speech.webm", speechModel, "verbose_json"}) {
 		t.Fatalf("the speech server got %+v", seen)
 	}
 	status = http.StatusInternalServerError

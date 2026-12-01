@@ -1,33 +1,41 @@
-// Speaking to the ask box. The browser hears the microphone; the speech
-// model in the cell writes it down (E-162): what is said goes to no model
-// provider and is not kept. The words show up while the person speaks
-// (E-166): what is said is cut into pieces at pauses, and the piece still
-// growing is written down again and again. The level of the same
-// microphone feeds the fog around the box.
+// Speaking to the ask box. The browser records the microphone as for any
+// recording; the speech model in the cell writes it down (E-162): what is
+// said goes to no model provider and is not kept. The words show up while
+// the person speaks (E-168): the recording is written down again and again
+// while it grows, and a sentence written the same twice is done. The level
+// of the same microphone feeds the fog around the box.
 import { api, must } from "./api/client";
-import { Cutter, RATE, down, wav, type Piece } from "./dictation";
+import { Agreement, RATE, wav } from "./dictation";
 
 /** The browser can hear the microphone. */
-export const canSpeak = "mediaDevices" in navigator && "AudioWorkletNode" in globalThis;
+export const canSpeak = "mediaDevices" in navigator && "MediaRecorder" in globalThis;
 
 export type Listening = { level: AnalyserNode; stop(): void; cancel(): void; adopt(): void };
 
 const why: Record<string, string> = {
-  NotAllowedError: "The microphone is blocked for this page.",
+  NotAllowedError: "The microphone is blocked for this page. Allow it in the browser's settings for this site, then tap the microphone again; Safari also asks again after a reload.",
   NotFoundError: "No microphone was found.",
   NotReadableError: "Another program holds the microphone.",
 };
 
 /** The longest dictation; then it stops by itself. */
 const LIMIT = 5 * 60_000;
-/** New speech in the growing piece before it is written down again. */
-const STEP = 0.5 * RATE;
+/** The recorder hands over what it has this often, in milliseconds. */
+const SLICE = 250;
+/** Milliseconds from one pass to the next, at the least. */
+const STEP = 1000;
+/** Speech shorter than this is not worth writing down. */
+const CRUMB = RATE / 4;
 
-const said = (pieces: Piece[]) =>
-  pieces
-    .map((p) => p.text)
-    .filter(Boolean)
-    .join(" ");
+/** The recording so far as samples at the speech model's rate. */
+async function decode(recording: Blob): Promise<Float32Array> {
+  // ponytail: reads the whole recording on every pass; cheap for five minutes.
+  const audio = await new OfflineAudioContext(1, 1, RATE).decodeAudioData(await recording.arrayBuffer());
+  return audio.getChannelData(0);
+}
+
+const transcribe = async (body: Blob, signal: AbortSignal) =>
+  must(await api.POST("/v0/transcriptions", { body, bodySerializer: (b) => b, headers: { "Content-Type": body.type }, signal }));
 
 /**
  * Listens until stop or cancel. heard comes whenever the words change: done
@@ -41,112 +49,128 @@ export async function listen(
   on: { heard(done: string, growing: string): void; writing(): void; end(failure?: string): void },
   halt?: AbortSignal,
 ): Promise<Listening> {
-  // Made and started in the click, so Safari lets it run.
+  const stream = await navigator.mediaDevices
+    .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
+    .catch((err: unknown) => {
+      const name = err instanceof DOMException ? err.name : "";
+      throw new Error(why[name] ?? `The microphone does not start: ${err instanceof Error ? err.message : err}`);
+    });
+  // Made once the microphone runs: made before, Safari hears it faintly
+  // (WebKit 218012). It only measures the level; the recorder records.
   const audio = new AudioContext();
   void audio.resume();
-  let stream: MediaStream | undefined;
+  let released = false;
   const release = () => {
-    stream?.getTracks().forEach((t) => t.stop());
+    if (released) return;
+    released = true;
+    stream.getTracks().forEach((t) => t.stop());
     void audio.close();
   };
+  let rec: MediaRecorder;
   try {
-    await audio.audioWorklet.addModule("/pcm.js");
-    stream = await navigator.mediaDevices
-      .getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } })
-      .catch((err: unknown) => {
-        const name = err instanceof DOMException ? err.name : "";
-        throw new Error(why[name] ?? `The microphone does not start: ${err instanceof Error ? err.message : err}`);
-      });
     halt?.throwIfAborted();
+    rec = new MediaRecorder(stream);
   } catch (err) {
     release();
     throw err;
   }
-  const source = audio.createMediaStreamSource(stream);
   const level = audio.createAnalyser();
   level.fftSize = 1024;
   level.smoothingTimeConstant = 0.55;
-  source.connect(level);
-  // Silent: it writes nothing out, but only a node that plays runs.
-  const pcm = new AudioWorkletNode(audio, "pcm");
-  source.connect(pcm).connect(audio.destination);
+  audio.createMediaStreamSource(stream).connect(level);
 
-  const cutter = new Cutter();
+  const type = rec.mimeType || "audio/webm";
+  const parts: Blob[] = [];
+  const agree = new Agreement();
   const upload = new AbortController();
-  let busy = false; // one piece goes to the model at a time
-  let stopped = false; // the microphone is off
+  let busy = false; // one pass at a time
+  let due = performance.now() + 2 * STEP; // the first pass needs two seconds of speech
+  let stopped = false; // the person stopped
+  let recorded = false; // the recorder handed over its last part
   let ended = false;
+  let read = false; // the browser read its recording back once
+  let round = 0; // counts takes: a pass begun before one is dropped
   const finish = (failure?: string) => {
     if (ended) return;
     ended = true;
     clearTimeout(limit);
-    if (!stopped) {
-      stopped = true;
-      release();
-    }
+    if (rec.state !== "inactive") rec.stop();
+    release();
     upload.abort();
     on.end(failure);
   };
-  // Pieces written down for good leave the cutter as done text.
-  const hear = () => {
-    const k = cutter.pieces.findIndex((p) => !p.final);
-    on.heard(said(cutter.pieces.splice(0, k)), said(cutter.pieces));
-  };
-  // The oldest piece first: a closed one for its last words, the growing
-  // one once it has new speech. Speech that comes meanwhile waits.
+  // The window of the recording not yet done goes to the model; once the
+  // recorder stopped, one last time for everything.
   const pump = async () => {
-    if (busy || ended) return;
-    const p = cutter.pieces.find((p) => p.voiced && !p.final && (p.closed || p.length - p.heard >= STEP));
-    if (!p) {
-      if (stopped && !cutter.pieces.some((p) => p.voiced && !p.final)) finish();
-      return;
-    }
+    if (busy || ended || (!recorded && performance.now() < due)) return;
     busy = true;
-    const length = p.length;
+    due = performance.now() + STEP;
+    const final = recorded;
+    const turn = round;
     try {
-      const { text } = must(
-        await api.POST("/v0/transcriptions", {
-          body: wav(p.parts),
-          bodySerializer: (b) => b,
-          headers: { "Content-Type": "audio/wav" },
-          signal: upload.signal,
-        }),
-      );
-      p.text = text.trim();
-      p.heard = length;
-      // A cut may have moved its end to the next piece meanwhile.
-      p.final = p.closed && p.length === length;
+      const recording = new Blob(parts, { type });
+      const samples = await decode(recording).catch((err: unknown) => {
+        if (final && read) throw err;
+        return null; // a part may end mid-frame: the next pass reads it
+      });
+      if (!samples) {
+        // This browser cannot read its recording back: the words come at
+        // the end, all at once, as before live dictation (E-162).
+        if (final) {
+          on.heard((await transcribe(recording, upload.signal)).text, "");
+          finish();
+        }
+        return;
+      }
+      read = true;
+      if (!final && !agree.ready(samples.length)) return;
+      const open = samples.subarray(agree.from);
+      const { segments } = open.length < CRUMB ? { segments: [] } : await transcribe(wav([open]), upload.signal);
+      if (turn === round) {
+        const { done, growing } = agree.pass(segments, samples.length, final);
+        on.heard(done, growing);
+        if (final) return finish();
+      }
     } catch (err) {
       return finish(upload.signal.aborted ? undefined : `Speech input failed: ${err instanceof Error ? err.message : err}`);
     } finally {
       busy = false;
     }
-    if (ended) return;
-    hear();
-    void pump();
-  };
-  pcm.port.onmessage = (e: MessageEvent<Float32Array>) => {
-    if (stopped) return;
-    cutter.push(down(e.data, audio.sampleRate));
     void pump();
   };
   const stop = () => {
-    if (stopped) return;
+    if (stopped || ended) return;
     stopped = true;
     clearTimeout(limit);
-    release();
-    cutter.end();
+    rec.stop(); // the last part comes, then onstop
     on.writing();
-    void pump();
   };
   const limit = setTimeout(stop, LIMIT);
+  rec.ondataavailable = (e) => {
+    if (e.data.size) parts.push(e.data);
+    void pump();
+  };
+  rec.onstop = () => {
+    recorded = true;
+    release();
+    void pump();
+  };
+  rec.onerror = () => finish("The recording failed.");
+  try {
+    rec.start(SLICE);
+  } catch (err) {
+    ended = true;
+    clearTimeout(limit);
+    release();
+    throw err;
+  }
   return {
     level,
     stop,
     cancel: () => finish(),
     adopt: () => {
-      cutter.reset();
-      void pump();
+      agree.drop();
+      round++;
     },
   };
 }
