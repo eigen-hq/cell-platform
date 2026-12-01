@@ -174,6 +174,9 @@ type Server struct {
 	// AppTools is the MCP gateway's listener for the API (E-143); empty
 	// means the one in the cell.
 	AppTools string
+	// Speech is the speech model's address (E-162); empty means the one in
+	// the cell.
+	Speech string
 
 	grown  grown
 	rights rights
@@ -255,6 +258,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/apps/{name}/usage", RoleAgent, s.appUsage},
 		{"GET", "/v0/tasks", RoleAgent, s.listTasks},
 		{"POST", "/v0/tasks", RoleAdmin, s.createTask},
+		{"POST", "/v0/transcriptions", RoleAdmin, s.transcribe},
 		{"GET", "/v0/tasks/{name}", RoleAgent, s.getTask},
 		{"POST", "/v0/tasks/{name}/claim", RoleAgent, s.claimTask},
 		{"POST", "/v0/tasks/{name}/finish", RoleAgent, s.finishTask},
