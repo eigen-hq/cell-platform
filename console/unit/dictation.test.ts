@@ -1,8 +1,8 @@
 // Live dictation: the recording as WAV, agreeing on what was said while it
-// grows, and the dictated text in the box while the person edits it.
+// grows, and the dictated text at the end of the box while the person edits.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Agreement, RATE, follow, wav, write } from "../src/lib/dictation.ts";
+import { Agreement, RATE, append, edit, wav } from "../src/lib/dictation.ts";
 
 const s = (start: number, end: number, text: string) => ({ start, end, text });
 
@@ -90,32 +90,34 @@ test("drop forgets the words shown, not what was said after them", () => {
   assert.equal(b.from, 3.5 * RATE);
 });
 
-test("write puts dictated text between what is around it", () => {
-  // Into an empty box: the growing text fills the range.
-  assert.deepEqual(write("", { start: 0, end: 0 }, "", "Why did"), { put: "Why did", range: { start: 0, end: 7 } });
-  // After a word: a space before it.
-  assert.deepEqual(write("Hello", { start: 5, end: 5 }, "", "there"), { put: " there", range: { start: 5, end: 11 } });
-  // A piece is done: it moves before the range, the next one grows in it.
-  const v = "Hello there";
-  assert.deepEqual(write(v, { start: 5, end: 11 }, "there, Ops.", "Look"), { put: " there, Ops. Look", range: { start: 17, end: 22 } });
-  // Before text: a space after it, kept inside the range.
-  assert.deepEqual(write("Hi .", { start: 3, end: 3 }, "", "you"), { put: "you ", range: { start: 3, end: 7 } });
-  assert.deepEqual(write("Hi end", { start: 3, end: 3 }, "you", ""), { put: "you ", range: { start: 7, end: 7 } });
-  // Nothing heard: the range empties.
-  assert.deepEqual(write("Hello there", { start: 5, end: 11 }, "", ""), { put: "", range: { start: 5, end: 5 } });
+test("append writes the words at the end of the box", () => {
+  // Into an empty box: the growing words.
+  assert.deepEqual(append("", "", "", "Why did"), { put: "Why did", tail: "Why did" });
+  // After a word a space before them; after a new line none.
+  assert.deepEqual(append("Hello", "", "", "there"), { put: " there", tail: " there" });
+  assert.deepEqual(append("Hi\n", "", "", "you"), { put: "you", tail: "you" });
+  // The same growing words again: the end stays as it is.
+  assert.deepEqual(append("Hello there", " there", "", "there"), { put: " there", tail: " there" });
+  // A sentence is done: it replaces the growing words, the next ones grow after it.
+  assert.deepEqual(append("Hello there", " there", "there, Ops.", "Look"), { put: " there, Ops. Look", tail: " Look" });
+  // The growing words are done as they stand: the same text, nothing grows any more.
+  assert.deepEqual(append("Hello there", " there", "there", ""), { put: " there", tail: "" });
+  // Nothing heard: the growing words go.
+  assert.deepEqual(append("Hello there", " there", "", ""), { put: "", tail: "" });
 });
 
-test("follow moves the range with edits around it and gives up inside it", () => {
-  const r = { start: 4, end: 7 }; // "foo bar": "bar" grows
-  assert.deepEqual(follow(r, "foo bar", "fooo bar", 4), { start: 5, end: 8 });
-  assert.deepEqual(follow(r, "foo bar", "fo bar", 2), { start: 3, end: 6 });
-  assert.deepEqual(follow(r, "foo bar", "foo bar!", 8), r);
-  assert.equal(follow(r, "foo bar", "foo bxar", 6), null);
-  // A letter typed just before the range, the same as its first one.
-  assert.deepEqual(follow(r, "foo bar", "foo bbar", 5), { start: 5, end: 8 });
-  // Backspace on one of two equal letters, then a forward delete.
-  assert.deepEqual(follow({ start: 3, end: 3 }, "foo", "fo", 1), { start: 2, end: 2 });
-  assert.deepEqual(follow(r, "foo bar", "fo bar", 1), { start: 3, end: 6 });
-  // Typing at the end of an empty range: the next words come after it.
-  assert.deepEqual(follow({ start: 3, end: 3 }, "foo", "foo!", 4), { start: 4, end: 4 });
+test("edit keeps track of the dictated text while the person types", () => {
+  // "Hi" typed, " there you" dictated, " you" still growing.
+  const old = "Hi there you";
+  // Before it: it stays as it is.
+  assert.deepEqual(edit(10, 4, old, "Hii there you", 3), { said: 10, took: false });
+  // In its done part: it grows with the edit.
+  assert.deepEqual(edit(10, 4, old, "Hi theere you", 6), { said: 11, took: false });
+  // In the growing words or after them: those are the person's now.
+  assert.deepEqual(edit(10, 4, old, "Hi there yoou", 11), { said: 11, took: true });
+  assert.deepEqual(edit(10, 4, old, "Hi there you!", 13), { said: 11, took: true });
+  // A cut from before it into it: what is left of it.
+  assert.deepEqual(edit(10, 4, old, "Here you", 1), { said: 7, took: false });
+  // Nothing dictated yet: nothing to track.
+  assert.deepEqual(edit(0, 0, "Hi", "Hi!", 3), { said: 0, took: false });
 });
