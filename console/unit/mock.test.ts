@@ -50,9 +50,14 @@ test("a change replaces what the person writes and keeps what the platform keeps
   assert.throws(() => write("POST", "/v0/context", { title: "x", body: "x", readers: [], updatedAt: version }), (e: unknown) => e instanceof Refused && e.status === 400);
   const changed = put({ title: "VPN", body: "Text.", readers: null });
   assert.deepEqual([changed.id, changed.owner, changed.ref, changed.body, changed.createdAt], [made.id, "paul", undefined, "Text.", made.createdAt]);
-  for (const bad of [{}, { ref: "javascript:alert(1)" }, { ref: "https://[broken" }, { ref: "https:example.com" }, { ref: "https://example.com/%zz" }, { ref: "https:///example.com" }, { ref: "https://example.com/#a?%zz" }, { ref: "https://example.com/a%#12" }, { ref: "https://\\example.com" }, { ref: "https://example.com/a\tb" }, { ref: "https://ex%41mple.com/" }, { ref: "https://a[b@example.com/" }, { body: "a".repeat(19999) + "\0" }, { body: "x", readers: ["user:anna"] }, { body: "x", readers: "*" }, { body: 1 }, { body: "x", owner: "eve" }])
+  for (const bad of [{}, { ref: "javascript:alert(1)" }, { ref: "https://[broken" }, { ref: "https:example.com" }, { ref: "https://example.com/%zz" }, { ref: "https:///example.com" }, { ref: "https://example.com/#a?%zz" }, { ref: "https://example.com/a%#12" }, { ref: "https://\\example.com" }, { ref: "https://example.com/a\tb" }, { ref: "https://ex%41mple.com/" }, { ref: "https://a[b@example.com/" }, { body: "a".repeat(19999) + "\0" }, { body: "x", readers: ["user:"] }, { body: "x", readers: "*" }, { body: 1 }, { body: "x", owner: "eve" }])
     refused(400, { title: "VPN", readers: [], ...bad });
   assert.deepEqual(put({ title: "VPN", body: "x", readers: ["group:b", "*", "group:b"] }).readers, ["*", "group:b"]);
+  // A person added by username is kept by account id, also once the name goes to another account.
+  const shared = put({ title: "VPN", body: "x", readers: ["user:anna", "group:b"] });
+  assert.deepEqual([shared.readers, shared.names], [["group:b", "user:id-anna"], { "user:id-anna": "anna" }]);
+  assert.deepEqual(put({ title: "VPN", body: "x", readers: shared.readers }).readers, ["group:b", "user:id-anna"]);
+  refused(400, { title: "VPN", body: "x", readers: ["user:ghost"] });
   // A group name counts characters, not UTF-16 units.
   const group = (n: number) => `group:${"\u{1F600}".repeat(n)}`;
   assert.deepEqual(put({ title: "VPN", body: "x", readers: [group(150)] }).readers, [group(150)]);

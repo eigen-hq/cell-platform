@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"strings"
 	"testing"
@@ -32,6 +33,7 @@ func TestContext(t *testing.T) {
 	}
 	id := h.server.Identity.(*fakeIdentity)
 	id.users["admin-user"] = authentik.User{UID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{"sales-team", GroupAdmins}}
+	id.users["viewer-user"] = authentik.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true}
 	id.groups["sales"], id.groups["sales-team"] = []string{}, []string{"admin-user"}
 	id.structure["sales"] = authentik.Group{Name: "sales", Kind: "department"}
 	id.structure["sales-team"] = authentik.Group{Name: "sales-team", Kind: "team", Parent: "sales"}
@@ -100,7 +102,8 @@ func TestContext(t *testing.T) {
 		{"title": "x", "body": strings.Repeat("a", maxEntryBody+1), "readers": []string{}},
 		{"title": "x", "body": "x", "app": "Not An App", "readers": []string{}},
 		{"title": "x", "body": "x", "readers": []string{"team:sales"}},
-		{"title": "x", "body": "x", "readers": []string{"user:viewer-user"}},
+		{"title": "x", "body": "x", "readers": []string{"user:ghost"}},
+		{"title": "x", "body": "x", "readers": []string{"user:"}},
 		{"title": "x", "body": "x", "readers": []string{}, "updatedAt": "2026-01-01T00:00:00Z"},
 		{"title": "x", "body": "x", "readers": []string{}, "updatedAt": nil},
 		{"title": "x", "body": "x", "readers": []string{}, "updatedAt": "0001-01-01T00:00:00Z"},
@@ -133,6 +136,69 @@ func TestContext(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/context", "assistant", change); code != 403 {
 		t.Errorf("an assistant shares: %d", code)
 	}
+
+	// An entry shared with one person: that person's account reads it; a
+	// later account of the name, a stranger and an agent do not. Answers
+	// name the account and its username.
+	code, body := h.do("POST", "/v0/context", "admin", map[string]any{"title": "Handover", "body": "Keys.", "readers": []string{"user:viewer-user", "user:viewer-user"}})
+	if code != 201 || fmt.Sprint(field(body, "readers"), field(body, "names")) != "[user:uid-viewer-user] map[user:uid-viewer-user:viewer-user]" {
+		t.Fatalf("share with a person: %d %v", code, body)
+	}
+	handover := field(body, "id").(string)
+	if got := titles("viewer", "?q=keys"); got != "Handover" {
+		t.Errorf("the person shared with: %q", got)
+	}
+	_, seen := h.do("GET", "/v0/context/"+handover, "viewer", nil)
+	if fmt.Sprint(field(seen, "readers"), field(seen, "names")) != "[user:uid-viewer-user] map[user:uid-viewer-user:viewer-user]" {
+		t.Errorf("read by the person shared with: %v", seen)
+	}
+	reads := func(token string, want bool) {
+		t.Helper()
+		if code, _ := h.do("GET", "/v0/context/"+handover, token, nil); (code == 200) != want {
+			t.Errorf("read by %s: %d", token, code)
+		}
+	}
+	for _, token := range []string{"none", "later:viewer", "agent", "manager:sales-team"} {
+		reads(token, false)
+	}
+	if got := titles("later:viewer", "?q=keys"); got != "" {
+		t.Errorf("a later viewer-user finds: %q", got)
+	}
+	// The account is replaced while the owner changes the entry: what the
+	// owner read stays with the earlier account; naming the person adds the
+	// later one.
+	id.users["viewer-user"] = authentik.User{UID: "uid-viewer-user-2", Username: "viewer-user", Active: true}
+	again := map[string]any{"title": "Handover", "body": "Keys.", "readers": field(seen, "readers"), "updatedAt": field(seen, "updatedAt")}
+	if code, body := h.do("PUT", "/v0/context/"+handover, "admin", again); code != 200 || fmt.Sprint(field(body, "readers")) != "[]" {
+		t.Errorf("change as read after the account was replaced: %d %v", code, body)
+	}
+	reads("viewer", true)
+	reads("later:viewer", false)
+	_, seen = h.do("GET", "/v0/context/"+handover, "admin", nil)
+	again = map[string]any{"title": "Handover", "body": "Keys.", "readers": []string{"user:viewer-user"}, "updatedAt": field(seen, "updatedAt")}
+	if code, body := h.do("PUT", "/v0/context/"+handover, "admin", again); code != 200 || fmt.Sprint(field(body, "readers")) != "[user:uid-viewer-user-2]" {
+		t.Errorf("share with the later account: %d %v", code, body)
+	}
+	reads("later:viewer", true)
+	// The person removed in one tab, an older edit saved in another: a
+	// stale change, not an unknown username.
+	_, seen = h.do("GET", "/v0/context/"+handover, "admin", nil)
+	stale := map[string]any{"title": "Handover", "body": "Keys.", "readers": field(seen, "readers"), "updatedAt": field(seen, "updatedAt")}
+	if code, body := h.do("PUT", "/v0/context/"+handover, "admin", map[string]any{"title": "Handover", "body": "Keys.", "readers": []string{}, "updatedAt": field(seen, "updatedAt")}); code != 200 || fmt.Sprint(field(body, "readers")) != "[]" {
+		t.Errorf("remove the person: %d %v", code, body)
+	}
+	if code, body := h.do("PUT", "/v0/context/"+handover, "admin", stale); code != 409 {
+		t.Errorf("older edit after the person was removed: %d %v", code, body)
+	}
+	id.users["robot"] = authentik.User{UID: "uid-robot", Username: "robot", Active: true, Machine: true}
+	if code, body := h.do("POST", "/v0/context", "admin", map[string]any{"title": "To a machine", "body": "Keys.", "readers": []string{"user:robot"}}); code != 400 {
+		t.Errorf("shared with a machine account: %d %v", code, body)
+	}
+	delete(id.users, "robot")
+	if out, err := toAccounts([]string{}, nil, nil); out == nil || err != nil {
+		t.Errorf("no readers: %#v %v; pgx sends nil as NULL", out, err)
+	}
+	id.users["viewer-user"] = authentik.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true}
 
 	if code, _ := h.do("PUT", "/v0/context/"+vpn, "viewer", change); code != 400 {
 		t.Errorf("update without the version read: %d", code)

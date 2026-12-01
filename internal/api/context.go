@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -33,7 +34,91 @@ const (
 	maxEntryReaders = 50
 )
 
-var entryReader = regexp.MustCompile(`^(\*|group:[^\x00-\x1f\x7f]{1,150})$`)
+var entryReader = regexp.MustCompile(`^(\*|(group|user):[^\x00-\x1f\x7f]{1,150})$`)
+
+// person is a reader that names one person's account: user:<account id>
+// as the index keeps and answers it, user:<username> to add one. So a later
+// account of the same name reads nothing of the earlier one's (E-161).
+const person = "user:"
+
+func isPerson(r string) bool { return strings.HasPrefix(r, person) }
+
+// accounts maps the usernames of the cell's people to their account ids,
+// asked only when some reader is a person. Machine accounts (agents) are no
+// persons: an agent reads by its own rules, not by a person's grant.
+func (s *Server) accounts(ctx context.Context, readers []string) (map[string]string, error) {
+	if !slices.ContainsFunc(readers, isPerson) {
+		return nil, nil
+	}
+	users, err := s.Identity.ListUsers(ctx)
+	if err != nil {
+		return nil, identityError(err)
+	}
+	ids := map[string]string{}
+	for _, u := range users {
+		if u.UID != "" && !u.Machine {
+			ids[u.Username] = u.UID
+		}
+	}
+	return ids, nil
+}
+
+// toAccounts keeps the persons among kept, the readers as the editor read
+// them, and names the persons added by their account ids: an account that
+// replaced one since does not inherit what the earlier one was given.
+func toAccounts(readers, kept []string, ids map[string]string) ([]string, error) {
+	out := make([]string, 0, len(readers))
+	for _, r := range readers {
+		if name, ok := strings.CutPrefix(r, person); ok && !slices.Contains(kept, r) {
+			if ids[name] == "" {
+				return nil, errorf(http.StatusBadRequest, "reader %q: there is no person %s", r, name)
+			}
+			r = person + ids[name]
+		}
+		out = append(out, r)
+	}
+	slices.Sort(out) // in place: an empty list stays one, not SQL NULL
+	return slices.Compact(out), nil
+}
+
+// named gives the persons among the entries' readers their usernames; one
+// whose account is gone reads nothing and is left out.
+func named(es []store.ContextEntry, ids map[string]string) {
+	names := map[string]string{}
+	for name, id := range ids {
+		names[person+id] = name
+	}
+	for i := range es {
+		readers := []string{}
+		for _, r := range es[i].Readers {
+			if isPerson(r) {
+				if names[r] == "" {
+					continue
+				}
+				if es[i].Names == nil {
+					es[i].Names = map[string]string{}
+				}
+				es[i].Names[r] = names[r]
+			}
+			readers = append(readers, r)
+		}
+		es[i].Readers = readers
+	}
+}
+
+// name names the persons among the entries' readers.
+func (s *Server) name(ctx context.Context, es []store.ContextEntry) error {
+	var all []string
+	for _, e := range es {
+		all = append(all, e.Readers...)
+	}
+	ids, err := s.accounts(ctx, all)
+	if err != nil {
+		return err
+	}
+	named(es, ids)
+	return nil
+}
 
 type contextRequest struct {
 	Title   string   `json:"title"`
@@ -98,7 +183,7 @@ func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, err
 	if err != nil {
 		return store.ContextQuery{}, identityError(err)
 	}
-	q := store.ContextQuery{User: c.ID, Principals: []string{store.ReadersAll}}
+	q := store.ContextQuery{User: c.ID, Principals: []string{store.ReadersAll, person + c.ID}}
 	parent := map[string]string{}
 	for _, g := range all {
 		parent[g.Name] = g.Parent
@@ -162,6 +247,9 @@ func (s *Server) searchContext(w http.ResponseWriter, r *http.Request, c *Caller
 	for i := range es {
 		es[i].Body, es[i].Mine = "", es[i].OwnerID == c.ID
 	}
+	if err := s.name(r.Context(), es); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, es)
 	return nil
 }
@@ -188,6 +276,9 @@ func (s *Server) getContextEntry(w http.ResponseWriter, r *http.Request, c *Call
 		return errorf(http.StatusNotFound, "no entry %d that %s may read", id, c.Username)
 	}
 	es[0].Mine = es[0].OwnerID == c.ID
+	if err := s.name(r.Context(), es); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, es[0])
 	return nil
 }
@@ -227,7 +318,7 @@ func entry(req contextRequest, c *Caller) (store.ContextEntry, error) {
 	}
 	for _, rd := range e.Readers {
 		if !entryReader.MatchString(rd) {
-			return e, errorf(http.StatusBadRequest, "reader %q is neither * nor group:<name>", rd)
+			return e, errorf(http.StatusBadRequest, "reader %q is none of *, group:<name> and user:<username>", rd)
 		}
 	}
 	return e, nil
@@ -246,13 +337,20 @@ func (s *Server) createContextEntry(w http.ResponseWriter, r *http.Request, c *C
 	if err != nil {
 		return err
 	}
+	ids, err := s.accounts(r.Context(), e.Readers)
+	if err != nil {
+		return err
+	}
+	if e.Readers, err = toAccounts(e.Readers, nil, ids); err != nil {
+		return err
+	}
 	out, err := ix.AddContextEntry(r.Context(), e)
 	if err != nil {
 		return err
 	}
 	affects(r.Context(), "context/"+strconv.FormatInt(out.ID, 10))
 	out.Mine = true
-	writeJSON(w, http.StatusCreated, out)
+	writeEntry(w, http.StatusCreated, out, ids)
 	return nil
 }
 
@@ -284,13 +382,41 @@ func (s *Server) updateContextEntry(w http.ResponseWriter, r *http.Request, c *C
 		at = time.Time{}
 	}
 	e.ID, e.UpdatedAt = id, at
+	ids, err := s.accounts(r.Context(), e.Readers)
+	if err != nil {
+		return err
+	}
+	// The persons it was shared with, by the accounts the owner read.
+	was, err := ix.ContextEntries(r.Context(), store.ContextQuery{User: c.ID, ID: id, Limit: 1})
+	if err != nil {
+		return err
+	}
+	// A stale or foreign change fails as such before its readers are read:
+	// a person removed since would read as an unknown username.
+	if len(was) == 0 {
+		return entryError(fmt.Errorf("%w: %d of %s", store.ErrNoEntry, id, c.ID))
+	}
+	if !was[0].UpdatedAt.Equal(at) {
+		return entryError(fmt.Errorf("%w: %d", store.ErrStaleEntry, id))
+	}
+	if e.Readers, err = toAccounts(e.Readers, was[0].Readers, ids); err != nil {
+		return err
+	}
 	out, err := ix.UpdateContextEntry(r.Context(), e)
 	if err != nil {
 		return entryError(err)
 	}
 	out.Mine = true
-	writeJSON(w, http.StatusOK, out)
+	writeEntry(w, http.StatusOK, out, ids)
 	return nil
+}
+
+// writeEntry answers with a written entry, its persons named by the
+// accounts asked before the write: the entry is saved either way.
+func writeEntry(w http.ResponseWriter, status int, e store.ContextEntry, ids map[string]string) {
+	es := []store.ContextEntry{e}
+	named(es, ids)
+	writeJSON(w, status, es[0])
 }
 
 func (s *Server) deleteContextEntry(w http.ResponseWriter, r *http.Request, c *Caller) error {

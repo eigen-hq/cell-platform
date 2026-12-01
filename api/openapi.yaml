@@ -2522,7 +2522,8 @@ components:
         app: {type: string, description: "The app it is about; absent for the whole cell."}
         owner: {type: string, description: "The person who shared it, who alone changes it."}
         mine: {type: boolean, description: "Whether the caller's account shared it and so may change it; a later account of the same name does not."}
-        readers: {type: array, items: {type: string}, description: "Who reads it besides the owner: * for everyone, group:<name> for a group's members and the members of its teams."}
+        readers: {type: array, items: {type: string}, description: "Who reads it besides the owner: * for everyone, group:<name> for a group's members and the members of its teams, user:<account id> for one person's account, which a later account of the same name is not."}
+        names: {type: object, additionalProperties: {type: string}, description: "The usernames of the persons among the readers, by reader."}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         snippet: {type: string, description: "Where the body matched the search, as plain text."}
@@ -2535,7 +2536,7 @@ components:
         body: {type: string, description: "At most 20,000 bytes; link a longer document by ref. An entry needs a body, a ref or both."}
         ref: {type: string, maxLength: 2048, description: "An http or https URL."}
         app: {type: string, maxLength: 40, description: "The app it is about; empty for the whole cell."}
-        readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|group:[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>; none keeps it yours alone."}
+        readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|(group|user):[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>, user:<username> to add a person, user:<account id> to keep one as read; none keeps it yours alone."}
     ContextEntryChange:
       type: object
       additionalProperties: false
@@ -2545,5 +2546,5 @@ components:
         body: {type: string, description: "At most 20,000 bytes; link a longer document by ref. An entry needs a body, a ref or both."}
         ref: {type: string, maxLength: 2048, description: "An http or https URL."}
         app: {type: string, maxLength: 40, description: "The app it is about; empty for the whole cell."}
-        readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|group:[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>; none keeps it yours alone."}
+        readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|(group|user):[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>, user:<username> to add a person, user:<account id> to keep one as read; none keeps it yours alone."}
         updatedAt: {type: string, format: date-time, description: "The entry's updatedAt as read; 409 if it changed since."}
