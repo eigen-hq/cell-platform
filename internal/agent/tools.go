@@ -316,7 +316,7 @@ func (a *Agent) tools(task string, names []string) ([]tool, error) {
 // answerName is the tool that ends a task with the answer in parts (E-100).
 const answerName = "answer"
 
-const answerDescription = "End the task with your answer: the summary, what you understood, what you found with the steps that show it, the readings to show as blocks, and the options. " +
+const answerDescription = "End the task with your answer: the summary, what you understood, what you found with the steps that show it, where your investigation stopped, the readings to show as blocks, and the options. " +
 	"Call it alone in your last turn, once the results it names are in; the task ends after this call's turn. " +
 	"The platform checks the answer against the task: an error says what to fix, then call it again."
 
