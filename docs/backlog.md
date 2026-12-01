@@ -226,8 +226,8 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | Usage and costs, budget and limits per agent, app or department | built: tokens per account and one hourly token limit for each (E-81); optional budgets in money per agent, app or department and durable usage open (E-102) | Model gateway, platform database |
 | Run open models in the cell | open | Model gateway |
 | Images and files in a task: attachments as parts of a message, shown in the thread and sent to models that read them | open | Conversations |
-| Speech in and out: a spoken request becomes text, an answer can be read aloud; through the gateway's audio routes or a speech model in the cell | open | Images and files in a task |
-| Live voice: speech to speech on its own realtime connection; the transcript lands in the task | open | Speech in and out |
+| Speech out: an answer can be read aloud, by a speech model in the cell next to `cell-speech` (speech in runs, E-162) | open | Images and files in a task |
+| Live voice: speech to speech on its own realtime connection; the transcript lands in the task | open | Speech out |
 
 ### Cell
 

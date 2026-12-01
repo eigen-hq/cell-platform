@@ -36,6 +36,9 @@ const (
 	// AppToolsPort is the MCP gateway's listener that only the platform
 	// API reaches (E-143).
 	AppToolsPort = 3001
+	// SpeechURL is the speech model in the cell (E-162); only the platform
+	// API reaches it. It speaks the OpenAI transcription API.
+	SpeechURL = "http://cell-speech.cell-system.svc.cluster.local"
 	// UserHeader names the person to an app behind the login proxy.
 	UserHeader = "X-authentik-username"
 )

@@ -471,6 +471,15 @@ export function mock(): Plugin {
           req.on("close", () => (clearTimeout(beat), clearTimeout(end)));
           return;
         }
+        // A recording: the mock has no speech model, so it hears a set line
+        // after a CPU's moment.
+        if (path === "/v0/transcriptions" && req.method === "POST") {
+          if (role !== "admin") return send(403, { error: "Only an admin speaks to Ops." });
+          let size = 0;
+          for await (const chunk of req) size += (chunk as Uint8Array).length;
+          if (!size) return send(400, { error: "the recording is empty" });
+          return void setTimeout(() => send(200, { text: "Why did the notes app restart last night?" }), 1200);
+        }
         try {
           const method = req.method ?? "GET";
           const out = answer(state, method, path, url.searchParams, method === "GET" ? {} : await json(req));

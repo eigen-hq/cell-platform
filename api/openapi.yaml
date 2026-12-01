@@ -927,6 +927,36 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/transcriptions:
+    post:
+      operationId: transcribe
+      description: |
+        Turns a spoken request into text with the speech model in the cell
+        (E-162). The recording goes to no model provider and is not kept.
+        The model finds the language itself. 502 when the speech model
+        does not answer or fails.
+      requestBody:
+        required: true
+        description: The recording, as the browser records it (WebM, Ogg, MP4, WAV and other formats ffmpeg reads), up to 25 MiB.
+        content: {audio/*: {}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: What was said.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [text]
+                additionalProperties: false
+                properties:
+                  text: {type: string, description: "What was said; empty when nothing was."}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "415": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
   /v0/notes:
     get:
       operationId: listNotes

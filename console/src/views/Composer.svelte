@@ -40,13 +40,11 @@
   let calm: ReturnType<typeof setTimeout> | undefined;
   let mic = $state<Listening | null>(null);
   let starting = $state(false);
+  // The recording went to the speech model, which writes it down.
+  let writing = $state(false);
   let setup: AbortController | null = null;
-  // Results of the dictation go to the box until hush.
-  let live = false;
-  // A manual edit, a submit or leaving the page ends dictation, and its
-  // later results are dropped: they would write over the box.
+  // A submit, a suggestion or leaving the page drops a recording.
   function hush() {
-    live = false;
     setup?.abort();
     mic?.cancel();
   }
@@ -98,7 +96,6 @@
   // Each keystroke answers with a pulse around the box, by its kind.
   let ruler: CanvasRenderingContext2D | null = null;
   function typed(e: Event) {
-    hush();
     const { inputType: t = "", data } = e as InputEvent;
     const kind: Stroke = t.startsWith("delete")
       ? "erase"
@@ -123,28 +120,25 @@
   }
   $effect(() => () => clearTimeout(calm));
 
-  // Speaking fills the box; the fog around it follows the voice.
+  // Speaking fills the box; the fog around it follows the voice. What was
+  // said goes after what is in the box by then.
   async function speak() {
     if (mic) return mic.stop();
-    const lang = navigator.language || "en-US";
-    const base = input.trimEnd();
     note = null;
     starting = true;
-    live = true;
     const halt = (setup = new AbortController()).signal;
     try {
-      mic = await listen(lang, {
-        preparing: () => (note = { text: `Getting the speech model for ${lang}, once. It stays on this device.` }),
-        text: (said) => {
-          if (live) input = base && said ? `${base} ${said}` : base || said;
-        },
-        end: (failure) => {
+      mic = await listen({
+        writing: () => (writing = true),
+        end: (said, failure) => {
           mic = null;
-          note = failure ? { text: failure, bad: true } : null;
-          box?.focus(); // gone when the page closed while listening
+          writing = false;
+          const has = input.trimEnd();
+          if (said) input = has ? `${has} ${said}` : said;
+          note = failure ? { text: failure, bad: true } : said === "" ? { text: "Nothing was heard. Speak a little closer to the microphone." } : null;
+          box?.focus(); // gone when the page closed while recording
         },
       }, halt);
-      note = null;
     } catch (err) {
       if (!halt.aborted) note = { text: err instanceof Error ? err.message : String(err), bad: true };
     } finally {
@@ -164,7 +158,7 @@
 <div class="wrap" class:big class:ring-fast={busy} class:active={typing || !!mic} bind:this={wrap}>
   <!-- The border's glow: the same comet, blurred, so the two turn as one. -->
   <div class="halo" aria-hidden="true"><div class="ring-spin"></div></div>
-  <Signal bind:this={signal} voice={mic?.level ?? null} />
+  <Signal bind:this={signal} voice={writing ? null : (mic?.level ?? null)} />
   <form class="ring" onsubmit={submit} aria-label={reply || app ? label : "Hand off to an agent"}>
     <div class="ring-spin" aria-hidden="true"></div>
     <div class="face">
@@ -176,7 +170,7 @@
           onkeydown={key}
           oninput={typed}
           rows="1"
-          placeholder={mic ? "Listening. Say what Ops should do." : placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
+          placeholder={writing ? "Writing down what you said." : mic ? "Listening. Say what Ops should do, then stop." : placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
       </label>
       <div class="foot">
         {#each suggestions as s (s.text)}
@@ -184,7 +178,7 @@
         {/each}
         <span class="space"></span>
         {#if canSpeak}
-          <button type="button" class="mic" class:on={mic} onclick={speak} disabled={starting || busy} aria-pressed={!!mic} aria-label={mic ? "Stop listening" : "Speak"} title={mic ? "Stop listening" : "Speak; it stays on this device"}>
+          <button type="button" class="mic" class:on={mic} class:writing onclick={speak} disabled={starting || writing || busy} aria-pressed={!!mic} aria-label={writing ? "Writing down" : mic ? "Stop and write down" : "Speak"} title={writing ? "Writing down what you said" : mic ? "Stop and write down" : "Speak; the cell writes it down, no provider hears it"}>
             <Icon name="mic" size={17} stroke={2} />
           </button>
         {/if}
