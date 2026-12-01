@@ -137,7 +137,7 @@ export FAKE=oldtarget
 check "a target from before the gateway is kept" "v v v" "$(stored_backup_target; echo "$CELL_BACKUP_S3_ENDPOINT $CELL_BACKUP_S3_SECRET_KEY $CELL_BACKUP_PASSWORD")"
 export FAKE=value
 check "a stored gateway target is kept" "secret-pw" "$(stored_backup_target; echo "$stored")"
-check "a target in the environment wins" "" "$(CELL_BACKUP_PATH=/b; stored_backup_target; echo "$stored")"
+check "a target in the environment wins" "" "$(CELL_BACKUP_S3_ENDPOINT=https://b; stored_backup_target; echo "$stored")"
 export FAKE=notfound
 check "no stored target" "" "$(stored_backup_target; echo "$stored${CELL_BACKUP_S3_ENDPOINT:-}")"
 export FAKE=down
@@ -516,10 +516,8 @@ check "another bucket alone asks the operator" "1|1|$s3a|bk/c.x|c.x" "$(CELL_BAC
 live_cell "$s3a" bk/from/console from/console
 check "without a prefix named, the cell's prefix counts" "|1|$s3a|bk/from/console|from/console" "$(CELL_BACKUP_S3_ENDPOINT=https://a again "$s3a" bk/c.x c.x)"
 check "a prefix named counts" "1|1|$s3a|bk/from/console|from/console" "$(CELL_BACKUP_S3_ENDPOINT=https://a CELL_BACKUP_PREFIX=c.x again "$s3a" bk/c.x c.x)"
-check "a directory instead of a stored target is refused" "refused" "$(CELL_BACKUP_PATH=/b again $'[target]\ntype = local' /backup/c.x c.x 'hostPath: {path: "/b", type: DirectoryOrCreate}')"
 live_cell "" "" c.x
 check "a cell without a target asks the operator for its first S3 one" "1|1|||c.x" "$(CELL_BACKUP_S3_ENDPOINT=https://b again "$s3b" bk/c.x c.x)"
-check "a cell with a gateway takes no directory, also without a target" "refused" "$(CELL_BACKUP_PATH=/b again $'[target]\ntype = local' /backup/c.x c.x 'hostPath: {path: "/b", type: DirectoryOrCreate}')"
 rm -rf "$tmp/bt"
 check "a fresh cell writes the target itself" "||$s3b|bk/c.x|c.x" "$(CELL_BACKUP_S3_ENDPOINT=https://b again "$s3b" bk/c.x c.x)"
 live_cell "$s3a" bk/c.x c.x

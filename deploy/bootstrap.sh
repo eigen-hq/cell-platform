@@ -15,16 +15,12 @@
 #                      it, the cell takes no more machines, as the local one)
 #   OPERATOR_IMAGE     operator and API image, already present on the node (required)
 #   BRIDGE_IMAGE       loopback bridge image, needed for *.localhost cells
-#   Backup target (optional; the console sets one too), one of:
+#   Backup target (optional; the console sets every kind, E-121):
 #   CELL_BACKUP_S3_ENDPOINT, CELL_BACKUP_S3_BUCKET, CELL_BACKUP_S3_ACCESS_KEY,
 #   CELL_BACKUP_S3_SECRET_KEY (CELL_BACKUP_S3_REGION optional)
 #                      an S3 bucket, over https; plain http only with
 #                      CELL_BACKUP_S3_PRIVATE_NETWORK=true and an IP address
 #                      of a private network as the endpoint's host (E-68)
-#   CELL_BACKUP_PATH   a directory on the first machine (a disk, a mounted NAS)
-#   CELL_BACKUP_RCLONE_CONFIG, CELL_BACKUP_RCLONE_ROOT
-#                      any rclone remote (SFTP, WebDAV, SMB, ...): a file with
-#                      a [target] section, and the path in it
 #   CELL_BACKUP_PASSWORD  encrypts the backups (default: the stored one, else
 #                      a new one); keep it outside the cell, a restore into a
 #                      new cell needs it
@@ -64,6 +60,8 @@ source "$here/lib.sh"
 # A target named here is checked before anything changes; a stored one,
 # also one from before the gateway, stays as it is (E-68).
 [ -z "${CELL_BACKUP_S3_ENDPOINT:-}" ] || s3_env_ok
+[ -z "${CELL_BACKUP_PATH:-}${CELL_BACKUP_RCLONE_CONFIG:-}" ] ||
+  die "CELL_BACKUP_PATH and CELL_BACKUP_RCLONE_CONFIG are gone (E-123): name an S3 bucket with CELL_BACKUP_S3_*, or set the target in the console under Backups"
 
 # Namespaces first, with a label owned by our own field manager. Without an
 # owned field, the next server-side apply would rewrite their managed fields.
@@ -126,9 +124,9 @@ data:
   storage: "$CELL_STORAGE"
 EOF
 
-# The backup target: S3, a path on the first machine or any rclone remote,
-# from the environment or, later, from the console (the operator writes it
-# here). Only the backup gateway holds it (E-47); apps get keys of their
+# The backup target: an S3 bucket from the environment, or any kind from the
+# console (the operator writes it here). A cell installed with a directory
+# or an rclone remote keeps it until the console replaces it (E-123). Only the backup gateway holds it (E-47); apps get keys of their
 # own. Without a target the secret still holds the password and the gateway
 # key, and the gateway runs: setting a target then changes nothing else.
 step "Backups"
@@ -155,16 +153,6 @@ elif [ "$s3_set" -eq "${#s3_vars[@]}" ]; then
   root="$CELL_BACKUP_S3_BUCKET/$prefix"
 elif [ "$s3_set" -ne 0 ]; then
   die "an S3 backup target needs all of: ${s3_vars[*]}"
-elif [ -n "${CELL_BACKUP_PATH:-}" ]; then
-  where="$CELL_BACKUP_PATH on the first machine"
-  conf=$(printf '[target]\ntype = local\n')
-  root="/backup/$prefix"
-  BACKUP_LOCAL_VOLUME="hostPath: {path: \"$CELL_BACKUP_PATH\", type: DirectoryOrCreate}"
-elif [ -n "${CELL_BACKUP_RCLONE_CONFIG:-}" ]; then
-  where="rclone remote from $CELL_BACKUP_RCLONE_CONFIG"
-  conf=$(cat "$CELL_BACKUP_RCLONE_CONFIG")
-  grep -q '^\[target\]' <<<"$conf" || die "$CELL_BACKUP_RCLONE_CONFIG has no [target] section"
-  root="${CELL_BACKUP_RCLONE_ROOT:+${CELL_BACKUP_RCLONE_ROOT%/}/}$prefix"
 fi
 # A cell with a gateway keeps its target; one named again goes through
 # the operator's checked switch (E-69), below.
