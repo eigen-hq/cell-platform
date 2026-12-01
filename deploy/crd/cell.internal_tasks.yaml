@@ -81,6 +81,16 @@ spec:
                   about. An ask without one sees the cell, not the inside of an app.
                 pattern: ^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$
                 type: string
+              effort:
+                description: |-
+                  Effort is how hard the agent works on the task: how long the model
+                  reasons, how many model calls it gets and how much it checks. Empty
+                  is high. A child task gets its parent's (E-167).
+                enum:
+                - low
+                - medium
+                - high
+                type: string
               input:
                 description: |-
                   Input: what the operator saw (diagnose), the Compose file (package)

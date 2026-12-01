@@ -2279,6 +2279,7 @@ components:
         assignee: {type: string}
         agent: {type: string, description: "The only agent that may take the task: the one an A2A caller addressed (E-145)."}
         parent: {type: string, description: "The task whose agent asked for this one (E-165)."}
+        effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167); absent is high."}
         createdAt: {type: string, format: date-time}
         startedAt: {type: string, format: date-time, nullable: true}
         finishedAt: {type: string, format: date-time, nullable: true}
@@ -2330,6 +2331,7 @@ components:
         kind: {type: string, enum: [diagnose, package, ask]}
         app: {type: string, description: "The app to diagnose, the name of the app to package, or the app an ask is about (optional for ask)."}
         input: {type: string, maxLength: 65536, description: "package: the Compose file. ask: the request in plain words, at most 4000 characters; an ask without an app sees the cell (apps, machines, changes) but not the inside of an app, and can propose no change."}
+        effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167): how long the model reasons, how many model calls it gets (15, 25, 40) and how much it checks before it answers. Default high. A task an agent asks for gets its parent's."}
     TaskReplyRequest:
       type: object
       additionalProperties: false

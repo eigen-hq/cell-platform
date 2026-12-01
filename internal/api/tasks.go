@@ -54,6 +54,7 @@ type taskRef struct {
 	// agents above it (E-165).
 	Parent    string
 	Ancestors []string
+	Effort    string
 	// At is when the step was recorded, to the second as it is stored.
 	At time.Time
 }
@@ -83,7 +84,7 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 		if err != nil {
 			return err
 		}
-		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors}
+		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors, Effort: t.Spec.Effort}
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", name, t.Status.Phase, t.Status.Assignee)
 		}
@@ -153,6 +154,7 @@ type taskView struct {
 	Agent string `json:"agent,omitempty"`
 	// Parent is the task whose agent asked for this one (E-165).
 	Parent     string     `json:"parent,omitempty"`
+	Effort     string     `json:"effort,omitempty"`
 	Phase      string     `json:"phase"`
 	Assignee   string     `json:"assignee"`
 	CreatedAt  time.Time  `json:"createdAt"`
@@ -184,7 +186,7 @@ type replyView struct {
 
 func viewTask(t *cellv1.Task) taskView {
 	v := taskView{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Input: t.Spec.Input,
-		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent,
+		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
 		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
 		Answer: viewAnswer(t), Steps: []stepView{}}
@@ -265,6 +267,8 @@ type createTaskRequest struct {
 	Kind  string `json:"kind"`
 	App   string `json:"app"`
 	Input string `json:"input"`
+	// Effort: low, medium or high (E-167); empty is high.
+	Effort string `json:"effort"`
 	// parent is the task an agent asks another agent from (E-165); it is
 	// never read from a request.
 	parent *taskRef
@@ -321,12 +325,15 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 	default:
 		return nil, errorf(http.StatusBadRequest, "kind must be diagnose, package or ask")
 	}
+	if req.Effort != "" && !slices.Contains([]string{"low", "medium", "high"}, req.Effort) {
+		return nil, errorf(http.StatusBadRequest, "effort must be low, medium or high")
+	}
 	prefix := req.App + "-" + req.Kind + "-"
 	if req.App == "" {
 		prefix = req.Kind + "-"
 	}
 	t := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix},
-		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Agent: agent}}
+		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Agent: agent, Effort: req.Effort}}
 	if p := req.parent; p != nil {
 		t.Spec.Requester, t.Spec.Parent = p.Requester, p.Name
 		t.Spec.Ancestors = append(slices.Clone(p.Ancestors), agentOf(ctx).Name)

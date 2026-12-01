@@ -26,7 +26,7 @@ func TestAskAgent(t *testing.T) {
 	wide := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "wide", UID: "wide-1"},
 		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}}}
 	parent := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "parent"},
-		Spec:   cellv1.TaskSpec{Kind: "ask", App: "notes", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
+		Spec:   cellv1.TaskSpec{Kind: "ask", App: "notes", Effort: "low", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-narrow.narrow-1"}}
 	h := newHarness(t, installed("notes", "oidc"), narrow, wide, parent)
 	wait0, poll0 := remoteWait, a2aPoll
@@ -46,7 +46,7 @@ func TestAskAgent(t *testing.T) {
 	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: name}, &child); err != nil {
 		t.Fatal(err)
 	}
-	if s := child.Spec; s.Kind != "ask" || s.App != "notes" || s.Agent != "wide" || s.Parent != "parent" ||
+	if s := child.Spec; s.Kind != "ask" || s.App != "notes" || s.Agent != "wide" || s.Parent != "parent" || s.Effort != "low" ||
 		s.Requester != (cellv1.Requester{Kind: "Human", Name: "admin-user"}) || !slices.Equal(s.Ancestors, []string{"narrow"}) {
 		t.Fatalf("child spec: %+v", s)
 	}

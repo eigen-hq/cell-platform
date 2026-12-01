@@ -30,6 +30,9 @@
     onsent?: () => void;
   } = $props();
   let input = $state("");
+  // How hard Ops works on a new task (E-167): how long it thinks, how many
+  // steps it gets and how much it checks. A reply keeps the task's.
+  let effort = $state<"low" | "medium" | "high">("high");
   let busy = $state(false);
   let note = $state<{ text: string; bad?: boolean; task?: string } | null>(null);
   let box: HTMLTextAreaElement;
@@ -82,7 +85,7 @@
         onsent?.();
         return;
       }
-      const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(app ? { app } : {}), input: input.trim() } }));
+      const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(app ? { app } : {}), input: input.trim(), effort } }));
       note = { text: "Ops is on it. What it wants changed waits for your approval.", task: t.name };
       input = "";
     } catch (err) {
@@ -214,6 +217,16 @@
           <button type="button" class="chip" onclick={() => pick(s.text)}><span class="ic"><Icon name={s.icon} size={13} stroke={2} /></span>{s.text}</button>
         {/each}
         <span class="space"></span>
+        {#if !reply}
+          <label class="effort" title="How hard Ops works: how long it thinks, how many steps it takes and how much it checks before it answers">
+            <span class="vh">Effort</span>
+            <select bind:value={effort}>
+              <option value="low">Quick</option>
+              <option value="medium">Balanced</option>
+              <option value="high">Thorough</option>
+            </select>
+          </label>
+        {/if}
         {#if canSpeak}
           <button type="button" class="mic" class:on={mic} class:writing onclick={speak} disabled={starting || writing || busy} aria-pressed={!!mic} aria-label={writing ? "Writing down" : mic ? "Stop and write down" : "Speak"} title={writing ? "Writing down what you said" : mic ? "Stop and write down" : "Speak; the cell writes it down, no provider hears it"}>
             <Icon name="mic" size={17} stroke={2} />
@@ -346,6 +359,22 @@
   }
   .space {
     flex: 1;
+  }
+  .effort {
+    padding: 0;
+  }
+  .effort select {
+    height: 40px;
+    padding: 0 10px;
+    border: 1px solid var(--color-chip-line);
+    border-radius: var(--radius-tile);
+    background: transparent;
+    font-size: 13px;
+    color: var(--color-muted);
+  }
+  .effort select:hover {
+    background: var(--color-hover);
+    color: var(--color-ink);
   }
   .mic {
     display: inline-flex;

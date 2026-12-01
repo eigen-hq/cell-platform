@@ -153,6 +153,7 @@ Status 2026-11-19: agent service (E-32), own model and key (E-33), `Task` resour
 | The cell's agents listed and paused by admins, with their A2A cards, API and console (E-160) | `go test ./internal/api -run TestAgentRoster`; `make console-mock`, Agents | passed locally (2026-12-01) |
 | An agent works on several tasks at once, up to its Agent's `maxTasks` (E-164) | `go test ./internal/agent -run TestTasksAtOnce` | passed locally (2026-12-01) |
 | An agent hands part of its task to another agent as a child task, with the rights of every agent above it, three deep (E-165) | `go test ./internal/api -run TestAskAgent` | passed locally (2026-12-01) |
+| A task has an effort (quick, balanced, thorough) that sets the model's reasoning effort, what the agent checks and its model calls; the ask box picks it, a child gets its parent's (E-167) | `go test ./internal/agent -run TestEffort`; `go test ./internal/api -run TestAskAgent` | passed locally (2026-12-01); the provider side not yet on a cell |
 | Outside MCP servers for agents: admins register them and mark read-only tools, agents call only those (E-163) | `go test ./internal/api -run TestMCPServers` | passed locally (2026-12-01) |
 
 The model is scripted in the tests; a run with a real model needs a key (O-16).

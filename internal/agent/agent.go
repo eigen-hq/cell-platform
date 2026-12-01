@@ -24,6 +24,19 @@ import (
 //go:embed prompt.md
 var systemPrompt string
 
+// efforts are how hard the agent works on a task (E-167): the model's
+// reasoning effort, how many model calls it gets, and what the prompt asks
+// it to check. A task without an effort works at high, as every task did
+// before.
+var efforts = map[string]struct {
+	turns  int
+	prompt string
+}{
+	"low":    {15, "## Effort: quick\n\nThe person wants a quick answer. Make only the calls the answer needs, check nothing twice, and say in your answer what you did not check. You have at most %d turns."},
+	"medium": {25, "## Effort: balanced\n\nCheck what your answer rests on with the call that shows it, and no more. You have at most %d turns."},
+	"high":   {40, "## Effort: thorough\n\nCheck before you answer: back the cause with a second, independent piece of evidence, check that each change you propose fits what runs now (the app's manifest and version), and look for what would prove you wrong. You have at most %d turns."},
+}
+
 // Agent works on the cell's pending tasks, several at once up to the limit
 // its Agent sets.
 type Agent struct {
@@ -50,6 +63,7 @@ type task struct {
 	Phase     string    `json:"phase"`
 	Assignee  string    `json:"assignee"`
 	CreatedAt time.Time `json:"createdAt"`
+	Effort    string    `json:"effort"`
 	// Reply is a person's reply to the agent's answer or question: the
 	// agent goes on from the task's transcript (E-99).
 	Reply *struct {
@@ -401,7 +415,12 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	if err != nil {
 		return failed("tools: " + err.Error())
 	}
-	prompt := systemPrompt
+	level := t.Effort
+	if _, ok := efforts[level]; !ok {
+		level = "high"
+	}
+	effort := efforts[level]
+	prompt := strings.TrimRight(systemPrompt, "\n") + "\n\n" + fmt.Sprintf(effort.prompt, effort.turns) + "\n"
 	if me.Agent.Instructions != "" {
 		prompt = strings.TrimRight(prompt, "\n") + "\n\n## Instructions of this cell\n\n" + me.Agent.Instructions + "\n"
 	}
@@ -415,9 +434,8 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	}
 	msgs := append([]message{{Role: "system", Text: prompt}}, said...)
 	cuts := 0
-	// ponytail: a fixed turn limit, a token budget per task if costs need a cap
-	for range 40 {
-		reply, stop, err := a.Model.complete(ctx, msgs, tools)
+	for range effort.turns {
+		reply, stop, err := a.Model.complete(ctx, msgs, tools, level)
 		if err != nil {
 			return failed("model: " + modelError(err))
 		}
@@ -486,7 +504,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 			return answer{Answer: reply.Calls[final].Args}
 		}
 	}
-	return failed("stopped before an answer (40 model calls)")
+	return failed(fmt.Sprintf("stopped before an answer (%d model calls at %s effort)", effort.turns, level))
 }
 
 // conversation is what was said in task before the model's next turn: the
