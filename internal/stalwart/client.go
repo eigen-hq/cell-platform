@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"strings"
 )
@@ -140,9 +139,8 @@ func (c *Client) set(ctx context.Context, typ string, args map[string]any) (setR
 }
 
 // create makes one object and returns its id.
-func (c *Client) create(ctx context.Context, typ string, obj map[string]any, extra map[string]any) (string, error) {
+func (c *Client) create(ctx context.Context, typ string, obj map[string]any) (string, error) {
 	args := map[string]any{"create": map[string]any{"n": obj}}
-	maps.Copy(args, extra)
 	r, err := c.set(ctx, typ, args)
 	if err != nil {
 		return "", err

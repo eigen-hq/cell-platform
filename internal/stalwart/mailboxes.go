@@ -118,7 +118,7 @@ func (c *Client) Create(ctx context.Context, name, description, owner string) (M
 	if domain == "" {
 		return Mailbox{}, ErrNotReady
 	}
-	if _, err := c.create(ctx, "Account", map[string]any{"@type": "User", "name": name, "domainId": domain, "description": description, "externalId": owner}, nil); err != nil {
+	if _, err := c.create(ctx, "Account", map[string]any{"@type": "User", "name": name, "domainId": domain, "description": description, "externalId": owner}); err != nil {
 		return Mailbox{}, err
 	}
 	a, err := c.account(ctx, name)
