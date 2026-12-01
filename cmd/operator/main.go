@@ -20,6 +20,7 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
 	"github.com/eigen-hq/cell-platform/internal/controller"
+	"github.com/eigen-hq/cell-platform/internal/oci"
 )
 
 func main() {
@@ -112,7 +113,12 @@ func run() error {
 	if err := (&controller.ChangeReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.DeployReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
+	builder := &controller.Builder{BuildKit: os.Getenv("BUILDKIT_IMAGE"), Railpack: os.Getenv("RAILPACK_IMAGE"), Source: os.Getenv("SOURCE_IMAGE"),
+		Registry: &oci.Registry{Password: os.Getenv("REGISTRY_PASSWORD")}}
+	if builder.BuildKit == "" || builder.Railpack == "" || builder.Source == "" || builder.Registry.Password == "" {
+		return fmt.Errorf("BUILDKIT_IMAGE, RAILPACK_IMAGE, SOURCE_IMAGE and REGISTRY_PASSWORD must be set")
+	}
+	if err := (&controller.DeployReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Builder: builder}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.GatewayReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {

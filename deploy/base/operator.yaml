@@ -394,6 +394,20 @@ spec:
             # The cache of every app that declares needs.cache.
             - name: VALKEY_IMAGE
               value: valkey/valkey:${VALKEY_VERSION}
+            # Fetch and build Jobs (E-122): git and BuildKit, Railpack's
+            # planner and frontend, the platform image for moving sources
+            # and images, and the builder's account in the cell's registry.
+            - name: BUILDKIT_IMAGE
+              value: moby/buildkit:${BUILDKIT_VERSION}
+            - name: RAILPACK_IMAGE
+              value: ghcr.io/railwayapp/railpack-frontend:${RAILPACK_VERSION}
+            - name: SOURCE_IMAGE
+              value: "${OPERATOR_IMAGE}"
+            - name: REGISTRY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: registry-builder
+                  key: password
             - name: AUTHENTIK_TOKEN
               valueFrom:
                 secretKeyRef:

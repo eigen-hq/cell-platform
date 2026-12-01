@@ -374,6 +374,12 @@ spec:
                   name: mesh-oidc
                   key: client_secret
                   optional: true
+            # The builder's account in the cell's registry: uploads go there (E-122).
+            - name: REGISTRY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: registry-builder
+                  key: password
           ports:
             - name: http
               containerPort: 8080

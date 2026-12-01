@@ -28,6 +28,7 @@ import (
 	cellapi "github.com/eigen-hq/cell-platform/internal/api"
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/oci"
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
@@ -178,6 +179,9 @@ func run(log *slog.Logger) error {
 		Transcripts: db,
 		Notes:       db,
 		Actions:     db,
+	}
+	if pw := os.Getenv("REGISTRY_PASSWORD"); pw != "" {
+		platform.Registry = &oci.Registry{Password: pw}
 	}
 	go platform.RecordRuns(ctx, 30*time.Second)
 	srv := &http.Server{

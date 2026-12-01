@@ -23,6 +23,7 @@ import (
 
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/oci"
 )
 
 // Roles, from identity groups. An account in none of the groups logs in
@@ -120,6 +121,8 @@ type Server struct {
 	// Actions records every changing call and what the operator ran; nil
 	// records nothing.
 	Actions Actions
+	// Registry takes uploaded sources (E-122); nil answers 503.
+	Registry *oci.Registry
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -184,6 +187,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/apps/{name}/access", RoleViewer, s.getAccess},
 		{"GET", "/v0/deploys", RoleAdmin, s.listDeploys},
 		{"POST", "/v0/deploys", RoleAdmin, s.createDeploy},
+		{"POST", "/v0/deploys/upload", RoleAdmin, s.uploadDeploy},
 		{"GET", "/v0/deploys/{name}", RoleAgent, s.getDeploy},
 		{"POST", "/v0/deploys/{name}/start", RoleAdmin, s.startDeploy},
 		{"POST", "/v0/deploys/{name}/cancel", RoleAdmin, s.cancelDeploy},

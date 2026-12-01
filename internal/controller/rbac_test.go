@@ -33,7 +33,7 @@ var (
 	restCfg *rest.Config
 	kubectl func(args ...string) error
 	// The manifests the installer applies the rights from.
-	rightsFiles = []string{"../../deploy/base/operator.yaml", "../../deploy/base/api.yaml"}
+	rightsFiles = []string{"../../deploy/base/operator.yaml", "../../deploy/base/api.yaml", "../../deploy/base/build.yaml"}
 )
 
 var kindLine = regexp.MustCompile(`(?m)^kind: (\S+)$`)
@@ -64,7 +64,7 @@ func setUpRights(env *envtest.Environment) error {
 		}
 		return nil
 	}
-	for _, ns := range []string{"cell-system", "cert-manager"} {
+	for _, ns := range []string{"cell-system", "cert-manager", buildNamespace} {
 		if err := k8s.Create(context.Background(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}}); err != nil {
 			return err
 		}

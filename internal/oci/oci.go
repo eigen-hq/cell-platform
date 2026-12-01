@@ -96,6 +96,24 @@ func parse(s string) (ref, error) {
 	return r, nil
 }
 
+// TCPPorts reads the TCP ports of an image config's ExposedPorts.
+func TCPPorts(exposed map[string]struct{}) []int32 {
+	var ports []int32
+	for p := range exposed {
+		port, proto, _ := strings.Cut(p, "/")
+		if n, err := strconv.ParseUint(port, 10, 16); err == nil && n > 0 && (proto == "" || proto == "tcp") {
+			ports = append(ports, int32(n))
+		}
+	}
+	return ports
+}
+
+// Digest is the sha256 digest of b.
+func Digest(b []byte) string {
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 func validDigest(d string) bool {
 	h, ok := strings.CutPrefix(d, "sha256:")
 	if !ok || len(h) != 64 {
@@ -195,12 +213,7 @@ func (r *Resolver) Resolve(ctx context.Context, s string) (*Image, error) {
 	if len(img.Platforms) == 0 && cfg.OS != "" {
 		img.Platforms = []string{cfg.OS + "/" + cfg.Architecture}
 	}
-	for p := range cfg.Config.ExposedPorts {
-		port, proto, _ := strings.Cut(p, "/")
-		if n, err := strconv.ParseUint(port, 10, 16); err == nil && n > 0 && (proto == "" || proto == "tcp") {
-			img.Ports = append(img.Ports, int32(n))
-		}
-	}
+	img.Ports = TCPPorts(cfg.Config.ExposedPorts)
 	sort.Strings(img.Platforms)
 	slices.Sort(img.Ports)
 	return img, nil

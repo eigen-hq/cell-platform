@@ -54,6 +54,7 @@ type DeploySpec struct {
 // +kubebuilder:validation:XValidation:rule="self.kind in ['compose', 'manifest'] ? has(self.text) : true",message="compose and manifest need the text"
 // +kubebuilder:validation:XValidation:rule="self.kind != 'catalog' || has(self.catalog)",message="catalog needs the entry"
 // +kubebuilder:validation:XValidation:rule="self.kind != 'app' || has(self.app)",message="app needs the personal app to share"
+// +kubebuilder:validation:XValidation:rule="self.kind != 'upload' || has(self.source)",message="upload needs the uploaded source"
 type DeployInput struct {
 	// +kubebuilder:validation:Enum=git;image;compose;manifest;catalog;upload;app
 	Kind string `json:"kind"`
@@ -77,6 +78,9 @@ type DeployInput struct {
 	// Source is the uploaded source artifact (sources/<deploy>@digest).
 	// +kubebuilder:validation:MaxLength=100
 	Source string `json:"source,omitempty"`
+	// File is the name of the uploaded archive.
+	// +kubebuilder:validation:MaxLength=200
+	File string `json:"file,omitempty"`
 }
 
 // DeployStart is what the person decided when starting it.

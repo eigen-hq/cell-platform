@@ -73,6 +73,10 @@ spec:
                   catalog:
                     maxLength: 63
                     type: string
+                  file:
+                    description: File is the name of the uploaded archive.
+                    maxLength: 200
+                    type: string
                   kind:
                     enum:
                     - git
@@ -117,6 +121,8 @@ spec:
                   rule: self.kind != 'catalog' || has(self.catalog)
                 - message: app needs the personal app to share
                   rule: self.kind != 'app' || has(self.app)
+                - message: upload needs the uploaded source
+                  rule: self.kind != 'upload' || has(self.source)
               manifest:
                 description: |-
                   Manifest is the App spec the packer (or a person) wrote for it,

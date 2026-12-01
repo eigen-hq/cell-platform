@@ -1,14 +1,22 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/oci"
 )
 
 func understoodDeploy(name string) *cellv1.Deploy {
@@ -30,8 +38,23 @@ func TestDeploys(t *testing.T) {
 	done := understoodDeploy("dep-done")
 	done.Spec.Start = &cellv1.DeployStart{By: "admin-user", Name: "gone", Mode: "company"}
 	done.Status.Stage = cellv1.DeployReady
-	h := newHarness(t, understoodDeploy("dep-a"), understoodDeploy("dep-b"), packing, task, done)
+	// Compose files from a repository or an upload name their ports per
+	// service, so a start needs none.
+	var composed []client.Object
+	for kind, name := range map[string]string{"git": "dep-git", "upload": "dep-up"} {
+		d := understoodDeploy(name)
+		d.Spec.Input = cellv1.DeployInput{Kind: kind, URL: "https://git.example.com/o/" + name}
+		d.Status.Detected = &cellv1.DeployDetected{Kind: "compose"}
+		composed = append(composed, d)
+	}
+	h := newHarness(t, append(composed, understoodDeploy("dep-a"), understoodDeploy("dep-b"), packing, task, done)...)
 	ctx := context.Background()
+
+	for _, name := range []string{"dep-git", "dep-up"} {
+		if code, body := h.do("POST", "/v0/deploys/"+name+"/start", "admin", map[string]any{"name": "c-" + name, "mode": "personal"}); code != 202 {
+			t.Errorf("%s: compose start without a port: %d %v", name, code, body)
+		}
+	}
 
 	if code, _ := h.do("POST", "/v0/deploys", "viewer", map[string]any{"kind": "image", "url": "ghcr.io/o/x:1"}); code != 403 {
 		t.Errorf("viewer dropped a deploy: %d", code)
@@ -80,5 +103,85 @@ func TestDeploys(t *testing.T) {
 	}
 	if code, body := h.do("POST", "/v0/deploys/dep-pack/cancel", "admin", nil); code != 202 {
 		t.Errorf("cancelled again: %d %v", code, body)
+	}
+}
+
+// registryFake takes pushes as a distribution registry does and keeps the
+// manifests by repository and tag.
+type registryFake struct {
+	mu        sync.Mutex
+	manifests map[string][]byte
+}
+
+func (f *registryFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	body, _ := io.ReadAll(r.Body)
+	p := strings.TrimPrefix(r.URL.Path, "/v2/")
+	switch {
+	case strings.Contains(p, "/blobs/uploads/") && r.Method == http.MethodPut:
+		w.WriteHeader(http.StatusCreated)
+	case strings.Contains(p, "/blobs/uploads/"):
+		w.Header().Set("Location", r.URL.Path)
+		w.WriteHeader(http.StatusAccepted)
+	case strings.Contains(p, "/manifests/") && r.Method == http.MethodPut:
+		repo, tag, _ := strings.Cut(p, "/manifests/")
+		f.manifests[repo+":"+tag] = body
+		w.WriteHeader(http.StatusCreated)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// An admin uploads an app's files: the registry keeps them under the
+// deploy's name and the deploy reads them as a repository (E-122).
+func TestUploadDeploy(t *testing.T) {
+	h := newHarness(t)
+	upload := func(token, query string, body []byte) (int, any) {
+		req, _ := http.NewRequest("POST", h.srv.URL+"/v0/deploys/upload"+query, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/octet-stream")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := h.srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, _ := io.ReadAll(resp.Body)
+		h.validate(req, body, resp, data)
+		var out any
+		_ = json.Unmarshal(data, &out)
+		return resp.StatusCode, out
+	}
+	var archive bytes.Buffer
+	gz := gzip.NewWriter(&archive)
+	_, _ = gz.Write([]byte("files"))
+	_ = gz.Close()
+
+	if code, _ := upload("admin", "", archive.Bytes()); code != 503 {
+		t.Errorf("no builder: %d", code)
+	}
+	fake := &registryFake{manifests: map[string][]byte{}}
+	srv := httptest.NewServer(fake)
+	t.Cleanup(srv.Close)
+	h.server.Registry = &oci.Registry{URL: srv.URL, Password: "password-of-16-chars"}
+	if code, _ := upload("viewer", "", archive.Bytes()); code != 403 {
+		t.Errorf("viewer uploaded: %d", code)
+	}
+	if code, _ := upload("admin", "", []byte("not an archive")); code != 400 {
+		t.Errorf("text: %d", code)
+	}
+	if code, _ := upload("admin", "?path=../x", archive.Bytes()); code != 400 {
+		t.Errorf("path out of the archive: %d", code)
+	}
+	code, body := upload("admin", "?file=site.tar.gz&path=apps/web/", archive.Bytes())
+	name, _ := field(body, "name").(string)
+	if code != 201 || field(body, "input", "kind") != "upload" || field(body, "input", "file") != "site.tar.gz" ||
+		field(body, "input", "path") != "apps/web" || fake.manifests["sources/"+name+":"+name+"-upload"] == nil {
+		t.Fatalf("upload: %d %v", code, body)
+	}
+	var d cellv1.Deploy
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: name}, &d); err != nil ||
+		!strings.HasPrefix(d.Spec.Input.Source, "sources/"+name+"@sha256:") {
+		t.Fatalf("deploy %v %+v", err, d.Spec.Input)
 	}
 }

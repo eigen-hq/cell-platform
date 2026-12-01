@@ -303,6 +303,29 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/deploys/upload:
+    post:
+      operationId: uploadDeploy
+      description: |
+        Records a deploy of an app's files: the body is a .tar.gz or .zip
+        archive of at most 100 MiB (a folder the console packs, or a file
+        the person drops). The cell's registry keeps it; the platform then
+        reads it as it reads a repository (E-122).
+      parameters:
+        - {name: file, in: query, schema: {type: string, maxLength: 200}, description: The archive's file name; it proposes the app's name.}
+        - {name: path, in: query, schema: {type: string}, description: "The app's folder inside the archive, such as apps/web."}
+      requestBody:
+        required: true
+        content: {application/octet-stream: {schema: {type: string, format: binary}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/deploys/{name}:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -1416,6 +1439,7 @@ components:
             text: {type: string}
             catalog: {type: string}
             app: {type: string}
+            file: {type: string, description: "upload: the archive's file name."}
         requester:
           type: object
           additionalProperties: false
@@ -1443,6 +1467,8 @@ components:
             platforms: {type: array, items: {type: string}}
             services: {type: array, items: {type: string}}
         commit: {type: string}
+        source: {type: string, description: "The fetched files in the cell's registry: sources/<deploy>@<digest>."}
+        job: {type: string, description: "The fetch or build Job that runs or ran last."}
         image: {type: string, description: "The built or resolved image, pinned by digest."}
         manifest: {type: object, nullable: true, additionalProperties: true, description: The App spec that is installed.}
         task: {type: string, description: "The packer's task, when the rules could not finish it."}

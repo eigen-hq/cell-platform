@@ -1,11 +1,16 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
+	"path"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +23,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/oci"
 )
 
 // Deploys (E-120): one entry for every way an app arrives. The API writes a
@@ -39,6 +45,8 @@ type deployView struct {
 	Proposed  string                 `json:"proposedName,omitempty"`
 	Detected  *cellv1.DeployDetected `json:"detected,omitempty"`
 	Commit    string                 `json:"commit,omitempty"`
+	Source    string                 `json:"source,omitempty"`
+	Job       string                 `json:"job,omitempty"`
 	Image     string                 `json:"image,omitempty"`
 	Manifest  json.RawMessage        `json:"manifest"`
 	Task      string                 `json:"task,omitempty"`
@@ -57,17 +65,18 @@ type deployInputView struct {
 	Text    string `json:"text,omitempty"`
 	Catalog string `json:"catalog,omitempty"`
 	App     string `json:"app,omitempty"`
+	File    string `json:"file,omitempty"`
 }
 
 func viewDeploy(d *cellv1.Deploy) deployView {
 	in := d.Spec.Input
 	v := deployView{
 		Name: d.Name, Requester: requesterView{Kind: d.Spec.Requester.Kind, Name: d.Spec.Requester.Name},
-		Input: deployInputView{Kind: in.Kind, URL: in.URL, Ref: in.Ref, Path: in.Path, Text: in.Text, Catalog: in.Catalog, App: in.App},
+		Input: deployInputView{Kind: in.Kind, URL: in.URL, Ref: in.Ref, Path: in.Path, Text: in.Text, Catalog: in.Catalog, App: in.App, File: in.File},
 		Start: d.Spec.Start, Cancelled: d.Spec.Cancelled, Revision: d.Spec.Revision,
 		Stage: d.Status.Stage, Summary: d.Status.Summary, Question: d.Status.Question, Proposed: d.Status.Name,
 		Detected: d.Status.Detected, Image: d.Status.Image, Manifest: json.RawMessage("null"),
-		Task: d.Status.Task, Change: d.Status.Change, App: d.Status.App, URL: d.Status.URL,
+		Task: d.Status.Task, Job: d.Status.Job, Change: d.Status.Change, App: d.Status.App, URL: d.Status.URL,
 		History: d.Status.History, CreatedAt: d.CreationTimestamp.Time,
 	}
 	if v.Stage == "" {
@@ -77,7 +86,7 @@ func viewDeploy(d *cellv1.Deploy) deployView {
 		v.History = []cellv1.DeployEvent{}
 	}
 	if d.Status.Source != nil {
-		v.Commit = d.Status.Source.Commit
+		v.Commit, v.Source = d.Status.Source.Commit, d.Status.Source.Artifact
 	}
 	if d.Status.Manifest != nil {
 		v.Manifest = d.Status.Manifest.Raw
@@ -103,7 +112,7 @@ func (s *Server) createDeploy(w http.ResponseWriter, r *http.Request, c *Caller)
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	in := cellv1.DeployInput{Kind: req.Kind, Ref: strings.TrimSpace(req.Ref), Path: strings.Trim(req.Path, "/ ")}
+	in := cellv1.DeployInput{Kind: req.Kind}
 	switch req.Kind {
 	case "git":
 		u, err := url.Parse(strings.TrimSpace(req.URL))
@@ -111,8 +120,11 @@ func (s *Server) createDeploy(w http.ResponseWriter, r *http.Request, c *Caller)
 			return errorf(http.StatusBadRequest, "url: an https link to a Git repository, without user, query or fragment")
 		}
 		in.URL = u.String()
-		if strings.Contains(in.Path, "..") {
-			return errorf(http.StatusBadRequest, "path: a folder inside the repository")
+		if in.Ref = strings.TrimSpace(req.Ref); in.Ref != "" && (!gitRef.MatchString(in.Ref) || strings.HasPrefix(in.Ref, "-")) {
+			return errorf(http.StatusBadRequest, "ref: a branch, tag or commit")
+		}
+		if in.Path, err = folder(req.Path); err != nil {
+			return err
 		}
 	case "image":
 		ref := strings.TrimSpace(req.URL)
@@ -154,10 +166,25 @@ func (s *Server) createDeploy(w http.ResponseWriter, r *http.Request, c *Caller)
 	default:
 		return errorf(http.StatusBadRequest, "kind: git, image, compose, manifest, catalog or app")
 	}
-	d := &cellv1.Deploy{
-		ObjectMeta: metav1.ObjectMeta{GenerateName: "deploy-"},
-		Spec:       cellv1.DeploySpec{Input: in, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}},
+	return s.newDeploy(w, r, c, metav1.ObjectMeta{GenerateName: "deploy-"}, in)
+}
+
+var (
+	gitRef     = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+	folderName = regexp.MustCompile(`^[A-Za-z0-9._/-]*$`)
+)
+
+// folder checks the folder of an app inside a repository or an upload.
+func folder(p string) (string, error) {
+	p = strings.Trim(strings.TrimSpace(p), "/")
+	if !folderName.MatchString(p) || slices.Contains(strings.Split(p, "/"), "..") {
+		return "", errorf(http.StatusBadRequest, "path: a folder inside the repository, such as apps/web")
 	}
+	return p, nil
+}
+
+func (s *Server) newDeploy(w http.ResponseWriter, r *http.Request, c *Caller, meta metav1.ObjectMeta, in cellv1.DeployInput) error {
+	d := &cellv1.Deploy{ObjectMeta: meta, Spec: cellv1.DeploySpec{Input: in, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}}}
 	if err := s.Kube.Create(r.Context(), d); err != nil {
 		if apierrors.IsInvalid(err) {
 			return errorf(http.StatusBadRequest, "%v", err)
@@ -165,9 +192,56 @@ func (s *Server) createDeploy(w http.ResponseWriter, r *http.Request, c *Caller)
 		return err
 	}
 	affects(r.Context(), "deploy/"+d.Name)
-	actionDetail(r.Context(), req.Kind)
+	actionDetail(r.Context(), in.Kind)
 	writeJSON(w, http.StatusCreated, viewDeploy(d))
 	return nil
+}
+
+// maxUpload is the largest archive of an app's files the API takes.
+const maxUpload = 100 << 20
+
+// uploadDeploy takes an app's files as a .tar.gz or .zip body
+// (?file=<name>&path=<folder>) into the cell's registry and records a
+// deploy of them; the operator unpacks and reads them as a repository.
+func (s *Server) uploadDeploy(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	if s.Registry == nil {
+		return errorf(http.StatusServiceUnavailable, "this cell has no builder")
+	}
+	q := r.URL.Query()
+	in := cellv1.DeployInput{Kind: "upload"}
+	var err error
+	if in.Path, err = folder(q.Get("path")); err != nil {
+		return err
+	}
+	if f := strings.TrimSpace(q.Get("file")); f != "" {
+		if in.File = path.Base(f); len(in.File) > 200 {
+			return errorf(http.StatusBadRequest, "file: a name of at most 200 characters")
+		}
+	}
+	body := bufio.NewReader(http.MaxBytesReader(w, r.Body, maxUpload))
+	magic, _ := body.Peek(4)
+	media := ""
+	switch {
+	case bytes.HasPrefix(magic, []byte{0x1f, 0x8b}):
+		media = oci.MediaTarGz
+	case bytes.HasPrefix(magic, []byte("PK\x03\x04")):
+		media = oci.MediaZip
+	default:
+		return errorf(http.StatusBadRequest, "body: a .tar.gz or .zip archive of the app's files")
+	}
+	// The name first: the upload is stored under it, and only this
+	// deploy's fetch takes it (E-122).
+	name := "deploy-" + randomToken(5)
+	// ponytail: an upload whose deploy is never created stays in the
+	// registry; collect sources without a deploy once that weighs.
+	if in.Source, err = s.Registry.PushSource(r.Context(), "sources/"+name, name+"-upload", oci.UploadType, media, body, maxUpload); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) || errors.Is(err, oci.ErrPermanent) {
+			return errorf(http.StatusRequestEntityTooLarge, "body: at most %d MiB", maxUpload>>20)
+		}
+		return errorf(http.StatusBadGateway, "the cell's registry does not take the upload: %v", err)
+	}
+	return s.newDeploy(w, r, c, metav1.ObjectMeta{Name: name}, in)
 }
 
 func (s *Server) deploy(ctx context.Context, name string) (*cellv1.Deploy, error) {
@@ -249,7 +323,7 @@ func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 		if d.Spec.Input.Kind == "app" && req.Mode != "company" {
 			return errorf(http.StatusBadRequest, "sharing app %s makes a company app: mode company", d.Spec.Input.App)
 		}
-		if d.Status.Detected != nil && d.Status.Detected.Port == 0 && req.Port == 0 && d.Spec.Input.Kind != "compose" {
+		if d.Status.Detected != nil && d.Status.Detected.Port == 0 && req.Port == 0 && d.Status.Detected.Kind != "compose" {
 			return errorf(http.StatusBadRequest, "port: the platform found no port the app listens on; give it")
 		}
 		if _, err := s.app(r.Context(), req.Name); err == nil {

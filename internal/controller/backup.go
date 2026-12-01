@@ -285,10 +285,10 @@ func (s snapshot) tag(key string) string {
 // jobResult reports the outcome of a Job as ensureChild read it: done, its
 // termination message, and an error when it failed (with the message too).
 func jobResult(ctx context.Context, c client.Client, job *batchv1.Job) (done bool, message string, err error) {
-	finished := ""
+	finished, why := "", ""
 	for _, cond := range job.Status.Conditions {
 		if cond.Status == corev1.ConditionTrue && (cond.Type == batchv1.JobComplete || cond.Type == batchv1.JobFailed) {
-			finished = string(cond.Type)
+			finished, why = string(cond.Type), cond.Message
 		}
 	}
 	if finished == "" {
@@ -300,6 +300,12 @@ func jobResult(ctx context.Context, c client.Client, job *batchv1.Job) (done boo
 		return false, "", err
 	}
 	for _, p := range pods.Items {
+		// An init container that failed ran last: its message says why.
+		for _, st := range p.Status.InitContainerStatuses {
+			if t := st.State.Terminated; t != nil && t.ExitCode != 0 {
+				message = st.Name + ": " + t.Message
+			}
+		}
 		for _, st := range p.Status.ContainerStatuses {
 			if t := st.State.Terminated; t != nil {
 				if finished == string(batchv1.JobComplete) && t.ExitCode == 0 {
@@ -312,7 +318,9 @@ func jobResult(ctx context.Context, c client.Client, job *batchv1.Job) (done boo
 	if finished == string(batchv1.JobComplete) {
 		return false, "", fmt.Errorf("job %s completed but its pod is gone", job.Name)
 	}
-	return true, message, fmt.Errorf("job %s failed: %s", job.Name, strings.TrimSpace(message))
+	// A Job stopped from outside (its deadline) has no container's word.
+	message = or(strings.TrimSpace(message), why)
+	return true, message, fmt.Errorf("job %s failed: %s", job.Name, message)
 }
 
 // parseSnapshot reads the single snapshot a script printed.

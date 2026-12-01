@@ -14,6 +14,7 @@ import (
 	"time"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -46,7 +47,10 @@ type DeployReconciler struct {
 	Resolve func(context.Context, string) (*oci.Image, error)
 	// Answer asks a new app's health path at url as host; nil: answers.
 	Answer func(ctx context.Context, url, host string) error
-	Now    func() time.Time
+	// Builder fetches and builds sources; nil: deploys from Git and
+	// uploads fail (E-122).
+	Builder *Builder
+	Now     func() time.Time
 }
 
 const (
@@ -219,10 +223,10 @@ func (r *DeployReconciler) read(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 			name += "-team"
 		}
 		summary = fmt.Sprintf("Personal app %s of %s, as tested: a company app once an admin approves it.", app.Name, app.Spec.Owner)
+	case "git", "upload":
+		return r.fetch(ctx, d)
 	default:
-		// ponytail: git and upload need the builder (E-122), which this
-		// controller does not run yet.
-		return r.fail(d, "Deploys from "+in.Kind+" need the builder, which this cell does not have yet.")
+		return r.fail(d, "The platform does not deploy from "+in.Kind+".")
 	}
 	if spec != nil {
 		raw, err := json.Marshal(spec)
@@ -359,8 +363,15 @@ func (r *DeployReconciler) named(ctx context.Context, d *cellv1.Deploy) (raw []b
 		if err := json.Unmarshal(d.Status.Manifest.Raw, s); err != nil {
 			return nil, "", err
 		}
-	case "manifest", "catalog":
-		if s, was, err = parseManifest(in.Text); err != nil {
+	case "manifest", "catalog", "git", "upload":
+		if d.Status.Detected.Kind != "manifest" && (in.Kind == "git" || in.Kind == "upload") {
+			return d.Status.Manifest.Raw, "", nil
+		}
+		text, err := r.detectedText(ctx, d)
+		if err != nil {
+			return nil, "", err
+		}
+		if s, was, err = parseManifest(text); err != nil {
 			return nil, "The manifest is not an App: " + err.Error(), nil
 		}
 	default:
@@ -456,7 +467,10 @@ func (r *DeployReconciler) architectures(ctx context.Context, platforms []string
 // start runs what the person started: the packer for a Compose file, the
 // install of the found manifest otherwise.
 func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
-	if d.Spec.Input.Kind != "compose" {
+	if builds(d) {
+		return r.build(ctx, d)
+	}
+	if d.Status.Detected == nil || d.Status.Detected.Kind != "compose" {
 		if d.Status.Manifest == nil {
 			return r.fail(d, "Nothing to install.")
 		}
@@ -472,9 +486,17 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		}
 		return r.record(ctx, d, 0, raw)
 	}
+	text, err := r.detectedText(ctx, d)
+	if err != nil {
+		r.to(d, d.Status.Stage, "Reading the Compose file again: "+err.Error())
+		return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+	}
 	brief := fmt.Sprintf("Deploy %s: package this Compose file as app %s (%s). Write the manifest with setDeployManifest; the platform installs it and tells you how it went. Read the deploy with getDeploy.\n\n",
 		d.Name, d.Spec.Start.Name, mode(d))
-	if err := r.openPacker(ctx, d, brief, d.Spec.Input.Text); err != nil {
+	if src := d.Status.Source; src != nil {
+		brief += fmt.Sprintf("It is %s in source %s: images it builds there need the platform's builder, so prefer published images.\n\n", d.Status.Detected.Path, src.Artifact)
+	}
+	if err := r.openPacker(ctx, d, brief, text); err != nil {
 		return ctrl.Result{}, err
 	}
 	r.to(d, cellv1.DeployBuild, "The packer turns the Compose file into an app.")
@@ -489,10 +511,11 @@ func mode(d *cellv1.Deploy) string {
 }
 
 // openPacker opens the packer's task for d: brief, then what it works on
-// if the task holds both.
+// if the task holds both. Only what the deploy holds (its text, its
+// manifest) is ever too long, and getDeploy returns it; detection fails a
+// longer fetched Compose file.
 func (r *DeployReconciler) openPacker(ctx context.Context, d *cellv1.Deploy, brief, input string) error {
-	const maxInput = 65536
-	if len(brief)+len(input) > maxInput {
+	if len(brief)+len(input) > maxPackerInput {
 		input = "(Too long to quote here: read it with getDeploy.)"
 	}
 	t := &cellv1.Task{
@@ -658,6 +681,9 @@ func (r *DeployReconciler) changes(ctx context.Context, d *cellv1.Deploy) ([]cel
 // follow follows the deploy's latest change, records a new manifest once
 // that change ended, and hands a failure to the packer.
 func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
+	if d.Status.Change == "" && builds(d) {
+		return r.build(ctx, d)
+	}
 	var cr *cellv1.ChangeRequest
 	if d.Status.Change != "" {
 		// Past the cache: a change just recorded may not be in it yet.
@@ -870,6 +896,9 @@ func (r *DeployReconciler) cancel(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 	if err := r.stopPacker(ctx, d); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.stopJobs(ctx, d); err != nil {
+		return ctrl.Result{}, err
+	}
 	for _, cr := range changes {
 		if cr.Spec.Action == actionInstall && cr.Status.AppliedAt != nil && finished(cr.Status.Phase) {
 			r.to(d, cellv1.DeployCancelled, "Cancelled after change "+cr.Name+" installed app "+cr.Spec.App+": it stays installed; remove it if it is not wanted.")
@@ -918,6 +947,7 @@ func (r *DeployReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Named("deploy").
 		For(&cellv1.Deploy{}).
 		Watches(&cellv1.ChangeRequest{}, toDeploy).
+		Watches(&batchv1.Job{}, toDeploy).
 		Complete(r)
 }
 
