@@ -33,10 +33,11 @@ rules:
   - apiGroups: [cell.internal]
     resources: [tasks/status]
     verbs: [update]
-  # Every call of an agent is checked against its Agent (E-97).
+  # Every call of an agent is checked against its Agent (E-97); an admin
+  # pauses one through the API (E-160).
   - apiGroups: [cell.internal]
     resources: [agents]
-    verbs: [get, list, watch]
+    verbs: [get, list, watch, patch]
   # Remote agents (E-146): an admin registers them through the API.
   - apiGroups: [cell.internal]
     resources: [remoteagents]

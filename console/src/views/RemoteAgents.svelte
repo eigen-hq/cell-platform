@@ -9,12 +9,11 @@
   import Tag from "../lib/ui/Tag.svelte";
 
   type Remote = components["schemas"]["RemoteAgent"];
-  let { cell, onclose }: { cell: string; onclose: () => void } = $props();
-  // ponytail: the cell's one agent that takes asks about the whole cell; list
-  // them when the API does.
-  const card = $derived(`https://api.${cell}/v0/agents/ops/a2a/.well-known/agent-card.json`);
+  let { onclose }: { onclose: () => void } = $props();
 
   let remotes = $state<Remote[] | null>(null);
+  // The cell's agents that answer over A2A, with their cards (E-160).
+  let cards = $state<{ name: string; card: string }[]>([]);
   let note = $state("");
   let busy = $state(false);
   let removing = $state("");
@@ -26,7 +25,9 @@
   const fail = (e: unknown) => (note = e instanceof Error ? e.message : String(e));
   async function load() {
     try {
-      remotes = must(await api.GET("/v0/remote-agents"));
+      const [r, a] = await Promise.all([api.GET("/v0/remote-agents"), api.GET("/v0/agents")]);
+      remotes = must(r);
+      cards = must(a).flatMap((x) => (x.card ? [{ name: x.name, card: x.card }] : []));
     } catch (e) {
       fail(e);
     }
@@ -72,12 +73,12 @@
     }
   }
 
-  let copied = $state(false);
-  async function copy() {
+  let copied = $state("");
+  async function copy(card: string) {
     try {
       await navigator.clipboard.writeText(card);
-      copied = true;
-      setTimeout(() => (copied = false), 1600);
+      copied = card;
+      setTimeout(() => (copied = ""), 1600);
     } catch {
       note = "Copy failed: select the text instead.";
     }
@@ -146,11 +147,18 @@
   </section>
   <section>
     <h3>Outside agents ask the cell</h3>
-    <p>An outside agent reads this card to ask the cell's ops agent. It signs in with an admin account of the cell.</p>
-    <div class="copy">
-      <code class="mono">{card}</code>
-      <Button kind="outline" size="sm" aria-label="Copy the card address" onclick={copy}><Icon name="copy" size={13} stroke={2} />{copied ? "Copied" : "Copy"}</Button>
-    </div>
+    <p>An outside agent reads one of these cards to ask that agent of the cell. It signs in with an admin account of the cell.</p>
+    {#each cards as c (c.name)}
+      <div class="copy">
+        <Tag tone="agent">{c.name}</Tag>
+        <code class="mono">{c.card}</code>
+        <Button kind="outline" size="sm" aria-label="Copy the card address of {c.name}" onclick={() => copy(c.card)}
+          ><Icon name="copy" size={13} stroke={2} />{copied === c.card ? "Copied" : "Copy"}</Button
+        >
+      </div>
+    {:else}
+      <p class="small">{remotes ? "No agent of the cell answers over A2A." : "Reading the agents"}</p>
+    {/each}
   </section>
 </Drawer>
 

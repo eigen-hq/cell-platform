@@ -103,3 +103,37 @@ func TestAgentSpec(t *testing.T) {
 		t.Errorf("after the Agent changed: %d %v", code, body)
 	}
 }
+
+// Admins see the cell's agents with their A2A cards and pause one (E-160).
+func TestAgentRoster(t *testing.T) {
+	// The harness has ops, which answers asks.
+	packer := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "packer", UID: "packer-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"package"}, Apps: []string{"*"}, Tools: []string{"*"}}}
+	h := newHarness(t, packer)
+	h.server.A2A = &A2A{URL: "https://api.cell.localhost", OpenIDConfig: "https://auth.cell.localhost/x"}
+	for _, who := range []string{"viewer", "agent-ops"} {
+		if code, _ := h.do("GET", "/v0/agents", who, nil); code != 403 {
+			t.Errorf("%s lists agents: %d", who, code)
+		}
+	}
+	code, body := h.do("GET", "/v0/agents", "admin", nil)
+	if code != 200 || len(body.([]any)) != 2 || field(nth(body, 0), "card") != "https://api.cell.localhost/v0/agents/ops/a2a/.well-known/agent-card.json" || field(nth(body, 1), "card") != nil {
+		t.Fatalf("list: %d %v", code, body)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"paused": true}); code != 200 || field(body, "paused") != true {
+		t.Errorf("pause: %d %v", code, body)
+	}
+	var a cellv1.Agent
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "packer"}, &a); err != nil || !a.Spec.Paused || a.Spec.Kinds[0] != "package" {
+		t.Errorf("paused agent: %v %+v", err, a.Spec)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"paused": false}); code != 200 || field(body, "paused") != nil {
+		t.Errorf("resume: %d %v", code, body)
+	}
+	if code, _ := h.do("PATCH", "/v0/agents/ghost", "admin", map[string]any{"paused": true}); code != 404 {
+		t.Errorf("unknown agent: %d", code)
+	}
+	if code, _ := h.do("PATCH", "/v0/agents/ops", "viewer", map[string]any{"paused": true}); code != 403 {
+		t.Errorf("viewer pauses: %d", code)
+	}
+}

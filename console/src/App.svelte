@@ -216,7 +216,7 @@
     {/if}
   </main>
   {#if assistant}<Assistants {cell} onclose={() => (assistant = false)} />{/if}
-  {#if remote}<RemoteAgents {cell} onclose={() => (remote = false)} />{/if}
+  {#if remote}<RemoteAgents onclose={() => (remote = false)} />{/if}
 {/if}
 
 <style>

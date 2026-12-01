@@ -181,6 +181,16 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       assistants = 0;
       return { signedOut };
     }
+    case "GET agents":
+      return c.agents;
+    case "PATCH agents/:name": {
+      const { paused } = body as { paused?: unknown };
+      if (typeof paused !== "boolean") throw new Refused(400, "paused: true or false");
+      const a = find(c.agents, b!, "agent");
+      if (paused) a.paused = true;
+      else delete a.paused;
+      return a;
+    }
     case "GET remote-agents":
       return c.remoteAgents;
     case "PUT remote-agents/:name": {
