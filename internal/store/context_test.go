@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 type contextIndex interface {
@@ -15,7 +17,13 @@ type contextIndex interface {
 	DeleteContextEntry(ctx context.Context, id int64, owner string) error
 }
 
-func TestMemoryContext(t *testing.T) { testContext(t, &Memory{}) }
+func TestMemoryContext(t *testing.T) {
+	m := &Memory{}
+	testContext(t, m)
+	testClockBack(t, m, func(id int64) {
+		m.entries[slices.IndexFunc(m.entries, func(e ContextEntry) bool { return e.ID == id })].UpdatedAt = time.Now().Add(time.Hour)
+	})
+}
 
 func TestDBContext(t *testing.T) {
 	uri := os.Getenv("CELL_TEST_DATABASE")
@@ -59,6 +67,41 @@ func TestDBContext(t *testing.T) {
 	// A query of only punctuation finds nothing and fails nothing.
 	if got, err := db.ContextEntries(ctx, ContextQuery{Text: "!!", User: "a1", Limit: 10}); err != nil || len(got) != 0 {
 		t.Fatalf("punctuation: %+v, %v", got, err)
+	}
+	testClockBack(t, db, func(id int64) {
+		if _, err := db.pool.Exec(ctx, "update context_entries set updated_at = now() + interval '1 hour' where id = $1", id); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+// A change moves the version on even when the clock repeats or went back
+// (ahead puts an entry's last change in the future), so a stale change
+// made on the same version is refused.
+func testClockBack(t *testing.T, s contextIndex, ahead func(id int64)) {
+	ctx := context.Background()
+	e, err := s.AddContextEntry(ctx, ContextEntry{Title: "Clock", Body: "x", Owner: "alice", OwnerID: "a1", Readers: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ahead(e.ID)
+	read, err := s.ContextEntries(ctx, ContextQuery{User: "a1", ID: e.ID, Limit: 1})
+	if err != nil || len(read) != 1 {
+		t.Fatalf("read: %+v, %v", read, err)
+	}
+	finer := read[0]
+	finer.UpdatedAt = finer.UpdatedAt.Add(time.Nanosecond)
+	if _, err := s.UpdateContextEntry(ctx, finer); !errors.Is(err, ErrStaleEntry) {
+		t.Errorf("a change on the version read plus a nanosecond: %v", err)
+	}
+	if got, err := s.UpdateContextEntry(ctx, read[0]); err != nil || !got.UpdatedAt.After(read[0].UpdatedAt) {
+		t.Fatalf("a change after the clock went back: %+v, %v", got, err)
+	}
+	if _, err := s.UpdateContextEntry(ctx, read[0]); !errors.Is(err, ErrStaleEntry) {
+		t.Errorf("a stale change after the clock went back: %v", err)
+	}
+	if err := s.DeleteContextEntry(ctx, e.ID, "a1"); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -142,6 +185,10 @@ func testContext(t *testing.T, s contextIndex) {
 	got, err := s.UpdateContextEntry(ctx, vpn)
 	if err != nil || got.Body != "Hijacked." || got.UpdatedAt.Before(got.CreatedAt) {
 		t.Fatalf("update: %+v, %v", got, err)
+	}
+	// A change made on what the entry said before the last one is refused.
+	if _, err := s.UpdateContextEntry(ctx, vpn); !errors.Is(err, ErrStaleEntry) {
+		t.Errorf("a stale update: %v", err)
 	}
 	if got := titles(ContextQuery{Principals: everyone, User: "d1"}); got != "Backups,VPN setup" {
 		t.Errorf("after sharing with everyone: %q", got)

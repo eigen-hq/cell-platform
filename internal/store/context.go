@@ -26,7 +26,9 @@ type ContextEntry struct {
 	Owner string `json:"owner"`
 	// OwnerID is the owner's account id, which no later account of the
 	// same name gets.
-	OwnerID   string    `json:"-"`
+	OwnerID string `json:"-"`
+	// Mine is whether the caller owns it; the API sets it per call.
+	Mine      bool      `json:"mine"`
 	Readers   []string  `json:"readers"`
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -59,6 +61,9 @@ type ContextQuery struct {
 
 // ErrNoEntry is an entry that is not there, or not the caller's.
 var ErrNoEntry = errors.New("no such entry")
+
+// ErrStaleEntry is a change to an entry that changed since it was read.
+var ErrStaleEntry = errors.New("the entry changed since it was read")
 
 const entryCols = "id, title, body, ref, app, owner, owner_id, readers, created_at, updated_at"
 
@@ -109,21 +114,32 @@ func (d *DB) AddContextEntry(ctx context.Context, e ContextEntry) (ContextEntry,
 }
 
 // UpdateContextEntry replaces what entry e.ID says and who reads it, if
-// the account e.OwnerID owns it.
+// the account e.OwnerID owns it and it was last changed at e.UpdatedAt.
 func (d *DB) UpdateContextEntry(ctx context.Context, e ContextEntry) (ContextEntry, error) {
 	if err := d.migrate(ctx); err != nil {
 		return ContextEntry{}, err
 	}
-	rows, err := d.pool.Query(ctx, `update context_entries set title = $3, body = $4, ref = $5, app = $6, readers = $7, owner = $8, updated_at = now()
-		where id = $1 and owner_id = $2 returning `+entryCols+", ''", e.ID, e.OwnerID, e.Title, e.Body, e.Ref, e.App, e.Readers, e.Owner)
+	rows, err := d.pool.Query(ctx, `update context_entries set title = $3, body = $4, ref = $5, app = $6, readers = $7, owner = $8,
+		-- The version moves on, also when the clock repeats or goes back.
+		updated_at = greatest(now(), updated_at + interval '1 microsecond')
+		-- pgx sends microseconds: a finer version ($10 false) is none the database gave.
+		where id = $1 and owner_id = $2 and updated_at = $9 and $10 returning `+entryCols+", ''",
+		e.ID, e.OwnerID, e.Title, e.Body, e.Ref, e.App, e.Readers, e.Owner, e.UpdatedAt, e.UpdatedAt.Nanosecond()%1000 == 0)
 	if err != nil {
 		return ContextEntry{}, err
 	}
 	out, err := pgx.CollectExactlyOneRow(rows, scanEntry)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ContextEntry{}, fmt.Errorf("%w: %d of %s", ErrNoEntry, e.ID, e.OwnerID)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return out, err
 	}
-	return out, err
+	var owned bool
+	if err := d.pool.QueryRow(ctx, "select exists (select 1 from context_entries where id = $1 and owner_id = $2)", e.ID, e.OwnerID).Scan(&owned); err != nil {
+		return ContextEntry{}, err
+	}
+	if owned {
+		return ContextEntry{}, fmt.Errorf("%w: %d", ErrStaleEntry, e.ID)
+	}
+	return ContextEntry{}, fmt.Errorf("%w: %d of %s", ErrNoEntry, e.ID, e.OwnerID)
 }
 
 // DeleteContextEntry deletes entry id, if the account owner owns it.
@@ -200,9 +216,21 @@ func (m *Memory) UpdateContextEntry(_ context.Context, e ContextEntry) (ContextE
 		return ContextEntry{}, err
 	}
 	old := m.entries[i]
-	e.CreatedAt, e.UpdatedAt, e.Snippet, e.Readers = old.CreatedAt, time.Now().UTC(), "", slices.Clone(e.Readers)
+	if !old.UpdatedAt.Equal(e.UpdatedAt) {
+		return ContextEntry{}, fmt.Errorf("%w: %d", ErrStaleEntry, e.ID)
+	}
+	e.CreatedAt, e.UpdatedAt, e.Snippet, e.Readers = old.CreatedAt, later(old.UpdatedAt), "", slices.Clone(e.Readers)
 	m.entries[i] = e
 	return e, nil
+}
+
+// later is now, or just after t if the clock repeats or went back.
+func later(t time.Time) time.Time {
+	now := time.Now().UTC()
+	if now.After(t) {
+		return now
+	}
+	return t.Add(time.Microsecond)
 }
 
 func (m *Memory) DeleteContextEntry(_ context.Context, id int64, owner string) error {

@@ -115,9 +115,10 @@ func run(log *slog.Logger) error {
 				return err
 			}
 		}
-		// The console is for the people who run the cell: admins change it,
-		// managers decide for their departments, auditors and viewers read it.
-		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupManagers, cellapi.GroupAuditors, cellapi.GroupViewers}); err != nil {
+		// Every account signs in to the console: the people who run the cell
+		// see it by their role, everyone else shares knowledge there (E-147).
+		// The API stays the gate.
+		if err := identity.EnsureAccess(ctx, consoleClient, nil); err != nil {
 			return err
 		}
 		// The mesh (E-56): members of cell-mesh and the admins join it with

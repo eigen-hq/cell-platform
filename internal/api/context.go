@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/eigen-hq/cell-platform/internal/store"
@@ -41,6 +42,18 @@ type contextRequest struct {
 	App     string   `json:"app"`
 	Readers []string `json:"readers"`
 }
+
+// contextChange is a change: what an entry says now and the version it
+// starts from (when the entry was last changed, as read). A new entry names
+// none: strict decoding refuses updatedAt in a contextRequest.
+type contextChange struct {
+	contextRequest
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// rfc3339 is the form of a time RFC 3339 allows; time.Parse also takes a
+// comma before the fraction and offsets up to 24:60.
+var rfc3339 = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$`)
 
 func (s *Server) contextIndex() (ContextIndex, error) {
 	if s.ContextIndex == nil {
@@ -112,6 +125,9 @@ func entryError(err error) error {
 	if errors.Is(err, store.ErrNoEntry) {
 		return errorf(http.StatusNotFound, "%v: only its owner changes an entry", err)
 	}
+	if errors.Is(err, store.ErrStaleEntry) {
+		return errorf(http.StatusConflict, "%v: read it again and change what it says now", err)
+	}
 	return err
 }
 
@@ -144,7 +160,7 @@ func (s *Server) searchContext(w http.ResponseWriter, r *http.Request, c *Caller
 		return err
 	}
 	for i := range es {
-		es[i].Body = ""
+		es[i].Body, es[i].Mine = "", es[i].OwnerID == c.ID
 	}
 	writeJSON(w, http.StatusOK, es)
 	return nil
@@ -171,16 +187,13 @@ func (s *Server) getContextEntry(w http.ResponseWriter, r *http.Request, c *Call
 	if len(es) == 0 {
 		return errorf(http.StatusNotFound, "no entry %d that %s may read", id, c.Username)
 	}
+	es[0].Mine = es[0].OwnerID == c.ID
 	writeJSON(w, http.StatusOK, es[0])
 	return nil
 }
 
 // entry checks a request and makes it the caller's entry.
-func entry(r *http.Request, c *Caller) (store.ContextEntry, error) {
-	var req contextRequest
-	if err := readJSON(r, &req); err != nil {
-		return store.ContextEntry{}, err
-	}
+func entry(req contextRequest, c *Caller) (store.ContextEntry, error) {
 	e := store.ContextEntry{
 		Title: strings.TrimSpace(req.Title), Body: strings.TrimSpace(strings.ReplaceAll(req.Body, "\x00", "�")),
 		Ref: strings.TrimSpace(req.Ref), App: req.App, Owner: c.Username, OwnerID: c.ID, Readers: slices.Compact(slices.Sorted(slices.Values(req.Readers))),
@@ -225,7 +238,11 @@ func (s *Server) createContextEntry(w http.ResponseWriter, r *http.Request, c *C
 	if err != nil {
 		return err
 	}
-	e, err := entry(r, c)
+	var req contextRequest
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	e, err := entry(req, c)
 	if err != nil {
 		return err
 	}
@@ -234,6 +251,7 @@ func (s *Server) createContextEntry(w http.ResponseWriter, r *http.Request, c *C
 		return err
 	}
 	affects(r.Context(), "context/"+strconv.FormatInt(out.ID, 10))
+	out.Mine = true
 	writeJSON(w, http.StatusCreated, out)
 	return nil
 }
@@ -247,15 +265,30 @@ func (s *Server) updateContextEntry(w http.ResponseWriter, r *http.Request, c *C
 	if err != nil {
 		return err
 	}
-	e, err := entry(r, c)
+	var req contextChange
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	e, err := entry(req.contextRequest, c)
 	if err != nil {
 		return err
 	}
-	e.ID = id
+	at, err := time.Parse(time.RFC3339Nano, req.UpdatedAt)
+	m := rfc3339.FindStringSubmatch(req.UpdatedAt)
+	if err != nil || at.IsZero() || m == nil {
+		return errorf(http.StatusBadRequest, "updatedAt: when the entry was last changed, as read (RFC 3339)")
+	}
+	// time.Parse drops what is finer than nanoseconds; such a version is
+	// none the API gave, and the zero time matches no entry.
+	if len(m[1]) > 10 && strings.Trim(m[1][10:], "0") != "" {
+		at = time.Time{}
+	}
+	e.ID, e.UpdatedAt = id, at
 	out, err := ix.UpdateContextEntry(r.Context(), e)
 	if err != nil {
 		return entryError(err)
 	}
+	out.Mine = true
 	writeJSON(w, http.StatusOK, out)
 	return nil
 }

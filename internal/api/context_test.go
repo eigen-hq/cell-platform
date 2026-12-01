@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/store"
@@ -51,7 +53,7 @@ func TestContext(t *testing.T) {
 	share := func(token, title, app string, readers ...string) string {
 		t.Helper()
 		code, body := h.do("POST", "/v0/context", token, map[string]any{"title": title, "body": title + " text.", "app": app, "readers": append([]string{}, readers...)})
-		if code != 201 || field(body, "owner") != token+"-user" {
+		if code != 201 || field(body, "owner") != token+"-user" || field(body, "mine") != true {
 			t.Fatalf("share %s: %d %v", title, code, body)
 		}
 		return field(body, "id").(string)
@@ -62,7 +64,7 @@ func TestContext(t *testing.T) {
 	}
 	h.server.ContextIndex, h.server.Actions = &store.Memory{}, &store.Memory{}
 	vpn := share("viewer", "VPN", "", "group:sales")
-	share("admin", "Wiki theme", "wiki", "*")
+	wiki := share("admin", "Wiki theme", "wiki", "*")
 	private := share("admin", "Private", "")
 
 	// A team's member reads what is shared with its department.
@@ -79,9 +81,12 @@ func TestContext(t *testing.T) {
 		t.Errorf("read by a team member: %d %v", code, body)
 	}
 
-	// Only the owner changes or deletes an entry.
+	// Only the owner changes or deletes an entry, and only as last read.
 	change := map[string]any{"title": "VPN", "body": "Hijacked.", "readers": []string{"*"}}
-	if code, _ := h.do("PUT", "/v0/context/"+vpn, "manager:sales-team", change); code != 404 {
+	_, read := h.do("GET", "/v0/context/"+vpn, "viewer", nil)
+	asRead := map[string]any{"updatedAt": field(read, "updatedAt")}
+	maps.Copy(asRead, change)
+	if code, _ := h.do("PUT", "/v0/context/"+vpn, "manager:sales-team", asRead); code != 404 {
 		t.Errorf("update by a reader: %d", code)
 	}
 	if code, _ := h.do("DELETE", "/v0/context/"+vpn, "manager:sales-team", nil); code != 404 {
@@ -96,6 +101,9 @@ func TestContext(t *testing.T) {
 		{"title": "x", "body": "x", "app": "Not An App", "readers": []string{}},
 		{"title": "x", "body": "x", "readers": []string{"team:sales"}},
 		{"title": "x", "body": "x", "readers": []string{"user:viewer-user"}},
+		{"title": "x", "body": "x", "readers": []string{}, "updatedAt": "2026-01-01T00:00:00Z"},
+		{"title": "x", "body": "x", "readers": []string{}, "updatedAt": nil},
+		{"title": "x", "body": "x", "readers": []string{}, "updatedAt": "0001-01-01T00:00:00Z"},
 	} {
 		if code, body := h.do("POST", "/v0/context", "admin", bad); code != 400 {
 			t.Errorf("%v: %d %v", bad, code, body)
@@ -126,8 +134,40 @@ func TestContext(t *testing.T) {
 		t.Errorf("an assistant shares: %d", code)
 	}
 
-	if code, body := h.do("PUT", "/v0/context/"+vpn, "viewer", change); code != 200 || field(body, "body") != "Hijacked." {
+	if code, _ := h.do("PUT", "/v0/context/"+vpn, "viewer", change); code != 400 {
+		t.Errorf("update without the version read: %d", code)
+	}
+	at, err := time.Parse(time.RFC3339Nano, field(read, "updatedAt").(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The version read and a tenth of a nanosecond is another one.
+	finer := maps.Clone(asRead)
+	finer["updatedAt"] = strings.Replace(at.Format("2006-01-02T15:04:05.000000000Z07:00"), "Z", "1Z", 1)
+	if code, _ := h.do("PUT", "/v0/context/"+vpn, "viewer", finer); code != 409 {
+		t.Errorf("update as read and a tenth of a nanosecond: %d", code)
+	}
+	if _, now := h.do("GET", "/v0/context/"+vpn, "viewer", nil); field(now, "updatedAt") != field(read, "updatedAt") {
+		t.Errorf("after a refused update: %v", now)
+	}
+	// The version read, written as no RFC 3339 time: Go's parser takes it.
+	for _, v := range []string{
+		at.In(time.FixedZone("", 24*3600)).Format(time.RFC3339Nano),
+		strings.Replace(at.In(time.FixedZone("", 3600)).Format(time.RFC3339Nano), "+01:00", "+00:60", 1),
+		strings.Replace(at.Format(time.RFC3339Nano), ".", ",", 1),
+	} {
+		bad := maps.Clone(asRead)
+		bad["updatedAt"] = v
+		if code, _ := h.do("PUT", "/v0/context/"+vpn, "viewer", bad); code != 400 {
+			t.Errorf("update as read at %s: %d", v, code)
+		}
+	}
+	if code, body := h.do("PUT", "/v0/context/"+vpn, "viewer", asRead); code != 200 || field(body, "body") != "Hijacked." {
 		t.Errorf("update by the owner: %d %v", code, body)
+	}
+	// Another tab's change on what the entry said before is refused.
+	if code, _ := h.do("PUT", "/v0/context/"+vpn, "viewer", asRead); code != 409 {
+		t.Errorf("a stale update: %d", code)
 	}
 	if got := titles("none", "?q=hijack"); got != "VPN" {
 		t.Errorf("after sharing with everyone: %q", got)
@@ -147,10 +187,15 @@ func TestContext(t *testing.T) {
 	if got := titles("later:admin", ""); got != "Wiki theme" {
 		t.Errorf("a later admin-user reads: %q", got)
 	}
-	if code, _ := h.do("PUT", "/v0/context/"+private, "later:admin", change); code != 404 {
+	if code, _ := h.do("PUT", "/v0/context/"+private, "later:admin", asRead); code != 404 {
 		t.Errorf("update by a later admin-user: %d", code)
 	}
 	if code, _ := h.do("DELETE", "/v0/context/"+private, "later:admin", nil); code != 404 {
 		t.Errorf("delete by a later admin-user: %d", code)
+	}
+	for token, mine := range map[string]bool{"admin": true, "later:admin": false} {
+		if code, body := h.do("GET", "/v0/context/"+wiki, token, nil); code != 200 || field(body, "mine") != mine {
+			t.Errorf("%s reads its mine: %d %v", token, code, body)
+		}
 	}
 }

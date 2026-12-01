@@ -19,12 +19,13 @@
   import Backups from "./views/Backups.svelte";
   import Changes from "./views/Changes.svelte";
   import Home from "./views/Home.svelte";
+  import Knowledge from "./views/Knowledge.svelte";
   import Machines from "./views/Machines.svelte";
   import Organization from "./views/Organization.svelte";
 
   const cell = location.hostname.replace(/^console\./, "");
 
-  let screen = $state<{ kind: "loading" } | { kind: "error"; message: string } | { kind: "refused"; me: Caller } | { kind: "ready"; me: Caller }>({ kind: "loading" });
+  let screen = $state<{ kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; me: Caller }>({ kind: "loading" });
   let path = $state(location.pathname);
   // The first part of the path picks the view; the rest is the view's (for
   // example /apps/<name> opens that app).
@@ -48,6 +49,8 @@
       not: "You see the state of the cell: apps, changes, backups and machines. People, agents and what runs inside the apps are for admins (cell-admins), as are all changes.",
     },
   };
+  // People without a role run nothing; they share knowledge (E-147).
+  const runs = $derived(role in roles);
 
   // Counts on the tabs, from the same API the views read.
   let counts = $state<{ apps?: number; machines?: number; waiting?: number; working?: number; asking?: number }>({});
@@ -71,7 +74,7 @@
     }
   }
   $effect(() => {
-    if (screen.kind !== "ready") return;
+    if (screen.kind !== "ready" || !runs) return;
     void path; // a move to another view counts again
     count();
     const t = setInterval(count, 30000);
@@ -79,12 +82,14 @@
   });
 
   type Tab = { href: string; label: string; icon: IconName; count?: number; live?: boolean };
-  const tabs = $derived<Tab[]>([
+  const knowledge: Tab = { href: "/knowledge", label: "Knowledge", icon: "draft" };
+  const tabs = $derived<Tab[]>(!runs ? [knowledge] : [
     { href: "/", label: "Overview", icon: "overview" },
     { href: "/apps", label: "Apps", icon: "apps", count: counts.apps },
     { href: "/machines", label: "Machines", icon: "server", count: counts.machines },
     { href: "/backups", label: "Backups", icon: "backups" },
     { href: "/changes", label: "Changes", icon: "changes", count: counts.waiting || undefined },
+    knowledge,
     // Viewers read the state of the cell only (E-63): no agents, no people.
     ...(admin ? [{ href: "/agents", label: "Agents", icon: "agents", count: (counts.working ?? 0) + (counts.asking ?? 0) || undefined, live: !!counts.working } as Tab] : []),
   ]);
@@ -125,14 +130,14 @@
         path = location.pathname; // the login came back to the page it left
         if (!token()) await signIn();
         const me = must(await api.GET("/v0/whoami"));
-        screen = me.role in roles ? { kind: "ready", me } : { kind: "refused", me };
+        screen = { kind: "ready", me };
       } catch (e) {
         screen = { kind: "error", message: e instanceof Error ? e.message : String(e) };
       }
     })();
   });
 
-  const current = (href: string) => (href === "/" ? section === "/" : section === href);
+  const current = (href: string) => !runs || (href === "/" ? section === "/" : section === href);
 </script>
 
 <svelte:document onclick={() => (menu = false)} />
@@ -143,11 +148,6 @@
   <Notice title="Something went wrong">
     <p>{screen.message}</p>
     <Button onclick={() => leave(signIn)}>Sign in again</Button>
-  </Notice>
-{:else if screen.kind === "refused"}
-  <Notice title="This console is for the people who run the cell">
-    <p>You are signed in as {screen.me.username}, but you are in none of cell-viewers (read), cell-auditors (read the record), cell-managers (decide for departments) and cell-admins (run). Ask an admin for access.</p>
-    <Button kind="outline" onclick={() => leave(signOut)}>Sign out</Button>
   </Notice>
 {:else}
   {@const me = screen.me}
@@ -170,7 +170,7 @@
         {#if menu}
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class="menu" onclick={(e) => e.stopPropagation()}>
-            <p class="who"><strong>{me.username}</strong><span>{roles[role]?.is}</span></p>
+            <p class="who"><strong>{me.username}</strong><span>{roles[role]?.is ?? "Shares knowledge with the cell"}</span></p>
             {#if admin || role === "auditor"}<a href="/organization"><Icon name="users" />Organization</a>{/if}
             {#if admin || role === "auditor"}<a href="/audit"><Icon name="logs" />Audit log</a>{/if}
             <button onclick={() => { assistant = true; menu = false; }}><Icon name="spark" />Your assistant</button>
@@ -182,10 +182,12 @@
     </div>
   </header>
   <main class="page" class:wide={!rest}>
-    {#if !admin}
+    {#if runs && !admin && section !== "/knowledge"}
       <p class="readonly" role="status"><Icon name="eye" size={14} />{roles[role]?.not}</p>
     {/if}
-    {#if section === "/apps"}
+    {#if !runs || section === "/knowledge"}
+      <Knowledge {me} seesApps={runs} />
+    {:else if section === "/apps"}
       <Apps open={rest} {admin} />
     {:else if section === "/changes"}
       <Changes open={rest} {admin} />
