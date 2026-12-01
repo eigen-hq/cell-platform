@@ -42,6 +42,7 @@ var clusterWide = map[string][]string{
 		"cell.internal/changerequests:get,list,watch,create,update",
 		"cell.internal/tasks:get,list,watch,create", "cell.internal/tasks/status:update",
 		"cell.internal/agents:get,list,watch",
+		"cell.internal/remoteagents:get,list,create,update,delete",
 		"/namespaces:get", "/nodes:get,list",
 	},
 	// The kubelet's /metrics/* on every machine (E-87).

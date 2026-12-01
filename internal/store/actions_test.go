@@ -12,6 +12,7 @@ import (
 type actions interface {
 	StartAction(ctx context.Context, a Action) (int64, error)
 	EndAction(ctx context.Context, id int64, at time.Time, outcome, detail string, targets []string) error
+	AddTargets(ctx context.Context, id int64, targets []string) error
 	RecordAction(ctx context.Context, a Action) (bool, error)
 	Actions(ctx context.Context, f ActionFilter) ([]Action, error)
 }
@@ -49,8 +50,21 @@ func testActions(t *testing.T, s actions) {
 	if got, _ := s.Actions(ctx, ActionFilter{Limit: 10}); len(got) != 1 || got[0].Outcome != "" || got[0].EndedAt != nil {
 		t.Fatalf("open action: %+v", got)
 	}
+	// A target added while it is open is there at once, and only once.
+	if err := s.AddTargets(ctx, id, []string{"user/bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.Actions(ctx, ActionFilter{Target: "user/bob", Limit: 10}); len(got) != 1 {
+		t.Fatalf("by target: %+v", got)
+	}
+	if got, _ := s.Actions(ctx, ActionFilter{Task: "other", Target: "user/bob", Limit: 10}); len(got) != 0 {
+		t.Fatalf("by another task: %+v", got)
+	}
 	if err := s.EndAction(ctx, id, at.Add(time.Second), Succeeded, "", []string{"user/bob", "cell"}); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.AddTargets(ctx, id, []string{"user/carol"}); !errors.Is(err, ErrNoAction) {
+		t.Errorf("targets of an ended action: %v", err)
 	}
 	if err := s.EndAction(ctx, id, at.Add(time.Second), Failed, "again", nil); !errors.Is(err, ErrNoAction) {
 		t.Errorf("second end: %v", err)

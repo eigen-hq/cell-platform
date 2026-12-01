@@ -43,6 +43,11 @@ type TaskSpec struct {
 	// +kubebuilder:validation:MaxLength=65536
 	Input     string    `json:"input,omitempty"`
 	Requester Requester `json:"requester"`
+	// Agent is the only agent that may take the task: the one a caller
+	// addressed over A2A (E-145). Empty lets any agent that takes such
+	// tasks claim it.
+	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`
+	Agent string `json:"agent,omitempty"`
 }
 
 type TaskStatus struct {
@@ -80,6 +85,51 @@ type TaskStatus struct {
 	// records it as it accepts the receipt, and a later answer or reply
 	// leaves it.
 	Received map[string]string `json:"received,omitempty"`
+	// Runs are the task's ended runs, oldest first: a reply to an answered
+	// task starts a new run, and A2A shows each run as a task of its own
+	// (E-145). Only the last MaxRuns are kept.
+	// +kubebuilder:validation:MaxItems=20
+	Runs []TaskRun `json:"runs,omitempty"`
+}
+
+// MaxRuns is the most ended runs a task keeps (status.runs MaxItems).
+const MaxRuns = 20
+
+// TaskRun is how one run of a task ended.
+type TaskRun struct {
+	// +kubebuilder:validation:Minimum=1
+	Number     int32        `json:"number"`
+	Phase      RunPhase     `json:"phase"`
+	Stopped    bool         `json:"stopped,omitempty"`
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+	// Result is the start of the run's result.
+	// +kubebuilder:validation:MaxLength=4096
+	Result string `json:"result,omitempty"`
+}
+
+// Run is the number of the task's current run, from 1.
+func (s *TaskStatus) Run() int32 {
+	if len(s.Runs) == 0 {
+		return 1
+	}
+	return s.Runs[len(s.Runs)-1].Number + 1
+}
+
+// EndRun keeps how the current run ended before a reply starts the next:
+// a run that waits for input goes on instead. It drops the oldest run past
+// MaxRuns.
+func (s *TaskStatus) EndRun() {
+	if s.Phase != RunSucceeded && s.Phase != RunFailed {
+		return
+	}
+	result := []rune(s.Result)
+	if len(result) > 4096 {
+		result = result[:4096]
+	}
+	s.Runs = append(s.Runs, TaskRun{Number: s.Run(), Phase: s.Phase, Stopped: s.Stopped != nil, FinishedAt: s.FinishedAt, Result: string(result)})
+	if len(s.Runs) > MaxRuns {
+		s.Runs = s.Runs[len(s.Runs)-MaxRuns:]
+	}
 }
 
 // MaxSteps is the most steps a task holds (status.steps MaxItems): it

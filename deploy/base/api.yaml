@@ -37,6 +37,10 @@ rules:
   - apiGroups: [cell.internal]
     resources: [agents]
     verbs: [get, list, watch]
+  # Remote agents (E-146): an admin registers them through the API.
+  - apiGroups: [cell.internal]
+    resources: [remoteagents]
+    verbs: [get, list, create, update, delete]
   # Checking a manifest before anyone approves it: dry runs only, see the
   # policy cell-api-dry-run below.
   - apiGroups: [cell.internal]
@@ -225,8 +229,8 @@ spec:
     - name: api
       expression: "request.userInfo.username == 'system:serviceaccount:cell-system:cell-api'"
   validations:
-    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail'] && object.type == 'Opaque'"
-      message: "in cell-system the platform API only creates the request for a new backup target, the model provider and the mail server"
+    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail', 'cell-remote-agents'] && object.type == 'Opaque'"
+      message: "in cell-system the platform API only creates the request for a new backup target, the model provider, the mail server and the remote agents' tokens"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -456,3 +460,30 @@ spec:
               service:
                 name: cell-api
                 port: {name: http}
+---
+# The remote agents' tokens (E-146): the API alone reads them, to call each
+# remote agent with its own.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cell-api-remote-agents
+  namespace: cell-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [cell-remote-agents]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cell-api-remote-agents
+  namespace: cell-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cell-api-remote-agents
+subjects:
+  - kind: ServiceAccount
+    name: cell-api
+    namespace: cell-system

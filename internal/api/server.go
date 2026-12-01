@@ -56,12 +56,21 @@ var granted = map[string]map[string]bool{
 
 // Caller is the authenticated user of a request.
 type Caller struct {
+	// ID is the account's id, which a later account of the same name does
+	// not get.
+	ID       string   `json:"-"`
 	Username string   `json:"username"`
 	Role     string   `json:"role"`
 	Groups   []string `json:"groups"`
+	// Via is ViaAssistant for a call of the person's own assistant.
+	Via string `json:"via,omitempty"`
 	// Checked is when the identity last vouched for the login; zero when not known.
 	Checked time.Time `json:"-"`
 }
+
+// ViaAssistant marks a call a person's assistant makes through the MCP
+// gateway (E-141).
+const ViaAssistant = "assistant"
 
 // RoleOf maps identity groups to an API role: admins may do everything,
 // managers decide on their departments' changes, auditors read the record,
@@ -105,6 +114,9 @@ type Identity interface {
 	ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (authentik.Group, error)
 	GetMail(ctx context.Context) (*authentik.Mail, error)
 	InviteUser(ctx context.Context, username string, valid time.Duration) (authentik.Invite, error)
+	CheckAccess(ctx context.Context, app, username string) (bool, error)
+	AssistantSignIns(ctx context.Context, username, client string) (int, error)
+	SignOutAssistants(ctx context.Context, username, client string) (int, error)
 }
 
 type Server struct {
@@ -123,6 +135,9 @@ type Server struct {
 	// Actions records every changing call and what the operator ran; nil
 	// records nothing.
 	Actions Actions
+	// ContextIndex keeps what people share with people and agents (E-147);
+	// nil answers 503.
+	ContextIndex ContextIndex
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -130,6 +145,8 @@ type Server struct {
 	// (GET /v0/login); Console, if set, is served on its own host.
 	Login   *Login
 	Console *Console
+	// A2A, if set, serves each agent's A2A card (E-145).
+	A2A *A2A
 	// Join, if set, lets more machines join the cell; a local cell has none.
 	Join *Join
 	// CheckMail checks a mail server before it is taken; nil means a real
@@ -154,8 +171,12 @@ type Server struct {
 	Metrics string
 	Now     func() time.Time
 	Log     *slog.Logger
+	// AppTools is the MCP gateway's listener for the API (E-143); empty
+	// means the one in the cell.
+	AppTools string
 
-	grown grown
+	grown  grown
+	rights rights
 	// mailMu keeps a new mail password and a person's lock, removal or
 	// second-factor reset apart, so none is made after its revocation, and
 	// an invite and a change of the address it goes to.
@@ -253,6 +274,22 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/nodes/join.sh", "", s.joinScript},
 		{"GET", "/v0/backup-target", RoleViewer, s.getBackupTarget},
 		{"PUT", "/v0/backup-target", RoleAdmin, s.setBackupTarget},
+		{"GET", "/v0/apps/{name}/tools", RoleAgent, s.listAppTools},
+		{"POST", "/v0/apps/{name}/tools/{tool}", RoleAgent, s.callAppTool},
+		{"GET", "/v0/me/assistants", RoleNone, s.getAssistants},
+		{"DELETE", "/v0/me/assistants", RoleNone, s.signOutAssistants},
+		{"GET", "/v0/agents/{name}/a2a/.well-known/agent-card.json", "", s.agentCard},
+		{"POST", "/v0/agents/{name}/a2a", RoleAdmin, s.callAgent},
+		{"GET", "/v0/remote-agents", RoleAgent, s.listRemoteAgents},
+		{"PUT", "/v0/remote-agents/{name}", RoleAdmin, s.setRemoteAgent},
+		{"DELETE", "/v0/remote-agents/{name}", RoleAdmin, s.removeRemoteAgent},
+		{"POST", "/v0/remote-agents/{name}/messages", RoleAgent, s.sendRemoteMessage},
+		{"GET", "/v0/remote-agents/{name}/tasks/{id}", RoleAgent, s.getRemoteTask},
+		{"GET", "/v0/context", RoleNone, s.searchContext},
+		{"POST", "/v0/context", RoleNone, s.createContextEntry},
+		{"GET", "/v0/context/{id}", RoleNone, s.getContextEntry},
+		{"PUT", "/v0/context/{id}", RoleNone, s.updateContextEntry},
+		{"DELETE", "/v0/context/{id}", RoleNone, s.deleteContextEntry},
 	}
 }
 
@@ -304,6 +341,10 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 					return
 				}
 				s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "needs role %s, you are %s", rt.role, c.Role))
+				return
+			}
+			if c.Via == ViaAssistant && !forAssistants(rt) {
+				s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "an assistant may not call %s %s: do it in the console", rt.method, rt.path))
 				return
 			}
 			if c.Role == RoleAgent {

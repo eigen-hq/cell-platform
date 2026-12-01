@@ -42,6 +42,8 @@
     onstep,
   }: { task: string; blocks: Block[]; title: (app: string) => string; byName: Map<string, App>; onstep: (n: number) => void } = $props();
 
+  // True as the API reads a flag (Go's strconv.ParseBool).
+  const yes = (v?: string) => ["1", "t", "T", "TRUE", "true", "True"].includes(v ?? "");
   // A reading again of what the step read; now drops a chart's end.
   async function read(b: Block, now: boolean): Promise<Got> {
     const r = b.read;
@@ -53,7 +55,8 @@
       case "appUsage":
       case "nodeUsage": {
         const span = (spans.find((s) => s[0] === p.range)?.[0] ?? "24h") as Span;
-        const at = now ? undefined : (p.end ?? r.at);
+        // An empty end is no end: the API read up to the step.
+        const at = now ? undefined : p.end || r.at;
         const params = { path: { name }, query: { range: span, ...(at ? { end: at } : {}) } };
         const [u, cs] = await Promise.all([
           r.operation === "appUsage" ? api.GET("/v0/apps/{name}/usage", { params }) : api.GET("/v0/nodes/{name}/usage", { params }),
@@ -77,7 +80,7 @@
           ...(p.pod ? { pod: p.pod } : {}),
           ...(p.container ? { container: p.container } : {}),
           ...(Number(p.tail) > 0 ? { tail: Number(p.tail) } : {}),
-          ...(p.previous === "true" ? { previous: true } : {}),
+          ...(yes(p.previous) ? { previous: true } : {}),
         };
         const text = textOf(await api.GET("/v0/apps/{name}/logs", { params: { path: { name }, query }, parseAs: "text" }));
         return { kind: "log", lines: text.split("\n").filter((l, i, all) => l || i < all.length - 1) };
@@ -98,11 +101,14 @@
   const keyOf = (b: Block) => `${task}/${b.id}/${b.step}`;
   async function load(b: Block, now: boolean) {
     const key = keyOf(b);
-    shown[key] = { ...(shown[key] ?? {}), now, busy: true };
+    // The data and its label change together, once the new read is there;
+    // a failed read keeps the last chart and its toggle.
+    const was = shown[key] ?? { now };
+    shown[key] = { ...was, failed: undefined, busy: true };
     try {
       shown[key] = { got: await read(b, now), now, busy: false };
     } catch (e) {
-      shown[key] = { failed: e instanceof Error ? e.message : String(e), now, busy: false };
+      shown[key] = { ...was, failed: e instanceof Error ? e.message : String(e), busy: false };
     }
   }
   $effect(() => {
@@ -134,7 +140,7 @@
       case "Containers":
         return b.container ? `Container ${b.container}` : "Containers";
       case "LogExcerpt":
-        return `Log of ${p.container ?? p.pod ?? title(p.name ?? "")}${p.previous === "true" ? ", the run before" : ""}`;
+        return `Log of ${p.container ?? p.pod ?? title(p.name ?? "")}${yes(p.previous) ? ", the run before" : ""}`;
       case "Events":
         return "What the cluster said";
       case "Change":
@@ -217,8 +223,9 @@
 
       {#if s?.failed}
         <p class="failed"><Icon name="alert" size={14} stroke={2} />{s.failed}</p>
-      {:else if !g}
-        <div class="wait" aria-label="Reading"><span></span><span></span><span></span></div>
+      {/if}
+      {#if !g}
+        {#if !s?.failed}<div class="wait" aria-label="Reading"><span></span><span></span><span></span></div>{/if}
       {:else if g.kind === "usage"}
         {@const cpu = series(g.usage, "cpu")}
         {@const memory = series(g.usage, "memory")}

@@ -52,6 +52,8 @@ type fakeIdentity struct {
 	// factors counts the second factors of each person.
 	factors map[string]int
 	policy  authentik.LoginPolicy
+	// access holds who passes which app's login, as {username, app}.
+	access map[[2]string]bool
 	// made counts the accounts made, for their fixed ids.
 	made int
 	// inviting and release, if set, hold InviteUser before it reads the
@@ -286,6 +288,8 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 				return &Caller{Username: opsAccount, Role: RoleAgent, Groups: []string{GroupAgents}}, nil
 			case "auditor":
 				return &Caller{Username: "auditor-user", Role: RoleAuditor, Groups: []string{GroupAuditors}}, nil
+			case "assistant":
+				return &Caller{Username: "admin-user", Role: RoleAdmin, Groups: []string{GroupAdmins}, Via: ViaAssistant}, nil
 			}
 			// manager:<group>,...: a manager directly in these groups;
 			// agent-<name>: the account of Agent <name> with UID <name>-1;
@@ -1043,17 +1047,19 @@ func jwt(claims map[string]any) string {
 func TestTokens(t *testing.T) {
 	calls := 0
 	accept := map[string]bool{}
+	groups := `["staff","cell-agents"]`
 	userinfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if !accept[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_, _ = io.WriteString(w, `{"preferred_username":"alice","groups":["staff","cell-agents"]}`)
+		_, _ = io.WriteString(w, `{"sub":"u1","preferred_username":"alice","groups":`+groups+`}`)
 	}))
 	defer userinfo.Close()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	tokens := &Tokens{UserinfoURL: userinfo.URL, ClientIDs: []string{"cell-api", "cell-console"}, HTTP: userinfo.Client(), TTL: 30 * time.Second, Now: func() time.Time { return now }}
+	tokens := &Tokens{UserinfoURL: userinfo.URL, ClientIDs: []string{"cell-api", "cell-console"}, Assistant: "cell-mcp",
+		HTTP: userinfo.Client(), TTL: 30 * time.Second, Now: func() time.Time { return now }}
 	exp := float64(now.Add(time.Hour).Unix())
 	good := jwt(map[string]any{"aud": "cell-api", "exp": exp})
 	otherApp := jwt(map[string]any{"aud": "forgejo", "exp": exp})
@@ -1063,7 +1069,7 @@ func TestTokens(t *testing.T) {
 	accept[good], accept[otherApp], accept[gateway], accept[console] = true, true, true, true
 
 	c, err := tokens.Check(context.Background(), good)
-	if err != nil || c.Username != "alice" || c.Role != RoleAgent {
+	if err != nil || c.Username != "alice" || c.ID != "u1" || c.Role != RoleAgent {
 		t.Fatalf("good token: %+v %v", c, err)
 	}
 	checked := now
@@ -1079,10 +1085,16 @@ func TestTokens(t *testing.T) {
 	if _, err := tokens.Check(context.Background(), otherApp); err == nil || !strings.Contains(err.Error(), "not for [cell-api cell-console]") {
 		t.Errorf("token of another app: %v", err)
 	}
-	if _, err := tokens.Check(context.Background(), gateway); err == nil {
-		t.Error("token of the MCP gateway accepted")
+	// A token for the MCP gateway is an assistant's (E-141), never an
+	// agent's account's.
+	if _, err := tokens.Check(context.Background(), gateway); err == nil || !strings.Contains(err.Error(), "agent's account") {
+		t.Errorf("token of the MCP gateway for an agent's account: %v", err)
 	}
-	if c, err := tokens.Check(context.Background(), console); err != nil || c.Username != "alice" {
+	groups = `["staff"]`
+	if c, err := tokens.Check(context.Background(), gateway); err != nil || c.Via != ViaAssistant || c.Username != "alice" {
+		t.Errorf("token of the MCP gateway for a person: %+v %v", c, err)
+	}
+	if c, err := tokens.Check(context.Background(), console); err != nil || c.Username != "alice" || c.Via != "" {
 		t.Errorf("console token: %+v %v", c, err)
 	}
 	if _, err := tokens.Check(context.Background(), revoked); err == nil {
@@ -1091,7 +1103,7 @@ func TestTokens(t *testing.T) {
 	if _, err := tokens.Check(context.Background(), "not-a-jwt"); err == nil {
 		t.Error("garbage accepted")
 	}
-	if calls != 4 {
+	if calls != 6 {
 		t.Errorf("userinfo calls %d: the audience must be checked first", calls)
 	}
 }

@@ -26,6 +26,8 @@ export type Cell = {
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
   actions: S["Action"][];
+  context: Omit<S["ContextEntry"], "mine">[];
+  remoteAgents: S["RemoteAgent"][];
 };
 
 const GB = 1024 ** 3;
@@ -319,6 +321,16 @@ export function cell(now: number, domain: string): Cell {
     { id: "n-04", scope: { kind: "cell", name: "" }, text: "m3 is the small machine; do not place new apps there.", writerKind: "person", writer: "jonas", createdAt: at(11 * DAY), retiredAt: at(2 * DAY), retiredBy: "anna" },
   ];
 
+  // What people shared (E-147), newest first; anna is the one signed in.
+  const context: Cell["context"] = [
+    { id: "7", title: "Restarting Nextcloud during work hours", app: "nextcloud", owner: "anna", readers: ["*"], body: "Restarts only after 18:00: the team edits documents in Nextcloud all day.\nIf it must restart earlier, say so in the team chat ten minutes before.", createdAt: at(2 * HOUR), updatedAt: at(2 * HOUR) },
+    { id: "6", title: "Onboarding a new colleague", owner: "jonas", readers: ["*"], body: "Create the account in Organization, add the department, then send the welcome mail from the template.", ref: `https://outline.${domain}/doc/onboarding`, createdAt: at(3 * DAY), updatedAt: at(DAY) },
+    { id: "5", title: "Release checklist for Forgejo", app: "forgejo", owner: "mira", readers: ["group:engineering"], body: "Tag from main only. Wait for the backup of the night before. Announce the release in #engineering.", createdAt: at(4 * DAY), updatedAt: at(4 * DAY) },
+    { id: "4", title: "Restoring a Paperless document", app: "paperless", owner: "anna", readers: ["group:cell-admins"], body: "Restore the nightly backup next to the app, copy the one document over, then delete the copy.", createdAt: at(6 * DAY), updatedAt: at(6 * DAY) },
+    { id: "3", title: "Brand guidelines", owner: "lea", readers: ["*"], ref: `https://outline.${domain}/doc/brand`, createdAt: at(12 * DAY), updatedAt: at(12 * DAY) },
+    { id: "2", title: "My notes on the office VPN", owner: "anna", readers: [], body: "The VPN profile lives in Vaultwarden under Office VPN.", createdAt: at(20 * DAY), updatedAt: at(20 * DAY) },
+  ];
+
   const users: S["User"][] = [
     { username: "anna", name: "Anna Weber", email: "anna@example.com", groups: ["cell-admins", "engineering"], active: true, lastLogin: at(2 * HOUR) },
     { username: "jonas", name: "Jonas Keller", email: "jonas@example.com", groups: ["cell-admins", "finance"], active: true, lastLogin: at(DAY) },
@@ -395,6 +407,7 @@ export function cell(now: number, domain: string): Cell {
   };
 
   return {
+    remoteAgents: [{ name: "supplier-desk", url: "https://agents.supplier.example/a2a", description: "The supplier's order desk: stock, delivery dates and order status.", agents: ["ops"], credential: true }],
     apps,
     catalog,
     changes,
@@ -403,6 +416,7 @@ export function cell(now: number, domain: string): Cell {
     tasks,
     items,
     notes,
+    context,
     users,
     groups,
     pods,

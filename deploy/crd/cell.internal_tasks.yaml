@@ -59,6 +59,13 @@ spec:
             type: object
           spec:
             properties:
+              agent:
+                description: |-
+                  Agent is the only agent that may take the task: the one a caller
+                  addressed over A2A (E-145). Empty lets any agent that takes such
+                  tasks claim it.
+                pattern: ^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$
+                type: string
               app:
                 description: |-
                   App to diagnose, the name the packaged app gets, or the app an ask is
@@ -317,6 +324,47 @@ spec:
                   plain text.
                 maxLength: 16384
                 type: string
+              runs:
+                description: |-
+                  Runs are the task's ended runs, oldest first: a reply to an answered
+                  task starts a new run, and A2A shows each run as a task of its own
+                  (E-145). Only the last MaxRuns are kept.
+                items:
+                  description: TaskRun is how one run of a task ended.
+                  properties:
+                    finishedAt:
+                      format: date-time
+                      type: string
+                    number:
+                      format: int32
+                      minimum: 1
+                      type: integer
+                    phase:
+                      description: Lifecycle of Backup, Restore, ChangeRequest and
+                        Task.
+                      enum:
+                      - Pending
+                      - WaitingForApproval
+                      - WaitingForInput
+                      - Running
+                      - Completed
+                      - Failed
+                      - Succeeded
+                      - RolledBack
+                      - Rejected
+                      type: string
+                    result:
+                      description: Result is the start of the run's result.
+                      maxLength: 4096
+                      type: string
+                    stopped:
+                      type: boolean
+                  required:
+                  - number
+                  - phase
+                  type: object
+                maxItems: 20
+                type: array
               startedAt:
                 format: date-time
                 type: string

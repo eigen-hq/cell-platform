@@ -143,6 +143,7 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 			return ctrl.Result{}, err
 		}
 		if why == "" {
+			t.Status.EndRun()
 			t.Status.Phase, t.Status.FinishedAt = cellv1.RunPending, nil
 			t.Status.Reply = &cellv1.TaskReply{By: operatorName, At: metav1.NewTime(r.now()), Text: text, Change: cr.Name}
 			if err := r.Status().Update(ctx, &t); err != nil {
