@@ -4,7 +4,7 @@ What the platform can do today and how it is verified. One line per capability: 
 
 ## Overview
 
-- Last updated: 2026-11-30
+- Last updated: 2026-12-01
 - `make demo` runs the target demo against the local cell (steps 2 to 6, each an end-to-end test with a log); step 1 on a fresh VM is `make vm-test`
 - Open questions are in `decisions.md`
 
@@ -43,8 +43,8 @@ Status 2026-11-19:
 | Database backups and WAL encrypted in the cell (E-67) | `TestGatewayProxy`, `TestArchiveStores`, `TestPlainArchiveIsEncryptedByTheNextBackup`, `TestUnrecordedBaseBackupFailsAfterAWhile`, `TestLateRecordedBaseBackupCompletes`, `TestUnconfirmedBackupAfterASwitchFails`, `TestStoppedAppGetsNewBackupResources`, `TestPlainArchiveIsBackedUpAtOnce`, `TestScheduledBackup` | built; not yet: `make e2e` on a fresh cell, `make dr-test`, installer rerun on the two VPS cells (daily run) |
 | Backup targets over https only (E-68) | `internal/cell/testdata/endpoints.txt` (30 cases) with `go test ./internal/cell` and `deploy/lib_test.sh`, `go test ./internal/api`, envtest `TestBackupTargetCheck`, `npm run check`, `bash -n`, `shellcheck` | built; not yet: `make e2e` with `CELL_BACKUP_S3_PRIVATE_NETWORK=true` (`TestBootstrapIdempotent`), installer rerun on the two VPS cells (daily run) |
 | A target named again by the installer goes through the operator (E-69) | `deploy/lib_test.sh` with fake `kubectl`, `bash -n`, `shellcheck`, envtest `TestBackupTargetCheck` | built; not yet: `make e2e` (`TestBootstrapIdempotent`), installer reruns on the two VPS cells (daily run) |
-| Backup targets SFTP (Storage Box), WebDAV and SMB in the console and through the API (E-121) | `go test ./internal/cell`, `go test ./internal/api`, envtest `TestBackupTargetSFTP`, `TestScanHostKeys`, `TestCheckJob`; `npm run check`; form on `make console-mock` | open: backup and restore through a real Storage Box, also of a database (A-13); SMB and WebDAV against real servers; the view in both tones on the VPS |
-| The installer takes only an S3 bucket or no backup target (E-123) | `deploy/lib_test.sh`, `bash -n`; `CELL_BACKUP_PATH` or `CELL_BACKUP_RCLONE_CONFIG` stops `bootstrap.sh` before any change | the test cell still runs on `/var/lib/cell-backups` until the Storage Box replaces it |
+| Backup targets SFTP (Storage Box), WebDAV and SMB in the console and through the API (E-121) | `go test ./internal/cell`, `go test ./internal/api`, envtest `TestBackupTargetSFTP`, `TestScanHostKeys`, `TestCheckJob`; `npm run check`; form on `make console-mock`; on the test cell (2026-12-01) a Hetzner Storage Box on port 22: check passed with its host key, the first backups of Nextcloud and Forgejo (volumes and database) and continuous WAL archiving went to it, and a scratch pod read Nextcloud back from it: `restic restore` of the volume (900 MiB) plus `restic check --read-data` without errors, `barman-cloud-restore` of the database and `barman-cloud-wal-restore` of a WAL segment | open: a restore change through the operator from the box; SMB and WebDAV against real servers; the view in both tones on the VPS |
+| The installer takes only an S3 bucket or no backup target (E-123) | `deploy/lib_test.sh`, `bash -n`; `CELL_BACKUP_PATH` or `CELL_BACKUP_RCLONE_CONFIG` stops `bootstrap.sh` before any change | the test cell moved from `/var/lib/cell-backups` to the Storage Box on 2026-12-01; the gateway still reads a folder or rclone target an installer wrote, until no cell uses one |
 
 ### Cell across several machines
 
