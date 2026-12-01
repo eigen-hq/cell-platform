@@ -289,6 +289,8 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/remote-agents", RoleAgent, s.listRemoteAgents},
 		{"PUT", "/v0/remote-agents/{name}", RoleAdmin, s.setRemoteAgent},
 		{"DELETE", "/v0/remote-agents/{name}", RoleAdmin, s.removeRemoteAgent},
+		{"POST", "/v0/agents/{name}/messages", RoleAgent, s.askAgent},
+		{"GET", "/v0/agents/{name}/tasks/{id}", RoleAgent, s.getAgentTask},
 		{"POST", "/v0/remote-agents/{name}/messages", RoleAgent, s.sendRemoteMessage},
 		{"GET", "/v0/remote-agents/{name}/tasks/{id}", RoleAgent, s.getRemoteTask},
 		{"GET", "/v0/mcp-servers", RoleAgent, s.listMCPServers},
@@ -392,6 +394,9 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				err = mayTake(a, task.Kind, task.App)
 				if err == nil {
 					err = mayCall(a, rt.method, rt.path)
+				}
+				if err == nil {
+					err = s.ancestorsMay(ctx, task, rt.method, rt.path)
 				}
 				if err == nil && strings.HasPrefix(rt.path, "/v0/apps/{name}") && r.PathValue("name") != task.App {
 					err = errorf(http.StatusForbidden, "task %s is about app %s, not %s", task.Name, task.App, r.PathValue("name"))

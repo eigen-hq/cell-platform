@@ -66,6 +66,15 @@ spec:
                   tasks claim it.
                 pattern: ^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$
                 type: string
+              ancestors:
+                description: |-
+                  Ancestors are the agents of the tasks above this one, the nearest
+                  last: a call is allowed only if each of them may make it too.
+                items:
+                  maxLength: 30
+                  type: string
+                maxItems: 3
+                type: array
               app:
                 description: |-
                   App to diagnose, the name the packaged app gets, or the app an ask is
@@ -87,6 +96,10 @@ spec:
                 - diagnose
                 - package
                 - ask
+                type: string
+              parent:
+                description: Parent is the task whose agent asked for this one (E-165).
+                maxLength: 253
                 type: string
               requester:
                 properties:

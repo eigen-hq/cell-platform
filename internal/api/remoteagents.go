@@ -143,10 +143,9 @@ func (s *Server) listRemoteAgents(w http.ResponseWriter, r *http.Request, _ *Cal
 	if err != nil {
 		return err
 	}
-	a := agentOf(r.Context())
 	out := []remoteAgentView{}
 	for i := range list.Items {
-		if ra := &list.Items[i]; a == nil || ra.Spec.Allows(a.Name) {
+		if ra := &list.Items[i]; allowed(r.Context(), ra.Spec.Allows) {
 			out = append(out, remoteView(ra, creds))
 		}
 	}
@@ -285,7 +284,7 @@ func (s *Server) remote(ctx context.Context, name string) (*cellv1.RemoteAgent, 
 		return nil, remoteCred{}, err
 	}
 	// An agent not listed learns nothing of it, as in the list.
-	if a := agentOf(ctx); err != nil || !ra.DeletionTimestamp.IsZero() || a != nil && !ra.Spec.Allows(a.Name) {
+	if err != nil || !ra.DeletionTimestamp.IsZero() || !allowed(ctx, ra.Spec.Allows) {
 		return nil, remoteCred{}, errorf(http.StatusNotFound, "no remote agent %q", name)
 	}
 	c, err := s.credFor(ctx, remoteAgentsSecret, "remote agent", name, ra.Spec.URL)

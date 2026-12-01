@@ -89,7 +89,7 @@ func (s *Server) listMCPServers(w http.ResponseWriter, r *http.Request, _ *Calle
 	a := agentOf(r.Context())
 	out := []mcpServerView{}
 	for i := range list.Items {
-		if m := &list.Items[i]; a == nil || m.Spec.Allows(a.Name) {
+		if m := &list.Items[i]; allowed(r.Context(), m.Spec.Allows) {
 			v := mcpView(m, creds)
 			if a != nil {
 				v.URL, v.Version = "", "" // an endpoint may carry a key: agents call by name
@@ -196,7 +196,7 @@ func (s *Server) mcpServer(ctx context.Context, name string) (*cellv1.MCPServer,
 		return nil, remoteCred{}, err
 	}
 	// An agent not listed learns nothing of it, as in the list.
-	if a := agentOf(ctx); err != nil || !m.DeletionTimestamp.IsZero() || a != nil && !m.Spec.Allows(a.Name) {
+	if err != nil || !m.DeletionTimestamp.IsZero() || !allowed(ctx, m.Spec.Allows) {
 		return nil, remoteCred{}, errorf(http.StatusNotFound, "no MCP server %q", name)
 	}
 	creds, err := s.creds(ctx, mcpServersSecret)

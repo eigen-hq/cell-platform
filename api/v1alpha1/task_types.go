@@ -48,6 +48,14 @@ type TaskSpec struct {
 	// tasks claim it.
 	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`
 	Agent string `json:"agent,omitempty"`
+	// Parent is the task whose agent asked for this one (E-165).
+	// +kubebuilder:validation:MaxLength=253
+	Parent string `json:"parent,omitempty"`
+	// Ancestors are the agents of the tasks above this one, the nearest
+	// last: a call is allowed only if each of them may make it too.
+	// +kubebuilder:validation:MaxItems=3
+	// +kubebuilder:validation:items:MaxLength=30
+	Ancestors []string `json:"ancestors,omitempty"`
 }
 
 type TaskStatus struct {

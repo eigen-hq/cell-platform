@@ -10,7 +10,7 @@
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
-  import { agents, task, taskState, type Task } from "../lib/task";
+  import { agentFor, task, taskState, type Task } from "../lib/task";
   import { machineName, plural } from "../lib/text";
   import { ago } from "../lib/time";
   import Icon from "../lib/ui/Icon.svelte";
@@ -180,7 +180,7 @@
           <li><Slip change={c} title={title(c.app)} app={byName.get(c.app)} {admin} ondecided={load} /></li>
         {/each}
         {#each asking.slice(0, 5) as t (t.name)}
-          {@const a = agents[t.kind]}
+          {@const a = agentFor(t)}
           <li>
             <a class="task row" href={itemPath("/agents", t.name)}>
               <span class="who">
@@ -199,7 +199,7 @@
           </li>
         {/each}
         {#each working.slice(0, 5) as t (t.name)}
-          {@const a = agents[t.kind]}
+          {@const a = agentFor(t)}
           {@const last = t.steps.at(-1)}
           <li>
             <a class="task row" href={itemPath("/agents", t.name)}>

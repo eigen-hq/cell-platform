@@ -1417,6 +1417,54 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/agents/{name}/messages:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    post:
+      operationId: askAgent
+      x-agent: true
+      description: >-
+        Hands part of your task to another of the cell's agents (E-165) as a child task:
+        an ask about your task's app, for the same person, with no more rights than you.
+        Waits up to 45 seconds for its answer; a child still working comes back with its
+        id: read it later with getAgentTask. An unknown name answers with the agents you
+        can ask. Tasks nest at most three agents deep.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text]
+              properties:
+                text: {type: string, maxLength: 4000, description: "What the other agent should do or find out."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The child task as it stands.
+          content: {application/json: {schema: {$ref: "#/components/schemas/RemoteRun"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/agents/{name}/tasks/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+      - {name: id, in: path, required: true, description: "The child task's id, as askAgent gave it.", schema: {type: string, maxLength: 253}}
+    get:
+      operationId: getAgentTask
+      x-agent: true
+      description: Reads a child task you asked for with askAgent (E-165), waiting up to 45 seconds while it works.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The child task.
+          content: {application/json: {schema: {$ref: "#/components/schemas/RemoteRun"}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /v0/remote-agents:
     get:
       operationId: listRemoteAgents
@@ -2230,6 +2278,7 @@ components:
         phase: {type: string, enum: [Pending, Running, WaitingForInput, Succeeded, Failed], description: "WaitingForInput: the agent asked the person; result is the question."}
         assignee: {type: string}
         agent: {type: string, description: "The only agent that may take the task: the one an A2A caller addressed (E-145)."}
+        parent: {type: string, description: "The task whose agent asked for this one (E-165)."}
         createdAt: {type: string, format: date-time}
         startedAt: {type: string, format: date-time, nullable: true}
         finishedAt: {type: string, format: date-time, nullable: true}
