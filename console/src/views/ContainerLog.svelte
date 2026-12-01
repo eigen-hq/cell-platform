@@ -31,10 +31,13 @@
   // Opens again for another container, another run, a restart, or a click.
   // The API ends a followed log after a while: a stream that lived long
   // opens again by itself; a short one says so and waits for a click.
+  // The page's poll hands in new objects with the same names: only a real
+  // change of a name or the run opens the log again.
+  const key = $derived(JSON.stringify([app, pod, container, previous, restarts]));
   $effect(() => {
-    const name = app, p = pod, c = container, before = previous;
-    void restarts;
+    void key;
     void again;
+    const [name, p, c, before] = untrack(() => [app, pod, container, previous] as const);
     const ctrl = new AbortController();
     const resume = resuming;
     resuming = false;

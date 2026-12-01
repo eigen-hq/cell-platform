@@ -23,6 +23,7 @@
 <style>
   .meter {
     display: grid;
+    grid-template-rows: auto 1fr auto;
     gap: 6px;
     min-width: 0;
   }
@@ -32,8 +33,9 @@
   }
   .nums {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 6px;
+    gap: 0 6px;
     font-size: 13px;
     color: var(--color-text);
     font-variant-numeric: tabular-nums;
