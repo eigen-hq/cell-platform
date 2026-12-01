@@ -40,7 +40,8 @@
     title,
     byName,
     onstep,
-  }: { task: string; blocks: Block[]; title: (app: string) => string; byName: Map<string, App>; onstep: (n: number) => void } = $props();
+    onask,
+  }: { task: string; blocks: Block[]; title: (app: string) => string; byName: Map<string, App>; onstep: (n: number) => void; onask?: (about: string) => void } = $props();
 
   // True as the API reads a flag (Go's strconv.ParseBool).
   const yes = (v?: string) => ["1", "t", "T", "TRUE", "true", "True"].includes(v ?? "");
@@ -219,6 +220,7 @@
           <span class="when" title="Read again now; the agent read it at {clock24(b.read.at)}"><span class="dot" aria-hidden="true"></span>Now</span>
         {/if}
         <button type="button" class="step mono" title="The step the agent read this in" onclick={() => onstep(b.step)}>step {b.step}</button>
+        {#if onask}<button type="button" class="step" title="Ask the agent about this" onclick={() => onask(`About ${nameOf(b)} (step ${b.step}): `)}>Ask</button>{/if}
       </figcaption>
 
       {#if s?.failed}
