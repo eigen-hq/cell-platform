@@ -58,6 +58,8 @@ The examples show the Hetzner Cloud Console; with other providers the settings h
 
    One record is enough: all services of the cell live under this domain, for example `console.cell.example.com`.
 
+   A whole domain works too: with `example.com` and the record `*.example.com`, the console is `console.example.com` and mail addresses end in `@example.com`. The cell never serves `example.com` itself, so it and `www.example.com` stay free for a website elsewhere; a record for a single name wins over the wildcard.
+
 ## 2. Install the cell
 
 Log in to the server over SSH and run:

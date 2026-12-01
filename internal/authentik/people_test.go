@@ -231,3 +231,54 @@ func TestSecondFactors(t *testing.T) {
 		t.Fatalf("second factors: %v %v", got, err)
 	}
 }
+
+// A person sees and ends their assistants' sign-ins with the gateway's
+// client; other clients' tokens and other people's stay. The token lists
+// ignore their filters, like a server that drops them.
+func TestAssistantSignIns(t *testing.T) {
+	api := peopleAPI()
+	api.objects["providers/oauth2/"] = []map[string]any{{"pk": 4, "name": "cell-api"}, {"pk": 5, "name": "cell-mcp"}}
+	token := func(pk, user, provider int, more ...any) map[string]any {
+		t := map[string]any{"pk": pk, "user": map[string]any{"pk": user}, "provider": map[string]any{"pk": provider}}
+		for i := 0; i < len(more); i += 2 {
+			t[more[i].(string)] = more[i+1]
+		}
+		return t
+	}
+	tokens := map[string][]map[string]any{
+		"oauth2/refresh_tokens/": {token(1, 9, 5), token(2, 9, 5, "revoked", true), token(3, 9, 5, "is_expired", true), token(4, 9, 4), token(5, 10, 5)},
+		"oauth2/access_tokens/":  {token(6, 9, 5), token(7, 9, 4)},
+	}
+	var deleted []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimPrefix(r.URL.Path, "/api/v3/")
+		kind := path[:strings.LastIndex(strings.TrimSuffix(path, "/"), "/")+1]
+		switch {
+		case r.Method == http.MethodGet && tokens[path] != nil:
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": tokens[path]})
+		case r.Method == http.MethodDelete && tokens[kind] != nil:
+			id := strings.TrimSuffix(strings.TrimPrefix(path, kind), "/")
+			tokens[kind] = slices.DeleteFunc(tokens[kind], func(t map[string]any) bool { return fmt.Sprint(t["pk"]) == id })
+			deleted = append(deleted, path)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			api.ServeHTTP(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
+	ctx := context.Background()
+	if n, err := c.AssistantSignIns(ctx, "alice", "cell-mcp"); err != nil || n != 1 {
+		t.Fatalf("sign-ins: %d %v", n, err)
+	}
+	if _, err := c.SignOutAssistants(ctx, PlatformAccount, "cell-mcp"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("platform account: %v", err)
+	}
+	n, err := c.SignOutAssistants(ctx, "alice", "cell-mcp")
+	if err != nil || n != 3 || strings.Join(deleted, " ") != "oauth2/refresh_tokens/1/ oauth2/refresh_tokens/2/ oauth2/refresh_tokens/3/ oauth2/access_tokens/6/" {
+		t.Fatalf("sign-out: %d %v %v", n, err, deleted)
+	}
+	if n, err := c.AssistantSignIns(ctx, "alice", "cell-mcp"); err != nil || n != 0 {
+		t.Errorf("after sign-out: %d %v", n, err)
+	}
+}

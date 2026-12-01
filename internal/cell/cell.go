@@ -33,6 +33,11 @@ const (
 	// MetricsURL is the cell's metrics store (E-87); it answers the
 	// Prometheus query API.
 	MetricsURL = "http://cell-metrics.cell-system.svc.cluster.local:8428"
+	// AppToolsPort is the MCP gateway's listener that only the platform
+	// API reaches (E-143).
+	AppToolsPort = 3001
+	// UserHeader names the person to an app behind the login proxy.
+	UserHeader = "X-authentik-username"
 )
 
 // AgentAccount is the account in the identity of the Agent name with UID

@@ -9,7 +9,7 @@ Each section says whether it **runs today** or is **planned**. Planned parts nam
 | You want to | Today | Planned |
 |---|---|---|
 | Ask an agent about the cell or an app | Ask box on Home and on an app's page; reply to any task, and the agent asks you when it needs to; stop a task | Several tasks at once |
-| Have agents remember what they learned | Notes per app and for the cell, read at the start of every task; you correct, forget and restore them under Agents | Context from the apps themselves (context index) |
+| Have agents remember what they learned | Notes per app and for the cell, read at the start of every task; you correct, forget and restore them under Agents; agents search what admins shared with everyone or the admins (Context) | Context from the apps themselves |
 | Know the agent understood you | You read its answer | It restates the problem first and asks when unsure |
 | Trust its findings | Every API call it made is listed in the task | Every claim links to the call it rests on; numbers come from the platform |
 | Judge its proposal | One proposed change with its diff and risk | Options with risk, reversibility, effort and what "done" means |

@@ -300,7 +300,8 @@ wait_ready Flux flux-system 5
 step "Cluster DNS"
 # Pods reach cell hosts (e.g. the OIDC issuer) through the ingress, like
 # browsers do, without hairpin NAT or public DNS. Only addresses: the other
-# records of the domain (the mail server's TXT, E-84) come from its DNS.
+# records of the domain (the mail server's TXT, E-84) come from its DNS. The
+# domain itself and www are a website elsewhere, never the cell (E-151).
 domain_re=$(printf '%s' "$CELL_DOMAIN" | sed 's/[.]/\\./g')
 # The PTR of a public cell address comes from public DNS, as receivers see
 # it: k3s would answer it with the machine's name (NodeHosts), and the own
@@ -324,7 +325,7 @@ data:
   cell.server: |
     $CELL_DOMAIN:53 {
       view addresses {
-        expr type() in ['A', 'AAAA'] && name() != 'mail.$CELL_DOMAIN.'
+        expr type() in ['A', 'AAAA'] && name() != 'mail.$CELL_DOMAIN.' && name() != '$CELL_DOMAIN.' && name() != 'www.$CELL_DOMAIN.'
       }
       errors
       rewrite name regex ^(.+\.)?$domain_re\.?$ traefik.kube-system.svc.cluster.local answer auto

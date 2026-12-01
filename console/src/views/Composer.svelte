@@ -40,6 +40,16 @@
   let calm: ReturnType<typeof setTimeout> | undefined;
   let mic = $state<Listening | null>(null);
   let starting = $state(false);
+  let setup: AbortController | null = null;
+  // Results of the dictation go to the box until hush.
+  let live = false;
+  // A manual edit, a submit or leaving the page ends dictation, and its
+  // later results are dropped: they would write over the box.
+  function hush() {
+    live = false;
+    setup?.abort();
+    mic?.cancel();
+  }
 
   // Characters as the API counts them (code points, not UTF-16 units).
   const long = $derived([...input].length > MAX_ASK);
@@ -57,7 +67,7 @@
   async function submit(e: SubmitEvent) {
     e.preventDefault();
     if (busy || !input.trim() || long) return;
-    mic?.cancel();
+    hush();
     busy = true;
     note = null;
     try {
@@ -88,6 +98,7 @@
   // Each keystroke answers with a pulse around the box, by its kind.
   let ruler: CanvasRenderingContext2D | null = null;
   function typed(e: Event) {
+    hush();
     const { inputType: t = "", data } = e as InputEvent;
     const kind: Stroke = t.startsWith("delete")
       ? "erase"
@@ -119,26 +130,32 @@
     const base = input.trimEnd();
     note = null;
     starting = true;
+    live = true;
+    const halt = (setup = new AbortController()).signal;
     try {
       mic = await listen(lang, {
         preparing: () => (note = { text: `Getting the speech model for ${lang}, once. It stays on this device.` }),
-        text: (said) => (input = base && said ? `${base} ${said}` : base || said),
+        text: (said) => {
+          if (live) input = base && said ? `${base} ${said}` : base || said;
+        },
         end: (failure) => {
           mic = null;
           note = failure ? { text: failure, bad: true } : null;
           box?.focus(); // gone when the page closed while listening
         },
-      });
+      }, halt);
       note = null;
     } catch (err) {
-      note = { text: err instanceof Error ? err.message : String(err), bad: true };
+      if (!halt.aborted) note = { text: err instanceof Error ? err.message : String(err), bad: true };
     } finally {
       starting = false;
+      setup = null;
     }
   }
-  $effect(() => () => mic?.cancel());
+  $effect(() => () => hush());
 
   function pick(text: string) {
+    hush();
     input = text;
     box.focus();
   }

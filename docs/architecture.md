@@ -72,7 +72,7 @@ A cell is a k3s cluster with everything a customer needs, on one or more machine
 | Object storage | S3 for apps that need it | Open, only on demand |
 | Backup | Daily backup outside the cell, restore | Volume backups and database archive into an S3 bucket |
 | Platform API | The only door for UI, CLI and agents | Own development, thin layer over the resources |
-| Platform database | Records that are not desired state: task conversations, notes agents keep across tasks (E-105), model usage, later the context index | CloudNativePG cluster `cell-db`, reached only by the API, except own apps writing to the context index (planned, E-92); today it holds the transcripts of tasks (E-98) |
+| Platform database | Records that are not desired state: task conversations, notes agents keep across tasks (E-105), model usage, the context index (E-147) | CloudNativePG cluster `cell-db`, reached only by the API, except own apps writing to the context index (planned, E-92); today it holds the transcripts of tasks (E-98) |
 | MCP gateway | One endpoint for the tools of all apps, with permission check | agentgateway, configuration by the operator (E-36) |
 | Model gateway | One open model API for agents and apps, any provider behind it | agentgateway in standalone mode, `cell-models` (E-80) |
 | Ops agents | Diagnosis, asks, packaging; later more agents | Own development in Go: an own loop on one open model API, Chat Completions (E-88, E-94), see [Agent harness](#agent-harness) |
@@ -192,9 +192,9 @@ The data of third-party apps stays in the apps. Only what is common to all is he
 
 1. **Identity and organization** (built): accounts, groups and roles for humans and agents.
 2. **Tool directory** (built, minimal): every app names its MCP endpoint in the manifest. The gateway bundles all endpoints and checks the permissions of the calling account on every call.
-3. **Context index** (not built yet): metadata and references to documents, tickets and people across all apps. Apps from our own development can write directly into the database and storage of the platform; third-party apps are indexed.
+3. **Context index** (first cut built, E-147): entries people share with everyone, groups or single people, a text or a link to where the rest lives, searched in full text by people, their assistants and the agents working for them. Later: references to documents, tickets and people across all apps, written directly by apps from our own development and indexed from third-party apps.
 
-What agents learn while they operate the cell is a separate record: the notes of E-105, about the cell or one app, in the platform database and reached only through the API. The context index uses the same scopes (the cell, an app by name), so a task will read both through one rule: what it is about decides what it sees.
+What agents learn while they operate the cell is a separate record: the notes of E-105, about the cell or one app, in the platform database and reached only through the API. The context index uses the same scopes (the cell, an app by name), so a task reads both through one rule: what it is about decides what it sees; of the context index, only what an admin shared and every admin may read, since every admin reads the task and an agent must not act on a person's text past that person's rights.
 
 ## Interface to the UI
 
@@ -230,4 +230,4 @@ In addition there is the one MCP endpoint of the gateway for the agents in the U
 
 ## Not built yet
 
-Removing machines and moving apps between machines, apps reachable only in the mesh, a central service for fleet and billing, the agent harness of E-88 to E-90 (conversations, structured answers, checks after a change, impact of changes, MCP and A2A for outside agents), context index, build pipeline for custom apps, migration of existing customers, running open language models in the cell.
+Removing machines and moving apps between machines, apps reachable only in the mesh, a central service for fleet and billing, the agent harness of E-88 to E-90 (conversations, structured answers, checks after a change, impact of changes, MCP and A2A for outside agents), indexing the apps' own context, build pipeline for custom apps, migration of existing customers, running open language models in the cell.

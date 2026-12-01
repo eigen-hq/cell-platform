@@ -188,6 +188,7 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Structured answers: a turn ends in `answer` or `ask`; Understood, Causes (confirmed, ruled out, suspected, each with its evidence steps), Options (change, risk and reversibility from the API, effort, checks that define done, a recommendation with its reason), Receipt; the options of one answer exclude each other and an approval names the revision it saw; the figures a claim rests on are kept with the answer; the API rejects evidence that is not a step of the task and marks claims without evidence | built: `answer` with summary, understood, findings with steps the API checks, options with the change of each; every tool result starts with its step; console view, claims without steps marked (E-100); open: the part of a response behind a claim, risk, effort and checks per option from the API, exclusive options, approval of the revision seen, receipt | Conversations |
 | Credentials and cell-level asks: the agent asks for a credential through a question the API issues and binds to its Secret; the value goes straight there, never into the transcript, events or logs; cell-level proposals (backup target, mail, models) as changes | open | Structured answers (E-100), E-103 |
 | Task page with stages (Understood, Causes, Options, Approval, Apply, Verify, Watch, Done) and depth (Summary, Reasoning, Evidence, Raw) | built (E-107): stages of an answered task from its answer and the change it recommends, depth Summary to Raw kept per browser; Verify and Watch from the checks of its change (E-108) | Structured answers |
+| Answer blocks: an answer shows the console's own components (state, chart with change markers, log excerpt, diff, checks); a block names an allowed reading operation of the API with checked parameters, and the console loads the numbers with the viewer's rights; a block behind a claim has a fixed window, others are marked live | open | Structured answers, impact of every change |
 | Act on an answer: *Correct me* on what the agent understood, *Ask about this* on any block, step or chart | open | Task thread in the console, task page with stages and depth, answer blocks |
 | The agent follows its change: a verify or watch result wakes the task; the agent writes the receipt or proposes the next step | built (E-109): the change's end, a failed or inconclusive check and the watch's end wake the task that proposed it, once each; its answer carries a receipt (worked, didNotWork, unclear) the API checks against the change; three failed changes end proposals in a task; IT warned per failure; a task that cannot take it hands on to diagnose tasks | Structured answers, checks on a change |
 
@@ -198,17 +199,16 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Tool gateway for all apps | API running | O-18, O-19, O-20 |
 | Tools from the API contract: every operation in `api/openapi.yaml` marked for agents is a tool with its description and schema; one catalog for the loop and for MCP; replaces the 12 hand-written tools | running for the loop (E-96); MCP with Interop | Neutral model API |
 | Agents as accounts with permissions per app: an `Agent` resource with its own account, instructions, tools, apps, model and budget; Ops and Packer become two of them; an agent can hand part of a task to another (a child task, with at most the rights and the remaining budget of its parent, nested to a fixed depth); every call in a task has only the rights that both the agent and the requester have | API running for accounts, kinds, apps, tools and instructions (E-97); open: model and budget per agent, child tasks, requester rights, console screen | Tools from the API contract |
-| Tools per agent: each agent gets the MCP tools of the apps it may use, changing with apps and permissions; calls go through the API, which records them | open | Tool gateway, agents as accounts |
 | Autonomy levels: agents apply changes the operator can undo themselves, with snapshot, checks and automatic rollback; a person decides deleting data or backups, uninstalling, restoring over the current state, unreviewed manifests, patches to source, needs or subdomain, spend, anything outside the cell and every widening of rights (E-95, replaces A-10); admins tighten per agent and kind of change | open | Checks on a change, agents as accounts |
-| Context index: documents, tickets, people and their references across all apps, in the platform's database and storage; own apps write directly, third-party apps are indexed | open | Data access per app, platform database |
+| Context index, the rest: share with single people, not only groups; agents read what other people wrote, within the requester's rights (E-147 reads only admins' entries) | open | Context index (E-147) |
+| Context from the apps: documents, tickets, people and their references across all apps, in the platform's database and storage; own apps write directly, third-party apps are indexed | open | Context index, data access per app |
 | Evals with real models: scenarios with a score per model and prompt | deliberately not now (E-89) | |
 
 #### Other assistants and agents
 
 | Feature | Status | Depends on |
 |---|---|---|
-| Your own assistant over MCP: platform tools and task tools (open, reply, read the answer) at `mcp.<domain>/mcp`; Claude and other MCP clients sign in through the cell's login (OAuth with refresh tokens); the person's token reaches the API, which accepts it only on the routes for assistants, records person and assistant, and refuses approving; checked with a real connector that registers, signs in and refreshes its token | open | Tools from the API contract, conversations |
-| Agent to agent (A2A): an agent card per agent of the cell; an adapter in the API maps a task of the cell to an A2A context and each run of the agent to an A2A task; a follow-up is a new A2A task in the same context, later results go out as push notifications; agents call outside agents an admin registered | open | Agents as accounts, conversations |
+| A2A, the rest: streaming and push notifications for later results; an API that lists the cell's agents and their cards (E-145, E-146 built without) | open | Agent to agent (E-145, E-146) |
 | Outside MCP servers for agents: an admin registers an MCP server outside the cell, its credential in a Secret; agents allowed to use it get its tools through the API; a tool an admin has not marked read-only is a proposal that needs approval and that the cell cannot undo | open | Tools per agent |
 
 ### Models
@@ -239,6 +239,7 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | Check from outside whether 25, 465 and 993 reach the cell, so the console can say which port the customer's firewall still blocks | open | Mailboxes |
 | Removing a person offers to remove their mailbox in the same step, so a later person under the same username starts empty | open | Mailboxes |
 | Switching on the own mail server checks only addresses that can take mail: the delivery check skips the cell's own domain (the start admin's `admin@<domain>`, which the send-only server never receives) and domains with a null MX, and when none is left it says that a person needs a real mail address instead of blaming port 25 | open | System mail |
+| Bug: removing the cell's own mail server (the installer's E-122 stop, `deploy/lib.sh` `no_mail_server`) leaves the Secret `cell-mail-admin`, so the API keeps its Stalwart client on: removing a person then fails with 502, locking a person and resetting a second factor fail with 502 halfway. Drop the Secret (or switch the API's mail off without a `mail` deployment) and restart the API | open | |
 
 ### Distributed cell
 
@@ -299,7 +300,7 @@ Only what the platform provides for it is listed here.
 | Try out a requested feature for yourself first | Personal trial version |
 | Give agents jobs in your own words | Tasks through the API |
 | Guided flows: someone joins, someone leaves, a team needs a tool, create a team, give a department an app, something is broken, get something back | Requests API; execution and approval in the platform |
-| Connect your own assistant | Tool gateway, tokens; later "Your own assistant over MCP" (platform and task tools, sign-in through the cell's login) |
+| Connect your own assistant | Tool gateway, tokens, your own assistant over MCP (E-140) |
 | Appearance per customer | - |
 | Mail, mailboxes, central launcher for all tools | - |
 

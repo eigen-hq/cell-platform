@@ -19,7 +19,8 @@ import (
 // The console is served on its own host and logs admins in with its own
 // public client (authorization code with PKCE). Its tokens are good for the
 // API, the identity lets the console exchange the code from the browser
-// (CORS), and accounts in none of its groups are turned away at the login.
+// (CORS), and an account without a role signs in too, to share knowledge,
+// but the API refuses it the rest (E-147).
 // Last, a real browser signs in (Playwright, console/tests).
 func TestConsoleLogin(t *testing.T) {
 	tc := newTestCell(t)
@@ -67,9 +68,12 @@ func TestConsoleLogin(t *testing.T) {
 		return login.AuthorizationEndpoint + "?" + q.Encode(), verifier
 	}
 
-	t.Run("admin", func(t *testing.T) {
+	// signIn logs a person in to the console as the browser does and
+	// returns the access token.
+	signIn := func(t *testing.T, username string) string {
+		t.Helper()
 		start, verifier := authorize(t)
-		back := tc.login(t, tc.browser(t), start, "e2e-console-admin", password)
+		back := tc.login(t, tc.browser(t), start, username, password)
 		back.Body.Close()
 		code := back.Request.URL.Query().Get("code")
 		if back.Request.URL.Host != tc.cfg.Host("console") || code == "" || back.Request.URL.Query().Get("state") != "e2e" {
@@ -95,23 +99,35 @@ func TestConsoleLogin(t *testing.T) {
 		if err := json.Unmarshal([]byte(data), &tok); err != nil || tok.AccessToken == "" {
 			t.Fatalf("token: HTTP %d %s", resp.StatusCode, data)
 		}
-		// The console's token works for the API, with the admin's role.
-		req, _ = http.NewRequest(http.MethodGet, origin+"/v0/whoami", nil)
-		req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-		resp, err = tc.akHTTP.Do(req)
+		return tok.AccessToken
+	}
+	get := func(t *testing.T, token, path string) (int, string) {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, origin+path, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := tc.akHTTP.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
+		return resp.StatusCode, readBody(t, resp)
+	}
+
+	t.Run("admin", func(t *testing.T) {
+		// The console's token works for the API, with the admin's role.
+		code, body := get(t, signIn(t, "e2e-console-admin"), "/v0/whoami")
 		var me struct{ Username, Role string }
-		if body := readBody(t, resp); json.Unmarshal([]byte(body), &me) != nil || me.Username != "e2e-console-admin" || me.Role != "admin" {
-			t.Fatalf("whoami with the console's token: HTTP %d %s", resp.StatusCode, body)
+		if json.Unmarshal([]byte(body), &me) != nil || me.Username != "e2e-console-admin" || me.Role != "admin" {
+			t.Fatalf("whoami with the console's token: HTTP %d %s", code, body)
 		}
 	})
 
-	t.Run("member is refused", func(t *testing.T) {
-		start, _ := authorize(t)
-		if _, denied := tc.tryLogin(t, tc.browser(t), start, "e2e-console-member", password); denied == "" {
-			t.Fatal("an account outside cell-admins got into the console")
+	t.Run("member shares knowledge only", func(t *testing.T) {
+		token := signIn(t, "e2e-console-member")
+		if code, body := get(t, token, "/v0/context"); code != http.StatusOK {
+			t.Errorf("a member searches knowledge: HTTP %d %s", code, body)
+		}
+		if code, body := get(t, token, "/v0/apps"); code != http.StatusForbidden {
+			t.Errorf("a member lists the apps: HTTP %d %s", code, body)
 		}
 	})
 

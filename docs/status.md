@@ -148,6 +148,8 @@ Status 2026-11-19: agent service (E-32), own model and key (E-33), `Task` resour
 | Packaging several services (E-112, E-111) | `go test ./internal/agent -run TestPackageServices` | passed (2026-11-29) |
 | Install from an own manifest file | `go test ./internal/api -run TestInstallFromManifest`; `npm run check` | passed; test cell (2026-11-27) |
 | Ask tasks (E-85) | `go test ./internal/api` `TestCreateTask`; `npm run check`; test cell with Haiku 5.5 | passed (2026-11-27) |
+| Context index (E-147) | `go test ./internal/api -run TestContext`; `go test ./internal/store -run Context`; `make db-test` | passed locally (2026-12-01) |
+| Agent to agent, A2A 1.0 (E-145, E-146) | `go test ./internal/api -run 'TestA2A|TestRemoteAgents'`; `go test ./internal/agent -run TestAsk` | passed locally (2026-12-01) |
 
 The model is scripted in the tests; a run with a real model needs a key (O-16).
 
@@ -162,6 +164,8 @@ Status 2026-11-20: agentgateway as MCP gateway (E-36), field `mcp`, Memos first.
 | Access rules | `make test`, `TestGatewayConfig` | passed |
 | Memory | gateway idle, local cell | 11 MiB |
 | Short-lived tokens (E-74) | `go test ./internal/authentik` `TestEnsureAPIClientTokenValidity`; `TestMCPGateway` | unit test passed; not yet: token lifetime and the installer rerun on an existing provider (daily run) |
+| Tools per agent: app tools through the API (E-143, E-144) | `go test ./internal/api -run AppTools`; `make e2e`, `TestMCPGateway` | passed locally, e2e not yet: daily run |
+| Your own assistant over MCP (E-140 to E-142) | `go test ./internal/controller -run 'GatewayConfig|AssistantContract'`; `go test ./internal/api -run Assistant`; `make e2e`, `TestMCPGateway` | passed locally, e2e not yet: daily run |
 
 ### Console
 
@@ -201,6 +205,8 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Types and contract | `make test` (`svelte-check`) | passed |
 | Third-party images pinned by digest | `go test ./deploy` (`images_test.go`); `deploy/lib_test.sh` (`pin_images`) | passed locally; not yet: on a live cell |
 | Size | production build (2026-11-27) | JavaScript 235 KB (74 KB gzip), CSS 68 KB (11 KB gzip), fonts Geist and Geist Mono Latin 53 KB |
+| Knowledge: search and share with groups or everyone (E-147) | `npm run check` (`unit/mock.test.ts`); `TestConsoleLogin` (`knowledge.spec.ts`) | passed on the mock (2026-12-01), e2e not yet: daily run |
+| Outside agents drawer for admins (E-146) | `npm run check`; `make console-mock` | passed on the mock (2026-12-01) |
 
 ## Risks
 

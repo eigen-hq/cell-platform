@@ -41,21 +41,29 @@ const why: Record<string, string> = {
 /**
  * Listens until stop (keeps what was said) or cancel (drops the rest).
  * text gets everything said so far; end gets a reason when it failed.
+ * halt drops a setup still waiting for a model or the microphone.
  */
 export async function listen(
   lang: string,
   on: { preparing(): void; text(said: string): void; end(failure?: string): void },
+  halt?: AbortSignal,
 ): Promise<Listening> {
   if (!Speech?.available || !Speech.install) throw new Error("This browser cannot turn speech into text on this device.");
   const options = { langs: [lang], processLocally: true };
   const state = await Speech.available(options);
+  halt?.throwIfAborted();
   if (state === "unavailable") throw new Error(`This browser cannot turn ${lang} speech into text on this device.`);
   if (state !== "available") {
     on.preparing();
     if (!(await Speech.install(options))) throw new Error(`The speech model for ${lang} could not be installed.`);
+    halt?.throwIfAborted();
   }
 
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  if (halt?.aborted) {
+    stream.getTracks().forEach((t) => t.stop());
+    halt.throwIfAborted();
+  }
   const audio = new AudioContext();
   const level = audio.createAnalyser();
   level.fftSize = 1024;

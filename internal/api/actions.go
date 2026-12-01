@@ -21,14 +21,17 @@ import (
 type Actions interface {
 	StartAction(ctx context.Context, a store.Action) (int64, error)
 	EndAction(ctx context.Context, id int64, at time.Time, outcome, detail string, targets []string) error
+	AddTargets(ctx context.Context, id int64, targets []string) error
 	RecordAction(ctx context.Context, a store.Action) (bool, error)
 	Actions(ctx context.Context, f store.ActionFilter) ([]store.Action, error)
 }
 
 // unrecorded are the changing calls that leave no action record: an
-// agent's bookkeeping of its task, which the task holds already.
+// agent's bookkeeping of its task, which the task holds already, and A2A
+// calls, whose methods that change something record themselves.
 var unrecorded = map[string]bool{
 	"POST /v0/tasks/{name}/claim": true, "POST /v0/tasks/{name}/finish": true, "POST /v0/tasks/{name}/items": true,
+	"POST /v0/agents/{name}/a2a": true,
 }
 
 // operator is the actor of what the operator runs.
@@ -38,8 +41,10 @@ type actionKey struct{}
 
 // actionNote is what a handler adds to its call's action record.
 type actionNote struct {
+	id      int64
 	targets []string
 	detail  string
+	failed  bool
 }
 
 // affects names what a call acts on beyond its path, as kind/name: the
@@ -50,10 +55,32 @@ func affects(ctx context.Context, targets ...string) {
 	}
 }
 
+// affectsNow is affects for targets a later call checks: they are on
+// record before the call answers, not only when its action ends.
+func (s *Server) affectsNow(ctx context.Context, targets ...string) error {
+	n, ok := ctx.Value(actionKey{}).(*actionNote)
+	if !ok {
+		return errorf(http.StatusServiceUnavailable, "no action record to name %v in", targets)
+	}
+	if err := s.Actions.AddTargets(ctx, n.id, targets); err != nil {
+		return err
+	}
+	n.targets = append(n.targets, targets...)
+	return nil
+}
+
 // actionDetail says in a few words what a call did, for its action record.
 func actionDetail(ctx context.Context, detail string) {
 	if n, ok := ctx.Value(actionKey{}).(*actionNote); ok {
 		n.detail = detail
+	}
+}
+
+// actionFailed records a call that answered as asked as failed: a tool
+// that reported an error, say.
+func actionFailed(ctx context.Context) {
+	if n, ok := ctx.Value(actionKey{}).(*actionNote); ok {
+		n.failed = true
 	}
 }
 
@@ -107,7 +134,7 @@ func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller
 		s.fail(w, r, errorf(http.StatusServiceUnavailable, "the action record cannot be written, so nothing changed: %v", err))
 		return
 	}
-	note := &actionNote{}
+	note := &actionNote{id: id}
 	r = r.WithContext(context.WithValue(r.Context(), actionKey{}, note))
 	sw := &statusWriter{ResponseWriter: w}
 	err = rt.handle(sw, r, c)
@@ -115,6 +142,10 @@ func (s *Server) act(rt route, w http.ResponseWriter, r *http.Request, c *Caller
 		s.fail(sw, r, err)
 	}
 	outcome, detail := outcomeOf(err, sw.status, note.detail)
+	detail = via(c, detail)
+	if note.failed && outcome == store.Succeeded {
+		outcome = store.Failed
+	}
 	if len(a.Targets) == 0 && len(note.targets) == 0 {
 		note.targets = []string{"cell"}
 	}
@@ -138,6 +169,17 @@ func (s *Server) actionOf(rt route, r *http.Request, c *Caller) store.Action {
 		a.ActorKind = store.ByAgent
 	}
 	return a
+}
+
+// via adds to a call's detail that the person's assistant made it.
+func via(c *Caller, detail string) string {
+	switch {
+	case c.Via == "":
+		return detail
+	case detail == "":
+		return "via " + c.Via
+	}
+	return "via " + c.Via + ": " + detail
 }
 
 // outcomeOf is how a call that ended with err and status is recorded, with
@@ -174,6 +216,7 @@ func (s *Server) refuse(rt route, w http.ResponseWriter, r *http.Request, c *Cal
 	}
 	a := s.actionOf(rt, r, c)
 	a.Outcome, a.Detail = outcomeOf(err, sw.status, "")
+	a.Detail = via(c, a.Detail)
 	a.EndedAt = &a.StartedAt
 	// One row per caller and operation a minute: a caller who repeats a
 	// refused call cannot flood the record.

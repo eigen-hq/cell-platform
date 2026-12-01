@@ -64,9 +64,8 @@ func TestErrors(t *testing.T) {
 	}
 }
 
-// A settings reload that failed stays owed: the next pass makes it although
-// the stored settings match by then, and a pass after it makes none.
-func TestSetupReloadsUntilDone(t *testing.T) {
+// settled are the server's objects once setup for example.org is done.
+func settled(t *testing.T) map[string][]map[string]any {
 	objects := map[string][]map[string]any{
 		"Domain":          {{"id": "b", "name": "example.org"}},
 		"DkimSignature":   {{"domainId": "b", "selector": selector}},
@@ -84,9 +83,13 @@ func TestSetupReloadsUntilDone(t *testing.T) {
 		}
 		objects[r.typ][0][r.prop] = v
 	}
-	objects["MtaStageAuth"][0]["require"] = "false" // until the first pass
-	reloads := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return objects
+}
+
+// fakeServer answers get and update on objects (by id, or the first for a
+// singleton); reload says whether a settings reload works.
+func fakeServer(objects map[string][]map[string]any, reload func() bool) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ MethodCalls [][3]json.RawMessage }
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		var method string
@@ -99,15 +102,47 @@ func TestSetupReloadsUntilDone(t *testing.T) {
 		case op == "get":
 			answer["list"] = objects[typ]
 		case typ == "Action" && args.Create["a"]["@type"] == "ReloadSettings":
-			if reloads++; reloads == 1 {
+			if !reload() {
 				answer["notCreated"] = map[string]any{"a": map[string]any{"type": "serverFail"}}
 			}
 		case args.Update != nil:
-			maps.Copy(objects[typ][0], args.Update["singleton"])
+			for id, patch := range args.Update {
+				for _, o := range objects[typ] {
+					if id == "singleton" || o["id"] == id {
+						maps.Copy(o, patch)
+						break
+					}
+				}
+			}
 		}
 		out, _ := json.Marshal(map[string]any{"methodResponses": []any{[]any{method, answer, "0"}}})
 		_, _ = w.Write(out)
 	}))
+}
+
+// A cell that moved to another domain renames its one mail domain, so the
+// mailboxes on it follow instead of staying behind on a second domain.
+func TestSetupRenamesMovedDomain(t *testing.T) {
+	objects := settled(t)
+	objects["Domain"][0]["name"] = "old.example.org"
+	srv := fakeServer(objects, func() bool { return true })
+	defer srv.Close()
+	c := &Client{URL: srv.URL, Password: "pw", Domain: "example.org", HTTP: srv.Client()}
+	if err := c.Setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d := objects["Domain"]; len(d) != 1 || d[0]["id"] != "b" || d[0]["name"] != "example.org" {
+		t.Errorf("domains %v, want b renamed to example.org", d)
+	}
+}
+
+// A settings reload that failed stays owed: the next pass makes it although
+// the stored settings match by then, and a pass after it makes none.
+func TestSetupReloadsUntilDone(t *testing.T) {
+	objects := settled(t)
+	objects["MtaStageAuth"][0]["require"] = "false" // until the first pass
+	reloads := 0
+	srv := fakeServer(objects, func() bool { reloads++; return reloads != 1 })
 	defer srv.Close()
 	c := &Client{URL: srv.URL, Password: "pw", Domain: "example.org", HTTP: srv.Client()}
 	ctx := context.Background()

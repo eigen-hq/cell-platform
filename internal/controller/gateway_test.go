@@ -2,6 +2,7 @@ package controller
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/yaml"
 
+	apidoc "github.com/eigen-hq/cell-platform/api"
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/cell"
 )
@@ -42,24 +44,47 @@ func TestGatewayConfig(t *testing.T) {
 	var conf struct {
 		Gateways map[string]struct{ Port int }
 		Routes   []struct {
-			Matches []struct {
-				Path struct{ Exact string }
+			Gateways []string
+			Matches  []struct {
+				Path struct{ Exact, PathPrefix string }
 			}
 			Backends []struct {
 				MCP struct {
 					StatefulMode, FailureMode, PrefixMode string
 					Targets                               []struct {
-						Name string
-						MCP  struct{ Host string }
+						Name    string
+						MCP     struct{ Host string }
+						OpenAPI struct {
+							Host   string
+							Schema struct{ File string }
+						} `json:"openapi"`
+						Pol struct {
+							BackendAuth struct {
+								Passthrough *struct{}
+							}
+							RequestHeaderModifier struct{ Remove []string }
+						} `json:"policies"`
 					}
 				}
 			}
 			Policies struct {
 				JWTAuth struct {
-					Mode, Issuer string
-					Audiences    []string
-					JWKS         struct{ URL string }
+					Mode, Issuer  string
+					PreserveToken bool
+					Audiences     []string
+					JWKS          struct{ URL string }
 				} `json:"jwtAuth"`
+				MCPAuthentication struct {
+					Mode, Issuer, ClientID string
+					Audiences              []string
+					JWKS                   struct{ URL string }
+					Provider               struct{ Authentik *struct{} }
+					ResourceMetadata       struct {
+						Resource               string
+						ScopesSupported        []string
+						BearerMethodsSupported []string
+					}
+				} `json:"mcpAuthentication"`
 				Transformations struct {
 					Request struct {
 						Set    map[string]string
@@ -73,33 +98,70 @@ func TestGatewayConfig(t *testing.T) {
 	if err := yaml.UnmarshalStrict([]byte(out), &conf); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(conf.Routes) != 1 || len(conf.Routes[0].Backends) != 1 || conf.Gateways["default"].Port != 3000 ||
-		len(conf.Routes[0].Matches) != 1 || conf.Routes[0].Matches[0].Path.Exact != "/mcp" {
+	if len(conf.Routes) != 3 || len(conf.Routes[0].Backends) != 1 || conf.Gateways["default"].Port != 3000 ||
+		!slices.Equal(conf.Routes[0].Gateways, []string{"default"}) {
 		t.Fatalf("routes: %s", out)
+	}
+	// The MCP endpoint and the OAuth metadata a client finds the login by.
+	var paths []string
+	for _, m := range conf.Routes[0].Matches {
+		paths = append(paths, m.Path.Exact+m.Path.PathPrefix)
+	}
+	if !slices.Equal(paths, []string{"/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server"}) {
+		t.Errorf("matches: %v", paths)
+	}
+	// The listener for the API: one route per app, without the token checks.
+	if conf.Gateways["agents"].Port != cell.AppToolsPort {
+		t.Errorf("gateways: %v", conf.Gateways)
+	}
+	for i, app := range []string{"journal", "notes"} {
+		r := conf.Routes[i+1]
+		if !slices.Equal(r.Gateways, []string{"agents"}) || r.Matches[0].Path.Exact != "/apps/"+app+"/mcp" ||
+			len(r.Backends[0].MCP.Targets) != 1 || r.Backends[0].MCP.Targets[0].Name != app || r.Policies.JWTAuth.Mode != "" ||
+			r.Backends[0].MCP.StatefulMode != "stateless" || r.Backends[0].MCP.PrefixMode != "conditional" {
+			t.Errorf("route for %s: %+v", app, r)
+		}
 	}
 	route := conf.Routes[0]
 	backend := route.Backends[0].MCP
 	var targets []string
 	for _, tg := range backend.Targets {
-		targets = append(targets, tg.Name+"="+tg.MCP.Host)
+		targets = append(targets, tg.Name+"="+tg.MCP.Host+tg.OpenAPI.Host)
+		// Only the API gets the person's token back.
+		if (tg.Pol.BackendAuth.Passthrough != nil) != (tg.Name == "cell-api") {
+			t.Errorf("target %s passes the token: %v", tg.Name, tg.Pol.BackendAuth.Passthrough != nil)
+		}
+		if tg.Name != "cell-api" && !slices.Equal(tg.Pol.RequestHeaderModifier.Remove, []string{"authorization"}) {
+			t.Errorf("target %s keeps the token: %+v", tg.Name, tg.Pol)
+		}
 	}
-	want := []string{"journal=http://journal.app-journal.svc.cluster.local:5230/mcp", "notes=http://notes.app-notes.svc.cluster.local:5230/mcp"}
-	if len(targets) != 2 || targets[0] != want[0] || targets[1] != want[1] {
+	want := []string{
+		"journal=http://journal.app-journal.svc.cluster.local:5230/mcp", "notes=http://notes.app-notes.svc.cluster.local:5230/mcp",
+		"cell-api=http://cell-api.cell-system.svc.cluster.local:80",
+	}
+	if !slices.Equal(targets, want) || backend.Targets[2].OpenAPI.Schema.File != "/config/api.yaml" {
 		t.Errorf("targets %v, want %v", targets, want)
 	}
 	if backend.StatefulMode != "stateless" || backend.FailureMode != "failOpen" || backend.PrefixMode != "always" {
 		t.Errorf("backend modes: %+v", backend)
 	}
+	issuer, jwks := "https://auth.cell.test/application/o/cell-mcp/", "http://authentik-server.cell-system.svc.cluster.local/application/o/cell-mcp/jwks/"
 	jwt := route.Policies.JWTAuth
-	if jwt.Mode != "strict" || jwt.Issuer != "https://auth.cell.test/application/o/cell-mcp/" || len(jwt.Audiences) != 1 || jwt.Audiences[0] != "cell-mcp" ||
-		jwt.JWKS.URL != "http://authentik-server.cell-system.svc.cluster.local/application/o/cell-mcp/jwks/" {
+	if jwt.Mode != "permissive" || !jwt.PreserveToken || jwt.Issuer != issuer || !slices.Equal(jwt.Audiences, []string{"cell-mcp"}) || jwt.JWKS.URL != jwks {
 		t.Errorf("jwt: %+v", jwt)
+	}
+	// The login check refuses what the claims reader lets through.
+	login := route.Policies.MCPAuthentication
+	if login.Mode != "strict" || login.Issuer != issuer || !slices.Equal(login.Audiences, []string{"cell-mcp"}) || login.JWKS.URL != jwks ||
+		login.Provider.Authentik == nil || login.ClientID != "cell-mcp" || login.ResourceMetadata.Resource != "https://mcp.cell.test/mcp" ||
+		!slices.Contains(login.ResourceMetadata.ScopesSupported, "profile") {
+		t.Errorf("mcpAuthentication: %+v", login)
 	}
 
 	// Headers of the login proxy come from the token, never the client.
 	tr := route.Policies.Transformations.Request
 	if len(tr.Set) != 1 || tr.Set["x-authentik-username"] != "jwt.preferred_username" ||
-		!slices.Equal(tr.Remove, []string{"authorization", "x-authentik-groups", "x-authentik-email", "x-authentik-name", "x-authentik-uid"}) {
+		!slices.Equal(tr.Remove, []string{"x-authentik-groups", "x-authentik-email", "x-authentik-name", "x-authentik-uid"}) {
 		t.Errorf("transformations: %+v", tr)
 	}
 
@@ -131,7 +193,8 @@ func TestGatewayConfig(t *testing.T) {
 		want   bool
 	}{
 		{"notes", map[string]any{"groups": []any{}}, true},
-		{"notes", map[string]any{}, true},
+		// No groups claim: the token was asked for without the profile scope.
+		{"notes", map[string]any{}, false},
 		{"journal", map[string]any{"groups": []any{"team"}}, true},
 		{"journal", map[string]any{"groups": []any{hostile}}, true},
 		{"journal", map[string]any{"groups": []any{"other"}}, false},
@@ -139,9 +202,91 @@ func TestGatewayConfig(t *testing.T) {
 		{"journal", map[string]any{}, false},
 		{"pending", map[string]any{"groups": []any{"team"}}, false},
 		{"plain", map[string]any{"groups": []any{"team"}}, false},
+		// An agent's own token: its tools are the API's (E-143).
+		{"notes", map[string]any{"groups": []any{cell.AgentGroup}}, false},
+		{"journal", map[string]any{"groups": []any{"team", cell.AgentGroup}}, false},
+		// The API's tools: any person, no agent; the API checks the rest.
+		{"cell-api", map[string]any{"groups": []any{}}, true},
+		{"cell-api", map[string]any{}, false},
+		{"cell-api", map[string]any{"groups": []any{cell.AgentGroup}}, false},
 	} {
 		if got := allowed(c.target, c.claims); got != c.want {
 			t.Errorf("%s for %v: allowed %v, want %v", c.target, c.claims, got, c.want)
+		}
+	}
+}
+
+// The API's tools are the operations the contract opens to assistants,
+// in a form the gateway can turn into tools.
+func TestAssistantContract(t *testing.T) {
+	out, err := assistantContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc, full struct {
+		Servers    []any
+		Paths      map[string]map[string]any
+		Components struct{ Parameters map[string]map[string]any }
+	}
+	if err := yaml.Unmarshal([]byte(out), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(apidoc.OpenAPI, &full); err != nil {
+		t.Fatal(err)
+	}
+	if doc.Servers != nil {
+		t.Errorf("servers left: %v", doc.Servers)
+	}
+	ids := func(d map[string]map[string]any, keep func(op map[string]any) bool) []string {
+		var ids []string
+		for _, item := range d {
+			for method, v := range item {
+				if op, ok := v.(map[string]any); ok && method != "parameters" && keep(op) {
+					id, _ := op["operationId"].(string)
+					ids = append(ids, id)
+				}
+			}
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	marked := func(op map[string]any) bool { return op["x-assistant"] == true }
+	got := ids(doc.Paths, func(map[string]any) bool { return true })
+	if want := ids(full.Paths, marked); len(want) == 0 || !slices.Equal(got, want) || slices.Contains(got, "") {
+		t.Errorf("operations %v, want %v", got, want)
+	}
+	// The gateway resolves parameter refs and schema refs inside the
+	// input, and takes no cookies.
+	var walk func(v any)
+	walk = func(v any) {
+		switch v := v.(type) {
+		case map[string]any:
+			if ref, ok := v["$ref"].(string); ok {
+				if name, ok := strings.CutPrefix(ref, "#/components/parameters/"); ok {
+					walk(full.Components.Parameters[name])
+				} else if !strings.HasPrefix(ref, "#/components/schemas/") {
+					t.Errorf("input ref %s", ref)
+				}
+			}
+			if v["in"] == "cookie" {
+				t.Errorf("cookie parameter %v", v["name"])
+			}
+			for _, e := range v {
+				walk(e)
+			}
+		case []any:
+			for _, e := range v {
+				walk(e)
+			}
+		}
+	}
+	for _, item := range doc.Paths {
+		walk(item["parameters"])
+		for _, v := range item {
+			if op, ok := v.(map[string]any); ok {
+				walk(op["parameters"])
+				walk(op["requestBody"])
+			}
 		}
 	}
 }

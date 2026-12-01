@@ -52,7 +52,9 @@ func TestAuditor(t *testing.T) {
 		}
 	}
 	for _, rt := range h.server.routes() {
-		if rt.method == "GET" || rt.role == "" {
+		// Their own account (/v0/me) is theirs to change, and what they
+		// share like every person (E-147).
+		if rt.method == "GET" || rt.role == "" || strings.HasPrefix(rt.path, "/v0/me/") || strings.HasPrefix(rt.path, "/v0/context") {
 			continue
 		}
 		path := strings.NewReplacer("{name}", "notes", "{id}", "1").Replace(rt.path)

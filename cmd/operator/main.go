@@ -70,10 +70,10 @@ func run() error {
 	if agentImage == "" {
 		return fmt.Errorf("AGENT_IMAGE is not set")
 	}
-	if err := (&controller.AgentTaskReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.AgentTaskReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.AgentReconciler{Client: mgr.GetClient(), Identity: identity, Image: agentImage}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.AgentReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Identity: identity, Image: agentImage}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	// The MCP gateway's login client; the identity may still be starting.
@@ -112,7 +112,7 @@ func run() error {
 	if err := (&controller.ChangeReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.GatewayReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.GatewayReconciler{Client: mgr.GetClient(), SystemCAs: systemCAs}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	admins := func(ctx context.Context) ([]string, error) {
