@@ -37,6 +37,19 @@ function find<T extends { name: string }>(list: T[], name: string, what: string)
   return hit;
 }
 
+// The i-th line of a made-up log: requests, now and then a slow one;
+// Vaultwarden fails at its config, the run before a crash ends in it.
+const pages = ["/", "/login", "/api/v1/status", "/assets/app.js", "/index.php/apps/files"];
+function logLine(app: string, t: number, i: number, previous: boolean): string {
+  const ts = new Date(t).toISOString();
+  if (app === "vaultwarden")
+    return i % 4 === 3
+      ? `${ts} ERROR [vaultwarden::config] Error loading config: ADMIN_TOKEN is plain text. Since 1.36 it must be an Argon2 PHC string; hash it with 'vaultwarden hash' and set the result. at src/config.rs:1182 in vaultwarden::config::Config::load <- vaultwarden::main <- core::ops::function::FnOnce::call_once`
+      : `${ts} INFO  [rocket::server] GET /alive answered 500 in ${2 + (i % 5)} ms`;
+  if (previous) return i === 39 ? `${ts} FATAL php-fpm child 2211 exited on signal 9 (SIGKILL) after 61.2 s` : `${ts} WARN  preview generator holds ${380 + i * 3} MiB`;
+  return i % 9 === 8 ? `${ts} WARN  slow request ${600 + ((i * 37) % 400)} ms GET ${pages[i % pages.length]}` : `${ts} INFO  request served 200 GET ${pages[i % pages.length]} in ${8 + ((i * 13) % 40)} ms`;
+}
+
 function answer(c: Cell, method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): unknown {
   const [, , a, b, d, e, f] = path.split("/").map(decodeURIComponent); // /v0/<a>/<b>/<d>/<e>/<f>
   const now = new Date().toISOString();
@@ -56,7 +69,7 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
     case "GET apps/:name/pods":
       return c.pods[b!] ?? [];
     case "GET apps/:name/logs":
-      return Array.from({ length: 40 }, (_, i) => `${new Date(Date.now() - (40 - i) * 7000).toISOString()} ${i % 9 === 8 ? "WARN  slow request 812 ms GET /index.php/apps/files" : "INFO  request served 200"}`).join("\n");
+      return Array.from({ length: 40 }, (_, i) => logLine(b!, Date.now() - (40 - i) * 7000, i, query.get("previous") === "true")).join("\n");
     case "GET apps/:name/usage":
       return usage(Date.now(), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
     case "GET nodes":
@@ -212,6 +225,18 @@ export function mock(): Plugin {
           streams.add(res);
           const beat = setInterval(() => res.write(": keepalive\n\n"), 15_000);
           req.on("close", () => (clearInterval(beat), streams.delete(res)));
+          return;
+        }
+        // A followed log: its end, then a new line every second or two.
+        const logs = /^\/v0\/apps\/([^/]+)\/logs$/.exec(url.pathname);
+        if (logs && url.searchParams.get("follow") === "true") {
+          const app = decodeURIComponent(logs[1]!);
+          res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" });
+          let i = 0;
+          for (; i < 40; i++) res.write(logLine(app, Date.now() - (40 - i) * 7000, i, false) + "\n");
+          const next = () => (beat = setTimeout(() => (res.write(logLine(app, Date.now(), i++, false) + "\n"), next()), 700 + Math.random() * 1600));
+          let beat = setTimeout(next, 0);
+          req.on("close", () => clearTimeout(beat));
           return;
         }
         const send = (status: number, body: unknown) => {
