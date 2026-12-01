@@ -36,7 +36,7 @@ const DAY = 24 * HOUR;
 /** The cell as it stands at `now`, for the domain the console was opened on. */
 export function cell(now: number, domain: string): Cell {
   const at = (ago: number) => new Date(now - ago).toISOString();
-  const ready: S["Condition"][] = [{ type: "Ready", status: "True", reason: "HealthCheckPassed" }];
+  const ready: S["Condition"][] = [{ type: "Ready", status: "True", reason: "Healthy" }];
 
   const app = (name: string, title: string, version: string, source: object, groups: string[] = [], more: Partial<S["App"]> = {}): S["App"] => ({
     name,
@@ -59,12 +59,12 @@ export function cell(now: number, domain: string): Cell {
     app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"]),
     app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {
       phase: "NeedsAttention",
-      conditions: [{ type: "Ready", status: "False", reason: "HealthCheckFailed", message: "The health check fails: GET /alive answers 500 since the container restarted." }],
+      conditions: [{ type: "Ready", status: "False", reason: "Unhealthy", message: "The health check fails: GET /alive answers 500 since the container restarted." }],
     }),
     app("outline", "Outline", "1.4.0", { image: { repository: "docker.io/outlinewiki/outline" } }, [], {
       phase: "Updating",
       runningVersion: "1.3.2",
-      conditions: [{ type: "Ready", status: "True", reason: "HealthCheckPassed" }, { type: "Progressing", status: "True", reason: "Updating" }],
+      conditions: [{ type: "Ready", status: "True", reason: "Healthy" }, { type: "Progressing", status: "True", reason: "Updating" }],
     }),
   ];
 
