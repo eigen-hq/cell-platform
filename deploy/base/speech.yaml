@@ -21,6 +21,10 @@ spec:
       containers:
         - name: speech
           image: ghcr.io/achetronic/parakeet:${SPEECH_VERSION}
+          # In one pass the model's memory grows with the recording's length
+          # (3 minutes took 4 GiB). In 30 s windows it stays flat: 5 minutes
+          # peak at 1.7 GiB, 15 at 2 GiB.
+          args: [-long-audio, -chunk-seconds, "30", -chunk-overlap-seconds, "5"]
           env:
             # One recording at a time: each worker holds the model in memory.
             - name: PARAKEET_WORKERS
