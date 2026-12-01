@@ -72,8 +72,8 @@ func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, err
 			q.Apps = append(q.Apps, sc.Name)
 		}
 		for _, u := range users {
-			if u.ID != "" && slices.Contains(u.Groups, GroupAdmins) {
-				q.Owners = append(q.Owners, u.ID)
+			if u.UID != "" && slices.Contains(u.Groups, GroupAdmins) {
+				q.Owners = append(q.Owners, u.UID)
 			}
 		}
 		return q, nil

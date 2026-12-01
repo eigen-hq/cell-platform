@@ -29,7 +29,7 @@ func TestContext(t *testing.T) {
 		return c, err
 	}
 	id := h.server.Identity.(*fakeIdentity)
-	id.users["admin-user"] = authentik.User{ID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{"sales-team", GroupAdmins}}
+	id.users["admin-user"] = authentik.User{UID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{"sales-team", GroupAdmins}}
 	id.groups["sales"], id.groups["sales-team"] = []string{}, []string{"admin-user"}
 	id.structure["sales"] = authentik.Group{Name: "sales", Kind: "department"}
 	id.structure["sales-team"] = authentik.Group{Name: "sales-team", Kind: "team", Parent: "sales"}
