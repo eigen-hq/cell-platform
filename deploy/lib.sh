@@ -209,7 +209,7 @@ secret_value() {
 # mistakes an unreachable API for a cell without a target.
 stored_backup_target() {
   stored=""
-  [ -z "${CELL_BACKUP_S3_ENDPOINT:-}${CELL_BACKUP_PATH:-}${CELL_BACKUP_RCLONE_CONFIG:-}" ] || return 0
+  [ -z "${CELL_BACKUP_S3_ENDPOINT:-}" ] || return 0
   stored=$(secret_value cell-system backup-target rclone.conf) || return
   [ -z "$stored" ] || return 0
   local endpoint kv v
@@ -283,8 +283,7 @@ backup_password_kept() {
 # leave Secret backup-target as it is, so a switch meanwhile is never
 # undone. A target named again goes through the operator's checked switch,
 # as one set in the console: backup_request=1 asks request_backup_target to
-# hand the S3 target over once the new operator runs. A directory or rclone
-# remote is set only at the first installation. The same target again
+# hand the S3 target over once the new operator runs. The same target again
 # changes nothing. A failed read aborts, as in stored_backup_target.
 keep_live_backup_target() {
   backup_request="" backup_kept=""
@@ -303,8 +302,6 @@ keep_live_backup_target() {
     root=${root%"$prefix"}$was_prefix prefix=$was_prefix
   fi
   [ "$conf" != "$was_conf" ] || [ "$root" != "$was_root" ] || [ "$BACKUP_LOCAL_VOLUME" != "$was_volume" ] || return 0
-  [ -n "${CELL_BACKUP_S3_ENDPOINT:-}" ] ||
-    die "a directory or rclone remote is the backup target only at the first installation; another S3 bucket goes through the console (Backups) or CELL_BACKUP_S3_*"
   backup_request=1
   where="the stored target; the operator checks $where and switches to it after the Operator step"
   conf=$was_conf root=$was_root prefix=$was_prefix BACKUP_LOCAL_VOLUME=$was_volume
