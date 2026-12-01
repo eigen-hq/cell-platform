@@ -43,8 +43,16 @@ function find<T extends { name: string }>(list: T[], name: string, what: string)
 
 // What a person reads of the shared knowledge (E-147); the mock knows no
 // team's department.
-const readable = (e: Cell["context"][number]) => e.owner === me.username || e.readers.some((r) => r === "*" || me.groups.includes(r.slice(6)));
-const asRead = (e: Cell["context"][number]) => ({ ...e, mine: e.owner === me.username });
+const readable = (e: Cell["context"][number]) => e.owner === me.username || e.readers.some((r) => r === "*" || r === `user:id-${me.username}` || (r.startsWith("group:") && me.groups.includes(r.slice(6))));
+// A person reader is user:<account id>, here id-<username>, named in names;
+// one whose account is gone is left out (E-161).
+function asRead(e: Cell["context"][number], c: Cell) {
+  const names: Record<string, string> = {};
+  for (const u of c.users) names[`user:id-${u.username}`] = u.username;
+  const readers = e.readers.filter((r) => !r.startsWith("user:") || names[r]);
+  const named = Object.fromEntries(readers.filter((r) => names[r]).map((r) => [r, names[r]]));
+  return { ...e, readers, ...(Object.keys(named).length ? { names: named } : {}), mine: e.owner === me.username };
+}
 // Ids only grow, as the database's: past the highest ever given.
 let lastEntry = 0;
 const seen = (c: Cell) => (lastEntry = Math.max(lastEntry, ...c.context.map((x) => +x.id)));
@@ -102,7 +110,7 @@ export function goRef(ref: string) {
 
 // The fields a person writes, checked as the API checks them; the rest is
 // the platform's. JSON null is no value, as in Go.
-function written(x: Record<string, unknown>) {
+function written(x: Record<string, unknown>, c: Cell, kept: string[] = []) {
   const s = (k: string) => (typeof x[k] === "string" ? x[k] : "");
   const [title, body, ref, app] = [trimSpace(s("title")), storedBody(s("body")), trimSpace(s("ref")), s("app")];
   const readers: unknown[] = [...new Set(Array.isArray(x.readers) ? x.readers : [])];
@@ -115,11 +123,17 @@ function written(x: Record<string, unknown>) {
       [!!ref && (bytes(ref) > 2048 || !goRef(ref)), "ref: an http or https URL of at most 2048 bytes"],
       [!body && !ref, "an entry needs a body, a ref or both"],
       [!!app && !APP.test(app), `app ${app} is no app name`],
-      [readers.length > 50 || readers.some((r) => typeof r !== "string" || !/^(\*|group:[^\x00-\x1f\x7f]{1,150})$/u.test(r)), "readers: * or group:<name>, at most 50"],
+      [readers.length > 50 || readers.some((r) => typeof r !== "string" || !/^(\*|(group|user):[^\x00-\x1f\x7f]{1,150})$/u.test(r)), "readers: *, group:<name> or user:<username>, at most 50"],
     ] as const
   ).find(([bad]) => bad);
   if (refused) throw new Refused(400, refused[1]);
-  return { title, readers: (readers as string[]).sort(), ...(body ? { body } : {}), ...(ref ? { ref } : {}), ...(app ? { app } : {}) };
+  // A person kept as read stays that account; one added is named by username.
+  const accounts = (readers as string[]).map((r) => {
+    if (!r.startsWith("user:") || kept.includes(r)) return r;
+    if (!c.users.some((u) => u.username === r.slice(5))) throw new Refused(400, `reader ${r}: there is no person ${r.slice(5)}`);
+    return `user:id-${r.slice(5)}`;
+  });
+  return { title, readers: [...new Set(accounts)].sort(), ...(body ? { body } : {}), ...(ref ? { ref } : {}), ...(app ? { app } : {}) };
 }
 
 // What the API opens to an account without a console role.
@@ -274,18 +288,18 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
         .filter((e) => !app || e.app === app)
         .filter((e) => asked.every((w) => words(`${e.title} ${e.body ?? ""}`).some((h) => h.startsWith(w))))
         .slice(0, most)
-        .map(({ body, ...e }) => ({ ...asRead(e), ...(asked.length && body ? { snippet: body.split("\n")[0] } : {}) }));
+        .map(({ body, ...e }) => ({ ...asRead(e, c), ...(asked.length && body ? { snippet: body.split("\n")[0] } : {}) }));
     }
     case "GET context/:name": {
       const e = c.context.find((x) => x.id === b && readable(x));
       if (!e) throw new Refused(404, `There is no entry ${b} that ${me.username} may read.`);
-      return asRead(e);
+      return asRead(e, c);
     }
     case "POST context": {
       seen(c);
-      const e = { id: String(++lastEntry), owner: me.username, createdAt: now, updatedAt: now, ...written(body) };
+      const e = { id: String(++lastEntry), owner: me.username, createdAt: now, updatedAt: now, ...written(body, c) };
       c.context.unshift(e);
-      return asRead(e);
+      return asRead(e, c);
     }
     case "PUT context/:name":
     case "DELETE context/:name": {
@@ -294,15 +308,15 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       if (i < 0) throw new Refused(404, `No entry ${b} of ${me.username}: only its owner changes an entry.`);
       if (method === "DELETE") return void c.context.splice(i, 1);
       const { updatedAt, ...change } = body;
-      const fresh = written(change);
       // Go's zero time counts as none.
       const at = instant(updatedAt);
       if (!at || at.key === instant("0001-01-01T00:00:00Z")?.key) throw new Refused(400, "updatedAt: when the entry was last changed, as read");
       if (at.key !== instant(c.context[i].updatedAt)?.key) throw new Refused(409, `the entry changed since it was read: ${b}: read it again and change what it says now`);
+      const fresh = written(change, c, c.context[i].readers);
       const { id, owner, createdAt } = c.context[i];
       // The version moves on, also when the clock repeats or goes back.
       const next = new Date(Math.max(Date.parse(now), at.ms + 1)).toISOString();
-      return asRead((c.context[i] = { id, owner, createdAt, updatedAt: next, ...fresh }));
+      return asRead((c.context[i] = { id, owner, createdAt, updatedAt: next, ...fresh }), c);
     }
     case "GET mailboxes":
       return c.mailboxes;

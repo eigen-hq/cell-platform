@@ -28,10 +28,13 @@ type ContextEntry struct {
 	// same name gets.
 	OwnerID string `json:"-"`
 	// Mine is whether the caller owns it; the API sets it per call.
-	Mine      bool      `json:"mine"`
-	Readers   []string  `json:"readers"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	Mine    bool     `json:"mine"`
+	Readers []string `json:"readers"`
+	// Names are the usernames of the persons among the readers; the API
+	// sets them per call.
+	Names     map[string]string `json:"names,omitempty"`
+	CreatedAt time.Time         `json:"createdAt"`
+	UpdatedAt time.Time         `json:"updatedAt"`
 	// Snippet is where the body matched a search, as plain text.
 	Snippet string `json:"snippet,omitempty"`
 }

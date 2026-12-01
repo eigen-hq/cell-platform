@@ -59,7 +59,7 @@
   const byApp = $derived(new Map((apps ?? []).map((a) => [a.name, a])));
   const title = (app: string) => byApp.get(app)?.title ?? app;
   const mine = (e: Entry) => e.mine;
-  const reader = (r: string) => (r === "*" ? "Everyone" : r.replace(/^group:/, ""));
+  const reader = (r: string, names?: Record<string, string>) => (r === "*" ? "Everyone" : (names?.[r] ?? r.replace(/^(group|user):/, "")));
 
   // One request at a time; the list is read again after it.
   let busy = $state(false);
@@ -104,6 +104,10 @@
   // so one unchecked can be checked again.
   let form = $state<Form | null>(null);
   let sharedWith = $state<string[]>([]);
+  // Single people, by username, comma separated; those the entry was
+  // shared with stay the accounts read (E-161).
+  let people = $state("");
+  let known: Record<string, string> = {};
   const groups = $derived([...new Set([...me.groups, ...sharedWith])]);
   // Everyone and groups exclude each other: picking a group narrows who reads it.
   const pick = (r: string, on: boolean) => {
@@ -118,6 +122,8 @@
     actFailed = "";
     shown = null;
     sharedWith = (e?.readers ?? []).filter((r) => r.startsWith("group:")).map((r) => r.slice(6));
+    known = e?.names ?? {};
+    people = (e?.readers ?? []).filter((r) => known[r]).map((r) => known[r]).join(", ");
     form = e ? { id: e.id, title: e.title, body: e.body ?? "", ref: e.ref ?? "", app: e.app ?? "", readers: [...e.readers], updatedAt: e.updatedAt } : { id: "", title: "", body: "", ref: "", app: "", readers: ["*"], updatedAt: "" };
   }
   const close = () => {
@@ -127,6 +133,9 @@
     e.preventDefault();
     if (!form || busy) return;
     const { id, updatedAt, ...body } = asStored(form);
+    // Everyone includes them.
+    const named = body.readers.includes("*") ? [] : people.split(",").map((p) => p.trim()).filter(Boolean).map((p) => Object.keys(known).find((r) => known[r] === p) ?? `user:${p}`);
+    body.readers = [...body.readers.filter((r) => !r.startsWith("user:")), ...named];
     const ok = await act(async () => must(id ? await api.PUT("/v0/context/{id}", { params: { path: { id } }, body: { ...body, updatedAt } }) : await api.POST("/v0/context", { body })));
     if (ok) form = null;
   }
@@ -162,7 +171,7 @@
 
 {#snippet readers(e: Entry)}
   {#if !e.readers.length}<Tag>Only you</Tag>{/if}
-  {#each e.readers as r (r)}<Tag>{reader(r)}</Tag>{/each}
+  {#each e.readers as r (r)}<Tag>{reader(r, e.names)}</Tag>{/each}
 {/snippet}
 
 <header class="page-head">
@@ -274,7 +283,10 @@
         {#each groups as g (g)}
           <label><input type="checkbox" checked={form.readers.includes(`group:${g}`)} onchange={(e) => pick(`group:${g}`, e.currentTarget.checked)} />{g}<small>and its teams</small></label>
         {/each}
-        <small>{form.readers.length ? "Their assistants read it too." : "Nobody: only you read it."}{me.role === "admin" ? " Agents read it if it is for everyone or cell-admins." : ""}</small>
+        {#if !form.readers.includes("*")}
+          <label class="field">People<input bind:value={people} placeholder="Usernames, comma separated" autocomplete="off" /></label>
+        {/if}
+        <small>{form.readers.some((r) => !r.startsWith("user:")) || people.trim() ? "Their assistants read it too." : "Nobody: only you read it."}{me.role === "admin" ? " Agents read it if it is for everyone or cell-admins." : ""}</small>
       </fieldset>
       <div class="buttons">
         <Button type="submit" disabled={busy || !titleLength || titleLength > 200 || (!storedBody(form.body) && !trimSpace(form.ref)) || size > MAX || refBytes > 2048}>{form.id ? "Save the change" : "Share"}</Button>
