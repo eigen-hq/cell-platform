@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -23,7 +24,8 @@ import (
 //go:embed prompt.md
 var systemPrompt string
 
-// Agent works on the cell's pending tasks, one at a time.
+// Agent works on the cell's pending tasks, several at once up to the limit
+// its Agent sets.
 type Agent struct {
 	API *API
 	// Model is the model gateway (E-80); nil without a key to it: tasks
@@ -33,6 +35,10 @@ type Agent struct {
 	// Poll is how often the agent looks for new tasks when the event
 	// stream tells of none (E-106): the stream may be down.
 	Poll time.Duration
+
+	mu      sync.Mutex
+	working map[string]bool // the tasks being worked on
+	wg      sync.WaitGroup
 }
 
 // task is what the agent reads of a task.
@@ -122,6 +128,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.follow(ctx, wake)
 	}()
 	defer func() { <-followed }()
+	defer a.wg.Wait() // the tasks being worked on end with ctx
 	waiting := false
 	for {
 		ready, err := a.ready(ctx)
@@ -134,7 +141,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err == nil && ready {
 			err = a.abandon(ctx)
 			if err == nil {
-				err = a.Once(ctx)
+				_, err = a.start(ctx, wake)
 			}
 		}
 		if err != nil {
@@ -153,16 +160,10 @@ func (a *Agent) Run(ctx context.Context) error {
 // so, and each time the stream opens, for what it missed while it was
 // down. It only wakes: Run alone claims and ends tasks.
 func (a *Agent) follow(ctx context.Context, wake chan<- struct{}) {
-	poke := func() {
-		select {
-		case wake <- struct{}{}:
-		default: // Run looks already
-		}
-	}
 	for tries := 0; ; tries++ {
-		err := a.API.Events(ctx, func() { tries = 0; poke() }, func(e Event) {
+		err := a.API.Events(ctx, func() { tries = 0; poke(wake) }, func(e Event) {
 			if e.Kind == "Task" && e.Phase == "Pending" {
-				poke()
+				poke(wake)
 			}
 		})
 		if ctx.Err() != nil {
@@ -176,6 +177,14 @@ func (a *Agent) follow(ctx context.Context, wake chan<- struct{}) {
 			return
 		case <-time.After(min(time.Second<<min(tries, 5), 30*time.Second)):
 		}
+	}
+}
+
+// poke wakes Run, unless it looks already.
+func poke(wake chan<- struct{}) {
+	select {
+	case wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -194,12 +203,15 @@ func (a *Agent) ready(ctx context.Context) (bool, error) {
 // got lost. The transcript keeps what was said; an admin can reply to go
 // on from there.
 func (a *Agent) abandon(ctx context.Context) error {
+	// Read before the list. Only Run claims, as abandon does, so no task
+	// is claimed in between.
+	busy := a.busy()
 	var running []task
 	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks?phase=Running", "", nil, &running); err != nil {
 		return err
 	}
 	for _, t := range running {
-		if t.Assignee == a.API.Username {
+		if t.Assignee == a.API.Username && !busy[t.Name] {
 			if err := a.finish(ctx, t.Name, failed("interrupted: the agent lost the task (restart or lost answer of the API); reply to go on or ask again")); err != nil {
 				return err
 			}
@@ -208,46 +220,130 @@ func (a *Agent) abandon(ctx context.Context) error {
 	return nil
 }
 
-// Once works on every pending task, oldest first, but for replies to
-// another agent.
+// Once works on every pending task, but for replies to another agent, and
+// returns when they are done.
 func (a *Agent) Once(ctx context.Context) error {
-	var pending []task
-	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks?phase=Pending", "", nil, &pending); err != nil {
-		return err
-	}
-	slices.SortFunc(pending, func(x, y task) int { return x.CreatedAt.Compare(y.CreatedAt) })
-	for _, t := range pending {
-		if t.Assignee != "" && t.Assignee != a.API.Username {
-			continue
-		}
-		if err := a.Take(ctx, t.Name); err != nil && !errors.Is(err, errTaken) {
+	for {
+		n, err := a.start(ctx, nil)
+		a.wg.Wait()
+		if err != nil || n == 0 {
 			return err
 		}
 	}
-	return nil
+}
+
+// start claims pending tasks, oldest first but for replies to another
+// agent, while fewer than the agent's limit are being worked on, and works
+// on each in a goroutine of its own. It pokes done as each one ends.
+func (a *Agent) start(ctx context.Context, done chan<- struct{}) (int, error) {
+	var pending []task
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks?phase=Pending", "", nil, &pending); err != nil {
+		return 0, err
+	}
+	busy := a.busy()
+	pending = slices.DeleteFunc(pending, func(t task) bool {
+		return busy[t.Name] || t.Assignee != "" && t.Assignee != a.API.Username
+	})
+	if len(pending) == 0 {
+		return 0, nil
+	}
+	limit, err := a.limit(ctx)
+	if err != nil {
+		return 0, err
+	}
+	slices.SortFunc(pending, func(x, y task) int { return x.CreatedAt.Compare(y.CreatedAt) })
+	n := 0
+	for _, p := range pending {
+		if len(busy)+n >= limit {
+			break
+		}
+		t, err := a.claim(ctx, p.Name)
+		if errors.Is(err, errTaken) {
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		n++
+		a.mu.Lock()
+		if a.working == nil {
+			a.working = map[string]bool{}
+		}
+		a.working[t.Name] = true
+		a.mu.Unlock()
+		a.wg.Go(func() {
+			defer func() {
+				a.mu.Lock()
+				delete(a.working, t.Name)
+				a.mu.Unlock()
+				poke(done)
+			}()
+			if err := a.serve(ctx, t); err != nil {
+				a.Log.Error("task", "task", t.Name, "error", err)
+			}
+		})
+	}
+	return n, nil
+}
+
+// busy are the tasks being worked on.
+func (a *Agent) busy() map[string]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.working)
+}
+
+// limit is how many tasks the agent works on at once, as its Agent says.
+func (a *Agent) limit(ctx context.Context) (int, error) {
+	var me struct {
+		Agent *struct {
+			MaxTasks int `json:"maxTasks"`
+		} `json:"agent"`
+	}
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/whoami", "", nil, &me); err != nil {
+		return 0, err
+	}
+	if me.Agent == nil {
+		return 1, nil
+	}
+	return max(me.Agent.MaxTasks, 1), nil
 }
 
 var errTaken = errors.New("another agent took the task")
 
 // Take claims the named task, works on it and finishes it.
 func (a *Agent) Take(ctx context.Context, name string) error {
-	code, body, err := a.API.Do(ctx, http.MethodPost, "/v0/tasks/"+url.PathEscape(name)+"/claim", "", nil)
+	t, err := a.claim(ctx, name)
 	if err != nil {
 		return err
 	}
+	return a.serve(ctx, t)
+}
+
+// claim claims the named task.
+func (a *Agent) claim(ctx context.Context, name string) (task, error) {
+	var t task
+	code, body, err := a.API.Do(ctx, http.MethodPost, "/v0/tasks/"+url.PathEscape(name)+"/claim", "", nil)
+	if err != nil {
+		return t, err
+	}
 	if code == http.StatusConflict {
-		return fmt.Errorf("claim task %s: %w: %s", name, errTaken, body)
+		return t, fmt.Errorf("claim task %s: %w: %s", name, errTaken, body)
 	}
 	if code != http.StatusOK {
-		return fmt.Errorf("claim task %s: HTTP %d: %s", name, code, body)
+		return t, fmt.Errorf("claim task %s: HTTP %d: %s", name, code, body)
 	}
-	var t task
 	if err := json.Unmarshal(body, &t); err != nil {
-		return fmt.Errorf("claim task %s: %w", name, err)
+		return t, fmt.Errorf("claim task %s: %w", name, err)
 	}
+	return t, nil
+}
+
+// serve works on a claimed task and finishes it.
+func (a *Agent) serve(ctx context.Context, t task) error {
 	a.Log.Info("working", "task", t.Name, "kind", t.Kind, "app", t.App)
 	ans := a.work(ctx, t)
-	err = a.finish(ctx, t.Name, ans)
+	err := a.finish(ctx, t.Name, ans)
 	if err != nil && a.lost(ctx, t.Name) {
 		// A person stopped the task (E-101), or the platform ended it: the
 		// API refused the run's next call, and the task stays as it is.

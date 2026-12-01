@@ -212,8 +212,9 @@ import Composer from "./Composer.svelte";
           does: crew.find((c) => c.name.toLowerCase() === a.name)?.does ?? `takes ${a.kinds.join(", ")} tasks`,
           kinds: a.kinds,
           paused: !!a.paused,
+          most: a.maxTasks,
         }))
-      : crew.map((c) => ({ ...c, id: c.name, paused: false })),
+      : crew.map((c) => ({ ...c, id: c.name, paused: false, most: undefined })),
   );
   let pausing = $state("");
   async function pause(name: string, paused: boolean) {
@@ -529,7 +530,7 @@ import Composer from "./Composer.svelte";
           {@const now = count(c.kinds, true)}
           <li class:paused={c.paused}>
             <Tile icon={agentIcon(c.name)} tone="agent" size={36} pulse={now > 0 && !c.paused} />
-            <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}</small></span>
+            <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}{#if c.most && !c.paused}, up to {c.most} at once{/if}</small></span>
             <span class="nums">
               <span><span class="big">{now}</span>running</span>
               <span><span class="big">{count(c.kinds, false)}</span>done</span>

@@ -76,6 +76,14 @@ spec:
                   type: string
                 minItems: 1
                 type: array
+              maxTasks:
+                default: 3
+                description: MaxTasks is how many tasks the agent works on at once
+                  (E-164).
+                format: int32
+                maximum: 20
+                minimum: 1
+                type: integer
               paused:
                 description: |-
                   Paused stops the agent: its Deployment runs no pod, and its tasks

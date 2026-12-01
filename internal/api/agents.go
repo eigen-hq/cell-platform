@@ -120,6 +120,7 @@ type agentView struct {
 	Tools        []string `json:"tools"`
 	Instructions string   `json:"instructions"`
 	Paused       bool     `json:"paused,omitempty"`
+	MaxTasks     int32    `json:"maxTasks,omitempty"`
 	// Card is the agent's A2A card, for one that answers over A2A (E-145).
 	Card string `json:"card,omitempty"`
 }
@@ -142,7 +143,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request, _ *Caller) e
 }
 
 func (s *Server) rosterView(a *cellv1.Agent) agentView {
-	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused}
+	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused, MaxTasks: a.Spec.MaxTasks}
 	if s.A2A != nil && a.Spec.Takes("ask", "") {
 		v.Card = s.A2A.URL + "/v0/agents/" + a.Name + "/a2a/.well-known/agent-card.json"
 	}
@@ -206,7 +207,7 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request, c *Caller) error
 		Agent *agentView `json:"agent,omitempty"`
 	}{Caller: c}
 	if a := agentOf(r.Context()); a != nil {
-		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions}
+		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, MaxTasks: a.Spec.MaxTasks}
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
