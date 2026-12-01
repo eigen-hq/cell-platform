@@ -11,6 +11,7 @@
   import Icon from "../lib/ui/Icon.svelte";
   import type { IconName } from "../lib/ui/icons";
   import Signal, { type Stroke } from "../lib/ui/Signal.svelte";
+  import { follow, write, type Range } from "../lib/dictation";
   import { canSpeak, listen, type Listening } from "../lib/voice";
 
   let {
@@ -43,6 +44,11 @@
   // The recording went to the speech model, which writes it down.
   let writing = $state(false);
   let setup: AbortController | null = null;
+  // Where the words go while you speak, the box as dictation last saw it,
+  // and whether anything was heard.
+  let range: Range | null = null;
+  let last = "";
+  let spoke = false;
   // A submit, a suggestion or leaving the page drops a recording.
   function hush() {
     setup?.abort();
@@ -114,14 +120,21 @@
     const width = ruler?.measureText(line).width ?? 0;
     const [a, b] = [box.getBoundingClientRect(), wrap.getBoundingClientRect()];
     signal.stroke(kind, a.left - b.left + (width % (box.clientWidth || 1)), a.top - b.top);
+    if (range) {
+      const next = follow(range, last, box.value, box.selectionEnd);
+      if (next) range = next;
+      else adopt();
+    }
+    last = box.value;
     typing = true;
     clearTimeout(calm);
     calm = setTimeout(() => (typing = false), 900);
   }
   $effect(() => () => clearTimeout(calm));
 
-  // Speaking fills the box; the fog around it follows the voice. What was
-  // said goes after what is in the box by then.
+  // Speaking writes into the box at the caret while you speak (E-166): you
+  // can type around the words, and the words still coming become yours once
+  // you click or type into them. The fog around the box follows the voice.
   async function speak() {
     if (mic) return mic.stop();
     note = null;
@@ -129,16 +142,28 @@
     const halt = (setup = new AbortController()).signal;
     try {
       mic = await listen({
+        heard: (done, growing) => {
+          if (!range) return;
+          spoke ||= !!(done || growing);
+          const { put, range: next } = write(box.value, range, done, growing);
+          // The caret rides along at the end of the words, or stays where you put it.
+          const along = box.selectionStart === range.end && box.selectionEnd === range.end;
+          box.setRangeText(put, range.start, range.end, along ? "end" : "preserve");
+          input = last = box.value;
+          range = next;
+        },
         writing: () => (writing = true),
-        end: (said, failure) => {
+        end: (failure) => {
           mic = null;
           writing = false;
-          const has = input.trimEnd();
-          if (said) input = has ? `${has} ${said}` : said;
-          note = failure ? { text: failure, bad: true } : said === "" ? { text: "Nothing was heard. Speak a little closer to the microphone." } : null;
-          box?.focus(); // gone when the page closed while recording
+          range = null;
+          note = failure ? { text: failure, bad: true } : spoke ? null : { text: "Nothing was heard. Speak a little closer to the microphone." };
+          box?.focus(); // gone when the page closed while listening
         },
       }, halt);
+      spoke = false;
+      last = box.value;
+      range = { start: box.selectionEnd, end: box.selectionEnd };
     } catch (err) {
       if (!halt.aborted) note = { text: err instanceof Error ? err.message : String(err), bad: true };
     } finally {
@@ -147,6 +172,16 @@
     }
   }
   $effect(() => () => hush());
+
+  // A click into the words still coming makes them yours: they stop
+  // changing, and the next words go to the caret.
+  function adopt() {
+    mic?.adopt();
+    range = { start: box.selectionEnd, end: box.selectionEnd };
+  }
+  function clicked() {
+    if (range && box.selectionEnd > range.start && box.selectionStart < range.end) adopt();
+  }
 
   /** Starts the box with a text, for example what a reply is about. */
   export function pick(text: string) {
@@ -170,6 +205,7 @@
           bind:value={input}
           onkeydown={key}
           oninput={typed}
+          onclick={clicked}
           rows="1"
           placeholder={writing ? "Writing down what you said." : mic ? "Listening. Say what Ops should do, then stop." : placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
       </label>
