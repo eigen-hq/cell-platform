@@ -56,6 +56,11 @@ type TaskSpec struct {
 	// +kubebuilder:validation:MaxItems=3
 	// +kubebuilder:validation:items:MaxLength=30
 	Ancestors []string `json:"ancestors,omitempty"`
+	// Effort is how hard the agent works on the task: how long the model
+	// reasons, how many model calls it gets and how much it checks. Empty
+	// is high. A child task gets its parent's (E-167).
+	// +kubebuilder:validation:Enum=low;medium;high
+	Effort string `json:"effort,omitempty"`
 }
 
 type TaskStatus struct {

@@ -79,16 +79,17 @@ type wireTool struct {
 	} `json:"function"`
 }
 
-// complete asks the model for its next turn. stop is why the model ended
-// it: "stop", "tool_calls", "length" or "content_filter".
-func (m *Model) complete(ctx context.Context, msgs []message, tools []tool) (reply message, stop string, err error) {
+// complete asks the model for its next turn at an effort (low, medium,
+// high). stop is why the model ended it: "stop", "tool_calls", "length" or
+// "content_filter".
+func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effort string) (reply message, stop string, err error) {
 	req := struct {
 		Model     string        `json:"model"`
 		Messages  []wireMessage `json:"messages"`
 		Tools     []wireTool    `json:"tools,omitempty"`
 		MaxTokens int           `json:"max_completion_tokens"`
 		Effort    string        `json:"reasoning_effort"`
-	}{Model: m.Name, MaxTokens: 16000, Effort: "high"}
+	}{Model: m.Name, MaxTokens: 16000, Effort: effort}
 	for _, msg := range msgs {
 		w := wireMessage{Role: msg.Role, Content: msg.Text, ToolCallID: msg.CallID,
 			ReasoningContent: msg.Reasoning, ReasoningSignature: msg.Signature}

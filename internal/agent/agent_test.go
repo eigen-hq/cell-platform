@@ -619,7 +619,7 @@ func TestTokenLimit(t *testing.T) {
 	ask := func(h map[string]string) (int32, error) {
 		calls.Store(0)
 		header.Store(h)
-		_, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "x"}}, nil)
+		_, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "x"}}, nil, "high")
 		return calls.Load(), err
 	}
 	start := time.Now()

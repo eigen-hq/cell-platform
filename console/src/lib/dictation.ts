@@ -1,4 +1,4 @@
-// Live dictation (E-167): the speech model writes the recording down again
+// Live dictation (E-168): the speech model writes the recording down again
 // while it grows, so the words show up while the person speaks. The dictated
 // text stands in the box beside what the person types.
 

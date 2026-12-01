@@ -1,7 +1,7 @@
 // Speaking to the ask box. The browser records the microphone as for any
 // recording; the speech model in the cell writes it down (E-162): what is
 // said goes to no model provider and is not kept. The words show up while
-// the person speaks (E-167): the recording is written down again and again
+// the person speaks (E-168): the recording is written down again and again
 // while it grows, and a sentence written the same twice is done. The level
 // of the same microphone feeds the fog around the box.
 import { api, must } from "./api/client";

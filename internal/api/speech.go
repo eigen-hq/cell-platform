@@ -69,7 +69,7 @@ func (s *Server) transcribe(w http.ResponseWriter, r *http.Request, _ *Caller) e
 		return err
 	}
 	// With the sentences and their times, so the console can tell which
-	// words are done while a person still speaks (E-167).
+	// words are done while a person still speaks (E-168).
 	if err := form.WriteField("response_format", "verbose_json"); err != nil {
 		return err
 	}
