@@ -280,4 +280,16 @@
       padding-left: 0;
     }
   }
+  @media (max-width: 720px) {
+    /* Text on the full width; the chip and the buttons on a line below. */
+    .txt {
+      flex: 1 1 100%;
+    }
+    .acts {
+      flex-wrap: wrap;
+    }
+    .notes > li {
+      gap: 6px 10px;
+    }
+  }
 </style>

@@ -12,6 +12,12 @@
 html {
   background: var(--color-bg);
 }
+/* What a view draws past the screen's edge (the ask box's signal) never
+   scrolls or zooms the page sideways. On the root element a phone browser
+   still widens the page for it, so the clip sits on the app's own box. */
+#app {
+  overflow-x: clip;
+}
 body {
   margin: 0;
   min-height: 100vh;
@@ -26,6 +32,14 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+}
+/* Below 16px a phone zooms into a field on focus. */
+@media (max-width: 720px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
 }
 button {
   cursor: pointer;
@@ -195,7 +209,7 @@ a {
 }
 
 /* Motion is only for live agent work: the ring of a box an agent may take
-   work from, its glow, step bars that flow, shimmering status lines. */
+   work from, step bars that flow, shimmering status lines. */
 .ring {
   position: relative;
   overflow: hidden;
@@ -214,19 +228,6 @@ a {
 }
 .ring-fast .ring-spin {
   animation-duration: 3.2s;
-}
-.glow {
-  position: absolute;
-  z-index: -1;
-  left: 8%;
-  right: 8%;
-  top: 35%;
-  bottom: -22px;
-  border-radius: 48px;
-  background: linear-gradient(90deg in oklch, var(--color-agent), var(--color-warn));
-  filter: blur(36px);
-  opacity: 0.26;
-  animation: breathe 7s ease-in-out infinite;
 }
 .flow {
   background: linear-gradient(90deg in oklch, var(--color-agent), var(--color-warn), var(--color-agent));
@@ -260,15 +261,6 @@ a {
 @keyframes spin {
   to {
     transform: rotate(360deg);
-  }
-}
-@keyframes breathe {
-  0%,
-  100% {
-    opacity: 0.2;
-  }
-  50% {
-    opacity: 0.32;
   }
 }
 @keyframes flow {

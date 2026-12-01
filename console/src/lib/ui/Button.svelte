@@ -38,6 +38,12 @@
     padding: 0 11px;
     font-size: 13px;
   }
+  /* A finger needs at least 32px. */
+  @media (max-width: 720px) {
+    .sm {
+      height: 32px;
+    }
+  }
   .lg {
     height: 40px;
     padding: 0 16px 0 18px;

@@ -1426,4 +1426,67 @@
       grid-row: 2;
     }
   }
+  /* Phones: the name takes its own line, chips and actions go below it. */
+  @media (max-width: 720px) {
+    .person,
+    .group,
+    .finding {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: start;
+      gap: 8px 12px;
+    }
+    .person > :global(:first-child),
+    .group > :global(:first-child),
+    .finding > :global(:first-child) {
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .who {
+      grid-column: 2;
+      grid-row: 1;
+      align-self: center;
+    }
+    .in,
+    .acts,
+    .group .faces,
+    .group .apps {
+      grid-column: 2;
+      justify-content: flex-start;
+      margin-left: 0;
+    }
+    .faces:empty {
+      display: none;
+    }
+    .acts {
+      grid-column: 1 / -1;
+      flex-wrap: wrap;
+      gap: 4px 2px;
+      margin-left: -10px;
+    }
+    .acts small {
+      flex-basis: 100%;
+      margin: 0 0 4px 10px;
+    }
+    .acts :global(button),
+    .acts :global(a) {
+      min-height: 32px;
+    }
+    .sub .group {
+      padding-left: 32px;
+    }
+    .records li {
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 4px 12px;
+    }
+    .help li {
+      flex-wrap: wrap;
+    }
+    .help li > span {
+      flex-basis: 100%;
+    }
+    .buttons {
+      flex-wrap: wrap;
+    }
+  }
 </style>

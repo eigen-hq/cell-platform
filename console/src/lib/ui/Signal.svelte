@@ -3,16 +3,17 @@
 </script>
 
 <script lang="ts">
-  // What the ask box answers to input with, drawn around it. Typing is
-  // digital: each keystroke lights the dot ring next to the caret as a
-  // stepped bar and sends two packets of light along the ring, one dot per
-  // step. A voice is analog: a fog swells out of the edge where its pitch
-  // band is loud (low at the bottom, high at the top). Draws only while
-  // something moves; with reduced motion it stays still.
-  let { voice = null, focused = false }: { voice?: AnalyserNode | null; focused?: boolean } = $props();
+  // What the ask box answers to input with, drawn on its border. Typing is
+  // digital: each keystroke sends packets of light along the border, one
+  // dot per step, and stacks a stepped bar out of it next to the caret. A
+  // voice is analog: a fog swells out of the border where its pitch band is
+  // loud (low at the bottom, high at the top). Nothing is drawn over the
+  // box's face. Draws only while something moves; with reduced motion it
+  // stays still.
+  let { voice = null }: { voice?: AnalyserNode | null } = $props();
 
   const PAD = 64; // room around the box, matches the CSS below
-  const GAP = 9; // the dot ring sits this far outside the box edge
+  const GAP = -0.75; // the dots sit on the middle of the 1.5px border
   const PITCH = 8; // between two dots of the ring
   const TICK = 28; // ms per digital step
   const still = matchMedia("(prefers-reduced-motion: reduce)");
@@ -24,6 +25,7 @@
   let dots: Dot[] = [];
   let top = 0;
   let height = 1;
+  let face = { w: 0, h: 0, r: 0 }; // the box inside its border
   let packets: Packet[] = [];
   let spikes: Spike[] = [];
   let bands = new Float32Array(8);
@@ -116,6 +118,7 @@
     for (const s of spikes) s.at = moved(s.at);
     top = PAD - GAP;
     height = h + 2 * GAP;
+    face = { w: w - 3, h: h - 3, r: Math.max(0, r - 1.5) };
     colors();
     draw(performance.now());
   }
@@ -161,6 +164,12 @@
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const [a, w] = [paint.agent.join(","), paint.warn.join(",")];
+    // Everything stays off the face, where the words are.
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, canvas.width / dpr, canvas.height / dpr);
+    ctx.roundRect(PAD + 1.5, PAD + 1.5, face.w, face.h, face.r);
+    ctx.clip("evenodd");
 
     if (voice) {
       // The fog: big faint clouds every ~24 px of the ring that overlap into
@@ -209,7 +218,7 @@
 
     // The ring: levels in thirds, so it reads as steps, not a blur.
     const n = dots.length;
-    const lit = new Float32Array(n).fill(focused && !voice ? 0.25 : 0);
+    const lit = new Float32Array(n);
     const head = new Uint8Array(n);
     for (const p of packets) {
       const fade = Math.min(4, p.left) / 4;
@@ -234,6 +243,7 @@
         ctx.fillRect(p.x + p.nx * PITCH * k - size / 2, p.y + p.ny * PITCH * k - size / 2, size, size);
       }
     }
+    ctx.restore();
   }
 
   function frame(now: number) {
@@ -264,9 +274,8 @@
     };
   });
 
-  // Focus shows the quiet ring; a voice starts the fog.
+  // A voice starts the fog; when it ends the fog goes.
   $effect(() => {
-    void focused;
     if (voice && !still.matches) {
       bands = new Float32Array(8);
       run();
@@ -282,7 +291,7 @@
 <style>
   canvas {
     position: absolute;
-    z-index: -1;
+    z-index: 1;
     left: -64px;
     top: -64px;
     width: calc(100% + 128px);

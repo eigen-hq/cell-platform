@@ -140,6 +140,13 @@
   });
 
   const current = (href: string) => !runs || (href === "/" ? section === "/" : section === href);
+
+  // On a phone the tabs scroll: the one you are on stays in sight.
+  let track = $state<HTMLElement>();
+  $effect(() => {
+    void section;
+    track?.querySelector(".on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
 </script>
 
 <svelte:document onclick={() => (menu = false)} />
@@ -157,10 +164,10 @@
     <div class="in">
       <a class="cell" href="/" aria-label="{cell}, overview"><span class="dot pulse-ok" aria-hidden="true"></span>{cell}</a>
       <nav aria-label="Main">
-        <div class="track">
+        <div class="track" bind:this={track}>
           {#each tabs as t (t.href)}
             <a href={t.href} class:on={current(t.href)} aria-current={current(t.href) ? "page" : undefined}>
-              <Icon name={t.icon} />{t.label}{#if t.live}<span class="live pulse" aria-hidden="true"></span>{/if}{#if t.count !== undefined}<span class="n" aria-hidden="true">{t.count}</span>{/if}
+              <Icon name={t.icon} /><span class="label">{t.label}</span>{#if t.live}<span class="live pulse" aria-hidden="true"></span>{/if}{#if t.count !== undefined}<span class="n" aria-hidden="true">{t.count}</span>{/if}
             </a>
           {/each}
         </div>
@@ -389,6 +396,18 @@
     }
     .cell {
       display: none;
+    }
+    /* Tabs you are not on show their icon; the name stays for screen readers. */
+    .track a:not(.on) {
+      position: relative;
+      padding: 0 9px;
+    }
+    .track a:not(.on) .label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
     }
   }
 </style>

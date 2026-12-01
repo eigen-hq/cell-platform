@@ -22,14 +22,21 @@
 </div>
 
 <style>
+  /* On a narrow screen the choices scroll sideways, the page stays put. */
   .seg {
     display: inline-flex;
+    max-width: 100%;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
     gap: 2px;
     padding: 3px;
     border-radius: var(--radius-control);
     background: var(--color-tile);
   }
   button {
+    flex: none;
+    white-space: nowrap;
     height: 26px;
     padding: 0 10px;
     border: 0;
@@ -38,6 +45,11 @@
     color: var(--color-text);
     font-size: 12.5px;
     font-variant-numeric: tabular-nums;
+  }
+  @media (max-width: 720px) {
+    button {
+      height: 32px;
+    }
   }
   button:hover {
     color: var(--color-ink);

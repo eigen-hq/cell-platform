@@ -34,7 +34,10 @@
   let box: HTMLTextAreaElement;
   let wrap: HTMLDivElement;
   let signal: Signal;
-  let focused = $state(false);
+  // While you type or speak, the signal is the light: the border's comet and
+  // glow step back, and come back once you stop.
+  let typing = $state(false);
+  let calm: ReturnType<typeof setTimeout> | undefined;
   let mic = $state<Listening | null>(null);
   let starting = $state(false);
   let setup: AbortController | null = null;
@@ -114,7 +117,11 @@
     const width = ruler?.measureText(line).width ?? 0;
     const [a, b] = [box.getBoundingClientRect(), wrap.getBoundingClientRect()];
     signal.stroke(kind, a.left - b.left + (width % (box.clientWidth || 1)), a.top - b.top);
+    typing = true;
+    clearTimeout(calm);
+    calm = setTimeout(() => (typing = false), 900);
   }
+  $effect(() => () => clearTimeout(calm));
 
   // Speaking fills the box; the fog around it follows the voice.
   async function speak() {
@@ -154,10 +161,11 @@
   }
 </script>
 
-<div class="wrap" class:big bind:this={wrap}>
-  {#if big}<div class="glow" aria-hidden="true"></div>{/if}
-  <Signal bind:this={signal} voice={mic?.level ?? null} {focused} />
-  <form class="ring" class:ring-fast={busy} onsubmit={submit} aria-label={reply || app ? label : "Hand off to an agent"}>
+<div class="wrap" class:big class:ring-fast={busy} class:active={typing || !!mic} bind:this={wrap}>
+  <!-- The border's glow: the same comet, blurred, so the two turn as one. -->
+  <div class="halo" aria-hidden="true"><div class="ring-spin"></div></div>
+  <Signal bind:this={signal} voice={mic?.level ?? null} />
+  <form class="ring" onsubmit={submit} aria-label={reply || app ? label : "Hand off to an agent"}>
     <div class="ring-spin" aria-hidden="true"></div>
     <div class="face">
       <label>
@@ -167,8 +175,6 @@
           bind:value={input}
           onkeydown={key}
           oninput={typed}
-          onfocus={() => (focused = true)}
-          onblur={() => (focused = false)}
           rows="1"
           placeholder={mic ? "Listening. Say what Ops should do." : placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
       </label>
@@ -215,6 +221,33 @@
     border-radius: var(--radius-hero);
     background: var(--color-line);
     box-shadow: var(--shadow-raised);
+    transition: background-color 0.3s ease;
+  }
+  /* Focus tints the whole border toward the agent. */
+  .wrap:focus-within form {
+    background: color-mix(in oklch, var(--color-line), var(--color-agent) 45%);
+  }
+  .halo {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    overflow: hidden;
+    border-radius: var(--radius-hero);
+    filter: blur(10px);
+    opacity: 0.4;
+  }
+  .big .halo {
+    filter: blur(16px);
+    opacity: 0.6;
+  }
+  .halo,
+  form > :global(.ring-spin) {
+    transition: opacity 1.6s ease;
+  }
+  .active .halo,
+  .active form > :global(.ring-spin) {
+    opacity: 0.12;
+    transition-duration: 0.3s;
   }
   .face {
     position: relative;
