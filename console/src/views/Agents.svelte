@@ -13,7 +13,7 @@
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import {
-    agents,
+    agentFor,
     crew,
     depthFor,
     depthOf,
@@ -330,7 +330,7 @@ import Composer from "./Composer.svelte";
   <nav class="crumbs" aria-label="Breadcrumb"><a href="/agents">Agents</a><span aria-hidden="true">/</span><span>Task</span></nav>
   {#if taskFailed}<p class="fail" role="alert">{taskFailed}</p>{/if}
   {#if t}
-    {@const a = agents[t.kind]}
+    {@const a = agentFor(t)}
     {@const s = taskState(t)}
     {@const last = t.steps.at(-1)}
     <div class="page">
@@ -500,6 +500,7 @@ import Composer from "./Composer.svelte";
           <div><dt>Agent</dt><dd><Tile icon={agentIcon(a.name)} tone="agent" size={22} />{a.name}<small>{a.does}</small></dd></div>
           <div><dt>State</dt><dd><Tag tone={t.phase === "Succeeded" ? "ok" : t.stopped ? "neutral" : t.phase === "Failed" ? "warn" : "agent"}>{s.label}</Tag></dd></div>
           {#if t.app}<div><dt>App</dt><dd><a class="go" href={itemPath("/apps", t.app)}>{title(t.app)}</a></dd></div>{/if}
+          {#if t.parent}<div><dt>Part of</dt><dd><a class="go mono" href={itemPath("/agents", t.parent)}>{t.parent}</a></dd></div>{/if}
           <div><dt>Asked</dt><dd class="mono">{new Date(t.createdAt).toLocaleString()}</dd></div>
           {#if t.startedAt}<div><dt>Started</dt><dd class="mono">{new Date(t.startedAt).toLocaleString()}</dd></div>{/if}
           {#if t.finishedAt}<div><dt>Finished</dt><dd class="mono">{new Date(t.finishedAt).toLocaleString()}</dd></div>{/if}
@@ -553,7 +554,7 @@ import Composer from "./Composer.svelte";
       </div>
       <ul class="list">
         {#each working as x (x.name)}
-          {@const a = agents[x.kind]}
+          {@const a = agentFor(x)}
           {@const last = x.steps.at(-1)}
           <li>
             <a class="task row" href={itemPath("/agents", x.name)}>
@@ -575,7 +576,7 @@ import Composer from "./Composer.svelte";
           </li>
         {/each}
         {#each finished as x (x.name)}
-          {@const a = agents[x.kind]}
+          {@const a = agentFor(x)}
           <li>
             <a class="done row" href={itemPath("/agents", x.name)}>
               <Tile icon={agentIcon(a.name)} tone="agent" size={26} />

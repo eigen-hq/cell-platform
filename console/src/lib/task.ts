@@ -14,6 +14,13 @@ const packer = { name: "Packer", does: "makes an open-source project installable
 /** The agent that does a kind of task, and what it does. */
 export const agents = { diagnose: ops, package: packer, ask: ops } as const satisfies Record<Task["kind"], { name: string; does: string }>;
 
+/** The agent of a task: the one it names, else the one for its kind. */
+export function agentFor(t: Task): { name: string; does: string } {
+  if (!t.agent) return agents[t.kind];
+  const name = t.agent.charAt(0).toUpperCase() + t.agent.slice(1);
+  return crew.find((c) => c.name === name) ?? { name, does: "" };
+}
+
 /** Each agent once, with the kinds of task it does. */
 export const crew: { name: string; does: string; kinds: Task["kind"][] }[] = [
   { ...ops, kinds: ["diagnose", "ask"] },

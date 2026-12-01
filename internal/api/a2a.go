@@ -321,7 +321,7 @@ func (s *Server) a2aRun(ctx context.Context, agent, id string) (*cellv1.Task, in
 		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, 0, err
 		}
-		if _, kept := runView(&t, n); err == nil && t.Spec.Agent == agent && kept {
+		if _, kept := runView(&t, n); err == nil && t.Spec.Agent == agent && t.Spec.Parent == "" && kept {
 			return &t, n, nil
 		}
 	}
@@ -375,7 +375,7 @@ func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw js
 		return nil, rpcErr(a2aUnsupported, "agent %s is paused", a.Name)
 	}
 	addressed := func(t *cellv1.Task) error {
-		if t.Spec.Agent != a.Name {
+		if t.Spec.Agent != a.Name || t.Spec.Parent != "" {
 			return rpcErr(a2aTaskNotFound, "no task %q", t.Name)
 		}
 		return nil
@@ -527,7 +527,7 @@ func (s *Server) a2aList(ctx context.Context, agent string, raw json.RawMessage)
 	all := []a2aTask{}
 	for i := range list.Items {
 		t := &list.Items[i]
-		if t.Spec.Agent != agent || p.ContextID != "" && t.Name != p.ContextID {
+		if t.Spec.Agent != agent || t.Spec.Parent != "" || p.ContextID != "" && t.Name != p.ContextID {
 			continue
 		}
 		for n := t.Status.Run(); n >= 1; n-- {
