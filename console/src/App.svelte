@@ -399,6 +399,7 @@
     }
     /* Tabs you are not on show their icon; the name stays for screen readers. */
     .track a:not(.on) {
+      position: relative;
       padding: 0 9px;
     }
     .track a:not(.on) .label {

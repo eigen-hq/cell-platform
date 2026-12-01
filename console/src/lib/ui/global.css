@@ -11,8 +11,11 @@
 }
 html {
   background: var(--color-bg);
-  /* What a view draws past the screen's edge (the ask box's signal) never
-     scrolls the page sideways. */
+}
+/* What a view draws past the screen's edge (the ask box's signal) never
+   scrolls or zooms the page sideways. On the root element a phone browser
+   still widens the page for it, so the clip sits on the app's own box. */
+#app {
   overflow-x: clip;
 }
 body {
