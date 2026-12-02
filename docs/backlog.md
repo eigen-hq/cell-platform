@@ -44,7 +44,6 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Feature | Status | Depends on |
 |---|---|---|
 | Approve and reject changes | running | |
-| Reject with a reason the agent hears: a rejection can carry a short reason that goes into the proposing task's conversation and wakes it, so the agent proposes something else instead of the same change again; today `rejectChange` takes no body. Learned from: Claude Code | open | |
 | Approve requests from the office UI (new app, feature for everyone) | open | Requests API |
 | See before approval which data and permissions an app gets | open | Data access per app |
 | Improve changes, preview, undo with one call | open | |

@@ -262,6 +262,11 @@ type Approval struct {
 	Decision string       `json:"decision,omitempty"`
 	By       string       `json:"by,omitempty"`
 	At       *metav1.Time `json:"at,omitempty"`
+	// Reason is why the decider rejected the change, if they said: the
+	// task that proposed it hears it as their reply (E-178).
+	// +kubebuilder:validation:MaxLength=1000
+	// +optional
+	Reason string `json:"reason,omitempty"`
 	// The groups a decider limited to some apps decides for: their
 	// departments and those departments' teams. The change runs only while
 	// its app, as it is and as the change makes it, is Within them.
