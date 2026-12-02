@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -59,6 +61,9 @@ const gatewayURL = "http://backup-gateway." + cell.SystemNamespace + ".svc:8080"
 // written by bootstrap; the target itself stays with the gateway.
 type backupTarget struct {
 	Password, GatewayKey string
+	// KeepDays is the retention in days (E-174): the cell's for restic,
+	// the app's (appTarget) for barman.
+	KeepDays int
 }
 
 // loadTarget returns nil when the cell has no backup target: no secret, or
@@ -81,7 +86,61 @@ func loadTarget(ctx context.Context, c client.Reader) (*backupTarget, error) {
 	if t.Password == "" || t.GatewayKey == "" {
 		return nil, fmt.Errorf("backup target is incomplete (password and gatewayKey are required)")
 	}
+	t.KeepDays, err = cell.RetentionDays(ctx, c)
+	return t, err
+}
+
+// appTarget is the target with the app's retention for barman and the
+// records with a database part (E-174): the cell's, and longer while the
+// app's newest completed backup is older, so barman keeps the base backup
+// it needs until a newer one completes, also while later backups fail at
+// the volumes but not at the database. Likewise while a restore of the
+// app is not done: the backup it takes before is newer, but the restore
+// still reads its source. Their whole days, rounded up, and one more: the
+// app renews its stores far more often than daily. restic needs none: it
+// forgets only in the app's backup job, counted from the newest snapshot.
+func appTarget(ctx context.Context, c client.Reader, app string, now time.Time) (*backupTarget, error) {
+	t, err := loadTarget(ctx, c)
+	if t == nil || err != nil {
+		return t, err
+	}
+	var list cellv1.BackupList
+	if err := c.List(ctx, &list); err != nil {
+		return nil, err
+	}
+	sources, err := restoreSources(ctx, c, app)
+	if err != nil {
+		return nil, err
+	}
+	keep := func(b *cellv1.Backup) {
+		t.KeepDays = max(t.KeepDays, int(math.Ceil(now.Sub(b.CreationTimestamp.Time).Hours()/24))+1)
+	}
+	if last := cellv1.NewestCompleted(list.Items, app); last != nil {
+		keep(last)
+	}
+	for i := range list.Items {
+		if b := &list.Items[i]; b.Spec.App == app && slices.Contains(sources, b.Name) {
+			keep(b)
+		}
+	}
 	return t, nil
+}
+
+// restoreSources are the backups that the app's unfinished restore
+// changes bring back, also those still waiting for approval: retention
+// keeps them until the restore read them (E-174).
+func restoreSources(ctx context.Context, c client.Reader, app string) ([]string, error) {
+	var changes cellv1.ChangeRequestList
+	if err := c.List(ctx, &changes); err != nil {
+		return nil, err
+	}
+	var sources []string
+	for _, cr := range changes.Items {
+		if cr.Spec.App == app && cr.Spec.Action == actionRestore && cr.Spec.Backup != "" && !finished(cr.Status.Phase) {
+			sources = append(sources, cr.Spec.Backup)
+		}
+	}
+	return sources, nil
 }
 
 // appSecret is an app's key at the gateway; the gateway's auth proxy
@@ -116,7 +175,7 @@ func backupResources(app *cellv1.App, t *backupTarget) []client.Object {
 			"apiVersion": "barmancloud.cnpg.io/v1", "kind": "ObjectStore",
 			"metadata": map[string]any{"name": name, "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
 			"spec": map[string]any{
-				"retentionPolicy": "30d",
+				"retentionPolicy": fmt.Sprintf("%dd", t.KeepDays),
 				// The plugin's catalog check also records the last base
 				// backup; backupArchive waits for it (archiveConfirm).
 				"instanceSidecarConfiguration": map[string]any{"retentionPolicyIntervalSeconds": int64(catalogCheck / time.Second)},
@@ -237,15 +296,72 @@ func resticJob(app *cellv1.App, image, name, script string, claims []string, rea
 	}
 }
 
+// baseBackupJob fails unless base backup d is in its live archive. It reaches
+// the archive like the plugin: through the gateway, with the credentials
+// of the archive's store (barman-cloud-backup-show exits 1 for a backup
+// the archive does not hold, its log says so).
+func baseBackupJob(app *cellv1.App, image, name string, d *cellv1.DatabaseBackup) *batchv1.Job {
+	prefix := ""
+	if archiveStore(d.ServerName) == cryptStore {
+		prefix = "CRYPT_"
+	}
+	secret := func(env, key string) corev1.EnvVar {
+		return corev1.EnvVar{Name: env, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: backupSecret}, Key: key}}}
+	}
+	l := labels(app)
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: Namespace(app.Name), Labels: l},
+		Spec: batchv1.JobSpec{
+			BackoffLimit:            ptr(int32(1)),
+			TTLSecondsAfterFinished: ptr(int32(7 * 24 * 3600)),
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: l},
+				Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{
+					Name:    "barman",
+					Image:   image,
+					Command: []string{"/venv/bin/barman-cloud-backup-show"},
+					Args:    []string{"--cloud-provider", "aws-s3", "--endpoint-url", gatewayURL, "s3://postgres", d.ServerName, d.BackupID},
+					Env: []corev1.EnvVar{secret("AWS_ACCESS_KEY_ID", prefix+"ACCESS_KEY_ID"),
+						secret("AWS_SECRET_ACCESS_KEY", prefix+"ACCESS_SECRET_KEY"), secret("AWS_DEFAULT_REGION", "REGION")},
+					TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+				}}},
+			},
+		},
+	}
+}
+
 // Scripts. They print their result as JSON into the termination message.
+// The backup forgets before its copy, so its keep list is seconds old, at
+// most 23 snapshots a run (1.5 KB of the message's 4096 bytes; later runs
+// forget the rest). Its message starts with their IDs, written right after
+// the forget, then holds the snapshot or the copy's error, then the
+// prune's. It prunes when forget removed a snapshot and after every
+// failed copy: on a full bucket no new snapshot moves the window on, so a
+// prune that failed is tried again and frees what forget let go. A pod
+// killed, or a forget that fails partway, before that line loses the IDs.
 const (
 	backupScript = `restic cat config >/dev/null 2>&1 || restic init
 printf '{"app":"%s","backup":"%s"}' "$APP" "$BACKUP" > /data/.cell/backup.json
+keep=""
+for k in $KEEP_BACKUPS; do keep="$keep --keep-tag backup=$k"; done
+restic forget --dry-run --json --host "$APP" --keep-within "${KEEP_DAYS}d" $keep > /tmp/forget.json
+set -- $(awk '{ n = split($0, g, /"remove":/); for (i = 2; i <= n; i++) { sub(/"reasons":.*/, "", g[i]); print g[i] } }' /tmp/forget.json | grep -o '"id":"[0-9a-f]*"' | cut -d'"' -f4 | head -n 23)
+[ $# -eq 0 ] || restic forget "$@"
+printf 'removed %s: %s\n' $# "$*" > /dev/termination-log
 claims=""
 for c in $CLAIMS; do claims="$claims --tag claim=$c"; done
-restic backup --host "$APP" --tag "backup=$BACKUP" --tag "db-server=$DB_SERVER" --tag "db-backup=$DB_BACKUP" --tag claims=recorded $claims /data
-restic forget --host "$APP" --keep-within 30d --prune
-restic snapshots --json --host "$APP" --tag "backup=$BACKUP" --latest 1 > /dev/termination-log`
+copy=0
+restic backup --host "$APP" --tag "backup=$BACKUP" --tag "db-server=$DB_SERVER" --tag "db-backup=$DB_BACKUP" --tag claims=recorded $claims /data 2> /tmp/backup.err || copy=$?
+if [ "$copy" -ne 0 ]; then
+  printf 'backup failed: exit %s: %s\n' "$copy" "$(tail -c 500 /tmp/backup.err)" >> /dev/termination-log
+else
+  restic snapshots --json --host "$APP" --tag "backup=$BACKUP" --latest 1 >> /dev/termination-log
+fi
+if [ $# -gt 0 ] || [ "$copy" -ne 0 ]; then
+  restic prune 2> /tmp/prune.err || { rc=$?; printf '\nprune failed: exit %s: %s\n' "$rc" "$(tail -c 500 /tmp/prune.err)" >> /dev/termination-log; }
+fi
+exit "$copy"`
 	lookupScript = `if [ -n "${SNAPSHOT:-}" ]; then
   restic snapshots --json "$SNAPSHOT" > /dev/termination-log
 elif [ "$BACKUP" = latest ]; then
@@ -324,6 +440,34 @@ func jobResult(ctx context.Context, c client.Client, job *batchv1.Job) (done boo
 	// A Job stopped from outside (its deadline) has no container's word.
 	message = or(strings.TrimSpace(message), why)
 	return true, message, fmt.Errorf("job %s failed: %s", job.Name, message)
+}
+
+// removedLine splits what a backup job reported into the IDs of the
+// snapshots its forget removed, its first line ("removed <count>: <ids>"),
+// and the rest: the snapshot or the copy's error. A line that is missing
+// (a job from before) or malformed gives no IDs.
+func removedLine(message string) ([]string, string) {
+	line, rest, _ := strings.Cut(message, "\n")
+	line, ok := strings.CutPrefix(line, "removed ")
+	if !ok {
+		return nil, message
+	}
+	count, list, _ := strings.Cut(line, ":")
+	ids := strings.Fields(list)
+	malformed := func(id string) bool { b, err := hex.DecodeString(id); return err != nil || len(b) != 32 }
+	if n, err := strconv.Atoi(count); err != nil || n != len(ids) || slices.ContainsFunc(ids, malformed) {
+		return nil, rest
+	}
+	return ids, rest
+}
+
+// backupResult reads what a backup job reported after its removed line:
+// its snapshot, then the error of a prune that failed after it.
+func backupResult(message string) (snapshot, string, error) {
+	_, message = removedLine(message)
+	snap, pruneErr, _ := strings.Cut(message, "\nprune failed: ")
+	s, err := parseSnapshot(snap)
+	return s, strings.TrimSpace(pruneErr), err
 }
 
 // parseSnapshot reads the single snapshot a script printed.

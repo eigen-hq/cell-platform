@@ -1,6 +1,7 @@
 <script lang="ts">
   // Where the backups go (E-47) and what was backed up: the target and its
-  // last check, each app's last copy, and the copies newest first. Admins
+  // last check, how long copies stay (E-174), each app's last copy, and the
+  // copies newest first. Admins
   // set an S3 bucket, a Storage Box or SFTP server, a WebDAV folder or an
   // SMB share; the cell checks a new target before it uses it.
   // Shows only what the API delivers.
@@ -23,6 +24,7 @@
   type App = components["schemas"]["App"];
   type Backup = components["schemas"]["Backup"];
   type Target = components["schemas"]["BackupTarget"];
+  type Settings = components["schemas"]["BackupSettings"];
 
   let { admin }: { admin: boolean } = $props();
   let polled = $state<Target | null>(null);
@@ -64,6 +66,42 @@
     }
   }
 
+  // How long copies stay (E-174); only an admin changes it, here.
+  let settings = $state<Settings | null>(null);
+  let failedSettings = $state("");
+  async function loadSettings() {
+    try {
+      settings = must(await api.GET("/v0/backup-settings"));
+      failedSettings = "";
+    } catch (e) {
+      failedSettings = e instanceof Error ? e.message : String(e);
+    }
+  }
+  let days = $state(30);
+  let editingDays = $state(false);
+  let savingDays = $state(false);
+  let daysError = $state("");
+  function editDays() {
+    if (!settings) return;
+    days = settings.retentionDays;
+    daysError = "";
+    editingDays = true;
+  }
+  async function saveDays(e: SubmitEvent) {
+    e.preventDefault();
+    if (savingDays) return;
+    savingDays = true;
+    daysError = "";
+    try {
+      settings = must(await api.PUT("/v0/backup-settings", { body: { retentionDays: days } }));
+      editingDays = false;
+    } catch (err) {
+      daysError = err instanceof Error ? err.message : String(err);
+    } finally {
+      savingDays = false;
+    }
+  }
+
   let target = $derived(shown(polled, asked));
   let busy = $derived(checking(target));
   const running = (b: Backup) => b.phase === "" || b.phase === "Pending" || b.phase === "Running";
@@ -71,6 +109,7 @@
   onMount(() => {
     void loadTarget();
     void loadCopies();
+    void loadSettings();
   });
   // Quick while a check or a backup runs, slow otherwise.
   $effect(() => {
@@ -167,6 +206,7 @@
 
 {#if failed}<p class="fail" role="alert">{failed}</p>{/if}
 {#if failedCopies}<p class="fail" role="alert">{failedCopies}</p>{/if}
+{#if failedSettings}<p class="fail" role="alert">{failedSettings}</p>{/if}
 
 {#if target}
   <section class="sec" aria-labelledby="h-target">
@@ -209,8 +249,15 @@
         {/if}
       </div>
     </div>
+    {#if settings}
+      <div class="keep">
+        <Icon name="clock" size={16} />
+        <span>Each copy stays <strong>{settings.retentionDays} days</strong>. The newest copy of each app stays until a newer one is done.</span>
+        {#if admin}<Button kind="outline" size="sm" onclick={editDays}>Change</Button>{/if}
+      </div>
+    {/if}
     {#if !admin}
-      <p class="note">Admins (cell-admins) set the target. The cell checks it before it uses it.</p>
+      <p class="note">Admins (cell-admins) set the target and how long copies stay. The cell checks a target before it uses it.</p>
     {/if}
   </section>
 {/if}
@@ -411,7 +458,35 @@
   </Drawer>
 {/if}
 
+{#if editingDays}
+  <Drawer title="How long copies stay" subtitle="For every app. Older copies are deleted for good: an app's files with its next backups, its database within 30 minutes." onclose={() => (editingDays = false)}>
+    <form onsubmit={saveDays}>
+      <label class="field">Days<input type="number" min="7" max="365" step="1" required bind:value={days} /><small>7 to 365. The newest copy of each app stays until a newer one is done. Database copies from before a restore stay.</small></label>
+      {#if daysError}<p class="fail" role="alert">{daysError}</p>{/if}
+      <div><Button type="submit" size="lg" disabled={savingDays}>Save</Button></div>
+    </form>
+  </Drawer>
+{/if}
+
 <style>
+  .keep {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: 12px;
+    padding: 12px 24px;
+    border-radius: var(--radius-panel);
+    border: 1px solid var(--color-line);
+    background: var(--color-surface);
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .keep span {
+    flex: 1;
+  }
+  .keep strong {
+    font-weight: 500;
+  }
   .target {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);

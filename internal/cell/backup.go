@@ -1,6 +1,7 @@
 package cell
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"net/url"
@@ -9,6 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // The backup target (E-47). Bootstrap or the operator writes it into Secret
@@ -37,6 +42,36 @@ const (
 	// want one, most providers take any.
 	DefaultRegion = "us-east-1"
 )
+
+// How long backups are kept (E-174): ConfigMap BackupSettings, key
+// RetentionKey, in days; the API writes it, the operator reads it. At
+// least a week, the longest schedule, so a weekly app always has one; at
+// most a year, which bounds the Backups an hourly app piles up.
+const (
+	BackupSettings   = "backup-settings"
+	RetentionKey     = "retentionDays"
+	RetentionDefault = 30
+	RetentionMin     = 7
+	RetentionMax     = 365
+)
+
+// RetentionDays is the cell's retention in days: RetentionDefault when
+// none is set. A value out of bounds fails: pruning must not guess.
+func RetentionDays(ctx context.Context, c client.Reader) (int, error) {
+	var cm corev1.ConfigMap
+	err := c.Get(ctx, client.ObjectKey{Namespace: SystemNamespace, Name: BackupSettings}, &cm)
+	if apierrors.IsNotFound(err) || err == nil && cm.Data[RetentionKey] == "" {
+		return RetentionDefault, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	days, err := strconv.Atoi(cm.Data[RetentionKey])
+	if err != nil || days < RetentionMin || days > RetentionMax {
+		return 0, fmt.Errorf("ConfigMap %s: %s is %q, not a number of days from %d to %d", BackupSettings, RetentionKey, cm.Data[RetentionKey], RetentionMin, RetentionMax)
+	}
+	return days, nil
+}
 
 // BackupTarget is what the cell tells about its backup target.
 type BackupTarget struct {

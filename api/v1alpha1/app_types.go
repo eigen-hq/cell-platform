@@ -73,7 +73,7 @@ type MCP struct {
 
 // BackupPolicy says how often the platform backs the app up outside the
 // cell. Apps without database and volumes are skipped. Backups are kept
-// for 30 days.
+// as long as the cell's retention says (30 days unless set, E-174).
 type BackupPolicy struct {
 	// +kubebuilder:validation:Enum=none;hourly;daily;weekly
 	// +kubebuilder:default=daily

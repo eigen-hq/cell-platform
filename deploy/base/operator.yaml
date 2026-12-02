@@ -418,6 +418,9 @@ spec:
               value: "${OPERATOR_IMAGE}"
             - name: RESTIC_IMAGE
               value: restic/restic:${RESTIC_VERSION}
+            # Lists a database archive before a restore stops its app.
+            - name: BARMAN_IMAGE
+              value: ghcr.io/cloudnative-pg/plugin-barman-cloud-sidecar:v${BARMAN_PLUGIN_VERSION}
             # Checks a backup target an admin sets before the cell uses it.
             - name: RCLONE_IMAGE
               value: rclone/rclone:${RCLONE_VERSION}

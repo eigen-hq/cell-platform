@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -97,5 +98,41 @@ func (s *Server) setBackupTarget(w http.ResponseWriter, r *http.Request, c *Call
 	}
 	t.Check = &cell.BackupCheck{State: cell.CheckRunning, Target: q.Where(q.Root(prefix)), At: at, By: c.Username}
 	writeJSON(w, http.StatusAccepted, t)
+	return nil
+}
+
+// BackupSettings is how long the cell keeps backups (E-174).
+type BackupSettings struct {
+	RetentionDays int `json:"retentionDays"`
+}
+
+func (s *Server) getBackupSettings(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	days, err := cell.RetentionDays(r.Context(), s.Kube)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, BackupSettings{RetentionDays: days})
+	return nil
+}
+
+// setBackupSettings takes effect with the next backup of each app: a
+// shorter retention removes older backups then, for good.
+func (s *Server) setBackupSettings(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var b BackupSettings
+	if err := readJSON(r, &b); err != nil {
+		return err
+	}
+	if b.RetentionDays < cell.RetentionMin || b.RetentionDays > cell.RetentionMax {
+		return errorf(http.StatusBadRequest, "retentionDays: from %d to %d", cell.RetentionMin, cell.RetentionMax)
+	}
+	patch, err := json.Marshal(map[string]any{"data": map[string]string{cell.RetentionKey: strconv.Itoa(b.RetentionDays)}})
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.BackupSettings}}
+	if err := s.Kube.Patch(r.Context(), cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, b)
 	return nil
 }

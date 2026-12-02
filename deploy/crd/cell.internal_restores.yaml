@@ -134,8 +134,8 @@ spec:
                 format: date-time
                 type: string
               step:
-                description: 'Step is the current step: lookup, stop, volumes, database,
-                  start.'
+                description: 'Step is the current step: lookup, check, stop, volumes,
+                  database, start.'
                 type: string
             type: object
         required:

@@ -26,6 +26,7 @@ export type Cell = {
   modelsBudget: S["ModelsBudgetView"];
   modelPrices: S["ModelPriceList"];
   backupTarget: S["BackupTarget"];
+  backupSettings: S["BackupSettings"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
   actions: S["Action"][];
@@ -606,6 +607,7 @@ export function cell(now: number, domain: string): Cell {
       prices: { "claude-opus-5-5": { input: 5, output: 25 } },
       spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [], nearly: false, agentsNearly: ["packer"] },
     },
+    backupSettings: { retentionDays: 30 },
     backupTarget: {
       configured: true,
       kind: "s3",

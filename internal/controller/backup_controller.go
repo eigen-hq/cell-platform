@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,6 +88,8 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, release()
 	}
 	fail := func(msg string) (ctrl.Result, error) { return end(cellv1.RunFailed, msg) }
+	// restic forgets in the job, before its copy, with the cell's
+	// retention: the newest snapshot always stays (E-174).
 	target, err := loadTarget(ctx, r)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -204,11 +208,31 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if d := b.Status.Database; d != nil {
 		dbServer, dbBackup = d.ServerName, d.BackupID
 	}
+	// forget keeps the snapshots and records of the app's newest completed
+	// backup, which may be all it has while newer ones fail after their
+	// snapshot, and of the backups its unfinished restores bring back,
+	// also those waiting for approval: they read them after this one.
+	// forget runs before the copy, so this list is seconds old by then.
+	var keep []string
+	var all cellv1.BackupList
+	if err := r.List(ctx, &all); err != nil {
+		return ctrl.Result{}, err
+	}
+	if last := cellv1.NewestCompleted(all.Items, app.Name); last != nil {
+		keep = append(keep, last.Name)
+	}
+	sources, err := restoreSources(ctx, r, app.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	keep = append(keep, sources...)
 	job := resticJob(&app, r.ResticImage, jobName("backup", b.Name), backupScript, claims, true,
 		corev1.EnvVar{Name: "BACKUP", Value: b.Name},
 		corev1.EnvVar{Name: "DB_SERVER", Value: dbServer},
 		corev1.EnvVar{Name: "DB_BACKUP", Value: dbBackup},
-		corev1.EnvVar{Name: "CLAIMS", Value: strings.Join(claims, " ")})
+		corev1.EnvVar{Name: "CLAIMS", Value: strings.Join(claims, " ")},
+		corev1.EnvVar{Name: "KEEP_DAYS", Value: strconv.Itoa(target.KeepDays)},
+		corev1.EnvVar{Name: "KEEP_BACKUPS", Value: strings.Join(keep, " ")})
 	onNode(&job.Spec.Template.Spec, node)
 	job.Labels = runLabels(job.Labels, labelBackup, b.Name)
 	if ok, err := ensureChild(ctx, r, job, string(b.UID)); err != nil || !ok {
@@ -217,24 +241,77 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if stale, err := r.staleJob(ctx, job, node); err != nil || stale {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
 	}
-	done, out, err := jobResult(ctx, r, job)
-	if err != nil {
-		if done {
-			return fail("volume backup: " + err.Error())
-		}
-		return ctrl.Result{}, err
+	done, out, jobErr := jobResult(ctx, r, job)
+	if jobErr != nil && !done {
+		return ctrl.Result{}, jobErr
 	}
 	if !done {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
-	snap, err := parseSnapshot(out)
+	// The records of the snapshots the job's forgets removed go, also when
+	// its copy failed after. The job reports its snapshot before it
+	// prunes: a prune that failed or was stopped leaves the data safe and
+	// the backup complete (E-174).
+	if err := r.pruneRecords(ctx, b.Spec.App, job); err != nil {
+		return ctrl.Result{}, err
+	}
+	snap, pruneErr, err := backupResult(out)
 	if err != nil {
+		if jobErr != nil {
+			_, rest := removedLine(out)
+			err = fmt.Errorf("job %s failed: %s", job.Name, strings.TrimSpace(rest))
+		}
 		return fail("volume backup: " + err.Error())
 	}
 	// What the snapshot holds, not what the app has now.
 	b.Status.VolumesSnapshot, b.Status.Claims = snap.ID, snap.tags("claim")
 	b.Status.ClaimsRecorded = snap.tag("claims") == "recorded"
-	return end(cellv1.RunCompleted, fmt.Sprintf("%d volumes", len(b.Status.Claims)))
+	msg := fmt.Sprintf("%d volumes", len(b.Status.Claims))
+	switch {
+	case pruneErr != "":
+		msg += "; prune failed: " + pruneErr
+	case jobErr != nil:
+		msg += "; the prune did not finish (job " + job.Name + " failed)"
+	}
+	return end(cellv1.RunCompleted, msg)
+}
+
+// pruneRecords removes the app's backups whose snapshots the job's forgets
+// removed, by the IDs its pods reported and nothing else: every pod's, as a
+// retry forgets on and the first pod's IDs are only in its own message. A
+// record whose snapshot went without that word stays listed; restoring it
+// fails at the lookup, before the app stops (E-174).
+func (r *BackupReconciler) pruneRecords(ctx context.Context, app string, job *batchv1.Job) error {
+	var pods corev1.PodList
+	if err := r.List(ctx, &pods, client.InNamespace(job.Namespace), client.MatchingLabels{"batch.kubernetes.io/controller-uid": string(job.UID)}); err != nil {
+		return err
+	}
+	var removed []string
+	for _, p := range pods.Items {
+		for _, st := range p.Status.ContainerStatuses {
+			if t := st.State.Terminated; t != nil {
+				ids, _ := removedLine(t.Message)
+				removed = append(removed, ids...)
+			}
+		}
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+	var all cellv1.BackupList
+	if err := r.List(ctx, &all); err != nil {
+		return err
+	}
+	for i := range all.Items {
+		o := &all.Items[i]
+		if o.Spec.App != app || !slices.Contains(removed, o.Status.VolumesSnapshot) {
+			continue
+		}
+		if err := r.Delete(ctx, o); client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // switchingArchive is the message of a backup moving its database from a
