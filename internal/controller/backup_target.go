@@ -257,7 +257,7 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 
 	waiting := func(msg string) (*cell.BackupCheck, bool, error) {
 		w := *running
-		w.Message = "the check passed; " + msg
+		w.Message = cell.CheckSwitching + msg
 		return &w, false, nil
 	}
 	// Passed. The target switches only under the gateway's lock (see

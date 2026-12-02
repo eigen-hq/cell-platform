@@ -6,7 +6,7 @@
   // SMB share; the cell checks a new target before it uses it.
   // Shows only what the API delivers.
   import { onMount } from "svelte";
-  import { api, must } from "../lib/api/client";
+  import { api, applied, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { checking, emptyForm, hetznerEndpoint, hetznerRegions, kindTitle, plainHttp, protocols, requestOf, shown, storageBoxHost } from "../lib/backup";
   import { lastBackup } from "../lib/home";
@@ -154,7 +154,7 @@
     sending = true;
     formError = "";
     try {
-      asked = must(await api.PUT("/v0/backup-target", { body: requestOf(form) }));
+      asked = applied(await api.PUT("/v0/backup-target", { body: requestOf(form) }));
       close();
     } catch (err) {
       formError = err instanceof Error ? err.message : String(err);

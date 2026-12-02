@@ -187,6 +187,7 @@ func TestChildStopAndAnswer(t *testing.T) {
 	parent.Spec.Agent = ""
 	asks := task("asks", "parent", cellv1.RunWaitingForInput, "cell-agent-wide.wide-1")
 	asks.Status.Result = "Which disk?"
+	asks.Status.Proposal = &cellv1.TaskProposal{Operation: "setMail", Values: "{}", Step: 1}
 	below := task("below", "asks", cellv1.RunRunning, "cell-agent-wide.wide-1")
 	done := task("done", "parent", cellv1.RunSucceeded, "cell-agent-wide.wide-1")
 	other := task("other", "elsewhere", cellv1.RunWaitingForInput, "cell-agent-wide.wide-1")
@@ -236,7 +237,7 @@ func TestChildStopAndAnswer(t *testing.T) {
 		}
 	}
 	if x := get("asks"); x.Status.Phase != cellv1.RunPending || x.Status.Reply == nil ||
-		x.Status.Reply.Text != "The second disk." || x.Status.Reply.By != "cell-agent-narrow.narrow-1" {
+		x.Status.Reply.Text != "The second disk." || x.Status.Reply.By != "cell-agent-narrow.narrow-1" || x.Status.Proposal == nil {
 		t.Errorf("answered child: %+v", x.Status)
 	}
 	// It asks the same words again: the old id answers nothing.

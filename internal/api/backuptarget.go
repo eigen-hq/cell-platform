@@ -27,8 +27,12 @@ func (s *Server) getBackupTarget(w http.ResponseWriter, r *http.Request, c *Call
 		return err
 	}
 	// Viewers see where backups go and whether the check passed (E-63).
+	// Nor do agents see the key's ID: it goes to the model (E-202).
+	if forViewer(c) || c.Role == RoleAgent {
+		t.AccessKey = ""
+	}
 	if forViewer(c) {
-		t.AccessKey, t.User = "", ""
+		t.User = ""
 		if t.Check != nil {
 			t.Check.Message = ""
 		}
@@ -69,16 +73,20 @@ func (s *Server) setBackupTarget(w http.ResponseWriter, r *http.Request, c *Call
 	at := s.now().UTC().Truncate(time.Millisecond)
 	data := q.Data()
 	data["requester"], data["requestedAt"] = c.Username, at.Format(time.RFC3339Nano)
-	err := s.Kube.Create(r.Context(), &corev1.Secret{
+	req := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: cell.BackupTargetRequest, Namespace: cell.SystemNamespace},
 		Type:       corev1.SecretTypeOpaque,
 		StringData: data,
-	})
+	}
+	err := s.Kube.Create(r.Context(), req)
 	if apierrors.IsAlreadyExists(err) {
 		return errorf(http.StatusConflict, "a backup target is being checked; wait for its result")
 	}
 	if err != nil {
 		return err
+	}
+	if uid, ok := r.Context().Value(backupRequestKey{}).(*types.UID); ok {
+		*uid = req.UID
 	}
 	t, err := s.backupTarget(r.Context())
 	if err != nil {
