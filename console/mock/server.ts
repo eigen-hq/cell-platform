@@ -325,6 +325,13 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.mail;
     case "GET models":
       return c.models;
+    case "PUT models": {
+      // The mock checks no key; the open model in the cell (E-211) is still starting.
+      const { provider = "anthropic", baseUrl, model, tokensPerHour } = body as S["ModelsRequest"];
+      const cell = provider === "cell";
+      c.models = { configured: !cell, provider, baseUrl: cell ? undefined : baseUrl, model: model ?? (cell ? "qwen3-4b-instruct-2507" : "claude-opus-5-5"), tokensPerHour };
+      return c.models;
+    }
     case "GET models/usage":
       return c.modelsUsage;
     case "GET models/prices":

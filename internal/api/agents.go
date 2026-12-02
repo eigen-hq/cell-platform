@@ -213,6 +213,10 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		if err != nil {
 			return err
 		}
+		// The cell runs one open model (E-211), under its own name.
+		if v.Provider == cell.ProviderCell && *req.Model != "" {
+			return errorf(http.StatusBadRequest, "model: the cell runs only its open model %s; leave it empty", cell.OpenModel)
+		}
 		next := a.DeepCopy()
 		next.Spec.Model = *req.Model
 		if err := b.checkFor([]cellv1.Agent{*next}, v.Model); err != nil {

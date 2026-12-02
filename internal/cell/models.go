@@ -46,6 +46,12 @@ const (
 
 	ProviderAnthropic = "anthropic"
 	ProviderOpenAI    = "openai"
+	// ProviderCell is the open model the cell runs itself (E-211): model
+	// OpenModel, served by Deployment OpenModelName at OpenModelURL.
+	ProviderCell  = "cell"
+	OpenModel     = "qwen3-4b-instruct-2507"
+	OpenModelName = "cell-llm"
+	OpenModelURL  = "http://cell-llm.cell-system.svc.cluster.local/v1"
 	// DefaultModel is the Anthropic model without one set (E-33).
 	DefaultModel = "claude-opus-5-5"
 )
@@ -81,6 +87,9 @@ func ReadModelProvider(data map[string][]byte) ModelProvider {
 	if p.Model == "" && p.Provider == ProviderAnthropic {
 		p.Model = DefaultModel
 	}
+	if p.Model == "" && p.Provider == ProviderCell {
+		p.Model = OpenModel
+	}
 	return p
 }
 
@@ -88,8 +97,12 @@ func ReadModelProvider(data map[string][]byte) ModelProvider {
 func (p ModelProvider) Check() error {
 	switch p.Provider {
 	case ProviderAnthropic, ProviderOpenAI:
+	case ProviderCell:
+		if p.Model != OpenModel || p.BaseURL != "" || p.APIKey != "" {
+			return fmt.Errorf("provider %s: runs %s in the cell, without address or key", ProviderCell, OpenModel)
+		}
 	default:
-		return fmt.Errorf("provider: %s or %s", ProviderAnthropic, ProviderOpenAI)
+		return fmt.Errorf("provider: %s, %s or %s", ProviderAnthropic, ProviderOpenAI, ProviderCell)
 	}
 	if p.Model == "" {
 		return fmt.Errorf("model: the provider's model name")
@@ -106,7 +119,8 @@ func (p ModelProvider) Check() error {
 	return nil
 }
 
-// View is the provider without its key.
+// View is the provider without its key. The open model in the cell is
+// configured once it runs, which the operator tells.
 func (p ModelProvider) View() ModelsView {
 	return ModelsView{Configured: p.APIKey != "" || p.Provider == ProviderOpenAI && p.BaseURL != "", Provider: p.Provider, BaseURL: p.BaseURL, Model: p.Model, TokensPerHour: p.TokensPerHour}
 }

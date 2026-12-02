@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -32,9 +33,11 @@ import (
 // Secret (E-97) and the keys of the apps that need models (E-81), and tells
 // what is set in ConfigMap cell.ModelsStatus. The
 // configuration holds the provider's key, so it is a Secret too; the
-// gateway reloads it when it changes.
+// gateway reloads it when it changes. With the cell's own provider it runs
+// the open model (E-211) from OpenModelImage.
 type ModelsReconciler struct {
 	client.Client
+	OpenModelImage string
 }
 
 func (r *ModelsReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -49,6 +52,9 @@ func (r *ModelsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}))).
 		Watches(&cellv1.App{}, one, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&cellv1.Agent{}, one).
+		Watches(&appsv1.Deployment{}, one, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+			return o.GetNamespace() == cell.SystemNamespace && o.GetName() == cell.OpenModelName
+		}))).
 		Complete(r)
 }
 
@@ -61,6 +67,13 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	view := p.View()
 	if p.Check() != nil {
 		view = cell.ModelsView{}
+	}
+	ready, err := r.openModel(ctx, view.Provider == cell.ProviderCell)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if view.Provider == cell.ProviderCell {
+		view.Configured = ready
 	}
 	var agents cellv1.AgentList
 	if err := r.List(ctx, &agents); err != nil {
@@ -195,6 +208,9 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) (
 			if p.BaseURL != "" {
 				params["baseUrl"] = p.BaseURL
 			}
+		}
+		if p.Provider == cell.ProviderCell {
+			provider, params["baseUrl"] = "openAI", cell.OpenModelURL
 		}
 		// The defaults cache system prompt and messages where the provider
 		// needs it asked (Anthropic, Bedrock); the agent sends none of it (E-94).

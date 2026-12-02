@@ -156,7 +156,7 @@ func run() error {
 	if err := (&controller.ExpiryReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), LastUse: identity.LastUse, Email: email}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.ModelsReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.ModelsReconciler{Client: mgr.GetClient(), OpenModelImage: os.Getenv("LLM_IMAGE")}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.JoinKeyReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {

@@ -77,6 +77,7 @@ A cell is a k3s cluster with everything a customer needs, on one or more machine
 | Model gateway | One open model API for agents and apps, any provider behind it | agentgateway in standalone mode, `cell-models` (E-80) |
 | Speech model | Writes down what a person says to the ask box, on the CPU and offline | Parakeet TDT 0.6B v3 in `cell-speech` (achetronic/parakeet), reached only by the API (E-162) |
 | Voice | Reads an agent's answer aloud, on the CPU | Piper in `cell-tts` (rhasspy/wyoming-piper) over Wyoming, reached only by the API (E-210) |
+| Open model | The cell's own model provider when an admin picks it, on the CPU | llama.cpp server with Qwen3-4B-Instruct-2507 in `cell-llm`, run by the operator, reached only by the model gateway (E-211) |
 | Ops agents | Diagnosis, asks, packaging; later more agents | Own development in Go: an own loop on one open model API, Chat Completions (E-88, E-94), see [Agent harness](#agent-harness) |
 
 ## Own resources
