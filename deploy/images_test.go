@@ -104,8 +104,10 @@ func TestDockerfileBasesArePinned(t *testing.T) {
 
 func TestCatalogImagesArePinned(t *testing.T) {
 	files, _ := filepath.Glob("../catalog/*/manifest.yaml")
+	refs, _ := filepath.Glob("../test/apps/*/manifest.yaml")
+	files = append(files, refs...)
 	if len(files) == 0 {
-		t.Fatal("no catalog manifests found")
+		t.Fatal("no app manifests found")
 	}
 	for _, f := range files {
 		var m struct {

@@ -241,8 +241,10 @@
               </li>
             {/each}
           </ul>
-        {:else}
+        {:else if catalog.length}
           <p class="empty plain">Every app of the catalog is installed.</p>
+        {:else}
+          <p class="empty plain">The catalog has no apps yet. Add one from anything else below.</p>
         {/if}
       </section>
       <section class="part" aria-labelledby="h-deploy">

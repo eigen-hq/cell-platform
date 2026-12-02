@@ -204,11 +204,11 @@ func (a *apiClient) waitChange(t *testing.T, name string, timeout time.Duration,
 	return cr
 }
 
-// installed makes sure an app from the catalog runs: installed through an
+// installed makes sure a reference app (test/apps) runs: installed through an
 // approved change if missing, healthy on its current manifest either way.
 func (a *apiClient) installed(t *testing.T, name string, timeout time.Duration) {
 	t.Helper()
-	a.installedAs(t, name, map[string]any{"catalog": name}, timeout)
+	a.installedAs(t, name, refApp(t, name, map[string]any{}), timeout)
 }
 
 // installedAs is installed with the install request to use if it is missing.
