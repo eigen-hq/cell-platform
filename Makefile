@@ -96,12 +96,12 @@ mail-image: ## Build the mail server image (Stalwart without its enterprise code
 	$(MAIL_BUILD) --platform linux/arm64 deploy
 	$(MAIL_BUILD) --platform linux/amd64 deploy
 	$(MAIL_BUILD) --platform linux/amd64,linux/arm64 --push deploy
-	@echo "$(MAIL_IMAGE):$(STALWART_VERSION)@$$(docker buildx imagetools inspect $(MAIL_IMAGE):$(STALWART_VERSION) --format '{{.Manifest.Digest}}')"
+	@echo "$(MAIL_IMAGE):$(STALWART_VERSION)@$$(docker buildx imagetools inspect $(MAIL_IMAGE):$(STALWART_VERSION) | awk '/^Digest:/ {print $$2; exit}')"
 
 # Tags of the push; the workflow adds main or the release tag.
 PLATFORM_TAGS ?= $(shell git rev-parse HEAD)
 
-platform-image: ## Build the platform image for amd64 and arm64 and push it as PLATFORM_IMAGE:<commit> (E-209); the workflow runs it on main and release tags
+platform-image: ## Build the platform image for amd64 and arm64 and push it as PLATFORM_IMAGE:<commit> (E-211); the workflow runs it on main and release tags
 	docker buildx inspect cell-build >/dev/null 2>&1 || docker buildx create --name cell-build --driver docker-container >/dev/null
 	docker buildx build --builder cell-build --platform linux/amd64,linux/arm64 --target operator $(foreach t,$(PLATFORM_TAGS),-t $(PLATFORM_IMAGE):$(t)) --push .
 

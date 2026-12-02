@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,7 +83,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 		}}).Build()
 	items := &store.Memory{}
 	api := httptest.NewServer((&cellapi.Server{
-		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: os.DirFS("../../test/apps"), OpenAPI: apidoc.OpenAPI, Transcripts: items, Notes: items, Usage: items,
+		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: os.DirFS("../../test/apps"), OpenAPI: apidoc.OpenAPI, Transcripts: items, Notes: items, Usage: items, Attachments: items,
 		Identity: noAdmins{},
 		Authenticate: func(_ context.Context, token string) (*cellapi.Caller, error) {
 			if token == "admin-token" {
@@ -835,6 +836,66 @@ func TestFollowUp(t *testing.T) {
 	items, _ := c.items.Items(context.Background(), "uid-board-ask-1")
 	if len(items) < 7 || !strings.Contains(string(items[6].Item), `"name":"alice"`) {
 		t.Errorf("reply item %s", items[min(6, len(items)-1)].Item)
+	}
+}
+
+// The files a person sends (E-209) reach the model with the task and each
+// turn after it: images and PDFs as parts, text inline, a file no longer
+// kept as a note; the transcript keeps them as file parts.
+func TestFiles(t *testing.T) {
+	ctx := context.Background()
+	png := "\x89PNG\r\n\x1a\n"
+	pngURL := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte(png))
+	pdf := "%PDF-1.7\n"
+	pdfFile := "doc.pdf: data:application/pdf;base64," + base64.StdEncoding.EncodeToString([]byte(pdf))
+	ask := askTask("Why does it refuse?")
+	ask.Spec.Attachments = []cellv1.TaskAttachment{{ID: "shot", Name: "screen.png", MediaType: "image/png", Size: 8},
+		{ID: "log", Name: "log.txt", MediaType: "text/plain", Size: 17}, {ID: "gone", Name: "old.png", MediaType: "image/png", Size: 8}}
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		switch conv.Turn {
+		case 0:
+			if err := want(slices.Equal(conv.Files, []string{pngURL}) && strings.Contains(conv.Task, "Why does it refuse?File screen.png:File log.txt:\n\nport 8080 refused[file old.png is no longer kept]"),
+				"files %q, task %q", conv.Files, conv.Task); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "The port is taken."}, nil
+		case 1:
+			if err := want(slices.Equal(conv.Files, []string{pngURL, pdfFile}) && slices.Equal(conv.Notes, []string{"And this?File doc.pdf:[file screen.png, as sent above]"}),
+				"files %q, notes %q", conv.Files, conv.Notes); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "The manual says 8081."}, nil
+		}
+		return agenttest.Turn{}, fmt.Errorf("turn %d", conv.Turn)
+	}, board.DeepCopy(), ask)
+	for id, data := range map[string]string{"shot": png, "log": "port 8080 refused", "doc": pdf} {
+		kind := map[string]string{"shot": "image/png", "log": "text/plain", "doc": "application/pdf"}[id]
+		if err := c.items.PutAttachment(ctx, store.Attachment{ID: id, Uploader: "alice", Name: id, MediaType: kind}, []byte(data), 1<<20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.once(t)
+	if got, _ := c.task(t, "board-ask-1"); got.Status.Result != "The port is taken." {
+		t.Fatalf("task %+v", got.Status)
+	}
+	if _, err := c.items.BindAttachments(ctx, "uid-board-ask-1", "alice", []string{"doc"}); err != nil {
+		t.Fatal(err)
+	}
+	c.reply(t, "board-ask-1", "alice", "And this?")
+	task, _ := c.task(t, "board-ask-1")
+	task.Status.Reply.Attachments = []cellv1.TaskAttachment{{ID: "doc", Name: "doc.pdf", MediaType: "application/pdf", Size: 9},
+		{ID: "shot", Name: "screen.png", MediaType: "image/png", Size: 8}}
+	if err := c.kube.Status().Update(ctx, task); err != nil {
+		t.Fatal(err)
+	}
+	c.once(t)
+	if got, _ := c.task(t, "board-ask-1"); got.Status.Result != "The manual says 8081." {
+		t.Fatalf("task %+v", got.Status)
+	}
+	items, _ := c.items.Items(ctx, "uid-board-ask-1")
+	if len(items) != 6 || !strings.Contains(string(items[0].Item), `{"mediaType":"image/png","text":"","attachment":"shot","name":"screen.png"}`) ||
+		!strings.Contains(string(items[3].Item), `"attachment":"doc"`) {
+		t.Errorf("transcript %+v", items)
 	}
 }
 

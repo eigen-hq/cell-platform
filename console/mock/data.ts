@@ -36,12 +36,21 @@ export type Cell = {
   // What each outside MCP server's tools/list answers.
   mcpTools: Record<string, { name: string; description?: string; annotations?: { readOnlyHint?: boolean } }[]>;
   agents: S["Agent"][];
+  // The files people sent to agents (E-209), with the task that has each.
+  files: Record<string, S["TaskAttachment"] & { task?: string; data: Uint8Array }>;
 };
 
 const GB = 1024 ** 3;
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
+
+// A screenshot of a wiki page with a table, 320 x 200.
+const wikiShot = Uint8Array.from(
+  atob("iVBORw0KGgoAAAANSUhEUgAAAUAAAADICAIAAAAWZq/8AAADMUlEQVR42u3csa3CMBRAUe9DwRQskzpFdmCILMMAqVgCKgokqDIAAhmBsc070umRnt/9kfAPabPdAZ1KRgACBgQMCBgEDAgYEDAgYIgX8Pl0aZDDAwGDgAUMAhYwCBgELGAQsIBBwAIG/8gBAgYEDAgYBAwIGBAwIGAQMNBwwPfbFeiUgEHAgIABAYOAAQEDAgYEDAIGBAwIGAQMCBgQMCBgEPAr0zjwA9YUAQsYAQtYwAgYASNgASNgAQsYASNgBIyAEbCAEbCABYyAETACFjB4mQEEDAgYEDAIGBAwIGBAwCDg547LAZoiYAEjYAGDgAUMAhYwAhYwIGBAwICAQcCAb6HxbTACRsACFjACFjACRsAIGN9Cg4ABAQMCBgEDAgYEDAgYBAwIGBAwIGAQMCBgQMAg4Hd56xXqvj79acD+BJoGFTdHwAJGwJgGAhYwNkfAAkbAVtY0iBnwNA7dKX0MPc6k5WkLWMACFrCABSxgAQtYwAIWsIAFLGABC1jAAnaN5BhAwALG5ghYwAjYypoGAnYMIGABI2ArK2DiBgz4TSxPYGyOgAWMgK2saSBgxwACFjA2R8ACRsC5Hxzqe/zMY3BT8t1pC1jAAhawgAUsYAELWMACFrCABSxgAQtYwAJ2jeQYQMACxuYIWMAI2MqaBgJ2DCBgASNgKytg4gYM+E0sT2BsjoAFjICtrGkgYMcAAhYwNkfAAkbAuR/sdcJH8375M8ITsIAFjIAFLGABC1jAAhawgAWMgAUsYAG7RnKNhICtrGkgYMcAAhYwNkfAAkbAVtY0ELBjwObUCRjwm1iewNgcAQsYAVtZ00DAjgEELGBsjoAFjIBzP9jrhK7cSk9bwAIWsIAFLGABC1jAAhawgAUsYAELWMACFrBrJMcAAhYwNkfAAkbAVtY0ELBjAAELGAFbWQETN2DAb2J5AmNzBCxgBGxlTQMBOwYQsICxOQIWMALO/WCvE7py8zqhgAUsYAELWMACFrCABSxgAQsYAQtYwAIWsGsk10gI2AGYBgIWMDZHwAJGwFbWNBCwYwABCxibUypgoOKtePL3D/olYBAwIGBAwCBgQMBAOSsWASAMqb9ZGgAAAABJRU5ErkJggg=="),
+  (c) => c.charCodeAt(0),
+);
+const rota = new TextEncoder().encode("Week 49: Dana (backup: Sam)\nWeek 50: Sam (backup: Dana)\nWeek 51: Ivo (backup: Dana)\nWeek 52: no one, the office is closed\n");
 
 /** The cell as it stands at `now`, for the domain the console was opened on. */
 export function cell(now: number, domain: string): Cell {
@@ -166,6 +175,14 @@ export function cell(now: number, domain: string): Cell {
     change("paperless-access-2d19", "paperless", "update", "Succeeded", 12 * DAY, { patch: { access: { groups: ["finance"] } }, reason: "Only finance reads the invoices." }),
     change("nextcloud-restore-c0de", "nextcloud", "restore", "Succeeded", 17 * DAY, { restores: "nextcloud-nightly-3", reason: "A folder was removed by mistake.", approval: { required: true, decision: "Approved", by: "anna", at: at(17 * DAY - 2 * MIN) } }),
     change("memos-install-a1f3", "memos", "install", "Succeeded", 24 * DAY),
+    // A busy day: the agents tuned every app at once, so the chart must scale.
+    ...Array.from({ length: 48 }, (_, i) =>
+      change(`tune-${i}`, apps[i % apps.length]!.name, "update", i % 9 === 4 ? "RolledBack" : i % 13 === 7 ? "Rejected" : "Succeeded", 6 * DAY + i * 7 * MIN, {
+        requester: { kind: "Agent", name: "ops" },
+        reason: "Resource limits follow the last week of use.",
+      }),
+    ),
+    ...Array.from({ length: 14 }, (_, i) => change(`restart-${i}`, apps[i % apps.length]!.name, "restart", i === 5 ? "Failed" : "Succeeded", 2 * DAY + 3 * HOUR + i * 11 * MIN, { requester: { kind: "Operator", name: "operator" } })),
   ];
 
   const backups = apps.flatMap((a) =>
@@ -264,6 +281,10 @@ export function cell(now: number, domain: string): Cell {
     // Ops proposes a call of a tool not marked read-only; it goes once (E-203).
     task("ask-wiki-edit-r2dn", "ask", "", "WaitingForInput", 9 * MIN, {
       input: "Put the new on-call rota on the wiki page On call.",
+      attachments: [
+        { id: "f-wiki-shot", name: "on-call-page.png", mediaType: "image/png", size: wikiShot.length },
+        { id: "f-rota", name: "rota-december.txt", mediaType: "text/plain", size: rota.length },
+      ],
       result: "I propose to replace the rota on the wiki page On call. Approve it and I check the page.",
       steps: [
         { at: at(8 * MIN), call: "POST /v0/mcp-servers/wiki/tools/read_page" },
@@ -374,6 +395,22 @@ export function cell(now: number, domain: string): Cell {
         { type: "message", role: "assistant", parts: text("Nextcloud runs out of memory when it makes previews. I propose to raise its limit to 1 GiB.") },
       ] satisfies S["TranscriptItem"][]
     ).map((item, seq) => ({ seq, at: at(21 * MIN - seq * 9_000), item })),
+    "ask-wiki-edit-r2dn": (
+      [
+        {
+          type: "message",
+          role: "user",
+          parts: [
+            ...text("Put the new on-call rota on the wiki page On call."),
+            { mediaType: "image/png", text: "", attachment: "f-wiki-shot", name: "on-call-page.png" },
+            { mediaType: "text/plain", text: "", attachment: "f-rota", name: "rota-december.txt" },
+          ],
+        },
+        { type: "function_call", callId: "w1", name: "read_page", arguments: '{"server":"wiki","page":"On call"}' },
+        { type: "function_call_output", callId: "w1", output: "[step 1] On call: a table of weeks and names, last edited in October." },
+        { type: "message", role: "assistant", parts: text("I propose to replace the rota on the wiki page On call. Approve it and I check the page.") },
+      ] satisfies S["TranscriptItem"][]
+    ).map((item, seq) => ({ seq, at: at(9 * MIN - seq * 20_000), item })),
   };
 
   const notes: S["Note"][] = [
@@ -541,6 +578,10 @@ export function cell(now: number, domain: string): Cell {
   ];
 
   return {
+    files: {
+      "f-wiki-shot": { id: "f-wiki-shot", name: "on-call-page.png", mediaType: "image/png", size: wikiShot.length, task: "ask-wiki-edit-r2dn", data: wikiShot },
+      "f-rota": { id: "f-rota", name: "rota-december.txt", mediaType: "text/plain", size: rota.length, task: "ask-wiki-edit-r2dn", data: rota },
+    },
     agents: [
       { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
       { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "", maxTasks: 3, model: "claude-sonnet-5-5" },

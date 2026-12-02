@@ -39,6 +39,9 @@ const (
 	// SpeechURL is the speech model in the cell (E-162); only the platform
 	// API reaches it. It speaks the OpenAI transcription API.
 	SpeechURL = "http://cell-speech.cell-system.svc.cluster.local"
+	// TTSAddr is the voice that reads answers aloud (E-210), a Wyoming
+	// server; only the platform API reaches it.
+	TTSAddr = "cell-tts.cell-system.svc.cluster.local:10200"
 	// UserHeader names the person to an app behind the login proxy.
 	UserHeader = "X-authentik-username"
 )

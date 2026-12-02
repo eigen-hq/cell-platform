@@ -151,6 +151,9 @@ type Server struct {
 	// Usage keeps the tokens of agents' model calls for their budget
 	// (E-169); nil records nothing and bounds nothing priced.
 	Usage Usage
+	// Attachments keeps the files people send to agents (E-209); nil
+	// answers 503.
+	Attachments Attachments
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -192,6 +195,8 @@ type Server struct {
 	// Speech is the speech model's address (E-162); empty means the one in
 	// the cell.
 	Speech string
+	// TTS is the voice's address (E-210); empty means the one in the cell.
+	TTS string
 
 	grown  grown
 	rights rights
@@ -293,6 +298,8 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/tasks", RoleAgent, s.listTasks},
 		{"POST", "/v0/tasks", RoleAdmin, s.createTask},
 		{"POST", "/v0/transcriptions", RoleAdmin, s.transcribe},
+		{"POST", "/v0/speech", RoleAdmin, s.speak},
+		{"POST", "/v0/attachments", RoleAdmin, s.uploadAttachment},
 		{"GET", "/v0/tasks/{name}", RoleAgent, s.getTask},
 		{"POST", "/v0/tasks/{name}/claim", RoleAgent, s.claimTask},
 		{"POST", "/v0/tasks/{name}/finish", RoleAgent, s.finishTask},
@@ -300,6 +307,7 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/tasks/{name}/stop", RoleAdmin, s.stopTask},
 		{"POST", "/v0/tasks/{name}/proposal/approve", RoleAdmin, s.approveProposal},
 		{"GET", "/v0/tasks/{name}/items", RoleAgent, s.listItems},
+		{"GET", "/v0/tasks/{name}/attachments/{id}", RoleAgent, s.getAttachment},
 		{"POST", "/v0/tasks/{name}/items", RoleAgent, s.appendItems},
 		{"GET", "/v0/notes", RoleAdmin, s.listNotes},
 		{"POST", "/v0/notes", RoleAgent, s.createNote},

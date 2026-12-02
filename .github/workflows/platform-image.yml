@@ -1,5 +1,5 @@
 # The platform image (operator, API, console, agents) for amd64 and arm64 on
-# ghcr.io (E-209): built on every push to main and by hand for any branch or
+# ghcr.io (E-211): built on every push to main and by hand for any branch or
 # tag, tagged by commit, plus main or the release tag. A release tag reuses
 # the image its commit already has, so a release is what ran on main.
 name: platform-image
