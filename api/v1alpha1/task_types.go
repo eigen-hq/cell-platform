@@ -174,6 +174,30 @@ type TaskAnswer struct {
 	// components (E-126).
 	// +kubebuilder:validation:MaxItems=6
 	Blocks []TaskBlock `json:"blocks,omitempty"`
+	// Affected, Healthy and Unchecked are the scope of the answer: what
+	// the problem touches, what the agent checked and found healthy, and
+	// what it did not check (E-173).
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=200
+	Affected []string `json:"affected,omitempty"`
+	// +kubebuilder:validation:MaxItems=8
+	Healthy []TaskChecked `json:"healthy,omitempty"`
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=200
+	Unchecked []string `json:"unchecked,omitempty"`
+}
+
+// TaskChecked is one thing the agent checked and found healthy, with the
+// steps of the task whose results show it.
+type TaskChecked struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=200
+	What string `json:"what"`
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:items:Minimum=1
+	Steps []int32 `json:"steps,omitempty"`
 }
 
 // TaskBlock is one component of the answer in the A2UI shape: an id, the

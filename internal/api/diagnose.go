@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -178,6 +180,15 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 			return errorf(http.StatusBadRequest, "tail must be a number from 1 to 5000")
 		}
 	}
+	var since *metav1.Time
+	if v := q.Get("since"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return errorf(http.StatusBadRequest, "since must be a time like 2026-01-02T15:04:05Z")
+		}
+		since = &metav1.Time{Time: t}
+	}
+	contains := strings.ToLower(q.Get("contains"))
 	previous := false
 	if v := q.Get("previous"); v != "" {
 		if previous, err = strconv.ParseBool(v); err != nil {
@@ -191,6 +202,9 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 		if follow, err = strconv.ParseBool(v); err != nil {
 			return errorf(http.StatusBadRequest, "follow must be true or false")
 		}
+	}
+	if follow && contains != "" {
+		return errorf(http.StatusBadRequest, "a followed log cannot be filtered")
 	}
 	if follow && previous {
 		return errorf(http.StatusBadRequest, "the previous run has ended: it cannot be followed")
@@ -218,10 +232,17 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 	if container == "" && len(pod.Spec.Containers) > 0 {
 		container = pod.Spec.Containers[0].Name
 	}
-	opts := &corev1.PodLogOptions{Container: container, TailLines: &tail, Previous: previous, Follow: follow}
+	opts := &corev1.PodLogOptions{Container: container, TailLines: &tail, Previous: previous, Follow: follow, SinceTime: since}
 	if !follow { // a followed log has no end: the tail bounds what comes first
 		limit := int64(512 << 10)
 		opts.LimitBytes = &limit
+	}
+	if contains != "" {
+		// Filter here, so the tail counts matching lines: read the window
+		// from its start, up to filterBytes (ponytail: a window longer than
+		// that is cut at its end; narrow it with since).
+		limit := int64(filterBytes)
+		opts.TailLines, opts.LimitBytes = nil, &limit
 	}
 	ctx := r.Context()
 	if follow {
@@ -241,6 +262,30 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 	defer func() { _ = stream.Close() }()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Cell-Pod", pod.Name)
+	if contains != "" {
+		raw, err := io.ReadAll(stream)
+		if err != nil {
+			return err
+		}
+		var keep []string
+		for _, l := range strings.Split(string(raw), "\n") {
+			if strings.Contains(strings.ToLower(l), contains) {
+				keep = append(keep, l)
+			}
+		}
+		if int64(len(keep)) > tail {
+			keep = keep[int64(len(keep))-tail:]
+		}
+		out := strings.Join(keep, "\n")
+		if len(keep) > 0 {
+			out += "\n"
+		}
+		if len(out) > 512<<10 { // the answer is as small as an unfiltered one
+			out = out[len(out)-512<<10:]
+		}
+		_, err = io.WriteString(w, out)
+		return err
+	}
 	if !follow {
 		n, err := io.Copy(w, stream)
 		if err != nil && n > 0 && r.Context().Err() == nil {
@@ -253,6 +298,9 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 	}
 	return s.live(ctx, w, r, stream)
 }
+
+// filterBytes is how much of a log one filtered read looks through.
+const filterBytes = 16 << 20
 
 // followFor is how long a followed log stays open after the identity last
 // checked the login. Then it ends and the client asks again, so the login

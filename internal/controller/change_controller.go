@@ -140,6 +140,9 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		} else {
 			r.passes.Delete(passKey(&cr))
 		}
+		if cr.Status.Phase == cellv1.RunRejected && cr.Spec.Task != "" {
+			return r.tellRejected(ctx, &cr)
+		}
 		if cr.Status.FollowedBy != followTask {
 			return res, nil
 		}
@@ -167,7 +170,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		cr.Status.Phase, cr.Status.Message, cr.Status.FinishedAt = phase, msg, ptr(metav1.NewTime(r.now()))
 		// The task that proposed the change hears how it went (E-109); a
-		// person rejected it, so there is nothing to follow.
+		// rejected one it hears once, with nothing to follow (E-178).
 		if cr.Spec.Task != "" && phase != cellv1.RunRejected {
 			cr.Status.FollowedBy = followTask
 		}

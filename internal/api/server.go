@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -174,6 +175,8 @@ type Server struct {
 	Metrics string
 	Now     func() time.Time
 	Log     *slog.Logger
+	// Send is cell.Mail.Send for the budget warning; tests replace it.
+	Send func(ctx context.Context, m cell.Mail, to []string, subject, body string) error
 	// AppTools is the MCP gateway's listener for the API (E-143); empty
 	// means the one in the cell.
 	AppTools string
@@ -189,6 +192,12 @@ type Server struct {
 	// ponytail: one lock for all people in the one API replica; per person
 	// or in the store if either grows.
 	mailMu sync.Mutex
+	// warning holds the budget warnings under way; warnMu lets one at a time
+	// check, send and mark.
+	warning sync.WaitGroup
+	warnMu  sync.Mutex
+	// warnWaits is set while one warning waits for warnMu.
+	warnWaits atomic.Bool
 }
 
 // route is one operation of the API; the tests check the table against
@@ -246,6 +255,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/models", RoleAgent, s.getModels},
 		{"PUT", "/v0/models", RoleAdmin, s.setModels},
 		{"GET", "/v0/models/usage", RoleAdmin, s.modelsUsage},
+		{"GET", "/v0/models/prices", RoleAdmin, s.getModelPrices},
 		{"GET", "/v0/models/budget", RoleAdmin, s.getBudget},
 		{"PUT", "/v0/models/budget", RoleAdmin, s.setBudget},
 		{"GET", "/v0/groups", RoleAdmin, s.listGroups},

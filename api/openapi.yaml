@@ -661,6 +661,18 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/models/prices:
+    get:
+      operationId: getModelPrices
+      description: |
+        The list price per million tokens of the models of each provider, as
+        of this release (E-177; data from LiteLLM, MIT). The console offers
+        it for a model the admin has not priced; a price set always wins.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The price list., content: {application/json: {schema: {$ref: "#/components/schemas/ModelPriceList"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/models/budget:
     get:
       operationId: getModelsBudget
@@ -765,11 +777,13 @@ paths:
     get:
       operationId: appLogs
       x-agent: true
-      description: The end of a container's log, at most 512 KiB.
+      description: "The end of a container's log, at most 512 KiB. To find something, do not read the last 200 lines: set `since` to read a time window and `contains` to keep only the lines with a text (such as an error or a request id)."
       parameters:
         - {name: pod, in: query, description: "Default: the app's newest pod.", schema: {type: string}}
         - {name: container, in: query, description: "Default: the pod's first container.", schema: {type: string}}
         - {name: tail, in: query, schema: {type: integer, minimum: 1, maximum: 5000, default: 200}}
+        - {name: since, in: query, description: "Only lines written at or after this time, such as the minute a problem began.", schema: {type: string, format: date-time}}
+        - {name: contains, in: query, description: "Only lines with this text, in any case. `tail` then counts matching lines: the last `tail` of them come back, out of the first 16 MiB of the window (narrow it with `since`).", schema: {type: string}}
         - {name: previous, in: query, description: The container's previous run (after a crash)., schema: {type: boolean, default: false}}
         - {name: follow, in: query, x-agent: false, description: "Keep the answer open and send each new line as it comes, until the caller hangs up or 15 minutes after the last check of the login (then ask again). For people only (an agent's call must end), not with previous.", schema: {type: boolean, default: false}}
       responses:
@@ -1135,6 +1149,18 @@ paths:
     parameters: [{$ref: "#/components/parameters/change"}]
     post:
       operationId: rejectChange
+      description: |
+        Rejects the change. The body is optional: a short reason, which the
+        task that proposed the change hears as the person's reply.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason: {type: string, maxLength: 1000}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The change., content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
@@ -2066,6 +2092,7 @@ components:
             decision: {type: string, enum: [Approved, Rejected]}
             by: {type: string}
             at: {type: string, format: date-time, nullable: true}
+            reason: {type: string, description: "Why it was rejected, if the person said; admins only."}
         phase:
           type: string
           enum: ["", Pending, WaitingForApproval, Running, Succeeded, RolledBack, Failed, Rejected]
@@ -2521,6 +2548,27 @@ components:
               claim: {type: string, maxLength: 1000, description: "One thing you found, in one or two sentences."}
               status: {type: string, enum: [confirmed, suspected, ruledOut], description: "confirmed: a result shows it; suspected: likely, not shown; ruledOut: a result shows it is not so."}
               steps: {type: array, maxItems: 20, items: {type: integer, minimum: 1}, description: "The numbers of the steps whose results show it: every tool result starts with its step number, [step N]. Name them for confirmed and ruled-out findings."}
+        affected:
+          type: array
+          maxItems: 8
+          description: "What the problem touches: apps, machines, people or data, a few words each, such as uploads since Monday. With healthy and unchecked it shows where your investigation stopped: fill the three when you investigated something."
+          items: {type: string, minLength: 1, maxLength: 200}
+        healthy:
+          type: array
+          maxItems: 8
+          description: "What you checked and found working, such as the database or the machine's disk. A suspected cause you disproved is a ruled-out finding instead."
+          items:
+            type: object
+            additionalProperties: false
+            required: [what]
+            properties:
+              what: {type: string, minLength: 1, maxLength: 200, description: "What you checked, in a few words."}
+              steps: {type: array, maxItems: 20, items: {type: integer, minimum: 1}, description: "The numbers of the steps whose results show it works: every tool result starts with its step number, [step N]."}
+        unchecked:
+          type: array
+          maxItems: 8
+          description: "What you did not check that could matter: what you could not read or left out, a few words each, such as the mail server."
+          items: {type: string, minLength: 1, maxLength: 200}
         options:
           type: array
           maxItems: 4
@@ -2702,6 +2750,27 @@ components:
         properties:
           input: {type: number, minimum: 0}
           output: {type: number, minimum: 0}
+    ModelPriceList:
+      type: object
+      additionalProperties: false
+      required: [source, commit, prices]
+      properties:
+        source: {type: string, description: Where the list comes from.}
+        commit: {type: string, description: The commit of the source the list was taken at.}
+        prices:
+          type: object
+          description: Price per million tokens, by provider, then model name.
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: object
+              additionalProperties: false
+              required: [input, output]
+              properties:
+                input: {type: number, minimum: 0}
+                output: {type: number, minimum: 0}
+                cacheRead: {type: number, minimum: 0}
+                cacheWrite: {type: number, minimum: 0}
     ModelsBudgetView:
       type: object
       additionalProperties: false
@@ -2714,7 +2783,7 @@ components:
         spent:
           type: object
           additionalProperties: false
-          required: [since, all, agents, unpriced, reached, agentsReached]
+          required: [since, all, agents, unpriced, reached, agentsReached, nearly, agentsNearly]
           properties:
             since: {type: string, format: date-time, description: The start of this month.}
             all: {type: number}
@@ -2722,6 +2791,8 @@ components:
             unpriced: {type: array, items: {type: string}, description: Models used this month without a price; their tokens are not in the sums.}
             reached: {type: boolean, description: All agents together reached the monthly budget.}
             agentsReached: {type: array, items: {type: string}, description: The agents that reached their own budget.}
+            nearly: {type: boolean, description: All agents together spent 80 percent or more of the monthly budget.}
+            agentsNearly: {type: array, items: {type: string}, description: The agents at 80 percent or more of their own budget; those that reached it are in too.}
     ModelsUsage:
       type: object
       additionalProperties: false

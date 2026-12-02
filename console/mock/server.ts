@@ -287,6 +287,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.models;
     case "GET models/usage":
       return c.modelsUsage;
+    case "GET models/prices":
+      return c.modelPrices;
     case "GET models/budget":
       return c.modelsBudget;
     case "PUT models/budget": {
@@ -380,7 +382,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const change = find(c.changes, b!, "change");
       if (change.phase !== "WaitingForApproval") throw new Refused(409, `${b} does not wait for a decision.`);
       const approved = d === "approve";
-      change.approval = { ...change.approval, decision: approved ? "Approved" : "Rejected", by: me.username, at: now };
+      const reason = approved ? "" : String(body.reason ?? "").trim();
+      change.approval = { ...change.approval, decision: approved ? "Approved" : "Rejected", by: me.username, at: now, ...(reason ? { reason } : {}) };
       change.phase = approved ? "Succeeded" : "Rejected";
       change.startedAt = approved ? now : null;
       change.finishedAt = now;
