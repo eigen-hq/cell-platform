@@ -39,6 +39,7 @@
   import { ago, stamp } from "../lib/time";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
+  import Files, { type FileChip } from "../lib/ui/Files.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import { agentIcon, type IconName } from "../lib/ui/icons";
   import Logo from "../lib/ui/Logo.svelte";
@@ -354,15 +355,18 @@ import Composer from "./Composer.svelte";
     return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
   };
   // The transcript as the page shows it: a call with its output under it.
-  type Said = { at: string; who: "brief" | "reply" | "thought" | "said"; text: string; by?: string };
+  type Said = { at: string; who: "brief" | "reply" | "thought" | "said"; text: string; by?: string; files?: FileChip[] };
   type Called = { at: string; who: "call"; name: string; args: string; output: string | null };
   let talk = $derived.by(() => {
     const out: (Said | Called)[] = [];
     const calls = new Map<string, Called>();
     for (const { at, item: it } of entries ?? []) {
-      const text = (it.parts ?? []).map((p) => p.text).join("\n");
+      // A person's message carries the files they sent after its text (E-209).
+      const parts = it.parts ?? [];
+      const text = parts.flatMap((p) => (p.attachment ? [] : [p.text])).join("\n");
+      const files = parts.flatMap((p) => (p.attachment ? [{ id: p.attachment, name: p.name ?? "file", mediaType: p.mediaType }] : []));
       // A person's message after the brief carries its author (E-99).
-      if (it.type === "message") out.push(it.role !== "user" ? { at, who: "said", text } : it.name ? { at, who: "reply", by: it.name, text } : { at, who: "brief", text });
+      if (it.type === "message") out.push(it.role !== "user" ? { at, who: "said", text } : it.name ? { at, who: "reply", by: it.name, text, files } : { at, who: "brief", text, files });
       else if (it.type === "reasoning") out.push({ at, who: "thought", text: it.text || "Kept by the model's provider, not readable." });
       else if (it.type === "function_call") {
         const c: Called = { at, who: "call", name: it.name ?? "", args: it.arguments ?? "", output: null };
@@ -420,6 +424,7 @@ import Composer from "./Composer.svelte";
           {#if t.app}<a class="scope" href={itemPath("/apps", t.app)}><Logo app={byName.get(t.app) ?? { name: t.app }} title={title(t.app)} size={16} />{title(t.app)}</a>{/if}
         </p>
         <h1>{line(t, title(t.app))}</h1>
+        {#if t.attachments?.length}<div class="sent"><Files task={t.name} files={t.attachments} /></div>{/if}
 
         <section class="card" aria-labelledby="t-answer">
           <div class="who">
@@ -644,7 +649,7 @@ import Composer from "./Composer.svelte";
                         {#if e.output !== null}<pre class="mono wrap">{e.output || "empty"}</pre>{/if}
                       </details>
                     {:else}
-                      <div class="said"><span class="by">{e.who !== "reply" ? whoSaid[e.who] : e.by === "cell-operator" ? "News from the platform" : `Reply from ${e.by}`}</span><p class:wrap={true}>{e.text}</p></div>
+                      <div class="said"><span class="by">{e.who !== "reply" ? whoSaid[e.who] : e.by === "cell-operator" ? "News from the platform" : `Reply from ${e.by}`}</span><p class:wrap={true}>{e.text}</p>{#if e.files?.length}<Files task={t.name} files={e.files} />{/if}</div>
                     {/if}
                   </li>
                 {/each}
@@ -980,6 +985,9 @@ import Composer from "./Composer.svelte";
     letter-spacing: -0.035em;
     text-wrap: balance;
     overflow-wrap: anywhere;
+  }
+  .sent {
+    margin-top: 12px;
   }
   .card {
     margin-top: 32px;
