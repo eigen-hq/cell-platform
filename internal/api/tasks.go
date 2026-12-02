@@ -296,6 +296,17 @@ func viewTask(t *cellv1.Task) taskView {
 	return v
 }
 
+// taskFor is task as caller sees it: an agent that does not hold it gets
+// neither its reply nor its proposal, which may carry the arguments and
+// the answer of a tool that agent may not call (E-203).
+func taskFor(ctx context.Context, c *Caller, t *cellv1.Task) taskView {
+	v := viewTask(t)
+	if agentOf(ctx) != nil && t.Status.Assignee != c.Username {
+		v.Reply, v.Proposal = nil, nil
+	}
+	return v
+}
+
 // agentSees tells whether the caller may see task: everyone but an agent,
 // and an agent the tasks it takes and the ones it holds.
 func agentSees(ctx context.Context, c *Caller, t *cellv1.Task) bool {
@@ -320,7 +331,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request, c *Caller) er
 	q := r.URL.Query()
 	out := []taskView{}
 	for i := range list.Items {
-		v := viewTask(&list.Items[i])
+		v := taskFor(r.Context(), c, &list.Items[i])
 		if (q.Get("app") == "" || v.App == q.Get("app")) && (q.Get("phase") == "" || v.Phase == q.Get("phase")) && agentSees(r.Context(), c, &list.Items[i]) {
 			out = append(out, v)
 		}
@@ -338,7 +349,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request, c *Caller) erro
 	if !agentSees(r.Context(), c, t) {
 		return mayTakeTask(agentOf(r.Context()), t)
 	}
-	v := viewTask(t)
+	v := taskFor(r.Context(), c, t)
 	var changes cellv1.ChangeRequestList
 	if err := s.Kube.List(r.Context(), &changes); err != nil {
 		return err
@@ -902,6 +913,8 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		check = func(t *cellv1.Task) error {
 			if p := t.Status.Proposal; p == nil || p.Step != *req.Proposal {
 				return errorf(http.StatusConflict, "task %s holds no proposal of step %d now: look at it again", t.Name, *req.Proposal)
+			} else if p.Sent != nil {
+				return errorf(http.StatusConflict, "the call of step %d went out of the cell and cannot be rejected: reply to tell the agent", p.Step)
 			}
 			return nil
 		}
@@ -984,6 +997,13 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 		}
 		if len(items) == 0 {
 			return errorf(http.StatusConflict, "task %s has no transcript to go on from: start a new task", t.Name)
+		}
+		// A sent call whose answer the agent did not hear of gets it now,
+		// ahead of the reply that ends its proposal (E-203).
+		if p := t.Status.Proposal; p != nil && p.Sent != nil && p.Outcome != "" && c.Role != RoleAgent {
+			if err := s.callResult(ctx, t, fmt.Sprintf("approved-%d", p.Step), p, p.Outcome); err != nil {
+				return err
+			}
 		}
 		now := metav1.NewTime(s.now())
 		t.Status.EndRun()

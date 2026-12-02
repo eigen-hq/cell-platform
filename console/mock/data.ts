@@ -256,6 +256,22 @@ export function cell(now: number, domain: string): Cell {
         at: at(4 * MIN),
       },
     }),
+    // Ops proposes a call of a tool not marked read-only; it goes once (E-203).
+    task("ask-wiki-edit-r2dn", "ask", "", "WaitingForInput", 9 * MIN, {
+      input: "Put the new on-call rota on the wiki page On call.",
+      result: "I propose to replace the rota on the wiki page On call. Approve it and I check the page.",
+      steps: [
+        { at: at(8 * MIN), call: "POST /v0/mcp-servers/wiki/tools/read_page" },
+        { at: at(7 * MIN), call: "POST /v0/mcp-servers/wiki/tools/edit_page" },
+      ],
+      proposal: {
+        operation: "callMCPTool",
+        values: { server: "wiki", tool: "edit_page", arguments: '{"page":"On call","text":"Week 49: Dana. Week 50: Sam."}', endpoint: "k3v9q2" },
+        credentials: [],
+        step: 2,
+        at: at(7 * MIN),
+      },
+    }),
     task("package-plane-h3tz", "package", "plane", "WaitingForInput", 40 * MIN, {
       input: "services:\n  web:\n    image: makeplane/plane-frontend:v1.2.0\n  api:\n    image: makeplane/plane-backend:v1.2.0\n  redis:\n    image: valkey/valkey:8\n",
       result: "The Compose file brings its own Valkey. Shall Plane use the one the platform runs, which is backed up with the cell, or keep its own?",

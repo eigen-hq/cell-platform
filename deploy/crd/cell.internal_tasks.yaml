@@ -388,6 +388,18 @@ spec:
                     - setBackupTarget
                     - setMail
                     - setModels
+                    - callMCPTool
+                    type: string
+                  outcome:
+                    description: |-
+                      Outcome is what the sent call answered, or how it failed, when the
+                      agent did not hear of it: a person passes it on in a reply.
+                    type: string
+                  sent:
+                    description: |-
+                      Sent is when the approved request went out of the cell (E-203): it
+                      does not go again, and a reply ends the proposal.
+                    format: date-time
                     type: string
                   step:
                     description: Step is the agent's call that proposed it; an approval

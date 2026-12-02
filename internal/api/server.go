@@ -444,7 +444,7 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 			}
 		}
 		run := rt
-		if sp, ok := proposable[rt.method+" "+rt.path]; ok && c != nil && c.Role == RoleAgent {
+		if sp, ok := proposable[rt.method+" "+rt.path]; ok && sp.check != nil && c != nil && c.Role == RoleAgent {
 			run.handle = s.propose(sp)
 		}
 		if rt.method != http.MethodGet && s.Actions != nil && !unrecorded[rt.method+" "+rt.path] {
