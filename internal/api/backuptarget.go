@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
@@ -25,8 +27,12 @@ func (s *Server) getBackupTarget(w http.ResponseWriter, r *http.Request, c *Call
 		return err
 	}
 	// Viewers see where backups go and whether the check passed (E-63).
+	// Nor do agents see the key's ID: it goes to the model (E-202).
+	if forViewer(c) || c.Role == RoleAgent {
+		t.AccessKey = ""
+	}
 	if forViewer(c) {
-		t.AccessKey, t.User = "", ""
+		t.User = ""
 		if t.Check != nil {
 			t.Check.Message = ""
 		}
@@ -67,16 +73,20 @@ func (s *Server) setBackupTarget(w http.ResponseWriter, r *http.Request, c *Call
 	at := s.now().UTC().Truncate(time.Millisecond)
 	data := q.Data()
 	data["requester"], data["requestedAt"] = c.Username, at.Format(time.RFC3339Nano)
-	err := s.Kube.Create(r.Context(), &corev1.Secret{
+	req := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: cell.BackupTargetRequest, Namespace: cell.SystemNamespace},
 		Type:       corev1.SecretTypeOpaque,
 		StringData: data,
-	})
+	}
+	err := s.Kube.Create(r.Context(), req)
 	if apierrors.IsAlreadyExists(err) {
 		return errorf(http.StatusConflict, "a backup target is being checked; wait for its result")
 	}
 	if err != nil {
 		return err
+	}
+	if uid, ok := r.Context().Value(backupRequestKey{}).(*types.UID); ok {
+		*uid = req.UID
 	}
 	t, err := s.backupTarget(r.Context())
 	if err != nil {
@@ -88,5 +98,41 @@ func (s *Server) setBackupTarget(w http.ResponseWriter, r *http.Request, c *Call
 	}
 	t.Check = &cell.BackupCheck{State: cell.CheckRunning, Target: q.Where(q.Root(prefix)), At: at, By: c.Username}
 	writeJSON(w, http.StatusAccepted, t)
+	return nil
+}
+
+// BackupSettings is how long the cell keeps backups (E-174).
+type BackupSettings struct {
+	RetentionDays int `json:"retentionDays"`
+}
+
+func (s *Server) getBackupSettings(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	days, err := cell.RetentionDays(r.Context(), s.Kube)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, BackupSettings{RetentionDays: days})
+	return nil
+}
+
+// setBackupSettings takes effect with the next backup of each app: a
+// shorter retention removes older backups then, for good.
+func (s *Server) setBackupSettings(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var b BackupSettings
+	if err := readJSON(r, &b); err != nil {
+		return err
+	}
+	if b.RetentionDays < cell.RetentionMin || b.RetentionDays > cell.RetentionMax {
+		return errorf(http.StatusBadRequest, "retentionDays: from %d to %d", cell.RetentionMin, cell.RetentionMax)
+	}
+	patch, err := json.Marshal(map[string]any{"data": map[string]string{cell.RetentionKey: strconv.Itoa(b.RetentionDays)}})
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.BackupSettings}}
+	if err := s.Kube.Patch(r.Context(), cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, b)
 	return nil
 }

@@ -3,8 +3,8 @@
 // with a token that is no token, so design work needs no cluster. Reads are
 // complete; of the writes only a decision on a change, starting or stopping
 // a task, the steps of a deploy, signing out assistants, sharing knowledge,
-// the mailboxes, outside agents and tools and a new backup target are played,
-// in memory. Every other write says so.
+// the mailboxes, outside agents and tools and a new backup target and its
+// retention are played, in memory. Every other write says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv6 } from "node:net";
 import type { Plugin } from "vite";
@@ -199,8 +199,9 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET agents":
       return c.agents;
     case "PATCH agents/:name": {
-      const { paused, model, instructions, maxTasks } = body as { paused?: unknown; model?: unknown; instructions?: unknown; maxTasks?: unknown };
-      if ((paused ?? model ?? instructions ?? maxTasks) === undefined) throw new Refused(400, "send paused, model, instructions or maxTasks");
+      const { paused, model, instructions, maxTasks, askFirst } = body as { paused?: unknown; model?: unknown; instructions?: unknown; maxTasks?: unknown; askFirst?: unknown };
+      if ((paused ?? model ?? instructions ?? maxTasks ?? askFirst) === undefined) throw new Refused(400, "send paused, model, instructions, maxTasks or askFirst");
+      if (askFirst !== undefined && (!Array.isArray(askFirst) || askFirst.some((k) => k !== "update" && k !== "restart"))) throw new Refused(400, "askFirst holds update or restart");
       if ((paused !== undefined && typeof paused !== "boolean") || (model !== undefined && typeof model !== "string") ||
         (instructions !== undefined && typeof instructions !== "string") || (maxTasks !== undefined && (!Number.isInteger(maxTasks) || (maxTasks as number) < 1 || (maxTasks as number) > 20)))
         throw new Refused(400, "paused true or false, model and instructions text, maxTasks 1 to 20");
@@ -211,6 +212,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       else if (typeof model === "string") a.model = model;
       if (typeof instructions === "string") a.instructions = instructions;
       if (typeof maxTasks === "number") a.maxTasks = maxTasks;
+      if (Array.isArray(askFirst)) a.askFirst = [...new Set(askFirst as string[])];
       return a;
     }
     case "GET remote-agents":
@@ -306,6 +308,14 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     }
     case "GET backup-target":
       return c.backupTarget;
+    case "GET backup-settings":
+      return c.backupSettings;
+    case "PUT backup-settings": {
+      const { retentionDays } = body as S["BackupSettings"];
+      if (!Number.isInteger(retentionDays) || retentionDays < 7 || retentionDays > 365) throw new Refused(400, "retentionDays must be 7 to 365");
+      c.backupSettings = { retentionDays };
+      return c.backupSettings;
+    }
     case "GET security":
       return c.security;
     case "GET login-policy":
@@ -493,6 +503,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
         result: "",
         answer: null,
         reply: null,
+        proposal: null,
         stopped: null,
         steps: [{ at: now, call: "GET /v0/apps" }],
         attempt: 0,
@@ -519,6 +530,27 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
         c.backupTarget = { ...t, check: { ...check, state: "passed", at: new Date().toISOString() } };
       }, 4000);
       return c.backupTarget;
+    }
+    case "POST tasks/:name/proposal/approve":
+    case "POST tasks/:name/reply": {
+      // As the API: a reply, an approval's too, drops the proposal and sends the agent on.
+      const task = find(c.tasks, b!, "task");
+      if (task.phase === "Pending" || task.phase === "Running") throw new Refused(409, `task ${task.name} is ${task.phase}`);
+      const approved = path.endsWith("/approve");
+      const step = approved ? body.step : body.proposal;
+      if (step !== undefined && task.proposal?.step !== step) throw new Refused(409, `the proposal of task ${task.name} changed: look at it again`);
+      // The mock applies only a mail proposal; the others stay as they are.
+      if (approved && task.proposal?.operation === "setMail") {
+        const { host, port, username, from, tls } = task.proposal.values as S["Mail"];
+        c.mail = { ...c.mail, configured: true, own: false, host, port, username, from, tls };
+      }
+      const text = approved ? `Approved your proposal of step ${task.proposal?.step}.` : String(body.text ?? "");
+      task.proposal = null;
+      task.reply = { by: me.username, at: now, text };
+      task.phase = "Pending";
+      task.finishedAt = null;
+      tell({ type: "MODIFIED", kind: "Task", name: task.name, phase: task.phase });
+      return task;
     }
     case "POST tasks/:name/stop": {
       const task = find(c.tasks, b!, "task");

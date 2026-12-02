@@ -54,10 +54,16 @@ func TestOperations(t *testing.T) {
 		if op.Name == "appLogs" && strings.Contains(string(params), "follow") {
 			t.Errorf("appLogs offers agents to follow a log: %s", params)
 		}
+		// A credential is a person's to enter (E-202).
+		for _, c := range []string{"secretKey", "password", "privateKey", "apiKey"} {
+			if strings.Contains(string(params), `"`+c+`"`) {
+				t.Errorf("%s offers agents the credential %s: %s", op.Name, c, params)
+			}
+		}
 	}
-	want := []string{"appEvents", "appLogs", "appUsage", "askAgent", "callAppTool", "callMCPTool", "createNote", "deleteNote", "getAgentTask", "getApp", "getCatalogEntry", "getChange", "getContextEntry", "getDeploy", "getRemoteTask", "installApp",
+	want := []string{"appEvents", "appLogs", "appUsage", "askAgent", "callAppTool", "callMCPTool", "createNote", "deleteNote", "getAgentTask", "getApp", "getBackupTarget", "getCatalogEntry", "getChange", "getContextEntry", "getDeploy", "getModels", "getRemoteTask", "installApp",
 		"listAppTools", "listApps", "listBackups", "listCatalog", "listChanges", "listDeployFiles", "listMCPServers", "listMCPTools", "listNodes", "listPods", "listRemoteAgents", "nodeUsage", "removeApp", "restartApp",
-		"restoreApp", "searchContext", "sendRemoteMessage", "setDeployManifest", "updateApp", "updateNote"}
+		"restoreApp", "searchContext", "sendRemoteMessage", "setBackupTarget", "setDeployManifest", "setMail", "setModels", "updateApp", "updateNote"}
 	if !slices.Equal(names, want) {
 		t.Errorf("tools %q, want %q", names, want)
 	}

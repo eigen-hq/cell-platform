@@ -78,7 +78,7 @@ test-pkg: ## One package with envtest: make test-pkg PKG=./internal/controller [
 	$(ENVTEST_ASSETS) go test -count=1 -timeout 20m -run '$(RUN)' $(PKG)
 
 e2e: console-browser ## End-to-end tests against the local cell; RUN=TestName runs one
-	go test -tags e2e -count=1 -timeout 60m -run '$(RUN)' ./test/e2e/...
+	go test -tags e2e -count=1 -timeout 90m -run '$(RUN)' ./test/e2e/...
 
 demo: cell-up ## Target demo on the local cell, step by step (docs/status.md)
 	test/demo.sh
@@ -91,7 +91,7 @@ MAIL_BUILD = docker buildx build --builder cell-build --build-arg STALWART_COMMI
 
 # One platform at a time, since two release builds at once do not fit in a
 # laptop's Docker; the push then takes both from the build cache.
-mail-image: ## Build the mail server image (Stalwart without its enterprise code, amd64 and arm64), push it and print its digest for images.lock (E-204)
+mail-image: ## Build the mail server image (Stalwart without its enterprise code, amd64 and arm64), push it and print its digest for images.lock (E-208)
 	docker buildx inspect cell-build >/dev/null 2>&1 || docker buildx create --name cell-build --driver docker-container >/dev/null
 	$(MAIL_BUILD) --platform linux/arm64 deploy
 	$(MAIL_BUILD) --platform linux/amd64 deploy

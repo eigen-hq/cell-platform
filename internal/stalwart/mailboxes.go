@@ -19,7 +19,7 @@ type Mailbox struct {
 	Used        int64      `json:"used"`
 	Passwords   []Password `json:"passwords"`
 	// Owner is the fixed id of the person a mailbox made by upstream's image
-	// was kept for (externalId, which our build refuses, E-204); empty on
+	// was kept for (externalId, which our build refuses, E-208); empty on
 	// ours.
 	Owner string `json:"-"`
 }

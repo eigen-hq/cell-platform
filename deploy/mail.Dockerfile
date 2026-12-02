@@ -1,5 +1,5 @@
 # The cell's mail server, Stalwart (E-120), built from its source without
-# the "enterprise" feature (E-204): the binary holds only Stalwart's AGPL
+# the "enterprise" feature (E-208): the binary holds only Stalwart's AGPL
 # code, none under its proprietary Enterprise License. Upstream's own image
 # includes that code. `make mail-image` builds this for amd64 and arm64 and
 # publishes it; images.lock pins the result by digest.

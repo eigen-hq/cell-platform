@@ -257,7 +257,7 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 
 	waiting := func(msg string) (*cell.BackupCheck, bool, error) {
 		w := *running
-		w.Message = "the check passed; " + msg
+		w.Message = cell.CheckSwitching + msg
 		return &w, false, nil
 	}
 	// Passed. The target switches only under the gateway's lock (see
@@ -357,7 +357,7 @@ func (r *BackupTargetReconciler) backUpAll(ctx context.Context, request string) 
 	}
 	for i := range apps.Items {
 		app := &apps.Items[i]
-		if !hasData(app) || !app.DeletionTimestamp.IsZero() || app.Spec.Owner != "" {
+		if !app.HasData() || !app.DeletionTimestamp.IsZero() || app.Spec.Owner != "" {
 			continue // nothing to keep, going, or personal (E-189)
 		}
 		if err := createOnce(ctx, r, &cellv1.Backup{

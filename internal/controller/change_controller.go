@@ -216,6 +216,30 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if why := byPolicy(&cr, gone, &app, r.now()); why != "" {
 			return end(cellv1.RunFailed, why)
 		}
+		if cr.Spec.Approval.By == cellv1.PolicyAutonomy && !gone {
+			// The pods, and the templates a restart starts new ones from.
+			var pods corev1.PodList
+			var deploys appsv1.DeploymentList
+			var sets appsv1.StatefulSetList
+			var specs []corev1.PodSpec
+			for _, l := range []client.ObjectList{&pods, &deploys, &sets} {
+				if err := apiReader(r.Reader, r).List(ctx, l, client.InNamespace(Namespace(app.Name))); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			for _, p := range pods.Items {
+				specs = append(specs, p.Spec)
+			}
+			for _, d := range deploys.Items {
+				specs = append(specs, d.Spec.Template.Spec)
+			}
+			for _, s := range sets.Items {
+				specs = append(specs, s.Spec.Template.Spec)
+			}
+			if cellv1.RunsLatest(specs...) {
+				return end(cellv1.RunFailed, "decided by "+cellv1.PolicyAutonomy+", but app "+app.Name+" runs an unpinned latest image: a person decides")
+			}
+		}
 		if action == actionInstall {
 			return r.install(ctx, &cr, gone, &app, holder, set, end)
 		}
@@ -338,7 +362,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// 1. Rollback point.
 	if cr.Status.Backup == "" {
 		cr.Status.Backup = "none"
-		if hasData(&app) && app.Spec.Owner == "" {
+		if app.HasData() && app.Spec.Owner == "" {
 			cr.Status.Backup = cr.Name + "-pre"
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
@@ -434,11 +458,15 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		rollback := func(why string) (ctrl.Result, error) {
 			// Record the decision first: a restart from here on resumes the
 			// rollback instead of mistaking the reverted app for success.
-			cr.Status.Restore = "none"
-			if cr.Status.Backup != "none" {
-				cr.Status.Restore = cr.Name + "-rollback"
-			}
+			cr.Status.Restore = rollbackRestore(&cr)
 			cr.Status.Message = why + ", rolling back"
+			if cr.Status.Restore == "none" {
+				// From here on the health window of the previous spec.
+				cr.Status.HealthFrom = ptr(metav1.NewTime(r.now()))
+				if cr.Status.Backup != "none" {
+					cr.Status.Message += "; the data stays, backup " + cr.Status.Backup + " holds it from before"
+				}
+			}
 			return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
 		}
 		if cr.Status.CheckedFrom != nil || appReadyAt(&app, cr.Status.AppliedGeneration) {
@@ -498,7 +526,23 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if appReadyAt(&app, app.Generation) && app.Spec.Version == app.Status.Version {
 		return end(cellv1.RunRolledBack, cr.Status.Message+"; back on "+app.Status.Version)
 	}
+	// Without a restore the previous spec may not run on what the change
+	// left: after Flux's grace and its window, as a change gets them
+	// (healthFrom), the change ends, so a person can restore.
+	if cr.Status.Restore == "none" && cr.Status.HealthFrom != nil && r.now().Sub(cr.Status.HealthFrom.Time) >= fluxGrace+healthDeadline(&app, app.Generation) {
+		return end(cellv1.RunFailed, cr.Status.Message+"; the previous spec is not healthy either")
+	}
 	return ctrl.Result{RequeueAfter: wait}, nil
+}
+
+// rollbackRestore names the restore a rollback runs. A change that applied
+// itself leaves the data to a person (E-205): its backup may predate writes
+// the old version kept taking while the update waited.
+func rollbackRestore(cr *cellv1.ChangeRequest) string {
+	if cr.Status.Backup == "none" || cr.Spec.Approval.By == cellv1.PolicyAutonomy {
+		return "none"
+	}
+	return cr.Name + "-rollback"
 }
 
 // sameJSON compares two JSON documents by value, numbers as written: a
@@ -852,6 +896,11 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 	}
 	for i := range deploys.Items {
 		d := &deploys.Items[i]
+		// The cache keeps its data only in memory (queued jobs, sessions):
+		// a restart that applied itself leaves it running (E-205).
+		if d.Name == cacheName && cr.Spec.Approval.By == cellv1.PolicyAutonomy {
+			continue
+		}
 		want, st := replicas(d.Spec.Replicas), d.Status
 		if err := bump(d, d.Spec.Template.Annotations, st.ObservedGeneration >= d.Generation &&
 			st.Replicas == want && st.UpdatedReplicas == want && st.AvailableReplicas == want); err != nil {
@@ -893,11 +942,24 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 }
 
 // byPolicy says why a change decided by rule must not run, or "" (E-190,
-// E-192). Admission lets only the API and the operator record one; this
-// checks the app it is about. A personal decision runs only on a personal
-// app, and a person's only on their own; an expiry only removes one.
+// E-192, E-205). Admission lets only the API and the operator record one;
+// this checks the app it is about. A personal decision runs only on a
+// personal app, and a person's only on their own; an expiry only removes
+// one; an agent's change only if it applies itself, and on a personal app,
+// which has no backups, only a restart.
 func byPolicy(cr *cellv1.ChangeRequest, gone bool, app *cellv1.App, now time.Time) string {
 	by := cr.Spec.Approval.By
+	if by == cellv1.PolicyAutonomy {
+		switch {
+		case cr.Spec.Requester.Kind != "Agent" || cr.Labels[cellv1.LabelDeploy] != "" || !cr.Spec.AppliesItself():
+			return "decided by " + by + ", but the change does not apply itself: a person decides"
+		case !gone && app.Spec.Owner != "" && cr.Spec.Action != actionRestart:
+			return "decided by " + by + ", but app " + cr.Spec.App + " is personal and has no backups: a person decides"
+		case !gone && app.NeedsPerson(cr.Spec.Patch):
+			return "decided by " + by + ", but app " + cr.Spec.App + " may then be where no rollback brings it back (an unpinned latest tag, a chart, a templated repository, a new version on its data) or its configuration reads the version: a person decides"
+		}
+		return ""
+	}
 	if by != cellv1.PolicyPersonal && by != cellv1.PolicyExpiry {
 		return ""
 	}

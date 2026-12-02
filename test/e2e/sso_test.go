@@ -140,8 +140,9 @@ func (tc *testCell) passwordOnly(t *testing.T) {
 	t.Helper()
 	var page struct {
 		Results []struct {
-			PK     string `json:"pk"`
-			Action string `json:"not_configured_action"`
+			PK     string   `json:"pk"`
+			Action string   `json:"not_configured_action"`
+			Setup  []string `json:"configuration_stages"`
 		} `json:"results"`
 	}
 	tc.authentik(t, http.MethodGet, "stages/authenticator/validate/?name=default-authentication-mfa-validation", nil, &page)
@@ -150,7 +151,7 @@ func (tc *testCell) passwordOnly(t *testing.T) {
 	}
 	stage := "stages/authenticator/validate/" + page.Results[0].PK + "/"
 	t.Cleanup(func() {
-		tc.authentik(t, http.MethodPatch, stage, map[string]any{"not_configured_action": page.Results[0].Action}, nil)
+		tc.authentik(t, http.MethodPatch, stage, map[string]any{"not_configured_action": page.Results[0].Action, "configuration_stages": page.Results[0].Setup}, nil)
 	})
 	tc.authentik(t, http.MethodPatch, stage, map[string]any{"not_configured_action": "skip"}, nil)
 }

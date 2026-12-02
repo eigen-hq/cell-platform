@@ -179,9 +179,9 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		r.condition(&app, condReady, false, string(act.phase), act.reason)
 		// The next restore waits for the backup credentials and stores to
 		// match the target (backupReady), also those an update added (E-67).
-		if target, err := loadTarget(ctx, r); err != nil {
+		if target, err := appTarget(ctx, r, app.Name, r.now()); err != nil {
 			return ctrl.Result{}, err
-		} else if target != nil && hasData(&app) && app.Spec.Owner == "" {
+		} else if target != nil && app.HasData() && app.Spec.Owner == "" {
 			if _, err := r.apply(ctx, backupResources(&app, target)...); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -192,7 +192,7 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, r.askAgent(ctx, &app, act)
 	}
 	app.Status.PausedBy = ""
-	target, err := loadTarget(ctx, r)
+	target, err := appTarget(ctx, r, app.Name, r.now())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -211,8 +211,10 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if healthy && act.restarted != "" {
 		app.Status.RestartChecked = act.restarted
 	}
-	if err == nil && healthy {
-		err = r.scheduleBackup(ctx, &app, target)
+	// Records go by the clock whatever the app's health, as barman prunes
+	// their base backups; only a new backup waits for a healthy app.
+	if serr := r.scheduleBackup(ctx, &app, target, err == nil && healthy); err == nil {
+		err = serr
 	}
 	if uerr := r.updateStatus(ctx, &app, before); uerr != nil {
 		return ctrl.Result{}, uerr
@@ -378,7 +380,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if _, err := r.apply(ctx, append(network(app), caBundle(app, cellCA, r.SystemCAs))...); err != nil {
 		return false, "", err
 	}
-	if target != nil && hasData(app) {
+	if target != nil && app.HasData() {
 		if _, err := r.apply(ctx, backupResources(app, target)...); err != nil {
 			return false, "", err
 		}
