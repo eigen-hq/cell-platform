@@ -262,6 +262,7 @@ func TestOpenModel(t *testing.T) {
 	set := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"provider": []byte("cell")}}
 	c := fakeClient(k8s.Scheme(), set)
 	r := &ModelsReconciler{Client: c, OpenModelImage: "llama:1"}
+	open := true
 	reconcile := func() (string, int) {
 		t.Helper()
 		if _, err := r.Reconcile(ctx, ctrl.Request{}); err != nil {
@@ -286,7 +287,7 @@ func TestOpenModel(t *testing.T) {
 		if err := yaml.Unmarshal(s.Data["config.yaml"], &conf); err != nil {
 			t.Fatal(err)
 		}
-		if m := conf.LLM.Models; len(m) > 0 && (m[0].Provider != "openAI" || m[0].Params["baseUrl"] != cell.OpenModelURL || m[0].Params["model"] != cell.OpenModel) {
+		if m := conf.LLM.Models; open && len(m) > 0 && (m[0].Provider != "openAI" || m[0].Params["baseUrl"] != cell.OpenModelURL || m[0].Params["model"] != cell.OpenModel) {
 			t.Errorf("models %+v", m)
 		}
 		return cm.Data["models.json"], len(conf.LLM.Models)
@@ -303,13 +304,14 @@ func TestOpenModel(t *testing.T) {
 		t.Errorf("image %s", img)
 	}
 	d.Status.AvailableReplicas = 1
-	if err := c.Update(ctx, &d); err != nil {
+	if err := c.Status().Update(ctx, &d); err != nil {
 		t.Fatal(err)
 	}
 	if got, n := reconcile(); got != `{"configured":true,"provider":"cell","model":"qwen3-4b-instruct-2507"}` || n != 3 {
 		t.Errorf("running: %s, %d models", got, n)
 	}
 	// Another provider stops it.
+	open = false
 	set.Data = map[string][]byte{"apiKey": []byte("k")}
 	if err := c.Update(ctx, set); err != nil {
 		t.Fatal(err)
