@@ -483,7 +483,8 @@
   let savingModels = $state(false);
   function editModels() {
     const m = models;
-    modelsForm = { provider: m?.provider ?? "anthropic", baseUrl: m?.baseUrl ?? "", model: m?.model ?? "", apiKey: "", tokensPerHour: m?.tokensPerHour ?? null };
+    // The open model's name is no provider's: a switch away starts empty.
+    modelsForm = { provider: m?.provider ?? "anthropic", baseUrl: m?.baseUrl ?? "", model: m?.provider === "cell" ? "" : (m?.model ?? ""), apiKey: "", tokensPerHour: m?.tokensPerHour ?? null };
     modelsNote = null;
     editingModels = true;
   }

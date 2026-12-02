@@ -216,7 +216,7 @@ Notes are hints, not orders: an agent checks a note before it relies on it. They
 
 ## Models
 
-**Today** agents reach their model only through the cell's model gateway. An admin sets one provider in the console (*Organization*, *Models*): Anthropic or any OpenAI-compatible API, hosted or running on your own hardware. The provider key stays in the gateway; each agent and app has its own key to the gateway and an hourly token limit (E-80, E-81).
+**Today** agents reach their model only through the cell's model gateway. An admin sets one provider in the console (*Organization*, *Models*): Anthropic, any OpenAI-compatible API, hosted or running on your own hardware, or the open model the cell runs itself on its CPU (E-211). The provider key stays in the gateway; each agent and app has its own key to the gateway and an hourly token limit (E-80, E-81).
 
 *Planned* (backlog: Neutral model API, Model per task): agents speak one open model API to the gateway (E-88). Any provider the gateway supports then works for every agent, and you can give a task a different model, with a fallback provider. Later: images and files in a task, speaking a request and hearing the answer, and live voice.
 
