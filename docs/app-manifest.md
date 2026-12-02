@@ -15,7 +15,7 @@ A catalog manifest (`catalog/<app>/manifest.yaml`) is itself an `App`. Installin
 
 ## Example
 
-Shortened from `catalog/forgejo/manifest.yaml`:
+Shortened from `test/apps/forgejo/manifest.yaml` (a reference app the tests install):
 
 ```yaml
 apiVersion: cell.internal/v1alpha1
