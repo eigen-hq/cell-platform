@@ -62,6 +62,12 @@ Why: in the last two weeks a review took about 1 to 3 minutes when it passed and
 
 Use the review only for critical code: authentication and authorization, secrets handling, input from AI agents or API callers that reaches the cluster or a shell, backup and restore, data loss paths. Skip it for everything else (features, console, docs, tests, refactors). The skip is refused while a review that blocked a commit is still open: fix those findings first.
 
+## Review findings: fix what is worth it
+
+A finding from any review (the commit gate, a counterpart review, the daily review) gets fixed when it can happen in realistic use and the fix is worth its code: simple, maintainable, efficient, no new tech debt. Do not build complicated code for an unrealistic edge case (a hostile caller, an exotic environment, a failing system call, a variant of a finding already fixed). Name such a finding and the reason in your report instead; a real but rare limit that stays goes into the matching E-xx.
+
+The number of review rounds does not matter. Keep going until the reviewer is satisfied, as long as each fix passes this bar.
+
 ## Architecture guardrails
 
 1. Deterministic first. What a rule can solve gets no LLM.
