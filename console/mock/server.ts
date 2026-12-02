@@ -3,8 +3,8 @@
 // with a token that is no token, so design work needs no cluster. Reads are
 // complete; of the writes only a decision on a change, starting or stopping
 // a task, the steps of a deploy, signing out assistants, sharing knowledge,
-// the mailboxes, outside agents and tools and a new backup target are played,
-// in memory. Every other write says so.
+// the mailboxes, outside agents and tools and a new backup target and its
+// retention are played, in memory. Every other write says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv6 } from "node:net";
 import type { Plugin } from "vite";
@@ -306,6 +306,14 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     }
     case "GET backup-target":
       return c.backupTarget;
+    case "GET backup-settings":
+      return c.backupSettings;
+    case "PUT backup-settings": {
+      const { retentionDays } = body as S["BackupSettings"];
+      if (!Number.isInteger(retentionDays) || retentionDays < 7 || retentionDays > 365) throw new Refused(400, "retentionDays must be 7 to 365");
+      c.backupSettings = { retentionDays };
+      return c.backupSettings;
+    }
     case "GET security":
       return c.security;
     case "GET login-policy":

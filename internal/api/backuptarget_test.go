@@ -133,6 +133,29 @@ func TestBackupTarget(t *testing.T) {
 	}
 }
 
+// An admin sets how long backups are kept, within bounds (E-174).
+func TestBackupRetention(t *testing.T) {
+	settings := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupSettings}}
+	h := newHarness(t, settings)
+	if code, body := h.do("GET", "/v0/backup-settings", "viewer", nil); code != 200 || field(body, "retentionDays") != 30.0 {
+		t.Errorf("default: %d %v", code, body)
+	}
+	for _, days := range []int{6, 366} {
+		if code, _ := h.do("PUT", "/v0/backup-settings", "admin", map[string]any{"retentionDays": days}); code != 400 {
+			t.Errorf("%d days: %d", days, code)
+		}
+	}
+	if code, _ := h.do("PUT", "/v0/backup-settings", "agent", map[string]any{"retentionDays": 14}); code != 403 {
+		t.Errorf("agent sets retention: %d", code)
+	}
+	if code, body := h.do("PUT", "/v0/backup-settings", "admin", map[string]any{"retentionDays": 14}); code != 200 || field(body, "retentionDays") != 14.0 {
+		t.Errorf("set: %d %v", code, body)
+	}
+	if code, body := h.do("GET", "/v0/backup-settings", "viewer", nil); code != 200 || field(body, "retentionDays") != 14.0 {
+		t.Errorf("after set: %d %v", code, body)
+	}
+}
+
 func jsonOf(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)

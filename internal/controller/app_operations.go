@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
 // Labels linking objects to the run that created them: Backups and
@@ -129,9 +130,6 @@ func byRunLabel(label string) handler.EventHandler {
 		return nil
 	})
 }
-
-// backupRetention is how long backups are kept (also in the bucket).
-const backupRetention = 30 * 24 * time.Hour
 
 // activity is what Restores and ChangeRequests currently do to an app.
 type activity struct {
@@ -312,15 +310,47 @@ func backupInterval(schedule string) time.Duration {
 }
 
 // scheduleBackup records the newest completed backup, removes backups past
-// retention, and starts a backup when the schedule says one is due (the
-// first one right after installation).
-func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, target *backupTarget) error {
+// the app's retention (E-174), and starts a backup when the app is healthy
+// and the schedule says one is due (the first one right after installation).
+func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, target *backupTarget, healthy bool) error {
+	days, err := cell.RetentionDays(ctx, r)
+	if err != nil {
+		return err
+	}
+	// Records with a database part follow barman, which keeps the app's
+	// retention (appTarget).
+	if target != nil {
+		days = target.KeepDays
+	}
 	var backups cellv1.BackupList
 	if err := r.List(ctx, &backups); err != nil {
 		return err
 	}
+	// An unfinished restore still reads its source.
+	sources, err := restoreSources(ctx, r, app.Name)
+	if err != nil {
+		return err
+	}
 	now := r.now()
-	var newest, lastDone *cellv1.Backup
+	retention := time.Duration(days) * 24 * time.Hour
+	var newest *cellv1.Backup
+	lastDone := cellv1.NewestCompleted(backups.Items, app.Name)
+	// barman keeps the base backups of its window and the newest one
+	// before it, which starts the window, also one whose volumes failed
+	// after it; so does its record. The gap
+	// that remains is intended: a shortened retention means the older
+	// copies go, their base backups with barman's next retention pass,
+	// their snapshots with the app's next backup.
+	var anchor *cellv1.Backup
+	for i := range backups.Items {
+		b := &backups.Items[i]
+		// By its start, which comes before barman's end of the base backup:
+		// the anchor is never older than barman's.
+		if b.Spec.App == app.Name && b.Status.Database != nil && b.Status.Database.BackupID != "" &&
+			now.Sub(b.CreationTimestamp.Time) > retention && (anchor == nil || b.CreationTimestamp.After(anchor.CreationTimestamp.Time)) {
+			anchor = b
+		}
+	}
 	// A database still archived plain (before E-67) is backed up at once:
 	// that backup moves it to an encrypted archive. Only while every backup
 	// is a completed plain one, so once: the backup it starts is none.
@@ -330,7 +360,13 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 		if b.Spec.App != app.Name {
 			continue
 		}
-		if b.Status.CompletedAt != nil && now.Sub(b.Status.CompletedAt.Time) > backupRetention {
+		// By the clock go failed ones and those with a database part, like
+		// their base backups; completed volume backups go with their
+		// snapshots (pruneRecords). The newest completed one stays: it may
+		// be all the app has while newer ones fail, and so do the sources
+		// of unfinished restores.
+		if b.Status.CompletedAt != nil && (b.Status.Phase != cellv1.RunCompleted || b.Status.Database != nil) &&
+			now.Sub(b.Status.CompletedAt.Time) > retention && b != lastDone && b != anchor && !slices.Contains(sources, b.Name) {
 			if err := r.Delete(ctx, b); client.IgnoreNotFound(err) != nil {
 				return err
 			}
@@ -342,15 +378,12 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 		if newest == nil || b.CreationTimestamp.After(newest.CreationTimestamp.Time) {
 			newest = b
 		}
-		if b.Status.Phase == cellv1.RunCompleted && (lastDone == nil || b.Status.CompletedAt.After(lastDone.Status.CompletedAt.Time)) {
-			lastDone = b
-		}
 	}
 	if lastDone != nil {
 		app.Status.LastBackup = &cellv1.LastBackup{Name: lastDone.Name, At: *lastDone.Status.CompletedAt}
 	}
 	interval := backupInterval(app.Spec.Backup.Schedule)
-	if target == nil || !hasData(app) || interval == 0 {
+	if !healthy || target == nil || !hasData(app) || interval == 0 {
 		return nil
 	}
 	if newest != nil && now.Sub(newest.CreationTimestamp.Time) < interval && !plain {

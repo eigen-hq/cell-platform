@@ -33,6 +33,7 @@ import (
 // Restore steps, in order.
 const (
 	stepLookup   = "lookup"
+	stepCheck    = "check"
 	stepStop     = "stop"
 	stepVolumes  = "volumes"
 	stepDatabase = "database"
@@ -61,9 +62,12 @@ var errRecoveryFailed = errors.New("database recovery failed")
 // the App reconciler leaves the app alone.
 type RestoreReconciler struct {
 	client.Client
-	// Reader reads the backup gateway's lock past the cache.
+	// Reader reads past the cache: the backup gateway's lock.
 	Reader      client.Reader
 	ResticImage string
+	// BarmanImage lists a database archive (the barman-cloud plugin's
+	// sidecar image).
+	BarmanImage string
 	Now         func() time.Time
 	// Restored is called when an app's data was replaced (its login client
 	// must be written again, its credentials may come from another cell).
@@ -210,7 +214,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	// Removing the app waits for a restore that is replacing data; one that
 	// has not touched data yet gives way.
-	if removing && (rs.Status.Step == stepLookup || rs.Status.Step == stepStop) {
+	if removing && (rs.Status.Step == stepLookup || rs.Status.Step == stepCheck || rs.Status.Step == stepStop) {
 		return fail("app " + app.Name + " is being removed")
 	}
 	ns := Namespace(app.Name)
@@ -239,6 +243,32 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return fail("volume " + c + " of the backup does not exist in the app")
 		}
 		rs.Status.Resolved = resolved
+		if app.Spec.Needs.Database != nil {
+			return next(stepCheck, "finding the base backup in its archive")
+		}
+		return next(stepStop, "stopping the app")
+
+	case stepCheck:
+		// The live archive decides, while the app is untouched: barman's
+		// recovery window in the store's status may be behind (barman
+		// deletes base backups before it publishes what is left) or stale
+		// (another target's, a database that is down).
+		d := rs.Status.Resolved.Database
+		job := baseBackupJob(&app, r.BarmanImage, jobName("check", rs.Name), d)
+		job.Labels = runLabels(job.Labels, labelRestore, rs.Name)
+		if ok, err := ensureChild(ctx, r, job, string(rs.UID)); err != nil || !ok {
+			return wait, err
+		}
+		done, _, err := jobResult(ctx, r, job)
+		if err != nil {
+			if done {
+				return fail("base backup " + d.BackupID + " of archive " + d.ServerName + ": " + err.Error())
+			}
+			return ctrl.Result{}, err
+		}
+		if !done {
+			return wait, nil
+		}
 		return next(stepStop, "stopping the app")
 
 	case stepStop:
@@ -378,14 +408,14 @@ func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app 
 	if err != nil {
 		return nil, true, fmt.Errorf("volume snapshot of backup %q of %s: %w", name, app.Name, err)
 	}
-	if record != nil {
-		return &cellv1.ResolvedBackup{Backup: record.Name, VolumesSnapshot: record.Status.VolumesSnapshot, Database: record.Status.Database,
-			Claims: record.Status.Claims, ClaimsRecorded: record.Status.ClaimsRecorded}, true, nil
-	}
 	resolved := &cellv1.ResolvedBackup{Backup: snap.tag("backup"), VolumesSnapshot: snap.ID,
 		Claims: snap.tags("claim"), ClaimsRecorded: snap.tag("claims") == "recorded"}
 	if sn := snap.tag("db-server"); sn != "" {
 		resolved.Database = &cellv1.DatabaseBackup{ServerName: sn, BackupID: snap.tag("db-backup")}
+	}
+	if record != nil {
+		resolved = &cellv1.ResolvedBackup{Backup: record.Name, VolumesSnapshot: record.Status.VolumesSnapshot, Database: record.Status.Database,
+			Claims: record.Status.Claims, ClaimsRecorded: record.Status.ClaimsRecorded}
 	}
 	return resolved, true, nil
 }
