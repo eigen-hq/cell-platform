@@ -13,7 +13,7 @@ K3D := $(BIN)/k3d-$(K3D_VERSION)
 KUBECTL := $(BIN)/kubectl-$(KUBECTL_VERSION)
 FLUX := $(BIN)/flux-$(FLUX_VERSION)
 
-.PHONY: help tools cell-up cell-down status lint check test test-pkg e2e demo lima vm-test generate model-prices dr-test db-test console console-mock console-browser release mail-image
+.PHONY: help tools cell-up cell-down status lint check test test-pkg e2e demo lima vm-test generate model-prices dr-test db-test console console-mock console-browser release mail-image platform-image
 
 help:
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -97,6 +97,13 @@ mail-image: ## Build the mail server image (Stalwart without its enterprise code
 	$(MAIL_BUILD) --platform linux/amd64 deploy
 	$(MAIL_BUILD) --platform linux/amd64,linux/arm64 --push deploy
 	@echo "$(MAIL_IMAGE):$(STALWART_VERSION)@$$(docker buildx imagetools inspect $(MAIL_IMAGE):$(STALWART_VERSION) --format '{{.Manifest.Digest}}')"
+
+# Tags of the push; the workflow adds main or the release tag.
+PLATFORM_TAGS ?= $(shell git rev-parse HEAD)
+
+platform-image: ## Build the platform image for amd64 and arm64 and push it as PLATFORM_IMAGE:<commit> (E-209); the workflow runs it on main and release tags
+	docker buildx inspect cell-build >/dev/null 2>&1 || docker buildx create --name cell-build --driver docker-container >/dev/null
+	docker buildx build --builder cell-build --platform linux/amd64,linux/arm64 --target operator $(foreach t,$(PLATFORM_TAGS),-t $(PLATFORM_IMAGE):$(t)) --push .
 
 db-test: ## Platform database queries against a throwaway Postgres (Docker)
 	@docker rm -f cell-db-test >/dev/null 2>&1 || true
