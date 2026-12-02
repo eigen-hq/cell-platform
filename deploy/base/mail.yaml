@@ -1,7 +1,8 @@
-# The cell's own mail server (E-84, E-120): Stalwart. It sends the cell's
-# mail, signed with the cell's DKIM key (Secret cell-mail-dkim, made by the
-# installer), receives mail for the cell's domain on port 25 and keeps the
-# people's mailboxes, which mail clients reach on 465 (SMTP) and 993 (IMAP).
+# The cell's own mail server (E-84, E-120): Stalwart, our build without its
+# enterprise code (E-208). It sends the cell's mail, signed with the cell's
+# DKIM key (Secret cell-mail-dkim, made by the installer), receives mail for
+# the cell's domain on port 25 and keeps the people's mailboxes, which mail
+# clients reach on 465 (SMTP) and 993 (IMAP).
 # The API sets it up through its management API (port 8080) with the
 # recovery admin (Secret cell-mail-admin); this file holds only where its
 # store lives.
@@ -13,10 +14,12 @@ metadata:
 data:
   config.json: '{"@type":"RocksDb","path":"/var/lib/stalwart/"}'
 ---
+# Our build cannot open a store the official image made (E-208): a cell that
+# had one keeps it as mail-data, untouched, until an admin deletes it.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: mail-data
+  name: mail-store
   namespace: cell-system
 spec:
   accessModes: [ReadWriteOnce]
@@ -73,7 +76,7 @@ spec:
             value: "0"
       containers:
         - name: stalwart
-          image: stalwartlabs/stalwart:${STALWART_VERSION}
+          image: ${MAIL_IMAGE}:${STALWART_VERSION}
           env:
             - name: MAIL_ADMIN_PASSWORD
               valueFrom:
@@ -140,7 +143,7 @@ spec:
             name: mail-config
         - name: data
           persistentVolumeClaim:
-            claimName: mail-data
+            claimName: mail-store
         - name: dkim
           secret:
             secretName: cell-mail-dkim

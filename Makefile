@@ -96,7 +96,7 @@ mail-image: ## Build the mail server image (Stalwart without its enterprise code
 	$(MAIL_BUILD) --platform linux/arm64 deploy
 	$(MAIL_BUILD) --platform linux/amd64 deploy
 	$(MAIL_BUILD) --platform linux/amd64,linux/arm64 --push deploy
-	@echo "$(MAIL_IMAGE):$(STALWART_VERSION)@$$(docker buildx imagetools inspect $(MAIL_IMAGE):$(STALWART_VERSION) --format '{{.Manifest.Digest}}')"
+	@echo "$(MAIL_IMAGE):$(STALWART_VERSION)@$$(docker buildx imagetools inspect $(MAIL_IMAGE):$(STALWART_VERSION) | awk '/^Digest:/ {print $$2; exit}')"
 
 db-test: ## Platform database queries against a throwaway Postgres (Docker)
 	@docker rm -f cell-db-test >/dev/null 2>&1 || true
