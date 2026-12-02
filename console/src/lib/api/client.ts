@@ -4,7 +4,7 @@
 // shown instead of logging in again and again).
 import createClient, { type Middleware } from "openapi-fetch";
 import type { components, paths } from "./schema";
-import { justSignedIn, LoginError, signIn, token } from "./auth";
+import { justSignedIn, LoginError, signIn, token } from "./auth.ts";
 
 export type Caller = components["schemas"]["Caller"];
 
