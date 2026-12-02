@@ -120,6 +120,17 @@ var migrations = []string{
 	// A turn made again after the agent restarted counts anew (E-184).
 	`alter table model_usage add column call_id text not null default '';
 	alter table model_usage drop constraint model_usage_pkey, add primary key (task, seq, call_id)`,
+	// Files people send with tasks and replies (E-206).
+	`create table attachments (
+		id text primary key,
+		task text,
+		uploader text not null,
+		name text not null,
+		media_type text not null,
+		size bigint not null check (size >= 0),
+		data bytea not null,
+		at timestamptz not null default now());
+	create index attachments_task on attachments (task)`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
@@ -482,6 +493,7 @@ type Memory struct {
 	actions []Action
 	entries []ContextEntry
 	usage   []Usage
+	files   []memFile
 	ids     int64
 }
 

@@ -395,7 +395,7 @@ func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw js
 		if m.ContextID != "" && m.ContextID != name {
 			return nil, rpcErr(rpcInvalidParams, "task %s is not in context %s", m.TaskID, m.ContextID)
 		}
-		t, err = s.reply(ctx, c, name, input, func(t *cellv1.Task) error {
+		t, err = s.reply(ctx, c, name, input, nil, func(t *cellv1.Task) error {
 			if err := addressed(t); err != nil {
 				return err
 			}
@@ -408,7 +408,7 @@ func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw js
 			return nil
 		})
 	case m.ContextID != "":
-		t, err = s.reply(ctx, c, m.ContextID, input, addressed)
+		t, err = s.reply(ctx, c, m.ContextID, input, nil, addressed)
 	default:
 		t, err = s.newTask(ctx, c, createTaskRequest{Kind: "ask", Input: input}, a.Name)
 	}

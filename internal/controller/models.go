@@ -213,8 +213,9 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) (
 	return yaml.Marshal(map[string]any{
 		// Token usage per account, read by the API (GET /v0/models/usage).
 		"config": map[string]any{"metrics": map[string]any{"fields": map[string]any{"add": map[string]any{"account": "apiKey.account"}}}},
-		// Agent conversations grow; the default buffer is too small for them.
-		"frontendPolicies": map[string]any{"http": map[string]any{"maxBufferSize": 20 << 20}},
+		// Agent conversations grow, and a task's files go along on each call
+		// (up to 13 MiB, E-206); the default buffer is too small for them.
+		"frontendPolicies": map[string]any{"http": map[string]any{"maxBufferSize": 32 << 20}},
 		"llm": map[string]any{
 			"port":     3000,
 			"models":   models,

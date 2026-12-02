@@ -40,7 +40,9 @@ spec:
               readOnly: true
           resources:
             requests: {cpu: 10m, memory: 32Mi}
-            limits: {memory: 256Mi}
+            # A request with files buffers up to 32 MiB, and the translation
+            # for a provider copies it (E-206).
+            limits: {memory: 512Mi}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

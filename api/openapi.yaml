@@ -1207,6 +1207,22 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/tasks/{name}/attachments/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/task"}
+      - {name: id, in: path, required: true, schema: {type: string, maxLength: 64}}
+    get:
+      operationId: getTaskAttachment
+      description: "A file a person sent with the task or a reply (E-206), for its agent and for people. 404 once it is no longer kept: 30 days after its upload."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The file, as it was sent.
+          content: {image/*: {}, application/pdf: {}, text/plain: {}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/transcriptions:
     post:
       operationId: transcribe
@@ -1248,6 +1264,34 @@ paths:
         "413": {$ref: "#/components/responses/Error"}
         "415": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
+  /v0/attachments:
+    post:
+      operationId: uploadAttachment
+      description: |
+        Keeps a file a person sends to an agent with a new task or a reply
+        (E-206): name its ID in the request's attachments. The type comes
+        from the content: PNG, JPEG, GIF and WebP images and PDFs up to
+        5 MiB, UTF-8 text up to 32 KiB, which the model reads whole. A file
+        no task names goes after a day, any file after 30 days. 507 when the
+        files of the cell take their room, 256 MiB.
+      parameters:
+        - {name: name, in: query, schema: {type: string}, description: "The file's name on the person's device; the base name stays, at most 200 characters."}
+      requestBody:
+        required: true
+        description: The file's bytes.
+        content: {"*/*": {}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201":
+          description: Kept.
+          content: {application/json: {schema: {$ref: "#/components/schemas/TaskAttachment"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "415": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+        "507": {$ref: "#/components/responses/Error"}
   /v0/notes:
     get:
       operationId: listNotes
@@ -2808,6 +2852,7 @@ components:
         agent: {type: string, description: "The only agent that may take the task: the one an A2A caller addressed (E-145)."}
         parent: {type: string, description: "The task whose agent asked for this one (E-165)."}
         effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167); absent is high."}
+        attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}, description: "The files the person sent with the task (E-206)."}
         createdAt: {type: string, format: date-time}
         startedAt: {type: string, format: date-time, nullable: true}
         finishedAt: {type: string, format: date-time, nullable: true}
@@ -2827,6 +2872,7 @@ components:
             at: {type: string, format: date-time}
             text: {type: string}
             change: {type: string, description: "The reply is the platform's news of this change: the answer to it carries a receipt for it."}
+            attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}, description: "The files the person sent with the reply (E-206)."}
         proposal:
           allOf: [{$ref: "#/components/schemas/TaskProposal"}]
           nullable: true
@@ -2866,6 +2912,22 @@ components:
         app: {type: string, description: "The app to diagnose, the name of the app to package, or the app an ask is about (optional for ask)."}
         input: {type: string, maxLength: 65536, description: "package: the Compose file. ask: the request in plain words, at most 4000 characters; an ask without an app sees the cell (apps, machines, changes) but not the inside of an app; it proposes no app change, only a setting of the cell (backup target, mail, model provider; E-202)."}
         effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167): how long the model reasons, how many model calls it gets (15, 25, 40) and how much it checks before it answers. Default high. A task an agent asks for gets its parent's."}
+        attachments: {$ref: "#/components/schemas/AttachmentIDs"}
+    AttachmentIDs:
+      type: array
+      maxItems: 4
+      items: {type: string, maxLength: 64}
+      description: "Files the person uploaded with uploadAttachment for the agent to read (E-206), at most 4; a task holds at most 20 files and 10 MiB. The model reads every file again on each turn."
+    TaskAttachment:
+      type: object
+      additionalProperties: false
+      description: "A file a person sent to an agent (E-206); getTaskAttachment reads it."
+      required: [id, name, mediaType, size]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        mediaType: {type: string, enum: [image/png, image/jpeg, image/gif, image/webp, application/pdf, text/plain]}
+        size: {type: integer, description: Bytes.}
     TaskProposal:
       type: object
       additionalProperties: false
@@ -2893,6 +2955,7 @@ components:
       properties:
         text: {type: string, description: "The reply in plain words, at most 4000 characters."}
         proposal: {type: integer, description: "The step of the proposal this reply rejects (E-202); refused when the task holds no proposal of that step."}
+        attachments: {$ref: "#/components/schemas/AttachmentIDs"}
     TranscriptItem:
       type: object
       additionalProperties: false
@@ -2908,9 +2971,12 @@ components:
             type: object
             additionalProperties: false
             required: [mediaType, text]
+            description: "Text, or a file a person sent (E-206): its attachment and name, without text."
             properties:
-              mediaType: {type: string, enum: [text/plain]}
+              mediaType: {type: string, enum: [text/plain, image/png, image/jpeg, image/gif, image/webp, application/pdf]}
               text: {type: string}
+              attachment: {type: string, description: "The file's ID: getTaskAttachment reads it."}
+              name: {type: string, description: "The file's name."}
         callId: {type: string, description: Of a function_call and its output.}
         name: {type: string, description: "The tool of a function_call; the person who wrote a user message after the task (a reply)."}
         arguments: {type: string, description: "A function_call's arguments as the model sent them, JSON unless it erred."}

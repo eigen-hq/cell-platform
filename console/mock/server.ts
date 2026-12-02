@@ -3,8 +3,9 @@
 // with a token that is no token, so design work needs no cluster. Reads are
 // complete; of the writes only a decision on a change, starting or stopping
 // a task, the steps of a deploy, signing out assistants, sharing knowledge,
-// the mailboxes, outside agents and tools and a new backup target and its
-// retention are played, in memory. Every other write says so.
+// the mailboxes, outside agents and tools, a new backup target and its
+// retention and the files sent with a task or a reply are played, in memory.
+// Every other write says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv6 } from "node:net";
 import type { Plugin } from "vite";
@@ -176,6 +177,36 @@ function logLine(app: string, t: number, i: number, previous: boolean): string {
 
 // A usage span ends at end, or now.
 const end = (q: URLSearchParams) => (q.get("end") ? Date.parse(q.get("end")!) : Date.now());
+
+// As the API (E-206): the files a message names, each kept and no other
+// task's; they then belong to task.
+function sent(c: Cell, ids: unknown, task: string): S["TaskAttachment"][] {
+  if (ids === undefined || ids === null) return [];
+  if (!Array.isArray(ids) || ids.length > 4) throw new Refused(400, "a message has at most 4 files");
+  if (new Set(ids).size !== ids.length) throw new Refused(400, "a file is named twice");
+  const files = ids.map((id) => {
+    const f = typeof id === "string" ? c.files[id] : undefined;
+    if (!f || (f.task && f.task !== task)) throw new Refused(400, `no file ${String(id)} to send: send it again (one no task names stays a day)`);
+    return f;
+  });
+  return files.map((f) => ((f.task = task), { id: f.id, name: f.name, mediaType: f.mediaType, size: f.size }));
+}
+
+// As the API's sniffing: an image, a PDF or UTF-8 text without NUL; "" for any other.
+function fileType(d: Uint8Array): S["TaskAttachment"]["mediaType"] | "" {
+  const head = String.fromCharCode(...d.subarray(0, 12));
+  if (head.startsWith("\x89PNG\r\n\x1a\n")) return "image/png";
+  if (head.startsWith("\xff\xd8\xff")) return "image/jpeg";
+  if (head.startsWith("GIF87a") || head.startsWith("GIF89a")) return "image/gif";
+  if (head.startsWith("RIFF") && head.slice(8) === "WEBP") return "image/webp";
+  if (head.startsWith("%PDF-")) return "application/pdf";
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(d);
+  } catch {
+    return "";
+  }
+  return d.includes(0) ? "" : "text/plain";
+}
 
 export function answer(c: Cell, method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): unknown {
   const parts = path.split("/");
@@ -489,9 +520,12 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     }
     case "POST tasks": {
       const kind = body.kind as Cell["tasks"][number]["kind"];
+      const name = `${kind}-mock-${c.tasks.length}`;
+      const attachments = sent(c, body.attachments, name);
       const task: Cell["tasks"][number] = {
-        name: `${kind}-mock-${c.tasks.length}`,
+        name,
         kind,
+        ...(attachments.length ? { attachments } : {}),
         app: typeof body.app === "string" ? body.app : "",
         input: typeof body.input === "string" ? body.input : "",
         requester: { kind: "Human", name: me.username },
@@ -545,8 +579,9 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
         c.mail = { ...c.mail, configured: true, own: false, host, port, username, from, tls };
       }
       const text = approved ? `Approved your proposal of step ${task.proposal?.step}.` : String(body.text ?? "");
+      const attachments = sent(c, approved ? undefined : body.attachments, task.name);
       task.proposal = null;
-      task.reply = { by: me.username, at: now, text };
+      task.reply = { by: me.username, at: now, text, ...(attachments.length ? { attachments } : {}) };
       task.phase = "Pending";
       task.finishedAt = null;
       tell({ type: "MODIFIED", kind: "Task", name: task.name, phase: task.phase });
@@ -641,6 +676,31 @@ export function mock(): Plugin {
           const seconds = (size - 44) / 32_000;
           const text = words.slice(0, Math.max(1, Math.round(seconds * 2.2))).join(" ");
           return void setTimeout(() => send(200, { text, segments: [{ start: 0, end: seconds, text }] }), 400);
+        }
+        // A file for the next message (E-206), typed by its content as the API does.
+        if (path === "/v0/attachments" && req.method === "POST") {
+          if (role !== "admin") return send(403, { error: "Only an admin sends files to Ops." });
+          const chunks: Uint8Array[] = [];
+          for await (const chunk of req) chunks.push(chunk as Uint8Array);
+          const data = Buffer.concat(chunks);
+          if (!data.length) return send(400, { error: "the file is empty" });
+          if (data.length > 5 << 20) return send(413, { error: "a file has at most 5 MiB" });
+          const mediaType = fileType(data);
+          if (!mediaType) return send(415, { error: "an agent reads images (PNG, JPEG, GIF, WebP), PDFs and UTF-8 text" });
+          if (mediaType === "text/plain" && data.length > 32 << 10) return send(413, { error: "a text file has at most 32 KiB: the model reads it whole" });
+          const id = Math.random().toString(36).slice(2, 14);
+          const name = (url.searchParams.get("name") ?? "").split(/[/\\]/).pop()!.trim() || "file";
+          state.files[id] = { id, name, mediaType, size: data.length, data };
+          return send(201, { id, name, mediaType, size: data.length });
+        }
+        const file = /^\/v0\/tasks\/([^/]+)\/attachments\/([^/]+)$/.exec(path);
+        if (file && req.method === "GET") {
+          if (role !== "admin") return send(403, { error: "Only an admin reads the files sent to Ops." });
+          const [task, id] = [decodeURIComponent(file[1]!), decodeURIComponent(file[2]!)];
+          const f = state.files[id];
+          if (!state.tasks.some((t) => t.name === task) || !f || f.task !== task) return send(404, { error: `task ${task} has no file ${id} (any more)` });
+          res.writeHead(200, { "Content-Type": f.mediaType === "text/plain" ? "text/plain; charset=utf-8" : f.mediaType });
+          return void res.end(f.data);
         }
         try {
           const method = req.method ?? "GET";

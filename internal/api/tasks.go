@@ -65,7 +65,7 @@ const maxSteps = cellv1.MaxSteps
 var taskFree = map[string]bool{
 	"GET /v0/whoami": true, "GET /v0/tasks": true, "GET /v0/tasks/{name}": true, "GET /v0/events": true,
 	"POST /v0/tasks/{name}/claim": true, "POST /v0/tasks/{name}/finish": true,
-	"GET /v0/tasks/{name}/items": true, "POST /v0/tasks/{name}/items": true,
+	"GET /v0/tasks/{name}/items": true, "POST /v0/tasks/{name}/items": true, "GET /v0/tasks/{name}/attachments/{id}": true,
 }
 
 // freeOfTask tells whether an agent's call is outside a task. Its runtime
@@ -286,6 +286,8 @@ type taskView struct {
 	Attempt int32 `json:"attempt"`
 	// Changes the agent proposed in the task (only for a single task).
 	Changes []string `json:"changes,omitempty"`
+	// Attachments are the files the person sent with the task (E-206).
+	Attachments []cellv1.TaskAttachment `json:"attachments,omitempty"`
 }
 
 type stopView struct {
@@ -299,6 +301,8 @@ type replyView struct {
 	Text string    `json:"text"`
 	// Change: the reply is the platform's news of this change (E-109).
 	Change string `json:"change,omitempty"`
+	// Attachments are the files the person sent with the reply (E-206).
+	Attachments []cellv1.TaskAttachment `json:"attachments,omitempty"`
 }
 
 func viewTask(t *cellv1.Task) taskView {
@@ -306,12 +310,12 @@ func viewTask(t *cellv1.Task) taskView {
 		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
 		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
-		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Steps: []stepView{}, Attempt: t.Status.Attempts}
+		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Steps: []stepView{}, Attempt: t.Status.Attempts, Attachments: t.Spec.Attachments}
 	if v.Phase == "" {
 		v.Phase = string(cellv1.RunPending)
 	}
 	if r := t.Status.Reply; r != nil {
-		v.Reply = &replyView{By: r.By, At: r.At.Time, Text: r.Text, Change: r.Change}
+		v.Reply = &replyView{By: r.By, At: r.At.Time, Text: r.Text, Change: r.Change, Attachments: r.Attachments}
 	}
 	if st := t.Status.Stopped; st != nil {
 		v.Stopped = &stopView{By: st.By, At: st.At.Time}
@@ -397,6 +401,8 @@ type createTaskRequest struct {
 	Input string `json:"input"`
 	// Effort: low, medium or high (E-167); empty is high.
 	Effort string `json:"effort"`
+	// Attachments are the IDs of files the person uploaded (E-206).
+	Attachments []string `json:"attachments"`
 	// parent is the task an agent asks another agent from (E-165); it is
 	// never read from a request.
 	parent *taskRef
@@ -456,12 +462,16 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 	if req.Effort != "" && !slices.Contains([]string{"low", "medium", "high"}, req.Effort) {
 		return nil, errorf(http.StatusBadRequest, "effort must be low, medium or high")
 	}
+	files, err := s.files(ctx, c, "", req.Attachments)
+	if err != nil {
+		return nil, err
+	}
 	prefix := req.App + "-" + req.Kind + "-"
 	if req.App == "" {
 		prefix = req.Kind + "-"
 	}
 	t := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix},
-		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Agent: agent, Effort: req.Effort}}
+		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Agent: agent, Effort: req.Effort, Attachments: files}}
 	if p := req.parent; p != nil {
 		t.Spec.Requester, t.Spec.Parent = p.Requester, p.Name
 		t.Spec.Ancestors = append(slices.Clone(p.Ancestors), agentOf(ctx).Name)
@@ -475,6 +485,12 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 			return nil, errorf(http.StatusBadRequest, "%v", err)
 		}
 		return nil, err
+	}
+	if len(files) > 0 {
+		// Its agent's read binds them too.
+		if _, err := s.Attachments.BindAttachments(ctx, string(t.UID), c.Username, req.Attachments); err != nil {
+			s.log().Error("binding files to their task", "task", t.Name, "err", err)
+		}
 	}
 	if t.Spec.App != "" {
 		affects(ctx, "app/"+t.Spec.App)
@@ -923,6 +939,8 @@ type replyRequest struct {
 	Text string `json:"text"`
 	// Proposal is the step of the proposal the reply rejects (E-202).
 	Proposal *int32 `json:"proposal"`
+	// Attachments are the IDs of files the person uploaded (E-206).
+	Attachments []string `json:"attachments"`
 }
 
 // replyTask hands a person's reply to the agent that holds the task's
@@ -946,7 +964,7 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 			return nil
 		}
 	}
-	t, err := s.reply(r.Context(), c, r.PathValue("name"), req.Text, check)
+	t, err := s.reply(r.Context(), c, r.PathValue("name"), req.Text, req.Attachments, check)
 	if err != nil {
 		return err
 	}
@@ -968,19 +986,20 @@ func claim(name string) (release func(), err error) {
 	return func() { deciding.Delete(name) }, nil
 }
 
-// reply hands c's reply to task name; check, if set, may refuse the task
-// first. A reply to an answered task ends its run (E-145).
-func (s *Server) reply(ctx context.Context, c *Caller, name, text string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
+// reply hands c's reply, with the files of ids, to task name; check, if
+// set, may refuse the task first. A reply to an answered task ends its run
+// (E-145).
+func (s *Server) reply(ctx context.Context, c *Caller, name, text string, ids []string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
 	release, err := claim(name)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	return s.replyClaimed(ctx, c, name, text, check)
+	return s.replyClaimed(ctx, c, name, text, ids, check)
 }
 
 // replyClaimed is reply for a caller that holds the claim of task name.
-func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
+func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string, ids []string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, errorf(http.StatusBadRequest, "a reply needs text")
@@ -1025,6 +1044,10 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 		if len(items) == 0 {
 			return errorf(http.StatusConflict, "task %s has no transcript to go on from: start a new task", t.Name)
 		}
+		files, err := s.files(ctx, c, key, ids)
+		if err != nil {
+			return err
+		}
 		// A sent call whose answer the agent did not hear of gets it now,
 		// ahead of the reply that ends its proposal (E-203).
 		if p := t.Status.Proposal; p != nil && p.Sent != nil && p.Outcome != "" && c.Role != RoleAgent {
@@ -1040,10 +1063,17 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 				return err
 			}
 		}
+		if len(files) > 0 {
+			if n, err := s.Attachments.BindAttachments(ctx, key, c.Username, ids); err != nil {
+				return err
+			} else if n != len(ids) {
+				return errorf(http.StatusConflict, "a file of the reply went to another task: send it again")
+			}
+		}
 		now := metav1.NewTime(s.now())
 		t.Status.EndRun()
 		t.Status.Phase, t.Status.FinishedAt, t.Status.Stopped = cellv1.RunPending, nil, nil
-		t.Status.Reply = &cellv1.TaskReply{By: c.Username, At: now, Text: text}
+		t.Status.Reply = &cellv1.TaskReply{By: c.Username, At: now, Text: text, Attachments: files}
 		// A person's reply answers a proposal: it is approved, or it is not
 		// (E-202). A parent agent's answer leaves it to a person.
 		if c.Role != RoleAgent {

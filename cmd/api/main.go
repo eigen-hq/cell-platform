@@ -184,12 +184,26 @@ func run(log *slog.Logger) error {
 		Usage:        db,
 		Actions:      db,
 		ContextIndex: db,
+		Attachments:  db,
 	}
 	if pw := os.Getenv("REGISTRY_PASSWORD"); pw != "" {
 		platform.Registry = &oci.Registry{Password: pw}
 	}
 	go platform.RecordRuns(ctx, 30*time.Second)
 	go platform.WatchCommits(ctx, 5*time.Minute)
+	// Files whose time is over go within the hour, sent or read or not (E-206).
+	go func() {
+		for tick := time.NewTicker(time.Hour); ; {
+			if err := db.PruneAttachments(ctx); err != nil && ctx.Err() == nil {
+				log.Error("pruning files", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 	// The own mail server (E-120): the API sets it up and keeps it so; its
 	// certificate comes later and renews in place.
 	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {

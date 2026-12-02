@@ -4,8 +4,11 @@
   // proposes changes, which wait for approval like every change. The ring
   // turns while the box may hand work to an agent. With reply, the box
   // answers the agent's question or follows up on its answer in that task
-  // (E-99): the agent goes on from the conversation.
+  // (E-99): the agent goes on from the conversation. Files go along with
+  // either (E-206): picked, pasted or dropped, each uploads at once.
   import { api, must } from "../lib/api/client";
+  import { accept, MAX_FILES, upload } from "../lib/attach";
+  import Files from "../lib/ui/Files.svelte";
   import { itemPath } from "../lib/route";
   import { MAX_ASK } from "../lib/task";
   import Icon from "../lib/ui/Icon.svelte";
@@ -40,6 +43,13 @@
     { value: "high", label: "Thorough", hint: "Thorough: up to 40 steps, thinks longest, finds a second piece of evidence for the cause and checks each change" },
   ] as const;
   let busy = $state(false);
+  // The files for this message: an image with a preview of its own, each
+  // with its ID once uploaded or why it was not.
+  let files = $state<{ file: File; url?: string; id?: string; error?: string }[]>([]);
+  let picker: HTMLInputElement;
+  let over = $state(false);
+  const uploading = $derived(files.some((f) => !f.id && !f.error));
+  const unsent = $derived(files.some((f) => f.error));
   let note = $state<{ text: string; bad?: boolean; task?: string } | null>(null);
   let box: HTMLTextAreaElement;
   let wrap: HTMLDivElement;
@@ -82,27 +92,72 @@
 
   async function submit(e: SubmitEvent) {
     e.preventDefault();
-    if (busy || !input.trim() || long) return;
+    if (busy || !input.trim() || long || uploading || unsent) return;
     hush();
     busy = true;
     note = null;
+    const attachments = files.flatMap((f) => (f.id ? [f.id] : []));
+    const sent = attachments.length ? { attachments } : {};
     try {
       if (reply) {
-        must(await api.POST("/v0/tasks/{name}/reply", { params: { path: { name: reply.task } }, body: { text: input.trim() } }));
+        must(await api.POST("/v0/tasks/{name}/reply", { params: { path: { name: reply.task } }, body: { text: input.trim(), ...sent } }));
         note = { text: "Sent. Ops goes on from the conversation." };
         input = "";
+        drop();
         onsent?.();
         return;
       }
-      const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(app ? { app } : {}), input: input.trim(), effort } }));
+      const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(app ? { app } : {}), input: input.trim(), effort, ...sent } }));
       note = { text: "Ops is on it. Restarts and updates of only version, tag, digest, title or resources can apply themselves when an admin asked; the rest waits for approval.", task: t.name };
       input = "";
+      drop();
     } catch (err) {
       note = { text: err instanceof Error ? err.message : String(err), bad: true };
     } finally {
       busy = false;
     }
   }
+
+  // Each file uploads as soon as it comes; one taken out meanwhile is
+  // dropped by the API after a day. While a message sends, its files stay
+  // as they are.
+  function add(list: Iterable<File> | null | undefined) {
+    if (busy) return;
+    for (const file of list ?? []) {
+      if (files.length >= MAX_FILES) {
+        note = { text: `At most ${MAX_FILES} files go with one message.`, bad: true };
+        return;
+      }
+      const f = { file, url: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined };
+      files.push(f);
+      const mine = files[files.length - 1]!; // the state's own copy, which the page follows
+      upload(file)
+        .then((a) => (mine.id = a.id))
+        .catch((err: unknown) => {
+          mine.error = err instanceof Error ? err.message : String(err);
+          if (files.includes(mine)) note = { text: `${file.name}: ${mine.error}`, bad: true };
+        });
+    }
+  }
+  function remove(i: number) {
+    if (busy) return;
+    if (files[i]?.url) URL.revokeObjectURL(files[i].url);
+    if (files[i]?.error && note?.text.startsWith(`${files[i].file.name}: `)) note = null;
+    files.splice(i, 1);
+  }
+  function drop() {
+    files.forEach((f) => f.url && URL.revokeObjectURL(f.url));
+    files = [];
+  }
+  $effect(() => () => drop());
+  // A pasted image goes along; pasted text stays text, even with a picture of it.
+  function paste(e: ClipboardEvent) {
+    const d = e.clipboardData;
+    if (!d?.files.length || d.types.includes("text/plain")) return;
+    e.preventDefault();
+    add(d.files);
+  }
+  const carriesFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes("Files");
 
   // Enter sends, Shift+Enter makes a new line.
   function key(e: KeyboardEvent) {
@@ -203,11 +258,23 @@
   }
 </script>
 
-<div class="wrap" class:big class:ring-fast={busy} class:active={typing || !!mic} bind:this={wrap}>
+<div class="wrap" class:big class:over class:ring-fast={busy} class:active={typing || !!mic} bind:this={wrap}>
   <!-- The border's glow: the same comet, blurred, so the two turn as one. -->
   <div class="halo" aria-hidden="true"><div class="ring-spin"></div></div>
   <Signal bind:this={signal} voice={writing ? null : (mic?.level ?? null)} />
-  <form class="ring" onsubmit={submit} aria-label={reply || app ? label : "Hand off to an agent"}>
+  <form
+    class="ring"
+    onsubmit={submit}
+    aria-label={reply || app ? label : "Hand off to an agent"}
+    ondragover={(e) => carriesFiles(e) && (e.preventDefault(), (over = true))}
+    ondragleave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && (over = false)}
+    ondrop={(e) => {
+      over = false;
+      if (!e.dataTransfer?.files.length) return;
+      e.preventDefault();
+      add(e.dataTransfer.files);
+    }}
+  >
     <div class="ring-spin" aria-hidden="true"></div>
     <div class="face">
       <label>
@@ -219,6 +286,7 @@
             class:said={said > 0}
             onkeydown={key}
             oninput={typed}
+            onpaste={paste}
             onscroll={() => mirror && (mirror.scrollTop = box.scrollTop)}
             rows="1"
             placeholder={writing ? "Writing down what you said." : mic ? "Listening. Say what Ops should do, then stop." : placeholder} aria-label="What should Ops do?" aria-invalid={long}></textarea>
@@ -228,6 +296,11 @@
           {#if said}<span class="mirror" bind:this={mirror} aria-hidden="true">{input.slice(0, input.length - said)}<span class="heard">{input.slice(input.length - said)}</span>{"\u200b"}</span>{/if}
         </span>
       </label>
+      {#if files.length}
+        <div class="files">
+          <Files files={files.map((f) => ({ name: f.file.name, mediaType: f.file.type, size: f.file.size, url: f.url, busy: !f.id && !f.error, error: f.error }))} onremove={busy ? undefined : remove} />
+        </div>
+      {/if}
       <div class="foot">
         {#each suggestions as s (s.text)}
           <button type="button" class="chip" onclick={() => pick(s.text)}><span class="ic"><Icon name={s.icon} size={13} stroke={2} /></span>{s.text}</button>
@@ -244,12 +317,16 @@
             {/each}
           </div>
         {/if}
+        <input bind:this={picker} type="file" multiple {accept} hidden onchange={(e) => (add(e.currentTarget.files), (e.currentTarget.value = ""))} />
+        <button type="button" class="mic" onclick={() => picker.click()} disabled={busy || files.length >= MAX_FILES} aria-label="Attach files" title="Attach images, PDFs or text files: up to {MAX_FILES}, 5 MB each, text up to 32 KB">
+          <Icon name="attach" size={17} stroke={2} />
+        </button>
         {#if canSpeak}
           <button type="button" class="mic" class:on={mic} class:writing onclick={speak} disabled={starting || writing || busy} aria-pressed={!!mic} aria-label={writing ? "Writing down" : mic ? "Stop and write down" : "Speak"} title={writing ? "Writing down what you said" : mic ? "Stop and write down" : "Speak; the cell writes it down, no provider hears it"}>
             <Icon name="mic" size={17} stroke={2} />
           </button>
         {/if}
-        <button type="submit" class="go-btn" disabled={busy || !input.trim() || long}>
+        <button type="submit" class="go-btn" disabled={busy || !input.trim() || long || uploading || unsent} title={uploading ? "Wait for the files to upload" : unsent ? "Remove the files that were not sent" : undefined}>
           {reply ? (busy ? "Sending" : "Reply") : busy ? "Handing off" : "Hand off"}<Icon name="arrow" size={14} stroke={2.2} />
         </button>
       </div>
@@ -382,6 +459,12 @@
   }
   textarea.said::selection {
     color: transparent;
+  }
+  .over form {
+    background: var(--color-agent);
+  }
+  .files {
+    padding: 0 22px 6px;
   }
   .foot {
     display: flex;

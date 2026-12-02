@@ -23,9 +23,13 @@ type item struct {
 	Signature string `json:"signature,omitempty"`
 }
 
+// part is text, or a file a person sent (E-206): its ID and name, without
+// text.
 type part struct {
-	MediaType string `json:"mediaType"`
-	Text      string `json:"text"`
+	MediaType  string `json:"mediaType"`
+	Text       string `json:"text"`
+	Attachment string `json:"attachment,omitempty"`
+	Name       string `json:"name,omitempty"`
 }
 
 // itemsOf is a turn as items: an assistant's turn is its reasoning, its
@@ -38,6 +42,9 @@ func itemsOf(m message) []item {
 	case "user":
 		it := text("user")
 		it.Name = m.Name
+		for _, f := range m.Files {
+			it.Parts = append(it.Parts, part{MediaType: f.MediaType, Attachment: f.ID, Name: f.Name})
+		}
 		return []item{it}
 	case "tool":
 		return []item{{Type: "function_call_output", CallID: m.CallID, Output: m.Text}}
@@ -79,11 +86,15 @@ func messagesOf(items []item) []message {
 			out = append(out, message{Role: "tool", CallID: it.CallID, Text: it.Output})
 		case "message":
 			var text strings.Builder
+			var files []file
 			for _, p := range it.Parts {
+				if p.Attachment != "" {
+					files = append(files, file{ID: p.Attachment, Name: p.Name, MediaType: p.MediaType})
+				}
 				text.WriteString(p.Text)
 			}
 			if it.Role != "assistant" {
-				out = append(out, message{Role: "user", Name: it.Name, Text: text.String()})
+				out = append(out, message{Role: "user", Name: it.Name, Text: text.String(), Files: files})
 				continue
 			}
 			if !turn || out[last].Text != "" || len(out[last].Calls) > 0 {
