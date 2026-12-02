@@ -7,6 +7,7 @@
   import Drawer from "../lib/ui/Drawer.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import Tag from "../lib/ui/Tag.svelte";
+  import { plural } from "../lib/text";
 
   type Server = components["schemas"]["MCPServer"];
   type Tool = { name: string; description?: string; annotations?: { readOnlyHint?: boolean } };
@@ -158,7 +159,7 @@
         <div class="head">
           <strong>{r.name}</strong>
           <span class="tags"
-            ><Tag>{callers(r)}</Tag><Tag>{r.readOnly.length ? `${r.readOnly.length} read-only ${r.readOnly.length === 1 ? "tool" : "tools"}` : "No tool marked"}</Tag
+            ><Tag>{callers(r)}</Tag><Tag>{r.readOnly.length ? plural(r.readOnly.length, "read-only tool") : "No tool marked"}</Tag
             >{#if r.credential}<Tag><Icon name="key" size={11} />Token</Tag>{/if}</span
           >
         </div>
