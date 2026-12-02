@@ -219,6 +219,20 @@ func TestRejectionWakesItsTask(t *testing.T) {
 	if r := g.task("probe-fix").Status.Reply; r == nil || r.By != "carol" || r.Text != "Rejected your change probe-update (update of probe)." {
 		t.Fatalf("manager's rejection: %+v", r)
 	}
+	// A person's approval that runs holds the news until its mark expires
+	// (E-202).
+	task = answeredTask()
+	task.Status.Proposal = &cellv1.TaskProposal{Operation: "setMail", Values: "{}", Step: 3, ApprovingUntil: &metav1.Time{Time: start.Add(5 * time.Minute)}}
+	g = rejected(task)
+	g.at(start)
+	g.at(start.Add(time.Minute))
+	if r := g.task("probe-fix").Status.Reply; r != nil {
+		t.Fatalf("news during an approval: %+v", r)
+	}
+	g.at(start.Add(6 * time.Minute))
+	if r := g.task("probe-fix").Status.Reply; r == nil || r.By != "bob" {
+		t.Fatalf("not woken after the approval: %+v", r)
+	}
 }
 
 // A package task's agent installs and cannot repair what it installed: the

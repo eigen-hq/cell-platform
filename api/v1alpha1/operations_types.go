@@ -64,6 +64,19 @@ type BackupStatus struct {
 	ClaimsRecorded bool `json:"claimsRecorded,omitempty"`
 }
 
+// NewestCompleted is the app's backup that completed last, if any.
+func NewestCompleted(backups []Backup, app string) *Backup {
+	var last *Backup
+	for i := range backups {
+		b := &backups[i]
+		if b.Spec.App == app && b.Status.Phase == RunCompleted && b.Status.CompletedAt != nil &&
+			(last == nil || b.Status.CompletedAt.After(last.Status.CompletedAt.Time)) {
+			last = b
+		}
+	}
+	return last
+}
+
 type DatabaseBackup struct {
 	// ServerName is the archive the backup and its WAL live in.
 	ServerName string `json:"serverName"`
@@ -112,7 +125,7 @@ type RestoreStatus struct {
 	Message     string       `json:"message,omitempty"`
 	StartedAt   *metav1.Time `json:"startedAt,omitempty"`
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
-	// Step is the current step: lookup, stop, volumes, database, start.
+	// Step is the current step: lookup, check, stop, volumes, database, start.
 	Step string `json:"step,omitempty"`
 	// Resolved is what the backup name pointed to in the object store.
 	Resolved *ResolvedBackup `json:"resolved,omitempty"`

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -63,8 +64,15 @@ const maxSteps = cellv1.MaxSteps
 // and whether there is a model to work with.
 var taskFree = map[string]bool{
 	"GET /v0/whoami": true, "GET /v0/tasks": true, "GET /v0/tasks/{name}": true, "GET /v0/events": true,
-	"POST /v0/tasks/{name}/claim": true, "POST /v0/tasks/{name}/finish": true, "GET /v0/models": true,
+	"POST /v0/tasks/{name}/claim": true, "POST /v0/tasks/{name}/finish": true,
 	"GET /v0/tasks/{name}/items": true, "POST /v0/tasks/{name}/items": true,
+}
+
+// freeOfTask tells whether an agent's call is outside a task. Its runtime
+// reads the model provider without one; as a tool in a task, getModels is
+// a step like any other (E-202).
+func freeOfTask(r *http.Request, call string) bool {
+	return taskFree[call] || call == "GET /v0/models" && r.Header.Get(TaskHeader) == ""
 }
 
 type taskKey struct{}
@@ -241,6 +249,9 @@ type taskView struct {
 	// Answer is the answer in parts, when the agent gave one (E-100).
 	Answer *answerView `json:"answer"`
 	Reply  *replyView  `json:"reply"`
+	// Proposal is a setting the agent proposed, for a person to approve
+	// (E-202).
+	Proposal *proposalView `json:"proposal"`
 	// Stopped: who stopped the task, while it stays stopped (E-101).
 	Stopped *stopView  `json:"stopped"`
 	Steps   []stepView `json:"steps"`
@@ -269,7 +280,7 @@ func viewTask(t *cellv1.Task) taskView {
 		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
 		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
-		Answer: viewAnswer(t), Steps: []stepView{}, Attempt: t.Status.Attempts}
+		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Steps: []stepView{}, Attempt: t.Status.Attempts}
 	if v.Phase == "" {
 		v.Phase = string(cellv1.RunPending)
 	}
@@ -281,6 +292,17 @@ func viewTask(t *cellv1.Task) taskView {
 	}
 	for _, st := range t.Status.Steps {
 		v.Steps = append(v.Steps, stepView{At: st.At.Time, Call: st.Call})
+	}
+	return v
+}
+
+// taskFor is task as caller sees it: an agent that does not hold it gets
+// neither its reply nor its proposal, which may carry the arguments and
+// the answer of a tool that agent may not call (E-203).
+func taskFor(ctx context.Context, c *Caller, t *cellv1.Task) taskView {
+	v := viewTask(t)
+	if agentOf(ctx) != nil && t.Status.Assignee != c.Username {
+		v.Reply, v.Proposal = nil, nil
 	}
 	return v
 }
@@ -309,7 +331,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request, c *Caller) er
 	q := r.URL.Query()
 	out := []taskView{}
 	for i := range list.Items {
-		v := viewTask(&list.Items[i])
+		v := taskFor(r.Context(), c, &list.Items[i])
 		if (q.Get("app") == "" || v.App == q.Get("app")) && (q.Get("phase") == "" || v.Phase == q.Get("phase")) && agentSees(r.Context(), c, &list.Items[i]) {
 			out = append(out, v)
 		}
@@ -327,7 +349,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request, c *Caller) erro
 	if !agentSees(r.Context(), c, t) {
 		return mayTakeTask(agentOf(r.Context()), t)
 	}
-	v := viewTask(t)
+	v := taskFor(r.Context(), c, t)
 	var changes cellv1.ChangeRequestList
 	if err := s.Kube.List(r.Context(), &changes); err != nil {
 		return err
@@ -872,6 +894,8 @@ func stepsText(ns []int32) string {
 
 type replyRequest struct {
 	Text string `json:"text"`
+	// Proposal is the step of the proposal the reply rejects (E-202).
+	Proposal *int32 `json:"proposal"`
 }
 
 // replyTask hands a person's reply to the agent that holds the task's
@@ -883,7 +907,19 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	t, err := s.reply(r.Context(), c, r.PathValue("name"), req.Text, nil)
+	var check func(*cellv1.Task) error
+	if req.Proposal != nil {
+		// Another person may have answered it, and the agent proposed anew.
+		check = func(t *cellv1.Task) error {
+			if p := t.Status.Proposal; p == nil || p.Step != *req.Proposal {
+				return errorf(http.StatusConflict, "task %s holds no proposal of step %d now: look at it again", t.Name, *req.Proposal)
+			} else if p.Sent != nil {
+				return errorf(http.StatusConflict, "the call of step %d went out of the cell and cannot be rejected: reply to tell the agent", p.Step)
+			}
+			return nil
+		}
+	}
+	t, err := s.reply(r.Context(), c, r.PathValue("name"), req.Text, check)
 	if err != nil {
 		return err
 	}
@@ -891,9 +927,33 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	return nil
 }
 
+// deciding holds the tasks a person answers right now, so an approval of
+// a proposal and a reply never both go through (E-202).
+// ponytail: claims of this API process, which runs one replica
+// (deploy/base/api.yaml); a claim in the task's status if it runs more.
+var deciding sync.Map
+
+// claim holds task name until release, or refuses while another holds it.
+func claim(name string) (release func(), err error) {
+	if _, busy := deciding.LoadOrStore(name, true); busy {
+		return nil, errorf(http.StatusConflict, "task %s is being answered right now: look at it again", name)
+	}
+	return func() { deciding.Delete(name) }, nil
+}
+
 // reply hands c's reply to task name; check, if set, may refuse the task
 // first. A reply to an answered task ends its run (E-145).
 func (s *Server) reply(ctx context.Context, c *Caller, name, text string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
+	release, err := claim(name)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	return s.replyClaimed(ctx, c, name, text, check)
+}
+
+// replyClaimed is reply for a caller that holds the claim of task name.
+func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, errorf(http.StatusBadRequest, "a reply needs text")
@@ -938,10 +998,22 @@ func (s *Server) reply(ctx context.Context, c *Caller, name, text string, check 
 		if len(items) == 0 {
 			return errorf(http.StatusConflict, "task %s has no transcript to go on from: start a new task", t.Name)
 		}
+		// A sent call whose answer the agent did not hear of gets it now,
+		// ahead of the reply that ends its proposal (E-203).
+		if p := t.Status.Proposal; p != nil && p.Sent != nil && p.Outcome != "" && c.Role != RoleAgent {
+			if err := s.callResult(ctx, t, fmt.Sprintf("approved-%d", p.Step), p, p.Outcome); err != nil {
+				return err
+			}
+		}
 		now := metav1.NewTime(s.now())
 		t.Status.EndRun()
 		t.Status.Phase, t.Status.FinishedAt, t.Status.Stopped = cellv1.RunPending, nil, nil
 		t.Status.Reply = &cellv1.TaskReply{By: c.Username, At: now, Text: text}
+		// A person's reply answers a proposal: it is approved, or it is not
+		// (E-202). A parent agent's answer leaves it to a person.
+		if c.Role != RoleAgent {
+			t.Status.Proposal = nil
+		}
 		return s.Kube.Status().Update(ctx, t)
 	})
 	return t, err

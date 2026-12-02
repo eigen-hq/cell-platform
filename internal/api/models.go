@@ -73,20 +73,20 @@ func (s *Server) models(ctx context.Context) (cell.ModelsView, string, error) {
 	return v, cm.Data[cell.ModelsVersionKey], nil
 }
 
-func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	var req struct {
-		Provider string `json:"provider"`
-		BaseURL  string `json:"baseUrl"`
-		Model    string `json:"model"`
-		// APIKey empty keeps the key set before, for the same provider and
-		// address.
-		APIKey string `json:"apiKey"`
-		// TokensPerHour limits each agent and app; 0 means no limit.
-		TokensPerHour int64 `json:"tokensPerHour"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		return err
-	}
+type modelsRequest struct {
+	Provider string `json:"provider"`
+	BaseURL  string `json:"baseUrl"`
+	Model    string `json:"model"`
+	// APIKey empty keeps the key set before, for the same provider and
+	// address.
+	APIKey string `json:"apiKey"`
+	// TokensPerHour limits each agent and app; 0 means no limit.
+	TokensPerHour int64 `json:"tokensPerHour"`
+}
+
+// provider is the request's provider, checked as far as it goes without
+// the cell.
+func (req modelsRequest) provider() (cell.ModelProvider, error) {
 	req.BaseURL = strings.TrimSuffix(req.BaseURL, "/")
 	if req.Provider == "" || req.Provider == cell.ProviderAnthropic {
 		// The gateway adds the Anthropic API's /v1 itself.
@@ -98,7 +98,22 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	}
 	p := cell.ReadModelProvider(map[string][]byte{"provider": []byte(req.Provider), "baseUrl": []byte(req.BaseURL), "model": []byte(req.Model), "apiKey": []byte(req.APIKey), "tokensPerHour": limit})
 	if err := p.Check(); err != nil {
-		return errorf(http.StatusBadRequest, "%v", err)
+		return p, errorf(http.StatusBadRequest, "%v", err)
+	}
+	if p.Provider == cell.ProviderOpenAI && p.BaseURL == "" {
+		return p, errorf(http.StatusBadRequest, "baseUrl: the address of the OpenAI-compatible API, such as https://api.openai.com/v1")
+	}
+	return p, nil
+}
+
+func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req modelsRequest
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	p, err := req.provider()
+	if err != nil {
+		return err
 	}
 	// While a budget applies, agents wait on a model without a price (E-169).
 	b, err := s.budget(r.Context())
@@ -111,9 +126,6 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	}
 	if err := b.checkFor(agents.Items, p.Model); err != nil {
 		return errorf(http.StatusBadRequest, "budget: %v; set its price under Budget first", err)
-	}
-	if p.Provider == cell.ProviderOpenAI && p.BaseURL == "" {
-		return errorf(http.StatusBadRequest, "baseUrl: the address of the OpenAI-compatible API, such as https://api.openai.com/v1")
 	}
 	before, version, err := s.models(r.Context())
 	if err != nil {
@@ -161,8 +173,8 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if p.BaseURL != "" {
 		data["baseUrl"] = []byte(p.BaseURL)
 	}
-	if limit != nil {
-		data["tokensPerHour"] = limit
+	if p.TokensPerHour != 0 {
+		data["tokensPerHour"] = []byte(strconv.FormatInt(p.TokensPerHour, 10))
 	}
 	switch {
 	case p.APIKey != "":

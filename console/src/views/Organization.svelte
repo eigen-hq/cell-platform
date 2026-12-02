@@ -5,7 +5,7 @@
   // One group opens under /organization/<group> to change its members and
   // its kind; every other form opens in a drawer. An auditor reads people,
   // groups and the security overview without any control to change them.
-  import { api, must } from "../lib/api/client";
+  import { api, applied, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { authMode } from "../lib/phase";
   import { itemPath } from "../lib/route";
@@ -448,7 +448,7 @@
     try {
       const f = mailForm;
       const body = { host: f.host.trim(), port: f.port ? Number(f.port) : undefined, username: f.username.trim() || undefined, password: f.password || undefined, from: f.from.trim(), tls: f.tls };
-      mail = must(await api.PUT("/v0/mail", { body }));
+      mail = applied(await api.PUT("/v0/mail", { body }));
       editingMail = false;
       mailNote = { text: `The server took the login. Invites and warnings go out by mail now.` };
     } catch (err) {
@@ -466,7 +466,7 @@
     usingOwn = true;
     mailNote = null;
     try {
-      mail = must(await api.PUT("/v0/mail", { body: { own: true } }));
+      mail = applied(await api.PUT("/v0/mail", { body: { own: true } }));
       mailNote = { text: "The cell sends its own mail now." };
     } catch (err) {
       mailNote = { text: msg(err), bad: true };
@@ -495,7 +495,7 @@
     try {
       const f = modelsForm;
       const body = { provider: f.provider, baseUrl: f.baseUrl.trim() || undefined, model: f.model.trim() || undefined, apiKey: f.apiKey || undefined, tokensPerHour: f.tokensPerHour || undefined };
-      models = must(await api.PUT("/v0/models", { body }));
+      models = applied(await api.PUT("/v0/models", { body }));
       editingModels = false;
       modelsNote = { text: `The provider took the key. Agents use ${models.model} within a minute.` };
     } catch (err) {

@@ -187,11 +187,12 @@ func inline(doc map[string]any, v any, depth int) (any, error) {
 			if k == "nullable" || strings.HasPrefix(k, "x-") {
 				continue
 			}
-			// What only the API's answers carry is no argument.
+			// What only the API's answers carry, and a credential only a
+			// person enters (E-202), is no argument.
 			if props, ok := x.(map[string]any); ok && k == "properties" {
 				kept := map[string]any{}
 				for name, p := range props {
-					if m, _ := p.(map[string]any); m["readOnly"] != true {
+					if m, _ := p.(map[string]any); m["readOnly"] != true && m["x-credential"] != true {
 						kept[name] = p
 					}
 				}

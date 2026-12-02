@@ -805,6 +805,7 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
     put:
       operationId: setMail
+      x-agent: true
       description: |
         Sets the SMTP server. The cell first checks it: it connects with
         TLS, logs in and has the sender accepted, without sending a mail.
@@ -812,18 +813,24 @@ paths:
         through its own mail server instead: the check then also connects
         to port 25 of the mail server of a person's address, which many
         hosting providers block until asked.
+        An agent's call proposes it in its task instead (E-202): the API
+        checks the fields and keeps the proposal (202), and a person approves
+        it in the task and enters the credentials there. An agent never sends
+        a credential; end the turn with ask and say what changes and why.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/MailRequest"}}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: Set., content: {application/json: {schema: {$ref: "#/components/schemas/Mail"}}}}
+        "202": {description: An agent's proposal., content: {application/json: {schema: {$ref: "#/components/schemas/TaskProposal"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
   /v0/models:
     get:
       operationId: getModels
+      x-agent: true
       description: The model provider the cell's agents use through the model gateway. Never the key.
       responses:
         default: {$ref: "#/components/responses/Error"}
@@ -832,16 +839,22 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
     put:
       operationId: setModels
+      x-agent: true
       description: |
         Sets the model provider. A new key is first checked: the cell lists
         the provider's models with it. Only if that works does the provider
         change. The gateway takes it within a minute; agents need no restart.
+        An agent's call proposes it in its task instead (E-202): the API
+        checks the fields and keeps the proposal (202), and a person approves
+        it in the task and enters the credentials there. An agent never sends
+        a credential; end the turn with ask and say what changes and why.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/ModelsRequest"}}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: Set., content: {application/json: {schema: {$ref: "#/components/schemas/Models"}}}}
+        "202": {description: An agent's proposal., content: {application/json: {schema: {$ref: "#/components/schemas/TaskProposal"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -1114,6 +1127,30 @@ paths:
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/TaskReplyRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The task., content: {application/json: {schema: {$ref: "#/components/schemas/Task"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v0/tasks/{name}/proposal/approve:
+    parameters: [{$ref: "#/components/parameters/task"}]
+    post:
+      operationId: approveProposal
+      description: |
+        An admin approves the setting the task's agent proposed (E-202) and
+        enters its credentials, which go straight to the cell's Secret, never
+        to the task, its transcript or the agent. The setting is applied as
+        if the admin set it, then the agent hears that it was, without the
+        credentials, and goes on. A failed check keeps the proposal, to try
+        again; a reply drops it. 409 when the task's proposal is not the
+        named step's, or the agent works or cannot go on.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/TaskProposalApproval"}}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The task., content: {application/json: {schema: {$ref: "#/components/schemas/Task"}}}}
@@ -1454,6 +1491,7 @@ paths:
     get:
       operationId: getBackupTarget
       x-assistant: true
+      x-agent: true
       description: |
         Where the backups of the cell go, and the last check of a target an
         admin set. Never a secret.
@@ -1464,6 +1502,7 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
     put:
       operationId: setBackupTarget
+      x-agent: true
       description: |
         Sets the backup target: an S3 bucket, an SFTP server (such as a
         Hetzner Storage Box), a WebDAV folder or an SMB share on a private
@@ -1477,16 +1516,47 @@ paths:
         (`check.state`).
         Backups made before stay in the old target. 409: a check is
         running.
+        An agent's call proposes it in its task instead (E-202): the API
+        checks the fields and keeps the proposal (202), and a person approves
+        it in the task and enters the credentials there. An agent never sends
+        a credential; end the turn with ask and say what changes and why.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/BackupTargetRequest"}}}
       responses:
         default: {$ref: "#/components/responses/Error"}
-        "202": {description: The check runs., content: {application/json: {schema: {$ref: "#/components/schemas/BackupTarget"}}}}
+        "202": {description: "The check runs, or an agent's proposal.", content: {application/json: {schema: {oneOf: [{$ref: "#/components/schemas/BackupTarget"}, {$ref: "#/components/schemas/TaskProposal"}]}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/backup-settings:
+    get:
+      operationId: getBackupSettings
+      x-assistant: true
+      description: How long the cell keeps backups.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The settings., content: {application/json: {schema: {$ref: "#/components/schemas/BackupSettings"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    put:
+      operationId: setBackupSettings
+      description: |
+        Sets how long the cell keeps backups (admins). Older ones go for
+        good: an app's volumes with its next backups, 23 at a time, its database within
+        30 minutes, and their records with them. An app whose newest
+        completed backup is older keeps the database backup that one needs.
+        Database backups in an archive a restore retired are not pruned yet.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/BackupSettings"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The settings., content: {application/json: {schema: {$ref: "#/components/schemas/BackupSettings"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/apps/{name}/tools:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -1924,9 +1994,9 @@ paths:
       x-agent: true
       description: >-
         All tools of an outside MCP server (E-163), read page after page in one
-        session, at most 20 pages. An agent sees only those an admin marked read-only,
-        the readOnly of listMCPServers; as all of them may be long, an agent asks for
-        the one it calls with tool.
+        session, at most 20 pages. An agent calls those an admin marked read-only, the
+        readOnly of listMCPServers, and proposes calls of the others (E-203); as all of
+        them may be long, an agent asks for the one it calls with tool.
       parameters:
         - {name: tool, in: query, description: "Only the tool of this name.", schema: {type: string, pattern: "^[A-Za-z0-9_.-]{1,128}$"}}
       responses:
@@ -1968,8 +2038,13 @@ paths:
       x-agent: true
       description: >-
         Calls one tool of an outside MCP server with the cell's token for it (E-163).
-        An agent calls only a tool an admin marked read-only. The server does not
-        learn who asked. Each call is a step of the task and an action record.
+        An agent calls a tool an admin marked read-only, the readOnly of
+        listMCPServers. Its call of another tool proposes the call in its task
+        instead (202, E-203): a person approves it, the call goes once, and the
+        agent hears the tool's answer in the reply. Such a call may change things
+        outside the cell, which the cell cannot undo. One proposal at a time per task.
+        The server does not learn who asked. Each call is a step of the task and an
+        action record.
       requestBody:
         required: true
         content:
@@ -1992,6 +2067,7 @@ paths:
                   content: {type: array, items: {type: object, additionalProperties: true}}
                   structuredContent: {description: "Any JSON value the tool gives."}
                   isError: {type: boolean}
+        "202": {description: An agent's proposal., content: {application/json: {schema: {$ref: "#/components/schemas/TaskProposal"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -2504,6 +2580,12 @@ components:
         message: {type: string}
         createdAt: {type: string, format: date-time}
         completedAt: {type: string, format: date-time, nullable: true}
+    BackupSettings:
+      type: object
+      additionalProperties: false
+      required: [retentionDays]
+      properties:
+        retentionDays: {type: integer, minimum: 7, maximum: 365, description: Days a backup is kept.}
     User:
       type: object
       additionalProperties: false
@@ -2706,7 +2788,7 @@ components:
     Task:
       type: object
       additionalProperties: false
-      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, stopped, steps, attempt]
+      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, proposal, stopped, steps, attempt]
       properties:
         name: {type: string}
         kind: {type: string, enum: [diagnose, package, ask]}
@@ -2743,6 +2825,10 @@ components:
             at: {type: string, format: date-time}
             text: {type: string}
             change: {type: string, description: "The reply is the platform's news of this change: the answer to it carries a receipt for it."}
+        proposal:
+          allOf: [{$ref: "#/components/schemas/TaskProposal"}]
+          nullable: true
+          description: "A setting of the cell the agent proposed (E-202), until a person approves it or replies."
         stopped:
           type: object
           nullable: true
@@ -2776,14 +2862,35 @@ components:
       properties:
         kind: {type: string, enum: [diagnose, package, ask]}
         app: {type: string, description: "The app to diagnose, the name of the app to package, or the app an ask is about (optional for ask)."}
-        input: {type: string, maxLength: 65536, description: "package: the Compose file. ask: the request in plain words, at most 4000 characters; an ask without an app sees the cell (apps, machines, changes) but not the inside of an app, and can propose no change."}
+        input: {type: string, maxLength: 65536, description: "package: the Compose file. ask: the request in plain words, at most 4000 characters; an ask without an app sees the cell (apps, machines, changes) but not the inside of an app; it proposes no app change, only a setting of the cell (backup target, mail, model provider; E-202)."}
         effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167): how long the model reasons, how many model calls it gets (15, 25, 40) and how much it checks before it answers. Default high. A task an agent asks for gets its parent's."}
+    TaskProposal:
+      type: object
+      additionalProperties: false
+      description: "A setting an agent proposed in its task instead of setting it (E-202), or a call of an outside tool (E-203); never a credential."
+      required: [operation, values, credentials, step, at]
+      properties:
+        operation: {type: string, enum: [setBackupTarget, setMail, setModels, callMCPTool]}
+        values: {type: object, additionalProperties: true, description: "The request's fields as the agent gave them."}
+        credentials: {type: array, items: {type: string}, description: "The fields a person enters as they approve; empty ones keep what the setting keeps."}
+        step: {type: integer, description: "The agent's call that proposed it; an approval names it."}
+        at: {type: string, format: date-time}
+        sent: {type: string, format: date-time, description: "When the approved call went out of the cell (E-203). It does not go again; the agent did not hear of it, and a person's reply tells it."}
+        outcome: {type: string, description: "What the sent call answered, or how it failed, for the person who tells the agent."}
+    TaskProposalApproval:
+      type: object
+      additionalProperties: false
+      required: [step]
+      properties:
+        step: {type: integer, minimum: 1, description: "The step of the proposal the person saw."}
+        credentials: {type: object, additionalProperties: {type: string}, description: "The proposal's credentials by field; only those it names."}
     TaskReplyRequest:
       type: object
       additionalProperties: false
       required: [text]
       properties:
         text: {type: string, description: "The reply in plain words, at most 4000 characters."}
+        proposal: {type: integer, description: "The step of the proposal this reply rejects (E-202); refused when the task holds no proposal of that step."}
     TranscriptItem:
       type: object
       additionalProperties: false
@@ -3087,7 +3194,7 @@ components:
         host: {type: string}
         port: {type: integer, minimum: 1, maximum: 65535, description: "Default: 587, with tls 465."}
         username: {type: string}
-        password: {type: string, description: "Stays in the cell; no answer holds it. Empty with a username keeps the one set before for the same host and username."}
+        password: {type: string, x-credential: true, description: "Stays in the cell; no answer holds it. Empty with a username keeps the one set before for the same host and username."}
         from: {type: string, description: "The sender, a plain address."}
         tls: {type: boolean, description: "TLS from the start (port 465); false: STARTTLS, which the server must offer."}
     Models:
@@ -3189,7 +3296,7 @@ components:
         provider: {type: string, enum: [anthropic, openai], description: "Default: anthropic. openai means any OpenAI-compatible API (baseUrl required)."}
         baseUrl: {type: string, description: "Default for anthropic: https://api.anthropic.com. For anthropic the address without /v1 (a trailing /v1 is dropped); for openai the address the API answers under, such as https://api.openai.com/v1."}
         model: {type: string, description: "The provider's model name; default for anthropic: claude-opus-5-5."}
-        apiKey: {type: string, description: "Stays in the model gateway; no answer holds it. Empty keeps the key set before for the same provider and address."}
+        apiKey: {type: string, x-credential: true, description: "Stays in the model gateway; no answer holds it. Empty keeps the key set before for the same provider and address."}
         tokensPerHour: {type: integer, format: int64, minimum: 0, description: "Tokens each agent and app may use per hour, each on its own; 0 or absent means no limit. A request that goes over the limit still finishes; the next one is refused (429) until the hour refills it."}
     BackupTarget:
       type: object
@@ -3232,13 +3339,13 @@ components:
         endpoint: {type: string, description: "s3: an https URL with a host only, such as https://fsn1.your-objectstorage.com. webdav: the folder's https URL, such as https://cloud.example.com/remote.php/dav/files/backup/. Plain http only with privateNetwork and an address of a private network as the host."}
         region: {type: string, description: "s3; default: us-east-1."}
         bucket: {type: string, description: s3.}
-        accessKey: {type: string, description: s3.}
-        secretKey: {type: string, description: "s3; stays in the cell, no answer holds it."}
+        accessKey: {type: string, x-credential: true, description: "s3: the key's ID; an agent neither sends nor reads it (E-202)."}
+        secretKey: {type: string, x-credential: true, description: "s3; stays in the cell, no answer holds it."}
         host: {type: string, description: "sftp: a host name or IP address, such as u123456.your-storagebox.de. smb: an IP address of a private network."}
         port: {type: integer, minimum: 1, maximum: 65535, description: "sftp (default 22; a Storage Box: 23) and smb (default 445)."}
         user: {type: string, description: "sftp, webdav and smb."}
-        password: {type: string, description: "sftp (or privateKey), webdav and smb; stays in the cell, no answer holds it."}
-        privateKey: {type: string, description: "sftp: an OpenSSH or PEM private key without a passphrase, the whole file; stays in the cell."}
+        password: {type: string, x-credential: true, description: "sftp (or privateKey), webdav and smb; stays in the cell, no answer holds it."}
+        privateKey: {type: string, x-credential: true, description: "sftp: an OpenSSH or PEM private key without a passphrase, the whole file; stays in the cell."}
         share: {type: string, description: smb.}
         domain: {type: string, description: "smb, optional; such as WORKGROUP."}
         vendor: {type: string, enum: [nextcloud, owncloud, other], description: "webdav; default: other."}

@@ -10,7 +10,7 @@ import (
 )
 
 // secretWords is what in a name tells it names a secret, after gitleaks'
-// and detect-secrets' keyword lists (E-202). A word pass stands alone or
+// and detect-secrets' keyword lists (E-204). A word pass stands alone or
 // after _ . - or a lower case letter (DB_PASS, smtpPass), not in bypass.
 const secretWords = `(?:secret|credential|creds|passw|passphrase|pwd|token|salt|authorization|header[-_]?value|` +
 	`(?:api|access|auth|priv(?:ate)?|client|service|account|db|database|app|master|encryption|signing|session|jwt|hmac)[-_]?key|` +

@@ -56,7 +56,7 @@ done_at=$(date +%s)
 echo "VM boot $((booted - start))s, install to login page $((done_at - booted))s"
 
 log "second run must change nothing"
-state() { kc get deploy,ds,helmcharts.helm.cattle.io,clusters.postgresql.cnpg.io,clusterissuers,certificates,crd -A \
+state() { kc get deployment,ds,helmcharts.helm.cattle.io,clusters.postgresql.cnpg.io,clusterissuers,certificates,crd -A \
   -o jsonpath='{range .items[*]}{.kind}/{.metadata.namespace}/{.metadata.name}={.metadata.generation}{"\n"}{end}' | sort; }
 before=$(state)
 cell_install >/dev/null
@@ -204,7 +204,7 @@ kc delete pod/snap-test volumesnapshot/snap-test pvc/snap-test --wait >/dev/null
 
 log "resources of the empty cell"
 sleep 60 # let the collectors send (E-87)
-store() { kc -n cell-system exec deploy/cell-metrics -- wget -qO- --post-data "query=$1" http://127.0.0.1:8428/api/v1/query; echo; }
+store() { kc -n cell-system exec deployment/cell-metrics -- wget -qO- --post-data "query=$1" http://127.0.0.1:8428/api/v1/query; echo; }
 store 'max by (node) (last_over_time(node_memory_working_set_bytes[1m]))'
 store 'topk(25, sum by (namespace, pod) (last_over_time(container_memory_working_set_bytes[1m])))'
 

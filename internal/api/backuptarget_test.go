@@ -34,12 +34,30 @@ func TestBackupTarget(t *testing.T) {
 		t.Errorf("get: %d %v", code, body)
 	}
 
+	// The key's ID reaches no agent: it goes to the model (E-202).
+	if _, body := h.do("GET", "/v0/backup-target", "admin", nil); field(body, "accessKey") == nil {
+		t.Errorf("admin reads no key ID: %v", body)
+	}
+	if code, body := h.do("GET", "/v0/backup-target", "agent", nil); code != 200 || field(body, "accessKey") != nil {
+		t.Errorf("agent reads the key ID: %d %v", code, body)
+	}
 	good := map[string]any{"endpoint": "https://fsn1.your-objectstorage.com/", "bucket": "cell-backups", "accessKey": "AK", "secretKey": "s3cr3t/+="}
 	if code, _ := h.do("PUT", "/v0/backup-target", "viewer", good); code != 403 {
 		t.Errorf("viewer sets the target: %d", code)
 	}
-	if code, _ := h.do("PUT", "/v0/backup-target", "agent", good); code != 403 {
-		t.Errorf("agent sets the target: %d", code)
+	// An agent only proposes it, without the secret key (E-202).
+	if code, _ := h.do("PUT", "/v0/backup-target", "agent", good); code != 400 {
+		t.Errorf("agent sends the secret key: %d", code)
+	}
+	if code, _ := h.do("PUT", "/v0/backup-target", "agent", map[string]any{"endpoint": "https://fsn1.your-objectstorage.com/", "bucket": "cell-backups", "accessKey": "AK"}); code != 400 {
+		t.Errorf("agent sends the key's ID: %d", code)
+	}
+	code, body = h.do("PUT", "/v0/backup-target", "agent", map[string]any{"endpoint": "https://fsn1.your-objectstorage.com/", "bucket": "cell-backups"})
+	if code != 202 || jsonOf(field(body, "credentials")) != `["accessKey","secretKey"]` || field(body, "values", "accessKey") != nil || field(body, "values", "secretKey") != nil {
+		t.Errorf("agent proposes the target: %d %v", code, body)
+	}
+	if code, body := h.do("PUT", "/v0/backup-target", "agent", map[string]any{"type": "sftp", "host": "u1.example.com", "user": "u1"}); code != 202 || jsonOf(field(body, "credentials")) != `["password","privateKey"]` {
+		t.Errorf("agent proposes sftp: %d %v", code, body)
 	}
 	with := func(k string, v any) map[string]any {
 		m := map[string]any{}
@@ -130,6 +148,29 @@ func TestBackupTarget(t *testing.T) {
 	}
 	if d := req.StringData; d["type"] != "sftp" || d["host"] != "u1.your-storagebox.de" || d["port"] != "23" || d["user"] != "u1" || d["password"] != "pass word" {
 		t.Errorf("sftp request: %v", d)
+	}
+}
+
+// An admin sets how long backups are kept, within bounds (E-174).
+func TestBackupRetention(t *testing.T) {
+	settings := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupSettings}}
+	h := newHarness(t, settings)
+	if code, body := h.do("GET", "/v0/backup-settings", "viewer", nil); code != 200 || field(body, "retentionDays") != 30.0 {
+		t.Errorf("default: %d %v", code, body)
+	}
+	for _, days := range []int{6, 366} {
+		if code, _ := h.do("PUT", "/v0/backup-settings", "admin", map[string]any{"retentionDays": days}); code != 400 {
+			t.Errorf("%d days: %d", days, code)
+		}
+	}
+	if code, _ := h.do("PUT", "/v0/backup-settings", "agent", map[string]any{"retentionDays": 14}); code != 403 {
+		t.Errorf("agent sets retention: %d", code)
+	}
+	if code, body := h.do("PUT", "/v0/backup-settings", "admin", map[string]any{"retentionDays": 14}); code != 200 || field(body, "retentionDays") != 14.0 {
+		t.Errorf("set: %d %v", code, body)
+	}
+	if code, body := h.do("GET", "/v0/backup-settings", "viewer", nil); code != 200 || field(body, "retentionDays") != 14.0 {
+		t.Errorf("after set: %d %v", code, body)
 	}
 }
 

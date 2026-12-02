@@ -10,7 +10,7 @@ test("the admin sees the crew and the work board and opens a task", async ({ pag
   await expect(page.getByRole("heading", { name: "Agents", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "The crew" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Work board" })).toBeVisible();
-  await expect(page.getByText("Ops", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Edit Ops" })).toBeVisible();
   await expect(page.getByRole("form", { name: "Hand off to an agent" })).toBeVisible();
 
   const tasks = page.locator('a.row[href^="/agents/"]');

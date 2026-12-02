@@ -18,7 +18,7 @@ import (
 // (ghp_..., xoxb-..., AKIA..., a JWT, a random value under FOO_KEY):
 // gitleaks' default rules (MIT), reached only here (guardrail 9). The match
 // follows gitleaks' detector: a keyword prefilter, the rule's pattern, its
-// secret group, an entropy floor and the allowlists (E-202).
+// secret group, an entropy floor and the allowlists (E-204).
 // ponytail: no decode pass, so a base64-encoded token stays; add gitleaks'
 // codec when one turns up.
 var tokens = sync.OnceValue(func() *tokenRules {
