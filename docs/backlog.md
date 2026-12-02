@@ -60,8 +60,6 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Feature | Status | Depends on |
 |---|---|---|
 | Installed apps with state, version, address | running | |
-| Bug: an app update rolls back when Flux is slow: the Forgejo update on the test cell (2026-11-27, change `forgejo-update-8hfdz`) rolled back because the HelmRelease's new generation was not observed within the 1m30s health window, not because the new version was unhealthy. The health clock should start once Flux has picked the change up | open | |
-| Bug: removing an app keeps its TLS Certificate in the retained namespace, so cert-manager keeps renewing a certificate for a host the app released; after the cell moved to another domain (E-151) the renewal fails. Delete the Certificate and its Secret with the other running parts | open | |
 | Install by IT: catalog, own manifest | running | |
 | Default set: apps a new cell starts with (among them parts of the office UI), installed and updated like any catalog app | open | First setup |
 | Own domain per app (e.g. the office UI on `eigen-office.com`): DNS check, certificate, login redirects and the app's base URL follow the domain; the cell address stays as a fallback | open | |

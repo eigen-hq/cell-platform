@@ -550,6 +550,45 @@ func TestInstallWaitsForCache(t *testing.T) {
 	}
 }
 
+// A slow Flux does not count against the app: the health window starts
+// once Flux is done with the applied spec (the Forgejo update of
+// 2026-11-27 rolled back while its Helm upgrade still ran).
+func TestHealthWindowWaitsForFlux(t *testing.T) {
+	ctx := context.Background()
+	start := time.Now()
+	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "install-slow"},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunRunning, AppliedGeneration: 2, AppliedAt: ptr(metav1.NewTime(start))}}
+	c := fakeClient(k8s.Scheme(), cr)
+	if err := c.Get(ctx, client.ObjectKeyFromObject(cr), cr); err != nil {
+		t.Fatal(err)
+	}
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "slow", Generation: 2},
+		Spec: cellv1.AppSpec{Health: cellv1.Health{TimeoutSeconds: 60}},
+		Status: cellv1.AppStatus{ObservedGeneration: 2, Conditions: []metav1.Condition{
+			{Type: condWorkload, Status: metav1.ConditionFalse, Reason: reasonFluxPending, ObservedGeneration: 2},
+			{Type: condReady, Status: metav1.ConditionFalse, Reason: "Unhealthy", ObservedGeneration: 2}}}}
+	now := start
+	r := &ChangeReconciler{Client: c, Now: func() time.Time { return now }}
+	ended := ""
+	set := func(cellv1.RunPhase, string, time.Duration) (ctrl.Result, error) { return ctrl.Result{}, nil }
+	end := func(_ cellv1.RunPhase, msg string) (ctrl.Result, error) { ended = msg; return ctrl.Result{}, nil }
+	at := func(d time.Duration, wantEnd bool) {
+		t.Helper()
+		now = start.Add(d)
+		if _, err := r.installed(ctx, cr, app, set, end); err != nil {
+			t.Fatal(err)
+		}
+		if (ended != "") != wantEnd {
+			t.Fatalf("after %s: ended %q", d, ended)
+		}
+	}
+	at(3*time.Minute, false)
+	apimeta.SetStatusCondition(&app.Status.Conditions, metav1.Condition{Type: condWorkload, Status: metav1.ConditionTrue, Reason: "Ready", ObservedGeneration: 2})
+	at(4*time.Minute, false)
+	at(4*time.Minute+50*time.Second, false)
+	at(5*time.Minute+time.Second, true)
+}
+
 // adoptBeforeDelete plays a reinstall that adopts the retained namespace
 // between the purge's check and its delete.
 type adoptBeforeDelete struct {

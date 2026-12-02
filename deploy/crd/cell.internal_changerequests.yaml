@@ -340,6 +340,12 @@ spec:
                 - Deploy
                 - Diagnose
                 type: string
+              healthFrom:
+                description: |-
+                  HealthFrom is when the health window started: once the operator and
+                  Flux were done with the applied spec.
+                format: date-time
+                type: string
               message:
                 type: string
               phase:

@@ -93,6 +93,10 @@ func TestHelmReady(t *testing.T) {
 			t.Errorf("%s: ready=%v", name, got)
 		}
 	}
+	// A release Flux is still on tells the change to hold its health clock.
+	if _, msg, _ := helmReady(current, hr(3, 2, "1.1+73accaef0604", "deployed"), "1.1"); !strings.HasPrefix(msg, fluxPrefix) {
+		t.Errorf("release in progress: %q", msg)
+	}
 }
 
 func TestReadyConditionPerConditionGeneration(t *testing.T) {

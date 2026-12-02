@@ -100,6 +100,7 @@ Status 2026-11-19: backups through barman-cloud and restic (E-23 to E-28), local
 | Restore in the same cell | `make e2e`, `TestBackupAndRestore` | passed; about 100 s each for Forgejo and Nextcloud |
 | Backups through the gateway (E-47) | `make e2e`, `TestBackupAndRestore`, `TestAppSecret` | passed (2026-11-25) |
 | Failed update | `make e2e`, `TestFailedUpdateRollsBack` | passed; rollback after the 90 s health deadline |
+| Slow Flux does not roll back an update; removal drops the app's TLS Certificate (E-200) | `go test ./internal/controller` `TestHelmReady`, `TestHealthWindowWaitsForFlux`, `TestImageAppLifecycle`, `TestHelmApp` | passed (2026-12-02); not yet seen on a cell |
 | Failed restore change rolls back to its safety backup (E-185) | `make test-pkg PKG=./internal/controller RUN=TestRestoreChange`: `TestRestoreChangeDatabaseUnrecoverable`, `TestRestoreChangeVolumesFail`, `TestRestoreChangeSnapshotGone`, `TestRestoreChangeRollbackFails`; unit tests `TestRecoveryFailed`, `TestLookupScript`, `TestResticJobReportsItsError` | passed (2026-12-02); not yet seen on a cell |
 | Change log | `make test` (envtest), `make e2e` | passed |
 | Control logic | `make test` | passed |
