@@ -20,7 +20,7 @@ var (
 	// An image field, or the value that follows an env var named *_IMAGE.
 	imageRe = regexp.MustCompile(`(?m)^\s*(?:-\s+)?image(?:Name)?:[ \t]+"?([^"\s#]+)|^\s*-?\s*name:\s+[A-Z_]*_IMAGE[ \t]*\n\s*value:[ \t]+"?([^"\s#]+)`)
 	varRe   = regexp.MustCompile(`\$\{([A-Z_]+)\}`)
-	fromRe  = regexp.MustCompile(`(?m)^FROM\s+(\S+)`)
+	fromRe  = regexp.MustCompile(`(?m)^FROM\s+(?:--\S+\s+)*(\S+)`)
 	ours    = "registry.cell.internal/cell-operator:test"
 )
 
@@ -91,13 +91,15 @@ func TestBaseImagesAreLocked(t *testing.T) {
 }
 
 func TestDockerfileBasesArePinned(t *testing.T) {
-	froms := fromRe.FindAllStringSubmatch(read(t, "../Dockerfile"), -1)
-	if len(froms) == 0 {
-		t.Fatal("no FROM lines in Dockerfile")
-	}
-	for _, m := range froms {
-		if !pinnedRe.MatchString(m[1]) {
-			t.Errorf("Dockerfile: base image %s has no digest", m[1])
+	for _, f := range []string{"../Dockerfile", "mail.Dockerfile"} {
+		froms := fromRe.FindAllStringSubmatch(read(t, f), -1)
+		if len(froms) == 0 {
+			t.Fatalf("no FROM lines in %s", f)
+		}
+		for _, m := range froms {
+			if !pinnedRe.MatchString(m[1]) {
+				t.Errorf("%s: base image %s has no digest", f, m[1])
+			}
 		}
 	}
 }
