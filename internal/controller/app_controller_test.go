@@ -235,8 +235,6 @@ func setReadyObserved(t *testing.T, u *unstructured.Unstructured, generation int
 	}
 }
 
-var gvkCertificate = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
-
 // issued plays cert-manager: the app's certificate is ready.
 func issued(t *testing.T, app, host string) {
 	t.Helper()
@@ -519,13 +517,22 @@ func TestImageAppLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// cert-manager's Secret of the certificate (none runs here).
+	if err := k8s.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes-tls"}}); err != nil {
+		t.Fatal(err)
+	}
+	cert := &unstructured.Unstructured{}
+	cert.SetGroupVersionKind(gvkCertificate)
+	cert.SetNamespace(ns)
+	cert.SetName("notes-tls")
 	if err := k8s.Delete(ctx, app); err != nil {
 		t.Fatal(err)
 	}
 	gone(t, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes"}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes"}},
-		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes"}})
+		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes"}},
+		cert, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes-tls"}})
 	cluster, _ = get(ctx, gvkCluster, ns, "db")
 	if cluster.GetAnnotations()[hibernateKey] != "on" {
 		t.Error("database not hibernated")

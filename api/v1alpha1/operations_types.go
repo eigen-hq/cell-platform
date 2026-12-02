@@ -315,6 +315,9 @@ type ChangeRequestStatus struct {
 	Backup string `json:"backup,omitempty"`
 	// AppliedAt is when the change was written to the App.
 	AppliedAt *metav1.Time `json:"appliedAt,omitempty"`
+	// HealthFrom is when the health window started: once the operator and
+	// Flux were done with the applied spec.
+	HealthFrom *metav1.Time `json:"healthFrom,omitempty"`
 	// Restore used for the rollback.
 	Restore string `json:"restore,omitempty"`
 	// PreviousSpec is the App spec before the change.

@@ -444,8 +444,15 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if cr.Status.CheckedFrom != nil || appReadyAt(&app, cr.Status.AppliedGeneration) {
 			return r.verify(ctx, &cr, &app, cr.Status.AppliedGeneration, "app healthy with the change", rollback, set, end)
 		}
+		from, err := r.healthFrom(ctx, &cr, &app)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if from == nil {
+			return set(cellv1.RunRunning, rollingOut, wait)
+		}
 		timeout := healthDeadline(&app, cr.Status.AppliedGeneration)
-		if r.now().Sub(cr.Status.AppliedAt.Time) < timeout {
+		if r.now().Sub(from.Time) < timeout {
 			return set(cellv1.RunRunning, "waiting for the health check", wait)
 		}
 		reason := "no condition"
@@ -507,6 +514,31 @@ func sameJSON(a, b []byte) bool {
 		return false
 	}
 	return equality.Semantic.DeepEqual(x, y)
+}
+
+// fluxGrace is how long a change waits for Flux to be done with its spec
+// before the health window starts anyway: a Helm action waits up to five
+// minutes by default, and Flux may first finish other apps' actions.
+const (
+	fluxGrace  = 10 * time.Minute
+	rollingOut = "waiting for the change to roll out"
+)
+
+// healthFrom is when the health window of the applied spec started, nil
+// while the operator or Flux is not done with that spec yet: a slow Flux
+// does not count against the app. It waits at most fluxGrace.
+func (r *ChangeReconciler) healthFrom(ctx context.Context, cr *cellv1.ChangeRequest, app *cellv1.App) (*metav1.Time, error) {
+	if cr.Status.HealthFrom != nil {
+		return cr.Status.HealthFrom, nil
+	}
+	gen := cr.Status.AppliedGeneration
+	w := apimeta.FindStatusCondition(app.Status.Conditions, condWorkload)
+	busy := app.Status.ObservedGeneration < gen || w != nil && w.Reason == reasonFluxPending && w.ObservedGeneration >= gen
+	if busy && r.now().Sub(cr.Status.AppliedAt.Time) < fluxGrace {
+		return nil, nil
+	}
+	cr.Status.HealthFrom = ptr(metav1.NewTime(r.now()))
+	return cr.Status.HealthFrom, r.Status().Update(ctx, cr)
 }
 
 // appReadyAt reports whether the app passed its health check for the given
@@ -607,8 +639,15 @@ func (r *ChangeReconciler) installed(ctx context.Context, cr *cellv1.ChangeReque
 			return end(cellv1.RunFailed, why+"; the app stays installed for diagnosis")
 		}, set, end)
 	}
+	from, err := r.healthFrom(ctx, cr, app)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if from == nil {
+		return set(cellv1.RunRunning, rollingOut, 5*time.Second)
+	}
 	timeout := healthDeadline(app, cr.Status.AppliedGeneration)
-	if r.now().Sub(cr.Status.AppliedAt.Time) < timeout {
+	if r.now().Sub(from.Time) < timeout {
 		return set(cellv1.RunRunning, "waiting for the health check", 5*time.Second)
 	}
 	reason := "no condition"

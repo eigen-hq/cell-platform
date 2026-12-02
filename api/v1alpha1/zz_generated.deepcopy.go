@@ -545,6 +545,10 @@ func (in *ChangeRequestStatus) DeepCopyInto(out *ChangeRequestStatus) {
 		in, out := &in.AppliedAt, &out.AppliedAt
 		*out = (*in).DeepCopy()
 	}
+	if in.HealthFrom != nil {
+		in, out := &in.HealthFrom, &out.HealthFrom
+		*out = (*in).DeepCopy()
+	}
 	if in.PreviousSpec != nil {
 		in, out := &in.PreviousSpec, &out.PreviousSpec
 		*out = new(v1.JSON)

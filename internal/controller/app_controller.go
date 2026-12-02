@@ -52,6 +52,7 @@ const (
 )
 
 var (
+	gvkCertificate = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
 	gvkCluster     = schema.GroupVersionKind{Group: "postgresql.cnpg.io", Version: "v1", Kind: "Cluster"}
 	gvkHelmRelease = schema.GroupVersionKind{Group: "helm.toolkit.fluxcd.io", Version: "v2", Kind: "HelmRelease"}
 	gvkHelmRepo    = schema.GroupVersionKind{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "HelmRepository"}
@@ -304,6 +305,12 @@ const (
 	// take minutes to pick up a new app (its websocket reconnects after up
 	// to 300 s), which is not the app's fault (E-75).
 	loginProxyGrace = 10 * time.Minute
+
+	// fluxPrefix starts the message of a Helm app whose chart source or
+	// release Flux is not done with for the current spec yet: a Helm
+	// action and its wait run before that.
+	fluxPrefix        = "Flux: "
+	reasonFluxPending = "FluxPending"
 )
 
 // healthDeadline is how long the app may fail its health check for the
@@ -440,7 +447,11 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 
 	ready, msg, err := r.ensureWorkload(ctx, app, cfg, data)
 	if err != nil || !ready {
-		r.condition(app, condWorkload, false, "Waiting", msg)
+		reason := "Waiting"
+		if strings.HasPrefix(msg, fluxPrefix) {
+			reason = reasonFluxPending
+		}
+		r.condition(app, condWorkload, false, reason, msg)
 		return false, "workload: " + msg, err
 	}
 	r.condition(app, condWorkload, true, "Ready", "")
@@ -814,6 +825,13 @@ func (r *AppReconciler) deleteOtherSources(ctx context.Context, app *cellv1.App,
 // the source's current artifact (Flux puts its digest into the version as
 // build metadata, 1.2.3+<digest prefix>).
 func helmReady(source, hr *unstructured.Unstructured, chartVersion string) (bool, string, error) {
+	// Flux records a generation as observed once it is done with it (ready
+	// or stalled), so the field is absent before its first pass.
+	for _, u := range []*unstructured.Unstructured{source, hr} {
+		if observed, _, _ := unstructured.NestedInt64(u.Object, "status", "observedGeneration"); observed < u.GetGeneration() {
+			return false, fmt.Sprintf("%s%s generation %d not done yet", fluxPrefix, u.GetKind(), u.GetGeneration()), nil
+		}
+	}
 	if ready, msg, err := readyCondition(source); err != nil || !ready {
 		return false, "chart source: " + msg, err
 	}
@@ -1052,6 +1070,10 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cacheName}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: filesConfig}},
 		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: app.Name}},
+		// The host is released: cert-manager must not renew it, and keeps
+		// the Secret when the Certificate goes.
+		obj(gvkCertificate, ns, app.Name+"-tls"),
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: app.Name + "-tls"}},
 		obj(gvkMiddleware, ns, authMiddle),
 		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: outpostIngress(app)}},
 	} {

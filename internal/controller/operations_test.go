@@ -148,6 +148,22 @@ func completeBackup(t *testing.T, ns, name, dbID, snapshotID string) *cellv1.Bac
 	return &b
 }
 
+// healthStarted waits for a change's health window to start, so a clock
+// skew after it lands past the window, not at its start.
+func healthStarted(t *testing.T, name string) {
+	t.Helper()
+	eventually(t, func() error {
+		var cr cellv1.ChangeRequest
+		if err := k8s.Get(context.Background(), client.ObjectKey{Name: name}, &cr); err != nil {
+			return err
+		}
+		if cr.Status.HealthFrom == nil {
+			return fmt.Errorf("change %s: health window not started (%s)", name, cr.Status.Message)
+		}
+		return nil
+	})
+}
+
 func changePhase(t *testing.T, name string, want cellv1.RunPhase) *cellv1.ChangeRequest {
 	t.Helper()
 	var cr cellv1.ChangeRequest
@@ -330,6 +346,7 @@ func TestChangeRequests(t *testing.T) {
 		}
 		return nil
 	})
+	healthStarted(t, "update-bad")
 	skew.Store(int64(2 * time.Minute)) // past the app's health timeout
 	defer skew.Store(0)
 	eventually(t, func() error {
@@ -706,6 +723,7 @@ func TestRollbackNotBlockedByQueuedRestore(t *testing.T) {
 		}
 		return nil
 	})
+	healthStarted(t, name)
 	skew.Store(int64(2 * time.Minute))
 	defer skew.Store(0)
 	rollback := name + "-rollback"
@@ -884,6 +902,7 @@ func TestRollbackAfterAddingVolume(t *testing.T) {
 	eventually(t, func() error {
 		return k8s.Get(ctx, client.ObjectKey{Namespace: "app-folio", Name: "extra"}, &corev1.PersistentVolumeClaim{})
 	})
+	healthStarted(t, "folio-add-volume")
 	skew.Store(int64(2 * time.Minute))
 	defer skew.Store(0)
 	lookedUp(t, "app-folio", "folio-add-volume-rollback")
@@ -981,6 +1000,7 @@ func TestRollbackAfterAddingFirstVolume(t *testing.T) {
 	eventually(t, func() error {
 		return k8s.Get(ctx, client.ObjectKey{Namespace: "app-tally", Name: "files"}, &corev1.PersistentVolumeClaim{})
 	})
+	healthStarted(t, "tally-first-volume")
 	skew.Store(int64(2 * time.Minute))
 	defer skew.Store(0)
 	lookedUp(t, "app-tally", "tally-first-volume-rollback")
@@ -1137,6 +1157,7 @@ func TestDeletingChangeDuringRollbackWaits(t *testing.T) {
 		}
 		return nil
 	})
+	healthStarted(t, "spool-bad")
 	skew.Store(int64(2 * time.Minute))
 	defer skew.Store(0)
 	restorePhase(t, "spool-bad-rollback", cellv1.RunRunning)
