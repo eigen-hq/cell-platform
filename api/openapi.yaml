@@ -1994,9 +1994,9 @@ paths:
       x-agent: true
       description: >-
         All tools of an outside MCP server (E-163), read page after page in one
-        session, at most 20 pages. An agent sees only those an admin marked read-only,
-        the readOnly of listMCPServers; as all of them may be long, an agent asks for
-        the one it calls with tool.
+        session, at most 20 pages. An agent calls those an admin marked read-only, the
+        readOnly of listMCPServers, and proposes calls of the others (E-203); as all of
+        them may be long, an agent asks for the one it calls with tool.
       parameters:
         - {name: tool, in: query, description: "Only the tool of this name.", schema: {type: string, pattern: "^[A-Za-z0-9_.-]{1,128}$"}}
       responses:
@@ -2038,8 +2038,13 @@ paths:
       x-agent: true
       description: >-
         Calls one tool of an outside MCP server with the cell's token for it (E-163).
-        An agent calls only a tool an admin marked read-only. The server does not
-        learn who asked. Each call is a step of the task and an action record.
+        An agent calls a tool an admin marked read-only, the readOnly of
+        listMCPServers. Its call of another tool proposes the call in its task
+        instead (202, E-203): a person approves it, the call goes once, and the
+        agent hears the tool's answer in the reply. Such a call may change things
+        outside the cell, which the cell cannot undo. One proposal at a time per task.
+        The server does not learn who asked. Each call is a step of the task and an
+        action record.
       requestBody:
         required: true
         content:
@@ -2062,6 +2067,7 @@ paths:
                   content: {type: array, items: {type: object, additionalProperties: true}}
                   structuredContent: {description: "Any JSON value the tool gives."}
                   isError: {type: boolean}
+        "202": {description: An agent's proposal., content: {application/json: {schema: {$ref: "#/components/schemas/TaskProposal"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -2861,14 +2867,16 @@ components:
     TaskProposal:
       type: object
       additionalProperties: false
-      description: "A setting an agent proposed in its task instead of setting it (E-202); never a credential."
+      description: "A setting an agent proposed in its task instead of setting it (E-202), or a call of an outside tool (E-203); never a credential."
       required: [operation, values, credentials, step, at]
       properties:
-        operation: {type: string, enum: [setBackupTarget, setMail, setModels]}
+        operation: {type: string, enum: [setBackupTarget, setMail, setModels, callMCPTool]}
         values: {type: object, additionalProperties: true, description: "The request's fields as the agent gave them."}
         credentials: {type: array, items: {type: string}, description: "The fields a person enters as they approve; empty ones keep what the setting keeps."}
         step: {type: integer, description: "The agent's call that proposed it; an approval names it."}
         at: {type: string, format: date-time}
+        sent: {type: string, format: date-time, description: "When the approved call went out of the cell (E-203). It does not go again; the agent did not hear of it, and a person's reply tells it."}
+        outcome: {type: string, description: "What the sent call answered, or how it failed, for the person who tells the agent."}
     TaskProposalApproval:
       type: object
       additionalProperties: false

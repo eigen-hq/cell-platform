@@ -18,20 +18,27 @@ import (
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
 func TestMCPServers(t *testing.T) {
 	other := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "other", UID: "other-1"},
-		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}}}
+		Spec: cellv1.AgentSpec{Kinds: []string{"ask", "diagnose"}, Apps: []string{"*"}, Tools: []string{"*"}}}
 	otherWork := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "other-work"},
 		Spec:   cellv1.TaskSpec{Kind: "ask", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-other.other-1"}}
-	h := newHarness(t, other, otherWork)
+	// The task in which an agent proposes calls of tools not marked read-only.
+	mcpWork := pendingTask("mcp-work")
+	mcpWork.UID = "u-mcp"
+	mcpWork.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}
+	h := newHarness(t, other, otherWork, mcpWork)
 
 	// Two servers: /old speaks MCP 2025-11-25 in a session and answers
 	// tools/list as an event stream; /new speaks 2026-07-28 without one.
 	type seen struct{ path, auth, method, session string }
 	var calls []seen
+	var called []string // each tools/call: its tool and arguments
+	var onCall func()   // runs as a tools/call arrives
 	sessions := map[string]bool{}
 	// repo mirrors two arguments into headers; broken marks one MCP does not allow.
 	// /old gives them in two pages, with a cursor that holds only in its session.
@@ -66,6 +73,13 @@ func TestMCPServers(t *testing.T) {
 			req.Method = "DELETE"
 		}
 		calls = append(calls, seen{r.URL.Path, r.Header.Get("Authorization"), req.Method, sid})
+		if req.Method == "tools/call" {
+			args, _ := json.Marshal(req.Params.Arguments)
+			called = append(called, req.Params.Name+" "+string(args))
+			if onCall != nil {
+				onCall()
+			}
+		}
 		refuse := func(code int, msg string) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
@@ -115,7 +129,7 @@ func TestMCPServers(t *testing.T) {
 				_, _ = io.WriteString(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\ndata: \"result\":"+page+"}\n\n") // the answer on two data lines
 				w.(http.Flusher).Flush()
 				<-r.Context().Done() // the stream stays open after the answer
-			case req.Params.Name == "slow":
+			case req.Params.Name == "slow" || req.Params.Name == "hang":
 				select {
 				case <-r.Context().Done():
 				case <-time.After(5 * time.Second):
@@ -263,10 +277,10 @@ func TestMCPServers(t *testing.T) {
 		t.Fatalf("saved again: %d", code)
 	}
 
-	// An agent sees and calls only the tools the admin marked, whatever
-	// the server says of them; the old server gets its session.
+	// An agent sees all tools, and calls only those the admin marked,
+	// whatever the server says of them; the old server gets its session.
 	code, body = h.do("GET", "/v0/mcp-servers/docs/tools", "agent", nil)
-	if code != 200 || len(field(body, "tools").([]any)) != 1 || field(nth(field(body, "tools"), 0), "name") != "search" {
+	if code != 200 || len(field(body, "tools").([]any)) != 3 {
 		t.Fatalf("tools for an agent: %d %v", code, body)
 	}
 	if code, body := h.do("GET", "/v0/mcp-servers/docs/tools", "admin", nil); code != 200 || len(field(body, "tools").([]any)) != 3 {
@@ -276,7 +290,7 @@ func TestMCPServers(t *testing.T) {
 	for _, c := range []struct{ token, tool string }{{"agent", "search"}, {"agent", "wipe"}, {"admin", "repo"}} {
 		code, body := h.do("GET", "/v0/mcp-servers/docs/tools?tool="+c.tool, c.token, nil)
 		got := field(body, "tools").([]any)
-		if code != 200 || c.tool == "wipe" && len(got) != 0 || c.tool != "wipe" && (len(got) != 1 || field(got[0], "name") != c.tool) {
+		if code != 200 || len(got) != 1 || field(got[0], "name") != c.tool {
 			t.Fatalf("tool %s for %s: %d %v", c.tool, c.token, code, body)
 		}
 	}
@@ -290,10 +304,190 @@ func TestMCPServers(t *testing.T) {
 	if fmt.Sprint(calls) != fmt.Sprint(want) {
 		t.Fatalf("the server saw %v, want %v", calls, want)
 	}
-	calls = nil
-	if code, body := h.do("POST", "/v0/mcp-servers/docs/tools/wipe", "agent", map[string]any{}); code != 403 || len(calls) != 0 {
-		t.Fatalf("unmarked tool: %d %v, the server saw %v", code, body, calls)
+
+	// An agent proposes a call of a tool not marked read-only: a person
+	// approves it, and it goes once, with the arguments as written.
+	ctx := context.Background()
+	mem := &store.Memory{}
+	h.server.Transcripts, h.server.Actions = mem, mem
+	if err := mem.Append(ctx, "u-mcp", 0, []json.RawMessage{json.RawMessage(`{"type":"message","role":"user","parts":[{"mediaType":"text/plain","text":"brief"}]}`)}); err != nil {
+		t.Fatal(err)
 	}
+	h.agentTask = "mcp-work"
+	work := func() *cellv1.Task {
+		var tk cellv1.Task
+		if err := h.kube.Get(ctx, client.ObjectKey{Name: "mcp-work"}, &tk); err != nil {
+			t.Fatal(err)
+		}
+		return &tk
+	}
+	phase := func(p cellv1.RunPhase) {
+		tk := work()
+		tk.Status.Phase = p
+		if err := h.kube.Status().Update(ctx, tk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// heard is what the agent's model reads after an approval: the
+	// approver's reply, and what came back as the result of a call.
+	heard := func(step any) (reply, result string) {
+		if r := work().Status.Reply; r != nil {
+			reply = r.Text
+		}
+		items, err := mem.Items(ctx, "u-mcp")
+		if err != nil || len(items) < 2 {
+			t.Fatalf("transcript: %v, %d items", err, len(items))
+		}
+		id := fmt.Sprintf(`"callId":"approved-%v"`, step)
+		call, out := string(items[len(items)-2].Item), string(items[len(items)-1].Item)
+		if !strings.Contains(call, `"type":"function_call"`) || !strings.Contains(call, id) || !strings.Contains(call, `"name":"callMCPTool"`) ||
+			!strings.Contains(out, `"type":"function_call_output"`) || !strings.Contains(out, id) {
+			t.Fatalf("the approved call in the transcript: %s %s", call, out)
+		}
+		return reply, out
+	}
+	propose := func(tool, args string) any {
+		t.Helper()
+		phase(cellv1.RunRunning)
+		calls = nil
+		code, body := h.do("POST", "/v0/mcp-servers/docs/tools/"+tool, "agent", json.RawMessage(`{"arguments":`+args+`}`))
+		if code != 202 || field(body, "operation") != "callMCPTool" || field(body, "values", "tool") != tool || field(body, "values", "arguments") != args || len(calls) != 0 {
+			t.Fatalf("propose %s: %d %v, the server saw %v", tool, code, body, calls)
+		}
+		phase(cellv1.RunWaitingForInput)
+		return field(body, "step")
+	}
+	approve := func(step any) (int, any) {
+		t.Helper()
+		calls, called = nil, nil
+		return h.do("POST", "/v0/tasks/mcp-work/proposal/approve", "admin", map[string]any{"step": step})
+	}
+	step := propose("wipe", `{"id":12345678901234567890}`)
+	// The proposal is marked sent before the call goes out, so a restart of
+	// the API does not send it twice, and the platform still tells the task
+	// no news while it runs.
+	onCall = func() {
+		var tk cellv1.Task
+		if err := h.kube.Get(ctx, client.ObjectKey{Name: "mcp-work"}, &tk); err != nil || tk.Status.Proposal == nil ||
+			tk.Status.Proposal.Sent == nil || !tk.Status.Approving(h.server.now()) {
+			t.Errorf("as the call went out: %v, proposal %+v", err, tk.Status.Proposal)
+		}
+	}
+	if code, body := approve(step); code != 200 || field(body, "proposal") != nil ||
+		fmt.Sprint(called) != `[wipe {"id":12345678901234567890}]` {
+		t.Fatalf("approve: %d %v, the server got %v", code, body, called)
+	}
+	// The tool's answer is a call's result, never the approver's words.
+	if reply, result := heard(step); strings.Contains(reply, "found") || !strings.Contains(reply, fmt.Sprintf("approved-%v", step)) || !strings.Contains(result, "found") {
+		t.Fatalf("the agent heard %q and %s", reply, result)
+	}
+	onCall = nil
+	// Another agent that may take the task reads neither the tool's answer
+	// nor a proposal's arguments.
+	for _, path := range []string{"/v0/tasks/mcp-work", "/v0/tasks"} {
+		if code, body := h.do("GET", path, "agent-other", nil); code != 200 || !strings.Contains(fmt.Sprint(body), "mcp-work") || strings.Contains(fmt.Sprint(body), "found") {
+			t.Fatalf("another agent reads %s: %d %v", path, code, body)
+		}
+	}
+	actions, err := mem.Actions(ctx, store.ActionFilter{Limit: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := json.Marshal(actions[0]); !strings.Contains(string(rec), `"approveProposal"`) || !strings.Contains(string(rec), "mcp-server/docs") ||
+		!strings.Contains(string(rec), "tool/wipe") || !strings.Contains(string(rec), "cannot undo") {
+		t.Fatalf("action record: %s", rec)
+	}
+	if code, _ := approve(step); code != 409 || len(calls) != 0 {
+		t.Fatalf("approved twice: %d, the server saw %v", code, calls)
+	}
+	// A call that went out and failed may have run: it does not go twice.
+	remoteWait = 100 * time.Millisecond
+	step = propose("hang", `{}`)
+	if code, body := approve(step); code != 200 || field(body, "proposal") != nil || fmt.Sprint(called) != "[hang {}]" {
+		t.Fatalf("approve a call that fails: %d %v, the server got %v", code, body, called)
+	}
+	if _, result := heard(step); !strings.Contains(result, "may have run") {
+		t.Fatalf("the agent heard %s", result)
+	}
+	remoteWait = 2 * time.Second
+	if code, _ := approve(step); code != 409 || len(calls) != 0 {
+		t.Fatalf("a failed call approved again: %d, the server saw %v", code, calls)
+	}
+	// A stop while a call runs out of time holds: the call does not go
+	// twice, and its record says what went out.
+	remoteWait = 100 * time.Millisecond
+	step = propose("hang", `{}`)
+	onCall = func() {
+		if code, body := h.do("POST", "/v0/tasks/mcp-work/stop", "admin", nil); code != 200 {
+			t.Errorf("stop: %d %v", code, body)
+		}
+	}
+	if code, body := approve(step); code != 200 || field(body, "proposal", "sent") == nil || !strings.Contains(fmt.Sprint(field(body, "proposal", "outcome")), "may have run") {
+		t.Fatalf("stopped while the call ran: %d %v", code, body)
+	}
+	onCall, remoteWait = nil, 2*time.Second
+	if actions, err := mem.Actions(ctx, store.ActionFilter{Limit: 100}); err != nil {
+		t.Fatal(err)
+	} else if rec, _ := json.Marshal(actions[1]); !strings.Contains(string(rec), "may have run") || !strings.Contains(string(rec), "cannot undo") ||
+		!strings.Contains(string(rec), "stopped meanwhile") {
+		// The approval started before the stop, so the stop is newest.
+		t.Fatalf("action record of a stopped call: %s", rec)
+	}
+	if code, body := approve(step); code != 409 || len(calls) != 0 {
+		t.Fatalf("a sent call approved again: %d %v, the server saw %v", code, body, calls)
+	}
+	// A reply ends a sent proposal: what came back reaches the agent once,
+	// ahead of the reply, also when the approval could not add it.
+	count := func() int {
+		items, err := mem.Items(ctx, "u-mcp")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(items)
+	}
+	goOn := func() {
+		t.Helper()
+		if code, body := h.do("POST", "/v0/tasks/mcp-work/reply", "admin", map[string]any{"text": "Go on."}); code != 200 || work().Status.Proposal != nil {
+			t.Fatalf("reply to a sent call: %d %v", code, body)
+		}
+	}
+	sent, n := *work().Status.Proposal, count()
+	if code, body := h.do("POST", "/v0/tasks/mcp-work/reply", "admin", map[string]any{"text": "No.", "proposal": step}); code != 409 || work().Status.Proposal == nil {
+		t.Fatalf("reject a sent call: %d %v", code, body)
+	}
+	goOn()
+	if count() != n {
+		t.Fatalf("an answer already heard was added again: %d items, %d before", count(), n)
+	}
+	tk := work()
+	sent.Step, sent.Outcome = 99, "it answered: lost"
+	tk.Status.Phase, tk.Status.Proposal = cellv1.RunWaitingForInput, &sent
+	if err := h.kube.Status().Update(ctx, tk); err != nil {
+		t.Fatal(err)
+	}
+	goOn()
+	if _, result := heard(99); count() != n+2 || !strings.Contains(result, "lost") {
+		t.Fatalf("the kept outcome: %d items, %d before, %s", count(), n, result)
+	}
+	// A server changed after the proposal is not the one proposed.
+	step = propose("wipe", `{}`)
+	// Nor does a second call replace the first.
+	phase(cellv1.RunRunning)
+	if code, _ := h.do("POST", "/v0/mcp-servers/docs/tools/wipe", "agent", map[string]any{"arguments": map[string]any{"id": 2}}); code != 409 {
+		t.Fatalf("a second proposed call: %d", code)
+	}
+	phase(cellv1.RunWaitingForInput)
+	if code, _ := put(map[string]any{"url": old, "description": "Docs", "agents": []string{"ops"}, "readOnly": []string{"search", "fail", "slow"}, "token": "t2"}); code != 200 {
+		t.Fatalf("new token: %d", code)
+	}
+	if code, body := approve(step); code != 409 || len(calls) != 0 || work().Status.Proposal == nil {
+		t.Fatalf("approve for a changed server: %d %v, the server saw %v", code, body, calls)
+	}
+	if code, _ := put(map[string]any{"url": old, "description": "Docs", "agents": []string{"ops"}, "readOnly": []string{"search", "fail", "slow"}, "token": "t1"}); code != 200 {
+		t.Fatalf("token back: %d", code)
+	}
+	h.agentTask, h.server.Transcripts, h.server.Actions = agentWork, nil, nil
+
 	if code, _ := h.do("POST", "/v0/mcp-servers/docs/tools/wipe", "admin", map[string]any{}); code != 200 {
 		t.Fatalf("an admin calls an unmarked tool: %d", code)
 	}

@@ -232,7 +232,6 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 |---|---|---|
 | A2A, the rest: streaming and push notifications for later results (E-145, E-146 built without; the cards are listed, E-160) | open | Agent to agent (E-145, E-146) |
 | Health of outside tool servers (MCP): a dot per server, its last call working or failing | open | |
-| Outside MCP tools not marked read-only: an agent proposes the call, a person approves it, and the change log says the cell cannot undo it (agents call only read-only tools today, E-163) | open | Approval policy |
 
 ### Models
 

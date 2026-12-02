@@ -295,11 +295,11 @@ type TaskReply struct {
 	Change string `json:"change,omitempty"`
 }
 
-// TaskProposal is a setting an agent proposed instead of setting it
-// (E-202). It never holds a credential.
+// TaskProposal is a setting or an outside call an agent proposed instead
+// of doing it (E-202, E-203). It never holds a credential.
 type TaskProposal struct {
 	// Operation is the setting's operationId, such as setBackupTarget.
-	// +kubebuilder:validation:Enum=setBackupTarget;setMail;setModels
+	// +kubebuilder:validation:Enum=setBackupTarget;setMail;setModels;callMCPTool
 	Operation string `json:"operation"`
 	// Values are the request's fields as the agent gave them, as JSON.
 	// +kubebuilder:validation:MaxLength=16384
@@ -314,6 +314,12 @@ type TaskProposal struct {
 	// ApprovingUntil bounds a person's approval that runs now: the platform
 	// tells the task no news before it ends.
 	ApprovingUntil *metav1.Time `json:"approvingUntil,omitempty"`
+	// Sent is when the approved request went out of the cell (E-203): it
+	// does not go again, and a reply ends the proposal.
+	Sent *metav1.Time `json:"sent,omitempty"`
+	// Outcome is what the sent call answered, or how it failed, when the
+	// agent did not hear of it: a person passes it on in a reply.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 type TaskStep struct {

@@ -160,15 +160,17 @@ import Composer from "./Composer.svelte";
 
   // A setting the agent proposed (E-202): a person approves it with the
   // credentials it needs, which go only to the setting, or rejects it with a
-  // reply.
+  // reply. So also a call of an outside tool (E-203), which goes once.
   type Proposal = NonNullable<Task["proposal"]>;
   const proposalTitle: Record<Proposal["operation"], string> = {
     setBackupTarget: "Set the backup target",
     setMail: "Set the mail server",
     setModels: "Set the model provider",
+    callMCPTool: "Call a tool outside the cell",
   };
   const credentialLabel: Record<string, string> = { accessKey: "Access key ID", secretKey: "Secret key", password: "Password", privateKey: "Private key", apiKey: "API key" };
-  const shownValue = (v: unknown) => v !== "" && v !== null && v !== undefined;
+  // A call's endpoint only pins the server's save for the API.
+  const shownValue = (p: Proposal, k: string, v: unknown) => !(p.operation === "callMCPTool" && k === "endpoint") && v !== "" && v !== null && v !== undefined;
   // A value as the setting means it: tokensPerHour 0 sets no limit.
   const valueText = (k: string, v: unknown) => (k === "tokensPerHour" && v === 0 ? "no limit" : typeof v === "object" ? JSON.stringify(v) : String(v));
   // Credentials, the pending decision and its error are per task and
@@ -521,14 +523,15 @@ import Composer from "./Composer.svelte";
           {#if t.proposal}
             {@const p = t.proposal}
             {@const busy = deciding.has(proposalKey(t.name, p))}
-            <section class="proposal" aria-label="Proposed setting">
+            {@const call = p.operation === "callMCPTool"}
+            <section class="proposal" aria-label={call ? "Proposed call" : "Proposed setting"}>
               <div class="pt">
-                <Icon name="key" size={16} />
+                <Icon name={call ? "external" : "key"} size={16} />
                 <strong>{proposalTitle[p.operation]}</strong>
                 <Tag tone="agent">Proposed in step {p.step}</Tag>
               </div>
               <dl class="pv">
-                {#each Object.entries(p.values).filter(([, v]) => shownValue(v)) as [k, v] (k)}
+                {#each Object.entries(p.values).filter(([k, v]) => shownValue(p, k, v)) as [k, v] (k)}
                   <div><dt>{k}</dt><dd class="mono">{valueText(k, v)}</dd></div>
                 {/each}
               </dl>
@@ -549,13 +552,22 @@ import Composer from "./Composer.svelte";
                 </div>
                 <p class="hint">{p.credentials.includes("privateKey") ? "One of them is enough. " : ""}What you enter goes only to the setting; the agent never sees it.</p>
               {/if}
+              {#if p.sent}
+                <p class="hint">The call went out {ago(p.sent)} and does not go again. The agent gets what came back with your next reply.</p>
+                {#if p.outcome}<dl class="pv"><div><dt>outcome</dt><dd class="mono">{p.outcome}</dd></div></dl>{/if}
+              {:else if call}<p class="hint">The call goes once, with the cell's token for the server. It may change things outside the cell, which the cell cannot undo.</p>{/if}
               {#if decideFailed?.key === proposalKey(t.name, p)}<p class="fail" role="alert">{decideFailed.text}</p>{/if}
-              <div class="pa">
-                <Button disabled={busy || running(t)} onclick={() => t && decide(t.name, p, true)}>{busy ? "Applying" : "Approve and apply"}</Button>
-                <Button kind="plain" disabled={busy || running(t)} onclick={() => t && decide(t.name, p, false)}>Reject</Button>
-                {#if running(t)}<span class="hint">Decide once the agent has answered.</span>{/if}
-              </div>
+              {#if !p.sent}
+                <div class="pa">
+                  <Button disabled={busy || running(t)} onclick={() => t && decide(t.name, p, true)}>{busy ? "Applying" : "Approve and apply"}</Button>
+                  <Button kind="plain" disabled={busy || running(t)} onclick={() => t && decide(t.name, p, false)}>Reject</Button>
+                  {#if running(t)}<span class="hint">Decide once the agent has answered.</span>{/if}
+                </div>
+              {/if}
             </section>
+          {:else if decideFailed?.key.startsWith(`${t.name}/`)}
+            <!-- A stop may end the proposal while it applied: its error stays in view. -->
+            <p class="fail" role="alert">{decideFailed.text}</p>
           {/if}
 
           {#if running(t)}
