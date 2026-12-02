@@ -316,6 +316,18 @@ func TestDiagnosisReads(t *testing.T) {
 	if code, body := h.do("GET", "/v0/apps/notes/logs?tail=10&previous=true", "agent", nil); code != 200 || body != "fake logs" {
 		t.Errorf("logs: %d %v", code, body)
 	}
+	// A filter keeps the matching lines, in any case; a window needs a time.
+	if code, body := h.do("GET", "/v0/apps/notes/logs?since=2026-01-02T15:04:05Z&contains=FAKE", "agent", nil); code != 200 || strings.TrimSpace(body.(string)) != "fake logs" {
+		t.Errorf("filtered logs: %d %q", code, body)
+	}
+	if code, body := h.do("GET", "/v0/apps/notes/logs?contains=nothing", "agent", nil); code != 200 || body != "" {
+		t.Errorf("no match: %d %q", code, body)
+	}
+	for _, path := range []string{"/v0/apps/notes/logs?since=15m", "/v0/apps/notes/logs?contains=x&follow=true"} {
+		if code, _ := h.do("GET", path, "admin", nil); code != 400 {
+			t.Errorf("%s: %d, want 400", path, code)
+		}
+	}
 	// People follow a log as it grows. A run that ended does not grow.
 	if code, body := h.do("GET", "/v0/apps/notes/logs?follow=true", "admin", nil); code != 200 || body != "fake logs" {
 		t.Errorf("followed log: %d %v", code, body)

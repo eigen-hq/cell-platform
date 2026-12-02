@@ -83,7 +83,7 @@ A question without a change ("which machines are nearly full?") ends after Under
 
 **Runs today** (E-107): an answered task shows its stages as a row at the top of its page: Understood, Causes (or *What it found*) and Options, each when the answer has it, then Approval and Apply for the change the agent recommends, then Done. Approval shows who approved or declined, or *Not needed*; Apply shows *Queued*, *Running*, *Applied*, *Rolled back* or *Failed*. Done comes when the change applied or you declined it, and at once for an answer without a change. Verify and Watch join when changes carry checks; until then the health check and the rollback are part of Apply. While the agent works, also on your reply, the page shows its progress instead of stages.
 
-**Today** a task ends with an answer in parts (summary, what the agent understood, its causes or findings, its options) and, where needed, one proposed change: the one it recommends (E-100). After approval the change runs the steps of its kind: an update with backup, health check and rollback on failure; a restart without backup and without rollback; an install that does not become healthy stays installed for diagnosis (E-31, E-73).
+**Today** a task ends with an answer in parts (summary, what the agent understood, its causes or findings, the scope of its investigation, its options) and, where needed, one proposed change: the one it recommends (E-100). After approval the change runs the steps of its kind: an update with backup, health check and rollback on failure; a restart without backup and without rollback; an install that does not become healthy stays installed for diagnosis (E-31, E-73).
 
 ### Talking back and forth
 
@@ -112,6 +112,7 @@ Only admins reply. A reply is refused while the agent works, when the agent that
 - **Summary**: what is going on and what the agent recommends, in two or three sentences.
 - **Understood as**: the task in one sentence, as the agent read it. If it is wrong, reply and say so.
 - **Causes** (for a diagnosis) or **What it found**: each claim marked *Confirmed*, *Suspected* or *Ruled out*. A confirmed or ruled-out claim links to the steps that show it; the link jumps to the step in *Every step*. A claim without such a step shows *No evidence named*.
+- **Scope** (E-173): where the investigation stopped. What the problem touches (*Affected*), what the agent checked and found working (*Healthy*, with the steps that show it, like a claim), and what it did not check (*Not checked*). An answer without them stays valid.
 - **Options**: the ways to go on, the recommended one marked, with the change the agent proposed for it, ready to approve or decline.
 
 The platform refuses an answer that names a step the task does not have or a change from another task, and the agent has to correct it. The numbers you see, such as the risk of a change, come from the platform.
@@ -121,7 +122,7 @@ You choose how deep to look with **Depth** on the task page (runs today, E-107).
 | Depth | Shows |
 |---|---|
 | Summary | The answer, what the agent understood, the options with their changes to approve or decline, and the reply box |
-| Reasoning | Adds the causes, each confirmed, suspected or ruled out, and why each option |
+| Reasoning | Adds the causes, each confirmed, suspected or ruled out, the scope, and why each option |
 | Evidence | Adds every step, the API calls behind each claim |
 | Raw | Adds what the agent was given and the whole conversation, each tool call with the response as the agent received it |
 

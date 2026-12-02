@@ -142,6 +142,17 @@ spec:
                   what it understood, what it found with the steps that show it, and
                   the options with the one it recommends.
                 properties:
+                  affected:
+                    description: |-
+                      Affected, Healthy and Unchecked are the scope of the answer: what
+                      the problem touches, what the agent checked and found healthy, and
+                      what it did not check (E-173).
+                    items:
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                    maxItems: 8
+                    type: array
                   blocks:
                     description: |-
                       Blocks show readings of the task's steps with the console's own
@@ -227,6 +238,28 @@ spec:
                       type: object
                     maxItems: 12
                     type: array
+                  healthy:
+                    items:
+                      description: |-
+                        TaskChecked is one thing the agent checked and found healthy, with the
+                        steps of the task whose results show it.
+                      properties:
+                        steps:
+                          items:
+                            format: int32
+                            minimum: 1
+                            type: integer
+                          maxItems: 20
+                          type: array
+                        what:
+                          maxLength: 200
+                          minLength: 1
+                          type: string
+                      required:
+                      - what
+                      type: object
+                    maxItems: 8
+                    type: array
                   options:
                     items:
                       description: |-
@@ -276,6 +309,13 @@ spec:
                     maxLength: 2000
                     minLength: 1
                     type: string
+                  unchecked:
+                    items:
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                    maxItems: 8
+                    type: array
                   understood:
                     description: Understood is what the agent took the task to be.
                     maxLength: 1000

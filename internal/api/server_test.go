@@ -585,6 +585,34 @@ func TestInstallConflictsAndRejection(t *testing.T) {
 	}
 }
 
+// A rejection may say why in a few sentences (E-178). An admin reads the
+// reason on the change; viewers, auditors, managers, agents and a person's
+// assistant do not: the task that
+// proposed the change hears it as the person's reply.
+func TestRejectReason(t *testing.T) {
+	waiting := func(name string) client.Object {
+		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: cellv1.ChangeRequestSpec{App: "notes", Action: "restart", Risk: "low", Task: agentWork,
+				Requester: cellv1.Requester{Kind: "Agent", Name: "ops"}, Approval: cellv1.Approval{Required: true}},
+			Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunWaitingForApproval}}
+	}
+	h := newHarness(t, installed("notes", "oidc"), waiting("said"), waiting("silent"))
+	if code, _ := h.do("POST", "/v0/changes/said/reject", "admin", map[string]any{"reason": strings.Repeat("ä", 1001)}); code != 400 {
+		t.Errorf("long reason: %d", code)
+	}
+	if code, body := h.do("POST", "/v0/changes/said/reject", "admin", map[string]any{"reason": strings.Repeat("ä", 1000)}); code != 200 || len([]rune(field(body, "approval", "reason").(string))) != 1000 {
+		t.Errorf("reason of 1000 characters: %d %v", code, body)
+	}
+	if code, body := h.do("POST", "/v0/changes/silent/reject", "admin", nil); code != 200 || field(body, "approval", "decision") != "Rejected" || field(body, "approval", "reason") != nil {
+		t.Errorf("reject without a body: %d %v", code, body)
+	}
+	for _, token := range []string{"viewer", "auditor", "manager:sales", "agent", "assistant"} {
+		if _, body := h.do("GET", "/v0/changes/said", token, nil); field(body, "approval", "decision") != "Rejected" || field(body, "approval", "reason") != nil {
+			t.Errorf("%s reads the reason: %v", token, body)
+		}
+	}
+}
+
 func TestAppChanges(t *testing.T) {
 	done := metav1.NewTime(time.Date(2026, 11, 18, 3, 0, 0, 0, time.UTC))
 	old := &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "notes-old", CreationTimestamp: metav1.NewTime(done.Add(-time.Hour))},
