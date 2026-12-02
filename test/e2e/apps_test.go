@@ -247,7 +247,7 @@ func isolated(t *testing.T, tc *testCell, app string) {
 				t.Errorf("helm-deployer of %s can %v: %s", app, q, out)
 			}
 		}
-		if args := kubectl(t, "-n", "flux-system", "get", "deploy", "helm-controller", "-o", "jsonpath={.spec.template.spec.containers[0].args}"); !strings.Contains(args, "--default-service-account=helm-deployer") || !strings.Contains(args, "--no-cross-namespace-refs=true") {
+		if args := kubectl(t, "-n", "flux-system", "get", "deployment", "helm-controller", "-o", "jsonpath={.spec.template.spec.containers[0].args}"); !strings.Contains(args, "--default-service-account=helm-deployer") || !strings.Contains(args, "--no-cross-namespace-refs=true") {
 			t.Errorf("helm-controller args %s", args)
 		}
 	}

@@ -11,7 +11,7 @@ spec:
     kind: Deploy
     listKind: DeployList
     plural: deploys
-    singular: deploy
+    singular: appdeploy
   scope: Cluster
   versions:
   - additionalPrinterColumns:
@@ -34,6 +34,8 @@ spec:
           Deploy is one way an app arrives, from what a person dropped in the box to
           a running app (E-186): the API writes its spec, the operator its status.
           It never writes an App: every install and update is a ChangeRequest.
+          Its singular is appdeploy: as deploy, kubectl would read deploy/<name>
+          as this resource, not as a Deployment.
         properties:
           apiVersion:
             description: |-

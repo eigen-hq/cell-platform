@@ -64,7 +64,7 @@ wait_ready() {
   while :; do
     # Ready: the controller has seen the latest spec (as kubectl wait checks)
     # and enough replicas are available.
-    counts=$(kubectl -n "$ns" get deploy "$@" --no-headers \
+    counts=$(kubectl -n "$ns" get deployment "$@" --no-headers \
       -o custom-columns=W:.spec.replicas,A:.status.availableReplicas,G:.metadata.generation,O:.status.observedGeneration 2>/dev/null |
       awk '{n++} $4 != "<none>" && $4 >= $3 && ($1 == 0 || ($2 != "<none>" && $2 >= $1)) {r++} END {print n + 0, r + 0}') || counts="0 0"
     read -r total ready <<<"$counts"
@@ -161,8 +161,8 @@ mail_address() {
 # the mail it holds, is the admin's.
 no_mail_server() {
   local out
-  if out=$(kubectl -n cell-system get deploy/mail -o name 2>&1); then
-    die "an earlier run started the cell's own mail server, which now runs only where the cell's mail leaves from its address $CELL_INGRESS_IP (E-122). Make the server send from that address, or use another mail server (console, System mail) and remove the own one: kubectl -n cell-system delete deploy/mail configmap/cell-mail-dns (its mail stays in its volumes). Then run the installer again."
+  if out=$(kubectl -n cell-system get deployment/mail -o name 2>&1); then
+    die "an earlier run started the cell's own mail server, which now runs only where the cell's mail leaves from its address $CELL_INGRESS_IP (E-122). Make the server send from that address, or use another mail server (console, System mail) and remove the own one: kubectl -n cell-system delete deployment/mail configmap/cell-mail-dns (its mail stays in its volumes). Then run the installer again."
   fi
   [[ $out == *NotFound* ]] || die "read deployment cell-system/mail: $out"
 }
@@ -445,7 +445,7 @@ ensure_secret() {
 # the run aborts.
 drain_old_mail() {
   local out replicas names n sessions
-  if ! out=$(kubectl -n cell-system get deploy/mail -o 'jsonpath={.spec.replicas} {.spec.template.spec.containers[*].name}' 2>&1); then
+  if ! out=$(kubectl -n cell-system get deployment/mail -o 'jsonpath={.spec.replicas} {.spec.template.spec.containers[*].name}' 2>&1); then
     [[ $out == *NotFound* ]] && return 0
     die "read deployment cell-system/mail: $out"
   fi
@@ -464,7 +464,7 @@ drain_old_mail() {
       die "could not read the old mail server's senders or queue"
     fi
     if [ "$sessions" -eq 0 ] && [ -z "$out" ]; then
-      kubectl -n cell-system scale deploy/mail --replicas=0 >/dev/null || die "could not stop the old mail server"
+      kubectl -n cell-system scale deployment/mail --replicas=0 >/dev/null || die "could not stop the old mail server"
       kubectl -n cell-system wait --for=delete pod -l app.kubernetes.io/name=mail --timeout=2m >/dev/null ||
         die "the old mail server did not stop"
       return 0
@@ -472,10 +472,10 @@ drain_old_mail() {
     [ "$n" -lt "${RETRY_ATTEMPTS:-12}" ] && sleep "${RETRY_DELAY:-5}"
   done
   reopen_old_mail
-  die "the old mail server (Postfix) still holds $(grep -c . <<<"$out") messages it could not send, with $((sessions)) senders connected. Run the installer again later, or see them with: kubectl -n cell-system exec deploy/mail -c postfix -- postqueue -p; and drop them with: kubectl -n cell-system exec deploy/mail -c postfix -- postsuper -d ALL"
+  die "the old mail server (Postfix) still holds $(grep -c . <<<"$out") messages it could not send, with $((sessions)) senders connected. Run the installer again later, or see them with: kubectl -n cell-system exec deployment/mail -c postfix -- postqueue -p; and drop them with: kubectl -n cell-system exec deployment/mail -c postfix -- postsuper -d ALL"
 }
 
-old_postfix() { kubectl -n cell-system exec deploy/mail -c postfix -- "$@"; }
+old_postfix() { kubectl -n cell-system exec deployment/mail -c postfix -- "$@"; }
 
 reopen_old_mail() {
   old_postfix sh -c 'postconf -e master_service_disable= && postfix reload' >/dev/null ||
