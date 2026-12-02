@@ -76,6 +76,10 @@ type Caller struct {
 // gateway (E-141).
 const ViaAssistant = "assistant"
 
+// ViaA2A marks what an outside agent sends through A2A (E-99): its words,
+// not the person's whose token it holds.
+const ViaA2A = "a2a"
+
 // RoleOf maps identity groups to an API role: admins may do everything,
 // managers decide on their departments' changes, auditors read the record,
 // agents read and propose changes, viewers read, everyone else nothing. A

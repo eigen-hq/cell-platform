@@ -10,6 +10,7 @@ import (
 	admv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -213,6 +214,18 @@ func TestChangeAndDeployPolicies(t *testing.T) {
 		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Spec: cellv1.ChangeRequestSpec{
 			App: "notes", Action: action, Requester: cellv1.Requester{Kind: "Human", Name: "ada"}, Approval: a}}
 	}
+	// An agent's change, decided by policy:autonomy (E-205).
+	auto := func(action string, edit func(*cellv1.ChangeRequestSpec)) *cellv1.ChangeRequest {
+		cr := change(action, cellv1.PolicyAutonomy)
+		cr.Spec.Requester = cellv1.Requester{Kind: "Agent", Name: "ops"}
+		if action == "update" || action == "install" {
+			cr.Spec.Patch = &apiextensionsv1.JSON{Raw: []byte(`{"version":"2"}`)}
+		}
+		if edit != nil {
+			edit(&cr.Spec)
+		}
+		return cr
+	}
 	create := func(k client.Client, o client.Object) error { return k.Create(ctx, o, client.DryRunAll) }
 	// The policy takes a moment to apply.
 	deadline := time.Now().Add(30 * time.Second)
@@ -237,6 +250,13 @@ func TestChangeAndDeployPolicies(t *testing.T) {
 		{"expiry removes", operator, change("remove", cellv1.PolicyExpiry), false},
 		{"expiry restarts", operator, change("restart", cellv1.PolicyExpiry), true},
 		{"expiry by the API", api, change("remove", cellv1.PolicyExpiry), true},
+		{"autonomy updates", api, auto("update", nil), false},
+		{"autonomy restarts", api, auto("restart", nil), false},
+		{"autonomy removes", api, auto("remove", nil), true},
+		{"autonomy installs", api, auto("install", nil), true},
+		{"autonomy for a person", api, auto("update", func(s *cellv1.ChangeRequestSpec) { s.Requester.Kind = "Human" }), true},
+		{"autonomy replaces", api, auto("update", func(s *cellv1.ChangeRequestSpec) { s.Replace = s.Patch }), true},
+		{"autonomy by the operator", operator, auto("update", nil), true},
 	} {
 		err := create(c.k, c.cr)
 		if c.deny != (err != nil) || err != nil && !strings.Contains(err.Error(), "cell-change-approval") {

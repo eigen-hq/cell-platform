@@ -1,6 +1,7 @@
 <script lang="ts">
-  // One agent in a drawer (E-201): its model, its added instructions and
-  // how many tasks it works on at once. A model counts from its next call,
+  // One agent in a drawer (E-201): its model, its added instructions,
+  // how many tasks it works on at once and which of its changes wait for
+  // a person where they would apply themselves (E-205). A model counts from its next call,
   // the rest from its next task.
   // What it takes and may call comes with the release.
   import { api, must } from "../lib/api/client";
@@ -12,7 +13,15 @@
   let { agent, title, onclose, onsaved }: { agent: Agent; title: string; onclose: () => void; onsaved: (a: Agent) => void } = $props();
 
   const MAX = 8192;
-  const values = (a: Agent) => ({ model: a.model ?? "", instructions: a.instructions, maxTasks: a.maxTasks ?? 3 });
+  const values = (a: Agent) => ({
+    model: a.model ?? "",
+    instructions: a.instructions,
+    maxTasks: a.maxTasks ?? 3,
+    askUpdate: !!a.askFirst?.includes("update"),
+    askRestart: !!a.askFirst?.includes("restart"),
+  });
+  type Kind = "update" | "restart";
+  const asks = (f: { askUpdate: boolean; askRestart: boolean }): Kind[] => [...(f.askUpdate ? (["update"] as const) : []), ...(f.askRestart ? (["restart"] as const) : [])];
   // A save sends what changed since the drawer opened or last saved, not
   // since the roster last refreshed: another admin's change stays.
   // svelte-ignore state_referenced_locally
@@ -35,6 +44,7 @@
     ...(form.model.trim() !== base.model && { model: form.model.trim() }),
     ...(form.instructions !== base.instructions && { instructions: form.instructions }),
     ...(form.maxTasks !== base.maxTasks && { maxTasks: form.maxTasks }),
+    ...((form.askUpdate !== base.askUpdate || form.askRestart !== base.askRestart) && { askFirst: asks(form) }),
   });
   const changed = $derived(Object.keys(body).length > 0);
 
@@ -71,6 +81,12 @@
       <input type="number" bind:value={form.maxTasks} min="1" max="20" required disabled={busy} />
       <small>1 to 20. More runs work in parallel and spends faster.</small>
     </label>
+    <fieldset class="field asks">
+      <legend>Ask first</legend>
+      <label><input type="checkbox" bind:checked={form.askUpdate} disabled={busy} /> Updates</label>
+      <label><input type="checkbox" bind:checked={form.askRestart} disabled={busy} /> Restarts</label>
+      <small>A restart, or an update of only the version, tag, digest, title or resources, can apply itself when an admin asked for it. Ticked, it waits for a person. Configuration, installs, removals and restores always wait.</small>
+    </fieldset>
     <div class="buttons">
       <Button type="submit" disabled={!changed || busy}>{busy ? "Saving" : "Save"}</Button>
       <Button kind="plain" disabled={busy} onclick={onclose}>Close</Button>
@@ -85,6 +101,18 @@
   }
   .field small {
     color: var(--color-muted);
+  }
+  .asks {
+    display: grid;
+    gap: 6px;
+    border: 0;
+    margin: 0;
+    padding: 0;
+  }
+  .asks label {
+    display: flex;
+    gap: 8px;
+    align-items: center;
   }
   .field textarea {
     resize: vertical;

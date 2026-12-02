@@ -46,4 +46,10 @@ var (
 	// its spec, so a change never takes another writer's equal spec, nor
 	// that of an earlier change under its name, for its own.
 	AnnotationChange = GroupVersion.Group + "/change"
+	// AnnotationAssistant on a task is "true" when a person's assistant
+	// (E-141) or an outside agent (A2A) opened or answered it and "false"
+	// when none did; a task
+	// without it predates the mark. Only "false" lets its agent's changes
+	// apply themselves (E-205).
+	AnnotationAssistant = GroupVersion.Group + "/assistant"
 )

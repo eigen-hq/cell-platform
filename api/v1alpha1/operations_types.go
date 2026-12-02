@@ -1,8 +1,13 @@
 package v1alpha1
 
 import (
+	"encoding/json"
+	"regexp"
 	"slices"
+	"strings"
 
+	jsonpatch "github.com/evanphx/json-patch/v5"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -229,14 +234,200 @@ type ChangeRequestSpec struct {
 	// +kubebuilder:validation:Schemaless
 	// +kubebuilder:validation:Type=object
 	Replace *apiextensionsv1.JSON `json:"replace,omitempty"`
-	// Approval is required before anything changes (A-10). Only the
-	// platform API decides, in a call of its own, and records who decided
-	// (admission policy cell-change-approval).
+	// Approval is required before anything changes. Only the platform API
+	// decides, in a call of its own or by a policy when it records the
+	// change (E-95), and records who decided (admission policy
+	// cell-change-approval).
 	// +kubebuilder:default={"required":true}
 	Approval Approval `json:"approval,omitempty"`
 	// Checks the app must pass once it is healthy with the change (E-108).
 	// +kubebuilder:validation:MaxItems=8
 	Checks []Check `json:"checks,omitempty"`
+}
+
+// AppliesItself tells whether the change is one an agent may make without
+// a person (E-95, E-205): a restart, or an update to another version or
+// with other resources, which the operator's snapshot and rollback bring
+// back. Configuration (env, files, chart values) waits: it can open an
+// app to more people or reach outside the cell, and the API cannot tell.
+// Anything else, and anything it cannot read, waits for a person too.
+func (s ChangeRequestSpec) AppliesItself() bool {
+	if s.Replace != nil || s.Manifest != nil {
+		return false
+	}
+	switch s.Action {
+	case "restart":
+		return s.Patch == nil
+	case "update":
+		// A check that fails after the app was healthy rolls the data back
+		// over what people wrote since: a person decides on that.
+		return s.Patch != nil && len(s.Checks) == 0 && patchWithin(s.Patch.Raw, selfApplying)
+	}
+	return false
+}
+
+// HasData tells whether the app keeps data of its own: a database,
+// volumes, or a chart (whose volumes show only once it runs).
+func (a *App) HasData() bool {
+	return a.Spec.Needs.Database != nil || len(a.Spec.Needs.Volumes) > 0 || a.Spec.Source.Helm != nil
+}
+
+// NeedsPerson reports whether a person decides on a change that applies
+// itself by its kind (E-205), as the app, as it is or after the change's
+// merge patch (nil for none), may end up where no rollback brings it back
+// or its configuration changes too. New pods can start a newer
+// image than the one that ran: an image app on an unpinned `latest` tag,
+// which Kubernetes pulls again on every start. A patch that does not
+// apply, a tag with a placeholder other than the version, or an update of
+// a chart, whose images show only once it runs, or of an image app whose
+// repository holds a placeholder, which may name another image then,
+// counts as one. So does a patch of more than the title or resources of an
+// app with data: a new version may migrate the data on start, and the old
+// one may not run on it again; and a new version of an app whose templates
+// read the version or digest outside the image tags, which changes its
+// configuration with it. Any change of a chart app waits: a restart may
+// drop what one of its workloads keeps only in memory (a queue without
+// persistence), which the platform cannot see.
+func (a *App) NeedsPerson(patch *apiextensionsv1.JSON) bool {
+	if a.Spec.Source.Helm != nil || pullsLatest(a.Spec) {
+		return true
+	}
+	if patch == nil {
+		return false
+	}
+	if a.HasData() && !patchWithin(patch.Raw, keepsData) {
+		return true
+	}
+	raw, err := json.Marshal(a.Spec)
+	if err == nil {
+		raw, err = jsonpatch.MergePatch(raw, patch.Raw)
+	}
+	var next AppSpec
+	if err != nil || json.Unmarshal(raw, &next) != nil || pullsLatest(next) || next.Source.Helm != nil {
+		return true
+	}
+	if (next.Version != a.Spec.Version || next.Digests[next.Version] != a.Spec.Digests[a.Spec.Version]) && rendersVersion(a.Spec) {
+		return true
+	}
+	src := next.Source.Image
+	return src != nil && (strings.Contains(src.Repository, "{{") ||
+		slices.ContainsFunc(src.Containers, func(c Container) bool { return strings.Contains(c.Repository, "{{") }))
+}
+
+func pullsLatest(s AppSpec) bool {
+	src := s.Source.Image
+	if src == nil {
+		return false
+	}
+	tag := src.Tag
+	if tag == "" {
+		tag = s.Version
+	}
+	return floats(tag, s.Version) && s.Digests[s.Version] == "" ||
+		slices.ContainsFunc(src.Containers, func(c Container) bool { return c.Tag != "" && floats(c.Tag, s.Version) })
+}
+
+// RunsLatest reports whether one of the pod specs (of pods or of workload
+// templates) has an image without a digest on the `latest` tag or none,
+// which a new pod pulls again (E-205), or one pulled Always, which a
+// workload keeps after an update drops the digest: it covers what a chart
+// renders, which the app's spec does not show.
+func RunsLatest(specs ...corev1.PodSpec) bool {
+	for _, p := range specs {
+		for _, c := range append(slices.Clone(p.InitContainers), p.Containers...) {
+			name := c.Image[strings.LastIndex(c.Image, "/")+1:]
+			tag, tagged := "", strings.Contains(name, ":")
+			if tagged {
+				tag = name[strings.LastIndex(name, ":")+1:]
+			}
+			if !strings.Contains(c.Image, "@") && (!tagged || tag == "latest") || c.ImagePullPolicy == corev1.PullAlways {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// rendersVersion tells whether a template outside the image tags may read
+// the app's version or digest: any but a plain field other than those.
+func rendersVersion(s AppSpec) bool {
+	if src := s.Source.Image; src != nil {
+		img := *src
+		img.Tag, img.Containers = "", slices.Clone(src.Containers)
+		for i := range img.Containers {
+			img.Containers[i].Tag = ""
+		}
+		s.Source.Image = &img
+	}
+	raw, err := json.Marshal(s)
+	if err != nil {
+		return true
+	}
+	for _, m := range templateAction.FindAllSubmatch(raw, -1) {
+		f := string(m[1])
+		if !plainField.MatchString(f) || f == ".app" || f == ".app.version" || f == ".app.digest" {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	templateAction = regexp.MustCompile(`\{\{-?\s*(.*?)\s*-?\}\}`)
+	plainField     = regexp.MustCompile(`^(\.[A-Za-z_][A-Za-z0-9_]*)+$`)
+)
+
+// versionPlaceholder is the app's version in a template ({{ .app.version }}).
+var versionPlaceholder = regexp.MustCompile(`\{\{-?\s*\.app\.version\s*-?\}\}`)
+
+// floats tells whether an image tag, its version filled in, is `latest` or
+// holds a placeholder the version does not fill.
+func floats(tag, version string) bool {
+	// The renderer may trim what is left around it ({{ .app.version -}}).
+	tag = strings.TrimSpace(versionPlaceholder.ReplaceAllLiteralString(tag, version))
+	return tag == "latest" || strings.Contains(tag, "{{")
+}
+
+// selfApplying is what an update may patch on its own: true for a field
+// taken whole, a map for an object whose fields count one by one. Not the
+// chart, its repository or the image (as unreviewed as a new manifest),
+// needs and subdomain (they can cost money or reach outside), access
+// (rights), the health check (it decides on the rollback), owner, tools
+// for assistants, backups or architectures.
+// keepsData is what an update of an app with data may patch on its own:
+// neither changes the image the data was written by.
+var keepsData = map[string]any{
+	"title":  true,
+	"source": map[string]any{"image": map[string]any{"resources": true}},
+}
+
+var selfApplying = map[string]any{
+	"version": true, "digests": true, "title": true,
+	"source": map[string]any{
+		"helm":  map[string]any{"version": true},
+		"image": map[string]any{"tag": true, "resources": true},
+	},
+}
+
+// patchWithin tells whether the merge patch raw is an object that sets
+// only fields of allowed.
+func patchWithin(raw json.RawMessage, allowed map[string]any) bool {
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return false
+	}
+	for k, v := range obj {
+		switch a := allowed[k].(type) {
+		case bool:
+		case map[string]any:
+			if !patchWithin(v, a) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // Check is what a change must show beyond the health check, for a span

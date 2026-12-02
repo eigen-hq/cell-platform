@@ -82,9 +82,10 @@ spec:
                 default:
                   required: true
                 description: |-
-                  Approval is required before anything changes (A-10). Only the
-                  platform API decides, in a call of its own, and records who decided
-                  (admission policy cell-change-approval).
+                  Approval is required before anything changes. Only the platform API
+                  decides, in a call of its own or by a policy when it records the
+                  change (E-95), and records who decided (admission policy
+                  cell-change-approval).
                 properties:
                   appUID:
                     description: |-

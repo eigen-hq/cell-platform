@@ -267,8 +267,9 @@ func TestChangeApproval(t *testing.T) {
 	ctx := context.Background()
 	admin := tc.adminAPI(t)
 	// The cell's own agent would claim the same task; this one runs no pod.
+	// It asks first, so even its title-only update waits for a person (E-205).
 	tc.pauseAgent(t, "ops")
-	agent := tc.agentAccount(t, "e2e", cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"whoami"}, Tools: []string{"updateApp", "getChange"}, Paused: true})
+	agent := tc.agentAccount(t, "e2e", cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"whoami"}, Tools: []string{"updateApp", "getChange"}, Paused: true, AskFirst: []string{"update"}})
 	if got := field(agent.do(t, http.MethodGet, "/v0/whoami", nil, http.StatusOK), "role"); got != "agent" {
 		t.Fatalf("agent role %v", got)
 	}

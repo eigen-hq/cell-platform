@@ -420,6 +420,45 @@ func TestChangeRequests(t *testing.T) {
 	diagnosed(t, "ledger", "update-bad")
 }
 
+// An update that applied itself and fails puts the previous spec back but
+// keeps the data; when that spec does not come up either, the change fails
+// and leaves the restore to a person (E-205).
+func TestSelfAppliedRollbackKeepsData(t *testing.T) {
+	ctx := context.Background()
+	app := readyDataApp(t, "quill")
+	defer removeApp(t, app)
+	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "quill-auto"},
+		Spec: cellv1.ChangeRequestSpec{
+			App: "quill", Action: "update", Requester: cellv1.Requester{Kind: "Agent", Name: "ops"}, Reason: "update",
+			Patch:    &apiextensionsv1.JSON{Raw: []byte(`{"source":{"image":{"resources":{"limits":{"memory":"64Mi"}}}}}`)},
+			Approval: cellv1.Approval{Required: true, Decision: "Approved", By: cellv1.PolicyAutonomy},
+		}}
+	if err := k8s.Create(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	completeBackup(t, "app-quill", "quill-auto-pre", "pre-q", "snap-q")
+	healthStarted(t, "quill-auto")
+	skew.Store(int64(2 * time.Minute)) // past the app's health timeout
+	defer skew.Store(0)
+	eventually(t, func() error {
+		var a cellv1.App
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "quill"}, &a)
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "quill-auto"}, cr)
+		if a.Spec.Source.Image.Resources.Limits != nil || cr.Status.Restore != "none" || !strings.Contains(cr.Status.Message, "the data stays, backup quill-auto-pre") {
+			return fmt.Errorf("app limits %v, restore %q, %s", a.Spec.Source.Image.Resources.Limits, cr.Status.Restore, cr.Status.Message)
+		}
+		return nil
+	})
+	skew.Store(int64(2*time.Minute + fluxGrace + 2*time.Minute)) // past Flux's grace and the previous spec's window
+	failed := changePhase(t, "quill-auto", cellv1.RunFailed)
+	if !strings.Contains(failed.Status.Message, "not healthy either") {
+		t.Errorf("message %q", failed.Status.Message)
+	}
+	if err := k8s.Get(ctx, client.ObjectKey{Name: "quill-auto-rollback"}, &cellv1.Restore{}); !apierrors.IsNotFound(err) {
+		t.Errorf("data restored: %v", err)
+	}
+}
+
 // diagnosed waits for the operator's diagnose task for app whose input
 // names cause.
 func diagnosed(t *testing.T, app, cause string) {

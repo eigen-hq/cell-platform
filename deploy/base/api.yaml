@@ -31,10 +31,10 @@ rules:
     resources: [namespaces]
     verbs: [get]
   # Tasks for agents: created by admins, claimed, recorded and finished by
-  # agents through the API.
+  # agents through the API; patched to mark an assistant's reply (E-205).
   - apiGroups: [cell.internal]
     resources: [tasks]
-    verbs: [get, list, watch, create]
+    verbs: [get, list, watch, create, patch]
   - apiGroups: [cell.internal]
     resources: [tasks/status]
     verbs: [update]

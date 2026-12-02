@@ -114,15 +114,18 @@ type DeployStart struct {
 	AppUID string `json:"appUID,omitempty"`
 }
 
-// Deciders by rule (E-190, E-192): a change recorded already decided by
-// one of them names it as Approval.By. Only the API and the operator may
-// record one (policy cell-change-approval), and the operator runs it only
-// on a personal app.
+// Deciders by rule (E-190, E-192, E-205): a change recorded already
+// decided by one of them names it as Approval.By. Only the API and the
+// operator may record one (policy cell-change-approval), and the operator
+// checks the change again before it runs.
 const (
 	// PolicyPersonal decides a person's own change to their personal app.
 	PolicyPersonal = "policy:personal"
 	// PolicyExpiry removes a personal app nobody used for 14 days.
 	PolicyExpiry = "policy:expiry"
+	// PolicyAutonomy decides an agent's change the operator can undo
+	// (ChangeRequestSpec.AppliesItself).
+	PolicyAutonomy = "policy:autonomy"
 )
 
 // Stages of a deploy.

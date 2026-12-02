@@ -163,7 +163,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			}
 			return wait, nil
 		}
-		if !hasData(&app) {
+		if !app.HasData() {
 			return fail("app " + app.Name + " has no data to restore")
 		}
 		// The app writes its backup credentials; a restore that paused it
