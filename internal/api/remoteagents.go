@@ -73,11 +73,7 @@ type remoteAgentView struct {
 
 func remoteView(ra *cellv1.RemoteAgent, creds map[string]remoteCred) remoteAgentView {
 	c, ok := creds[ra.Name]
-	agents := ra.Spec.Agents
-	if agents == nil {
-		agents = []string{}
-	}
-	return remoteAgentView{Name: ra.Name, URL: ra.Spec.URL, Description: ra.Spec.Description, Agents: agents,
+	return remoteAgentView{Name: ra.Name, URL: ra.Spec.URL, Description: ra.Spec.Description, Agents: orEmpty(ra.Spec.Agents),
 		Credential: ok && c.URL == ra.Spec.URL}
 }
 
