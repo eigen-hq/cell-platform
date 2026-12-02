@@ -262,6 +262,32 @@ func TestWithholdSecretData(t *testing.T) {
 			t.Errorf("WithholdSecrets leaks with CRLF: %q", got)
 		}
 	}
+	// A structured log line: a list under a name of a secret, a URL whose
+	// slashes JSON escapes, name/value entries with a field between.
+	for _, c := range []struct{ in, secret string }{
+		{`{"msg":"a\nb","allowedTokens":["hunter2","hunter3"]}`, "hunter"},
+		{`{"dsn":"postgres:\/\/app:hunter2@db:5432\/app"}`, "hunter"},
+		{`{"msg":"a\nb","env":[{"name":"FOO_KEY","source":"env","value":"` + sampleRandom + `"}]}`, sampleRandom},
+		{`{"msg":"a\nb","env":[{"name":"DB_PASSWORD","source":"env","value":924618}]}`, "924618"},
+		{`{"message":"password: hunter2","stack":"a\nb"}`, "hunter"},
+		{`{"message":"password: hunter2"}`, "hunter"},
+		{`{"key":"9f8Kq2Lm4Z\/t7XwPb3Rv6Yn1Hc5==","stack":"a\nb"}`, "t7XwPb3Rv6"},
+		{`{"pat":"` + sampleAirPAT + `","stack":"a\nb"}`, sampleAirPAT[3:]},
+		// One in a Secret keeps its place in the YAML.
+		{"kind: Secret\nstringData:\n  config.json: |\n    " + `{"password":"hunter2","note":"a\nb"}` + "\n  user: hunter3\n", "hunter"},
+		// A key logged one line per record; a keyword in a withheld value.
+		{`{"msg":"-----BEGIN PRIVATE KEY` + `-----"}` + "\n" + `{"msg":"` + sampleRandom + `"}` + "\n" + `{"msg":"-----END PRIVATE KEY` + `-----"}`, sampleRandom},
+		{`{"secretName":"sourcegraph","value":"` + strings.Repeat("3f9a0c7e1b", 4) + `"}`, "3f9a0c7e1b"},
+	} {
+		if got, _ := WithholdSecrets(c.in); strings.Contains(got, c.secret) {
+			t.Errorf("WithholdSecrets leaks from a JSON line: %q", got)
+		}
+	}
+	// A key a logger clipped inside one field takes only that field.
+	clipped := `{"key":"-----BEGIN PRIVATE KEY` + `-----\n` + sampleRandom + `"}` + "\n" + `{"msg":"next"}`
+	if got, _ := WithholdSecrets(clipped); got != `{"key":"<withheld private key>"}`+"\n"+`{"msg":"next"}` {
+		t.Errorf("WithholdSecrets on a clipped key in a JSON line = %q", got)
+	}
 	// A curl command's header five lines on, past a long body.
 	curl := "curl -X POST https://example.org/v1 \\\n  -d '{\"q\":\"" + strings.Repeat("a", 2000) + "\"}' \\\n  -H \"Authorization: Bearer " + sampleRandom + "\"\n"
 	if got, _ := WithholdSecrets(curl); strings.Contains(got, sampleRandom) {
