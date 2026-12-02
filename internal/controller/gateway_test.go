@@ -68,12 +68,6 @@ func TestGatewayConfig(t *testing.T) {
 				}
 			}
 			Policies struct {
-				JWTAuth struct {
-					Mode, Issuer  string
-					PreserveToken bool
-					Audiences     []string
-					JWKS          struct{ URL string }
-				} `json:"jwtAuth"`
 				MCPAuthentication struct {
 					Mode, Issuer, ClientID string
 					Audiences              []string
@@ -117,7 +111,7 @@ func TestGatewayConfig(t *testing.T) {
 	for i, app := range []string{"journal", "notes"} {
 		r := conf.Routes[i+1]
 		if !slices.Equal(r.Gateways, []string{"agents"}) || r.Matches[0].Path.Exact != "/apps/"+app+"/mcp" ||
-			len(r.Backends[0].MCP.Targets) != 1 || r.Backends[0].MCP.Targets[0].Name != app || r.Policies.JWTAuth.Mode != "" ||
+			len(r.Backends[0].MCP.Targets) != 1 || r.Backends[0].MCP.Targets[0].Name != app || r.Policies.MCPAuthentication.Mode != "" ||
 			r.Backends[0].MCP.StatefulMode != "stateless" || r.Backends[0].MCP.PrefixMode != "conditional" {
 			t.Errorf("route for %s: %+v", app, r)
 		}
@@ -146,11 +140,9 @@ func TestGatewayConfig(t *testing.T) {
 		t.Errorf("backend modes: %+v", backend)
 	}
 	issuer, jwks := "https://auth.cell.test/application/o/cell-mcp/", "http://authentik-server.cell-system.svc.cluster.local/application/o/cell-mcp/jwks/"
-	jwt := route.Policies.JWTAuth
-	if jwt.Mode != "permissive" || !jwt.PreserveToken || jwt.Issuer != issuer || !slices.Equal(jwt.Audiences, []string{"cell-mcp"}) || jwt.JWKS.URL != jwks {
-		t.Errorf("jwt: %+v", jwt)
-	}
-	// The login check refuses what the claims reader lets through.
+	// The login check is the route's only token check: the gateway turns
+	// it into a jwtAuth, which a jwtAuth of the route's own would replace
+	// (the strict decode above refuses one).
 	login := route.Policies.MCPAuthentication
 	if login.Mode != "strict" || login.Issuer != issuer || !slices.Equal(login.Audiences, []string{"cell-mcp"}) || login.JWKS.URL != jwks ||
 		login.Provider.Authentik == nil || login.ClientID != "cell-mcp" || login.ResourceMetadata.Resource != "https://mcp.cell.test/mcp" ||

@@ -8,10 +8,12 @@ import (
 // Deploy is one way an app arrives, from what a person dropped in the box to
 // a running app (E-186): the API writes its spec, the operator its status.
 // It never writes an App: every install and update is a ChangeRequest.
+// Its singular is appdeploy: as deploy, kubectl would read deploy/<name>
+// as this resource, not as a Deployment.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:resource:scope=Cluster,singular=appdeploy
 // +kubebuilder:printcolumn:name="Input",type=string,JSONPath=`.spec.input.kind`
 // +kubebuilder:printcolumn:name="Stage",type=string,JSONPath=`.status.stage`
 // +kubebuilder:printcolumn:name="App",type=string,JSONPath=`.status.app`
