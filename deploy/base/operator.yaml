@@ -25,6 +25,13 @@ rules:
   - apiGroups: [cell.internal]
     resources: [tasks/status]
     verbs: [update]
+  # A deploy's way to a running app (E-186): its spec is the API's.
+  - apiGroups: [cell.internal]
+    resources: [deploys]
+    verbs: [get, list, watch]
+  - apiGroups: [cell.internal]
+    resources: [deploys/status]
+    verbs: [update]
   # The cell's agents (E-97): their Secrets and Deployments belong to them.
   - apiGroups: [cell.internal]
     resources: [agents]
@@ -286,6 +293,39 @@ subjects:
     name: cell-operator
     namespace: cell-system
 ---
+# What people enter for their apps (E-199): the API writes it, the
+# operator reads it into the app's namespace and deletes it with the app.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cell-credentials
+  labels:
+    app.kubernetes.io/part-of: cell
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cell-operator-credentials
+  namespace: cell-credentials
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cell-operator-credentials
+  namespace: cell-credentials
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cell-operator-credentials
+subjects:
+  - kind: ServiceAccount
+    name: cell-operator
+    namespace: cell-system
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -387,6 +427,20 @@ spec:
             # The cache of every app that declares needs.cache.
             - name: VALKEY_IMAGE
               value: valkey/valkey:${VALKEY_VERSION}
+            # Fetch and build Jobs (E-188): git and BuildKit, Railpack's
+            # planner and frontend, the platform image for moving sources
+            # and images, and the builder's account in the cell's registry.
+            - name: BUILDKIT_IMAGE
+              value: moby/buildkit:${BUILDKIT_VERSION}
+            - name: RAILPACK_IMAGE
+              value: ghcr.io/railwayapp/railpack-frontend:${RAILPACK_VERSION}
+            - name: SOURCE_IMAGE
+              value: "${OPERATOR_IMAGE}"
+            - name: REGISTRY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: registry-builder
+                  key: password
             - name: AUTHENTIK_TOKEN
               valueFrom:
                 secretKeyRef:

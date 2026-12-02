@@ -21,6 +21,9 @@ import (
 const (
 	followTask     = "Task"
 	followDiagnose = "Diagnose"
+	// followDeploy: a deploy recorded the change and tells its person how
+	// it went (E-197); nobody else hears of it.
+	followDeploy = "Deploy"
 	// operatorName is who the platform's news is by.
 	operatorName = "cell-operator"
 	// followWait is how often the operator looks again while the task's
@@ -75,6 +78,12 @@ func news(cr *cellv1.ChangeRequest) string {
 		s = strings.ToValidUTF8(s[:maxNews], "")
 	}
 	return s
+}
+
+// followed says whether the one who proposed cr hears how it went: its
+// task (E-109) or its deploy (E-197). Diagnose tasks leave it alone.
+func followed(cr *cellv1.ChangeRequest) bool {
+	return cr.Status.FollowedBy == followTask || cr.Status.FollowedBy == followDeploy
 }
 
 // tellRejected wakes the task that proposed cr, which a person rejected, once
@@ -164,12 +173,16 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 		paused = a.Spec.Paused
 	}
 	busy := t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending || t.Status.Phase == cellv1.RunRunning
+	// A deploy's packer may ask its person on the way; the deploy shows the
+	// question and the news waits for the answer (E-187).
+	deploy := cr.Labels[cellv1.LabelDeploy] != ""
 	why, wait, answered := "", time.Duration(0), false
 	switch {
 	case gone:
 		why = "task " + cr.Spec.Task + " is gone"
-	case t.Spec.Kind == "package":
-		// Its agent installs and cannot repair what it installed.
+	case t.Spec.Kind == "package" && t.Labels[cellv1.LabelDeploy] == "":
+		// Its agent installs and cannot repair what it installed; a
+		// deploy's packer writes the next manifest instead (E-187).
 		why = "package task " + t.Name + " hands its app on"
 	case t.Status.Received[cr.Name] == told:
 		// The API recorded the receipt for this news; a person's reply and
@@ -177,6 +190,8 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 		answered = true
 	case holds && t.Status.Phase == cellv1.RunFailed:
 		why = "task " + t.Name + " ended without an answer to the news"
+	case deploy && t.Status.Phase == cellv1.RunWaitingForInput && t.Status.Stopped == nil:
+		return ctrl.Result{RequeueAfter: followWait}, nil
 	case holds && t.Status.Phase == cellv1.RunWaitingForInput:
 		why = "task " + t.Name + " asked a person instead of answering the news"
 	case paused:
@@ -208,7 +223,11 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 			wait = followWait
 		}
 	}
-	if why != "" {
+	if why != "" && deploy {
+		// The deploy tells its person, who decides what comes next (E-197).
+		logf.FromContext(ctx).Info("change goes back to its deploy", "change", cr.Name, "why", why)
+		cr.Status.FollowedBy = followDeploy
+	} else if why != "" {
 		logf.FromContext(ctx).Info("change goes to diagnose tasks", "change", cr.Name, "why", why)
 		cr.Status.FollowedBy = followDiagnose
 		// The tasks come first: a status written without them would not

@@ -14,6 +14,7 @@ if ! k3d cluster get "$CELL_NAME" >/dev/null 2>&1; then
     -p "127.0.0.1:80:80@loadbalancer" -p "127.0.0.1:443:443@loadbalancer" \
     --api-port 127.0.0.1:6550 \
     --k3s-arg "--disable=metrics-server@server:*" \
+    --registry-config <(printf 'mirrors:\n  apps.cell.internal:\n    endpoint:\n      - http://10.43.0.50:5000\n') \
     --kubeconfig-update-default=false --kubeconfig-switch-context=false \
     --wait
 fi
@@ -25,7 +26,7 @@ chmod 600 "$KUBECONFIG"
 # bridge (and with it every app pod).
 root=$(cd "$here/.." && pwd)
 source "$here/lib.sh"
-OPERATOR_IMAGE=$(build_image cell-operator operator "$root" "$CELL_NAME" api catalog cmd/operator cmd/api cmd/agent internal console deploy/deploy.go deploy/node.sh deploy/ui.sh deploy/versions.env Dockerfile go.mod go.sum)
+OPERATOR_IMAGE=$(build_image cell-operator operator "$root" "$CELL_NAME" api catalog cmd/operator cmd/api cmd/agent cmd/names cmd/source internal console deploy/deploy.go deploy/node.sh deploy/ui.sh deploy/versions.env Dockerfile go.mod go.sum)
 BRIDGE_IMAGE=$(build_image cell-bridge bridge "$root" "$CELL_NAME" cmd/bridge Dockerfile go.mod go.sum)
 export OPERATOR_IMAGE BRIDGE_IMAGE
 

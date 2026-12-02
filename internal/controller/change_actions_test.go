@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,93 @@ func TestInstallAndRemoveChanges(t *testing.T) {
 		return nil
 	})
 
+	// A patch made against another generation of the app does not run.
+	stale := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "update-inst-stale",
+		Annotations: map[string]string{cellv1.AnnotationAppGeneration: strconv.FormatInt(app.Generation+1, 10)}},
+		Spec: cellv1.ChangeRequestSpec{App: "inst", Action: "update", Patch: rawJSON(t, map[string]string{"version": "2.0"}),
+			Requester: cellv1.Requester{Kind: "Human", Name: "alice"}, Approval: cellv1.Approval{Required: true, Decision: "Approved", By: "bob"}}}
+	if err := k8s.Create(ctx, stale); err != nil {
+		t.Fatal(err)
+	}
+	if got := changePhase(t, "update-inst-stale", cellv1.RunFailed); !strings.Contains(got.Status.Message, "changed after") || got.Status.PreviousSpec != nil || got.Status.Backup != "" {
+		t.Errorf("stale update: %s", got.Status.Message)
+	}
+	// Nor one made for another app under the name, at the same generation.
+	_ = k8s.Get(ctx, client.ObjectKey{Name: "inst"}, &app)
+	other := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "update-inst-other",
+		Annotations: map[string]string{cellv1.AnnotationAppGeneration: strconv.FormatInt(app.Generation, 10), cellv1.AnnotationAppUID: "removed"}},
+		Spec: cellv1.ChangeRequestSpec{App: "inst", Action: "update", Patch: rawJSON(t, map[string]string{"version": "2.0"}),
+			Requester: cellv1.Requester{Kind: "Human", Name: "alice"}, Approval: cellv1.Approval{Required: true, Decision: "Approved", By: "bob"}}}
+	if err := k8s.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	if got := changePhase(t, "update-inst-other", cellv1.RunFailed); !strings.Contains(got.Status.Message, "not the one") || got.Status.PreviousSpec != nil || got.Status.Backup != "" {
+		t.Errorf("other app's update: %s", got.Status.Message)
+	}
+	// Nor does one whose snapshot an edit of the app overtook before the
+	// spec was written: the edit stays.
+	moved := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "update-inst-moved"},
+		Spec: cellv1.ChangeRequestSpec{App: "inst", Action: "update", Patch: rawJSON(t, map[string]string{"version": "3.0"}),
+			Requester: cellv1.Requester{Kind: "Human", Name: "alice"}, Approval: cellv1.Approval{Required: true}}}
+	if err := k8s.Create(ctx, moved); err != nil {
+		t.Fatal(err)
+	}
+	changePhase(t, "update-inst-moved", cellv1.RunWaitingForApproval)
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKey{Name: "inst"}, &app); err != nil {
+			return err
+		}
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "update-inst-moved"}, moved)
+		moved.Status.Backup, moved.Status.PreviousSpec, moved.Status.BaseGeneration = "none", rawJSON(t, app.Spec), app.Generation
+		return k8s.Status().Update(ctx, moved)
+	})
+	eventually(t, func() error {
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "inst"}, &app)
+		app.Spec.Health.TimeoutSeconds = 90
+		return k8s.Update(ctx, &app)
+	})
+	eventually(t, func() error {
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "update-inst-moved"}, moved)
+		moved.Spec.Approval.Decision, moved.Spec.Approval.By = "Approved", "bob"
+		return k8s.Update(ctx, moved)
+	})
+	if got := changePhase(t, "update-inst-moved", cellv1.RunFailed); !strings.Contains(got.Status.Message, "changed after") {
+		t.Errorf("overtaken update: %s", got.Status.Message)
+	}
+	if err := k8s.Get(ctx, client.ObjectKey{Name: "inst"}, &app); err != nil || app.Spec.Version != "1.0" || app.Spec.Health.TimeoutSeconds != 90 {
+		t.Errorf("the edit was overwritten: %v %s %d", err, app.Spec.Version, app.Spec.Health.TimeoutSeconds)
+	}
+	// Nor one whose spec another writer made what the change would make:
+	// the change does not take that edit for its own.
+	equal := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "update-inst-equal"},
+		Spec: cellv1.ChangeRequestSpec{App: "inst", Action: "update", Patch: rawJSON(t, map[string]string{"version": "4.0"}),
+			Requester: cellv1.Requester{Kind: "Human", Name: "alice"}, Approval: cellv1.Approval{Required: true}}}
+	if err := k8s.Create(ctx, equal); err != nil {
+		t.Fatal(err)
+	}
+	changePhase(t, "update-inst-equal", cellv1.RunWaitingForApproval)
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKey{Name: "inst"}, &app); err != nil {
+			return err
+		}
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "update-inst-equal"}, equal)
+		equal.Status.Backup, equal.Status.PreviousSpec, equal.Status.BaseGeneration = "none", rawJSON(t, app.Spec), app.Generation
+		return k8s.Status().Update(ctx, equal)
+	})
+	eventually(t, func() error {
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "inst"}, &app)
+		app.Spec.Version = "4.0"
+		return k8s.Update(ctx, &app)
+	})
+	eventually(t, func() error {
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "update-inst-equal"}, equal)
+		equal.Spec.Approval.Decision, equal.Spec.Approval.By = "Approved", "bob"
+		return k8s.Update(ctx, equal)
+	})
+	if got := changePhase(t, "update-inst-equal", cellv1.RunFailed); !strings.Contains(got.Status.Message, "changed after") {
+		t.Errorf("another writer's equal spec: %s", got.Status.Message)
+	}
+
 	// An app without data is removed without a backup; its namespace stays.
 	approvedChange(t, "remove-inst", cellv1.ChangeRequestSpec{App: "inst", Action: "remove", Reason: "not needed"})
 	gone(t, &app)
@@ -122,6 +210,75 @@ func TestInstallAndRemoveChanges(t *testing.T) {
 	if err := k8s.Get(ctx, client.ObjectKey{Name: "app-inst"}, &ns); err != nil || !ns.DeletionTimestamp.IsZero() || ns.Labels[cellv1.LabelRetained] != "true" {
 		t.Errorf("namespace not retained: %v %v", err, ns.Labels)
 	}
+}
+
+// A change of a Helm value past a float's precision applies: the operator
+// compares numbers as written (E-195).
+func TestChangeKeepsNumbersExact(t *testing.T) {
+	ctx := context.Background()
+	app := &cellv1.App{
+		ObjectMeta: metav1.ObjectMeta{Name: "num"},
+		Spec: cellv1.AppSpec{
+			Version: "1",
+			Source: cellv1.Source{Helm: &cellv1.HelmSource{Repo: "https://charts.example.org", Chart: "num", Version: "1.0.0",
+				Values: &apiextensionsv1.JSON{Raw: []byte(`{"n":9007199254740992}`)}}},
+			Access: cellv1.Access{Subdomain: "num", Port: 80, Auth: cellv1.Auth{Mode: "none"}},
+			Backup: cellv1.BackupPolicy{Schedule: "none"},
+		},
+	}
+	if err := k8s.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	defer removeApp(t, app)
+	approvedChange(t, "update-num", cellv1.ChangeRequestSpec{App: "num", Action: "update", Reason: "tune",
+		Patch: &apiextensionsv1.JSON{Raw: []byte(`{"source":{"helm":{"values":{"n":9007199254740993}}}}`)}})
+	completeBackup(t, "app-num", "update-num-pre", "", "snap-num")
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKey{Name: "num"}, app); err != nil {
+			return err
+		}
+		if got := string(app.Spec.Source.Helm.Values.Raw); !strings.Contains(got, "9007199254740993") {
+			return fmt.Errorf("values %s", got)
+		}
+		return nil
+	})
+
+	// A whole spec writes a null, which a merge patch removes. Its own
+	// app: the change above holds this one until its health check ends.
+	nul := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "numnull"}, Spec: *app.Spec.DeepCopy()}
+	nul.Spec.Access.Subdomain = "numnull"
+	if err := k8s.Create(ctx, nul); err != nil {
+		t.Fatal(err)
+	}
+	defer removeApp(t, nul)
+	whole := nul.Spec.DeepCopy()
+	whole.Source.Helm.Values = &apiextensionsv1.JSON{Raw: []byte(`{"n":1,"k":null}`)}
+	raw, err := json.Marshal(whole)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvedChange(t, "update-numnull", cellv1.ChangeRequestSpec{App: "numnull", Action: "update", Reason: "tune",
+		Patch: &apiextensionsv1.JSON{Raw: []byte(`{"source":{"helm":{"values":{"n":1,"k":null}}}}`)}, Replace: &apiextensionsv1.JSON{Raw: raw}})
+	var cr cellv1.ChangeRequest
+	if err := k8s.Get(ctx, client.ObjectKey{Name: "update-numnull"}, &cr); err != nil {
+		t.Fatal(err)
+	}
+	base := client.MergeFrom(cr.DeepCopy())
+	cr.Spec.Replace = &apiextensionsv1.JSON{Raw: []byte(`{"x":1}`)}
+	if err := k8s.Patch(ctx, &cr, base); !apierrors.IsInvalid(err) {
+		t.Errorf("an approved change's replace changed: %v", err)
+	}
+	completeBackup(t, "app-numnull", "update-numnull-pre", "", "snap-numnull")
+	app = nul
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKey{Name: "numnull"}, app); err != nil {
+			return err
+		}
+		if got := string(app.Spec.Source.Helm.Values.Raw); !sameJSON([]byte(got), []byte(`{"n":1,"k":null}`)) {
+			return fmt.Errorf("values %s", got)
+		}
+		return nil
+	})
 }
 
 // Removing with deleteData backs the app up, removes it and then
@@ -1044,6 +1201,32 @@ func TestApprovalWithinScope(t *testing.T) {
 		t.Fatal("the app kept its UID")
 	}
 	refused(approved("scoped-replaced", "restart", "", decided, "sales"), "was installed again after lena approved")
+
+	// An admin's approval pins nothing; a deploy's update still changes
+	// only the app the deploy pins (E-195).
+	dep := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-scoped"}, Spec: cellv1.DeploySpec{
+		Input: cellv1.DeployInput{Kind: "image", URL: "ghcr.io/o/scoped"}, Cancelled: true, CancelledBy: "admin", Requester: cellv1.Requester{Kind: "Human", Name: "admin"},
+		Start: &cellv1.DeployStart{By: "admin", At: metav1.Now(), Name: "scoped", Mode: "company", AppUID: string(decided)}}}
+	if err := k8s.Create(ctx, dep); err != nil {
+		t.Fatal(err)
+	}
+	// Cancelled first: a deploy that ended takes back no change.
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(dep), dep); err != nil {
+			return err
+		}
+		if dep.Status.Stage != cellv1.DeployCancelled {
+			return fmt.Errorf("deploy %s", dep.Status.Stage)
+		}
+		return nil
+	})
+	pinned := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-scoped-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-scoped"}},
+		Spec: cellv1.ChangeRequestSpec{App: "scoped", Action: "update", Patch: &apiextensionsv1.JSON{Raw: []byte(`{"version":"2"}`)},
+			Requester: cellv1.Requester{Kind: "Human", Name: "admin"}, Approval: cellv1.Approval{Required: true, Decision: "Approved", By: "admin"}}}
+	if err := k8s.Create(ctx, pinned); err != nil {
+		t.Fatal(err)
+	}
+	refused(pinned, "is not the one deploy dep-scoped updates")
 }
 
 // A restart is a change without backup or rollback: every Deployment and
@@ -1180,4 +1363,48 @@ func TestRestartChange(t *testing.T) {
 		t.Errorf("change log %q", failed.Status.Message)
 	}
 	skew.Store(0)
+}
+
+// An install counts as running before it creates its app: a deploy that
+// takes the change back as it read it while it waited then fails, so no
+// app stays behind a deleted change.
+func TestInstallStartsBeforeItsApp(t *testing.T) {
+	ctx := context.Background()
+	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "install-memo", Finalizers: []string{changeFinalizer}},
+		Spec: cellv1.ChangeRequestSpec{App: "memo", Action: actionInstall, Patch: rawJSON(t, plainSpec("memo")),
+			Approval: cellv1.Approval{Required: true, Decision: "Approved", By: "admin"}}}
+	c := fakeClient(k8s.Scheme(), cr)
+	r := &ChangeReconciler{Client: c}
+	var waited cellv1.ChangeRequest
+	if err := c.Get(ctx, client.ObjectKeyFromObject(cr), &waited); err != nil {
+		t.Fatal(err)
+	}
+	step := func() *cellv1.ChangeRequest {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(cr)}); err != nil {
+			t.Fatal(err)
+		}
+		var got cellv1.ChangeRequest
+		if err := c.Get(ctx, client.ObjectKeyFromObject(cr), &got); err != nil {
+			t.Fatal(err)
+		}
+		return &got
+	}
+	if got := step(); got.Status.Phase != cellv1.RunRunning || got.Status.AppliedAt != nil {
+		t.Fatalf("first pass: %s %q", got.Status.Phase, got.Status.Message)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: "memo"}, &cellv1.App{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the app exists before the change is running: %v", err)
+	}
+	err := c.Delete(ctx, &waited, client.Preconditions{UID: &waited.UID, ResourceVersion: &waited.ResourceVersion})
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("deleting the change as it waited: %v, want a conflict", err)
+	}
+	if got := step(); got.Status.AppliedAt == nil {
+		t.Fatalf("second pass: %s %q", got.Status.Phase, got.Status.Message)
+	}
+	var app cellv1.App
+	if err := c.Get(ctx, client.ObjectKey{Name: "memo"}, &app); err != nil || app.Annotations[lockKey] != "ChangeRequest/install-memo" {
+		t.Fatalf("app after the second pass: %v %v", err, app.Annotations)
+	}
 }

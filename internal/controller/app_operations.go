@@ -239,7 +239,7 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 			// rolls back (E-185) or ends, and is asked about then.
 			a.brokenFollowed = cr.Status.FinishedAt == nil
 			if cr.Spec.Task != "" {
-				a.brokenFollowed = a.brokenFollowed || cr.Status.FollowedBy == followTask
+				a.brokenFollowed = a.brokenFollowed || followed(cr)
 				a.brokenWarned = warnedFor(cr)
 			}
 		}
@@ -282,10 +282,10 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 	}
 	if latest != nil && latest.Status.Phase != cellv1.RunSucceeded {
 		a.failedChange = fmt.Sprintf("change %s: %s (%s)", latest.Name, latest.Status.Phase, latest.Status.Message)
-		a.followed = latest.Status.FollowedBy == followTask
+		a.followed = followed(latest)
 		a.failedWarned = warnedFor(latest)
 	}
-	if newest != nil && newest.Status.Phase != cellv1.RunSucceeded && warnsItself(newest) {
+	if newest != nil && newest.Status.Phase != cellv1.RunSucceeded && (warnsItself(newest) || followed(newest)) {
 		a.failedTask = newest
 	}
 	return a, nil

@@ -81,6 +81,13 @@ Status 2026-11-19: Helm through Flux (E-18), manifest sharpened (`app-manifest.m
 | Login proxy wait outside the deadline (E-75) | envtest `TestLoginProxyWait`, `TestHealthDeadline` | passed; not yet: a real outpost delay on a fresh proxy app (daily run) |
 | Apps of several containers, resources, architectures (E-112) | `go test ./internal/controller -run 'TestExtraContainers\|TestMergeEnv\|TestHelmArchitecture'` | passed (2026-11-29); not yet: a real Compose app with a worker (daily run) |
 | A cache of the app's own (E-111) | `go test ./internal/controller -run 'TestCacheWorkload\|TestRolledOut\|TestCacheRemovalRetries'` | passed (2026-11-29); not yet: a real app on the cache (daily run) |
+| Deploys from an image, personal and company (E-186, E-190, E-194, E-196, E-197) | envtest `go test ./internal/controller -run 'TestDeploy\|TestByPolicy'`; `go test ./deploy -run TestChangeAndDeployPolicies`; `go test ./internal/api -run TestDeploys` | passed (2026-11-30) |
+| Sources and builds in the cell (E-187, E-188, E-198) | `go test ./internal/controller -run 'TestDetect\|TestDeployBuildsFrom\|TestBuildJobLanguage\|TestDeployCompany\|TestRights'`; `go test ./internal/api -run TestUploadDeploy` | unit tests passed (2026-12-01); not yet: a real clone, build and pull on the cell (A-25, A-26, A-28) |
+| Run again and updates from source (E-195) | `go test ./internal/controller -run 'TestDeployRunAgain\|TestByPolicy\|TestApprovalWithinScope'` | unit tests passed (2026-12-01); not yet: a real new commit on the cell |
+| Egress of personal apps (E-191, A-24) | `go test ./internal/controller -run TestPersonalEgress` | unit test passed (2026-12-01); enforcement proven on the test cell (A-24); not yet: the namespace-wide selector (cache pods too, 2026-12-02) on a cell |
+| Credentials only a person knows (E-199) | `go test ./internal/controller -run 'TestDeployWaitsForCredentials\|TestExtraContainers'`; `go test ./internal/api -run TestDeployCredentials` | unit tests passed (2026-12-01); not yet: a run on the cell |
+| Deploys in the console (E-186, E-195, E-199) | console `npm run check`, `unit/deploy.test.ts`; walked on `make console-mock` | passed on the mock (2026-12-01); not yet: cancel, a personal start, *Update from source*, *Make it a company app*, a real cell |
+| Personal apps: owner, namespace, expiry (E-189, E-192) | envtest `go test ./internal/controller -run 'TestDeployImagePersonal\|TestPersonalAppForeignNamespace\|TestExpiry'`; `go test ./internal/authentik -run TestLastUse` | passed (2026-11-30); not yet: the login's sign-in events on the cell (A-27) |
 | Local run times | first installation including image download | custom-build placeholder 10 s, Forgejo about 2 min, Nextcloud about 2 min |
 
 ### Day-2 operations
@@ -240,3 +247,4 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 ## Local development
 
 - For the fast cycle, a local cell (k3s in Docker) has no snapshot-capable storage; everything around snapshots and restore is accepted on a real VM.
+- A local cell made before the registry (E-188) lacks the mirror `apps.cell.internal`: k3d takes it only when it creates the cluster, so run `make cell-down` and `make cell-up` once.

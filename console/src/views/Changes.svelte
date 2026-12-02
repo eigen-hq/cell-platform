@@ -111,7 +111,8 @@
   }
 
   let current = $derived(open === undefined ? undefined : changes?.find((c) => c.name === open));
-  let patch = $derived(current?.patch && Object.keys(current.patch).length ? JSON.stringify(current.patch, null, 2) : "");
+  let written = $derived(current?.replace ?? current?.patch);
+  let patch = $derived(written && Object.keys(written).length ? JSON.stringify(written, null, 2) : "");
   let groups = $derived(current && groupsOf(current));
 </script>
 
@@ -183,7 +184,7 @@
           <div><dt>Reference</dt><dd class="mono">{c.name}</dd></div>
         </dl>
         {#if patch}
-          <details><summary>Show the details</summary><pre class="mono">{patch}</pre></details>
+          <details><summary>{current?.replace ? "Show the whole manifest it writes (a null stays a null)" : "Show the details"}</summary><pre class="mono">{patch}</pre></details>
         {/if}
         {#if c.task && admin}<a class="go" href={itemPath("/agents", c.task)}>How the agent got there<Icon name="right" size={13} stroke={2} /></a>{/if}
       </div>

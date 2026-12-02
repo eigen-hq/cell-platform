@@ -38,7 +38,7 @@ func newFakeAPI() *fakeAPI {
 		f.objects["propertymappings/provider/scope/"] = append(f.objects["propertymappings/provider/scope/"],
 			map[string]any{"pk": "map-" + s, "managed": "goauthentik.io/providers/oauth2/scope-" + s})
 	}
-	for _, e := range []string{"core/applications/", "providers/oauth2/", "providers/proxy/"} {
+	for _, e := range []string{"core/applications/", "providers/oauth2/", "providers/proxy/", "policies/expression/"} {
 		f.objects[e] = []map[string]any{}
 	}
 	f.objects["outposts/instances/"] = []map[string]any{{"pk": "outpost-1", "managed": "goauthentik.io/outposts/embedded", "providers": []any{}, "config": map[string]any{"log_level": "info"}}}
@@ -285,29 +285,80 @@ func TestEnsureAccessNeverOpensOnFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
-	groupsOf := func() []string {
-		var out []string
-		for _, b := range api.objects["policies/bindings/"] {
-			out = append(out, fmt.Sprint(b["group"]))
-		}
-		return out
-	}
+	bound := func() string { return bindingsOf(api) }
 
-	if err := c.EnsureAccess(context.Background(), "notes", []string{"finance"}); err == nil {
+	if err := c.EnsureAccess(context.Background(), "notes", []string{"finance"}, ""); err == nil {
 		t.Fatal("failed binding not reported")
 	}
-	if got := groupsOf(); len(got) != 1 || got[0] != "g-staff" {
-		t.Errorf("after a failed change the app is restricted to %v, want the old group", got)
+	if got := bound(); got != "group=g-staff" {
+		t.Errorf("after a failed change the app is restricted to %s, want the old group", got)
 	}
 	failCreate = false
-	if err := c.EnsureAccess(context.Background(), "notes", []string{"finance"}); err != nil {
+	if err := c.EnsureAccess(context.Background(), "notes", []string{"finance"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := groupsOf(); len(got) != 1 || got[0] != "g-finance" {
-		t.Errorf("bindings %v, want only finance", got)
+	// The deny binding keeps the app closed when authentik deletes the
+	// group binding along with the group.
+	if got := bound(); got != "deny;group=g-finance" {
+		t.Errorf("bindings %s, want finance and the deny policy", got)
 	}
-	if err := c.EnsureAccess(context.Background(), "notes", nil); err != nil || len(groupsOf()) != 0 {
-		t.Errorf("opening the app: %v, bindings %v", err, groupsOf())
+	if err := c.EnsureAccess(context.Background(), "notes", nil, ""); err != nil || bound() != "" {
+		t.Errorf("opening the app: %v, bindings %s", err, bound())
+	}
+}
+
+// bindingsOf lists the bindings of the fake identity, sorted, the deny
+// policy as "deny".
+func bindingsOf(api *fakeAPI) string {
+	var out []string
+	for _, b := range api.objects["policies/bindings/"] {
+		switch {
+		case b["group"] != nil:
+			out = append(out, fmt.Sprintf("group=%v", b["group"]))
+		case b["user"] != nil:
+			out = append(out, fmt.Sprintf("user=%v", b["user"]))
+		case b["policy"] != nil:
+			name := ""
+			for _, p := range api.objects["policies/expression/"] {
+				if fmt.Sprint(p["pk"]) == fmt.Sprint(b["policy"]) && p["expression"] == "return False" {
+					name = "deny"
+				}
+			}
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return strings.Join(out, ";")
+}
+
+// A personal app opens to its owner alone; an owner the identity does not
+// know leaves the bindings as they were, never open (E-189).
+func TestEnsureAccessOwner(t *testing.T) {
+	api := newFakeAPI()
+	api.objects["core/users/"] = []map[string]any{{"pk": 7, "username": "ada"}}
+	api.objects["core/groups/"] = []map[string]any{{"pk": "g-staff", "name": "staff"}}
+	api.objects["core/applications/"] = []map[string]any{{"pk": "app-1", "slug": "notes"}}
+	api.objects["policies/bindings/"] = []map[string]any{{"pk": "b-1", "target": "app-1", "group": "g-staff"}}
+	srv := httptest.NewServer(api)
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
+	bindings := func() string { return bindingsOf(api) }
+	if err := c.EnsureAccess(context.Background(), "notes", nil, "eve"); err == nil || bindings() != "group=g-staff" {
+		t.Fatalf("unknown owner: %v, bindings %s", err, bindings())
+	}
+	if err := c.EnsureAccess(context.Background(), "notes", []string{"staff"}, "ada"); err != nil {
+		t.Fatal(err)
+	}
+	if got := bindings(); got != "deny;user=7" {
+		t.Errorf("bindings %s, want the owner alone", got)
+	}
+	if err := c.EnsureAccess(context.Background(), "notes", nil, "ada"); err != nil || bindings() != "deny;user=7" {
+		t.Errorf("again: %v, bindings %s", err, bindings())
+	}
+	// A policy an admin bound stays.
+	api.objects["policies/bindings/"] = append(api.objects["policies/bindings/"], map[string]any{"pk": "b-9", "target": "app-1", "policy": "p-office-hours"})
+	if err := c.EnsureAccess(context.Background(), "notes", nil, ""); err != nil || len(api.objects["policies/bindings/"]) != 1 {
+		t.Errorf("opened: %v, bindings %v", err, api.objects["policies/bindings/"])
 	}
 }
 
@@ -795,5 +846,48 @@ func TestRemoveUser(t *testing.T) {
 	}
 	if u, _ := c.find(ctx, "core/users/", url.Values{"username": {"alice"}}); u != nil {
 		t.Errorf("alice is still there: %v", u)
+	}
+}
+
+// LastUse is the newest sign-in event of the user to the application; a
+// list that ignored its filters is an error, never "not used".
+func TestLastUse(t *testing.T) {
+	at := time.Date(2026, 11, 20, 9, 30, 0, 0, time.UTC)
+	var events []map[string]any
+	var query url.Values
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v3/core/applications/notes/":
+			_ = json.NewEncoder(w).Encode(map[string]any{"pk": "0b5e-41aa", "slug": "notes"})
+		case "/api/v3/core/applications/gone/":
+			http.Error(w, `{"detail":"not found"}`, http.StatusNotFound)
+		case "/api/v3/events/events/":
+			query = r.URL.Query()
+			_ = json.NewEncoder(w).Encode(map[string]any{"results": events})
+		default:
+			http.Error(w, `{"detail":"unexpected"}`, http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
+	ctx := context.Background()
+
+	if got, err := c.LastUse(ctx, "notes", "ada"); err != nil || !got.IsZero() {
+		t.Fatalf("no events: %v %v", got, err)
+	}
+	if query.Get("action") != "authorize_application" || query.Get("username") != "ada" || query.Get("context_authorized_app") != "0b5e41aa" || query.Get("ordering") != "-created" {
+		t.Errorf("query %v", query)
+	}
+	events = []map[string]any{{"created": at.Format(time.RFC3339), "user": map[string]any{"username": "ada"},
+		"context": map[string]any{"authorized_application": map[string]any{"pk": "0b5e41aa"}}}}
+	if got, err := c.LastUse(ctx, "notes", "ada"); err != nil || !got.Equal(at) {
+		t.Errorf("sign-in: %v %v", got, err)
+	}
+	events[0]["user"] = map[string]any{"username": "bob"}
+	if _, err := c.LastUse(ctx, "notes", "ada"); err == nil {
+		t.Error("an unfiltered list counts")
+	}
+	if got, err := c.LastUse(ctx, "gone", "ada"); err != nil || !got.IsZero() {
+		t.Errorf("missing application: %v %v", got, err)
 	}
 }

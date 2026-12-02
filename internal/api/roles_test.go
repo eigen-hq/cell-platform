@@ -82,6 +82,9 @@ func TestManagerDecides(t *testing.T) {
 		}
 		return cr
 	}
+	// A deploy's update brings new software: it waits for an admin.
+	fromDeploy := waiting("crm-deploy", "crm", "update", `{"version":"3"}`)
+	fromDeploy.Labels = map[string]string{cellv1.LabelDeploy: "dep-crm"}
 	// A scope set by whoever proposed the change does not stay.
 	planted := waiting("wiki-update", "wiki", "update", `{"version":"2"}`)
 	planted.Spec.Approval.Scope, planted.Spec.Approval.AppUID = []string{"wiki"}, "wiki-uid"
@@ -104,6 +107,7 @@ func TestManagerDecides(t *testing.T) {
 		waiting("crm-port", "crm", "update", `{"access":{"port":8080}}`),
 		waiting("crm-remove", "crm", "remove", ""),
 		waiting("shop-install", "shop", "install", `{"title":"Shop"}`),
+		fromDeploy,
 	)
 	id := h.server.Identity.(*fakeIdentity)
 	for name, g := range map[string]authentik.Group{
@@ -126,7 +130,7 @@ func TestManagerDecides(t *testing.T) {
 		}
 	}
 	for name, want := range map[string]bool{"crm-update": true, "board-restart": true, "crm-restore": true, "crm-team": true, "crm-port": true, "crm-case": false,
-		"wiki-update": false, "ledger-update": false, "crm-open": false, "crm-unset": false, "crm-widen": false, "crm-remove": false, "shop-install": false, "crm-done": false} {
+		"wiki-update": false, "ledger-update": false, "crm-open": false, "crm-unset": false, "crm-widen": false, "crm-remove": false, "shop-install": false, "crm-done": false, "crm-deploy": false} {
 		if may[name] != want {
 			t.Errorf("manager may decide %s: %v, want %v", name, may[name], want)
 		}

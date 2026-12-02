@@ -12,6 +12,7 @@ export type Cell = {
   backups: S["Backup"][];
   nodes: S["Node"][];
   tasks: S["Task"][];
+  deploys: S["Deploy"][];
   items: Record<string, S["TranscriptEntry"][]>;
   notes: S["Note"][];
   users: S["User"][];
@@ -48,6 +49,7 @@ export function cell(now: number, domain: string): Cell {
 
   const app = (name: string, title: string, version: string, source: object, groups: string[] = [], more: Partial<S["App"]> = {}): S["App"] => ({
     name,
+    uid: `uid-${name}`,
     title,
     version,
     runningVersion: version,
@@ -74,6 +76,8 @@ export function cell(now: number, domain: string): Cell {
       runningVersion: "1.3.2",
       conditions: [{ type: "Ready", status: "True", reason: "Healthy" }, { type: "Progressing", status: "True", reason: "Updating" }],
     }),
+    // A personal app: its owner's alone, removed when nobody opens it (E-189, E-192).
+    app("standup", "standup", "a41f9c2", { image: { repository: `registry.cell-system/apps/standup` } }, [], { owner: "lea", expiresAt: at(-12 * DAY), lastBackup: null }),
   ];
 
   const catalog: S["CatalogEntry"][] = [
@@ -425,6 +429,78 @@ export function cell(now: number, domain: string): Cell {
     ],
   };
 
+  // Deploys, newest first: one at each point a person meets (E-186).
+  const deploy = (name: string, input: S["Deploy"]["input"], stage: S["Deploy"]["stage"], ago: number, steps: [S["Deploy"]["stage"], number, string?][], more: Partial<S["Deploy"]> = {}): S["Deploy"] => ({
+    name,
+    input,
+    requester: { kind: "Human", name: "anna" },
+    cancelled: stage === "Cancelled",
+    revision: 0,
+    stage,
+    summary: "",
+    manifest: null,
+    history: steps.map(([s, a, note]) => ({ stage: s, at: at(a), ...(note ? { note } : {}) })),
+    createdAt: at(ago),
+    credentials: [],
+    ...more,
+  });
+  const started = (name: string, ago: number, mode: "company" | "personal" = "company") => ({ by: "anna", at: at(ago), name, mode, ...(mode === "personal" ? { owner: "lea" } : {}) });
+  const deploys = [
+    deploy("crm-p4d9", { kind: "upload", file: "crm.zip" }, "Understood", 3 * MIN, [["Reading", 3 * MIN], ["Understood", 2 * MIN]], {
+      summary: "A Node.js app with a Dockerfile that listens on port 3000.",
+      proposedName: "crm",
+      detected: { kind: "dockerfile", path: "Dockerfile", port: 3000, platforms: ["linux/amd64", "linux/arm64"] },
+      source: "sources/crm-p4d9@sha256:5e1a",
+    }),
+    deploy("wiki-x7k2", { kind: "git", url: "https://codeberg.org/team/wiki", ref: "main" }, "WaitingForYou", 25 * MIN, [["Reading", 25 * MIN], ["Understood", 24 * MIN], ["Build", 22 * MIN], ["WaitingForYou", 14 * MIN, "The manifest asks for 2 credentials."]], {
+      summary: "A Go wiki with a manifest in the repository; it sends mail and reads an issue tracker.",
+      question: "Enter the credentials app wiki needs: MAIL_PASSWORD, TRACKER_TOKEN.",
+      proposedName: "wiki",
+      detected: { kind: "manifest", path: "deploy/app.yaml", port: 8080 },
+      commit: "9c4e2a1f7b",
+      image: "registry.cell-system/apps/wiki@sha256:0b7d",
+      start: started("wiki", 23 * MIN),
+      revision: 1,
+      credentials: [
+        { name: "MAIL_PASSWORD", description: "Password of the mailbox the wiki sends from.", set: false },
+        { name: "TRACKER_TOKEN", description: "API token of the issue tracker, read only.", set: false },
+        { name: "SIGNING_KEY", set: true },
+      ],
+    }),
+    deploy("board-q8r1", { kind: "compose", text: "services:\n  board:\n    image: ghcr.io/example/board:2.4\n    ports: [\"8080:8080\"]\n" }, "Build", 40 * MIN, [["Reading", 40 * MIN], ["Understood", 39 * MIN], ["Build", 35 * MIN]], {
+      summary: "A Compose file with one service; Packer turns it into a manifest.",
+      detected: { kind: "compose", path: "compose.yaml", services: ["board"] },
+      start: started("board", 36 * MIN),
+      task: "package-board-k2m1",
+    }),
+    deploy("notes-z9v3", { kind: "git", url: "https://github.com/example/notes" }, "Failed", 3 * HOUR, [["Reading", 3 * HOUR], ["Understood", 3 * HOUR - MIN], ["Build", 3 * HOUR - 2 * MIN], ["Failed", 3 * HOUR - 6 * MIN, "npm ci needs a package-lock.json; the repository has none."]], {
+      summary: "The build failed: npm ci needs a package-lock.json; the repository has none.",
+      detected: { kind: "language", path: "package.json" },
+      commit: "51b0d3e2aa",
+      start: started("notes", 3 * HOUR - MIN),
+    }),
+    deploy("standup-a1b2", { kind: "image", url: "ghcr.io/lea/standup:latest" }, "Ready", 2 * DAY, [["Reading", 2 * DAY], ["Understood", 2 * DAY - MIN], ["Start", 2 * DAY - 2 * MIN], ["Check", 2 * DAY - 3 * MIN], ["Ready", 2 * DAY - 4 * MIN]], {
+      summary: "An image for linux/arm64 and linux/amd64 that listens on port 8000.",
+      detected: { kind: "image", port: 8000, platforms: ["linux/amd64", "linux/arm64"] },
+      image: "ghcr.io/lea/standup@sha256:a41f9c2",
+      start: started("standup", 2 * DAY - MIN, "personal"),
+      app: "standup",
+      appUID: "uid-standup",
+      url: `https://standup.${domain}`,
+      revision: 1,
+    }),
+    deploy("outline-r5t1", { kind: "image", url: "docker.io/outlinewiki/outline:1.4.0" }, "Ready", 9 * DAY, [["Reading", 9 * DAY], ["Understood", 9 * DAY - MIN], ["WaitingForApproval", 9 * DAY - 2 * MIN], ["Start", 8 * DAY], ["Check", 8 * DAY - MIN], ["Ready", 8 * DAY - 2 * MIN]], {
+      summary: "An image that listens on port 3000.",
+      detected: { kind: "image", port: 3000, platforms: ["linux/amd64", "linux/arm64"] },
+      image: "docker.io/outlinewiki/outline@sha256:77c2",
+      start: started("outline", 9 * DAY - MIN),
+      app: "outline",
+      appUID: "uid-outline",
+      url: `https://outline.${domain}`,
+      revision: 1,
+    }),
+  ];
+
   return {
     agents: [
       { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
@@ -453,6 +529,7 @@ export function cell(now: number, domain: string): Cell {
     backups,
     nodes,
     tasks,
+    deploys,
     items,
     notes,
     context,

@@ -48,8 +48,9 @@ func TestViewerRedaction(t *testing.T) {
 	cr := func(name, kind, reason string) *cellv1.ChangeRequest {
 		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: cellv1.ChangeRequestSpec{App: "notes", Risk: "low", Reason: reason, Requester: cellv1.Requester{Kind: kind, Name: "x"},
-				Patch:  &apiextensionsv1.JSON{Raw: []byte(`{"version":"2"}`)},
-				Checks: []cellv1.Check{{Kind: "noRestarts", For: 60}}},
+				Patch:   &apiextensionsv1.JSON{Raw: []byte(`{"version":"2"}`)},
+				Replace: &apiextensionsv1.JSON{Raw: []byte(`{"env":"hunter2"}`)},
+				Checks:  []cellv1.Check{{Kind: "noRestarts", For: 60}}},
 			Status: cellv1.ChangeRequestStatus{Message: "failed: hunter2",
 				Checks: []cellv1.CheckResult{{State: "Failed", Message: "container hunter2 ended"}}}}
 	}

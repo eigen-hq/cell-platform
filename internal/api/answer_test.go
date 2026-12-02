@@ -331,8 +331,9 @@ func TestAnsweredEmpty(t *testing.T) {
 	}
 }
 
-// A step whose handler aborted, such as a log stream that broke after its
-// first lines, has no answer and cannot be shown.
+// A step whose log stream broke after its first lines has no answer and
+// cannot be shown. An agent's log is read whole before it is sent (secrets
+// are withheld first), so the break is a plain error, not an abort.
 func TestAnsweredAborted(t *testing.T) {
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "notes-1", Namespace: "app-notes"},
 		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app"}}}}
@@ -352,16 +353,17 @@ func TestAnsweredAborted(t *testing.T) {
 	req, _ := http.NewRequest("GET", h.srv.URL+"/v0/apps/notes/logs", nil)
 	req.Header.Set("Authorization", "Bearer agent")
 	req.Header.Set(TaskHeader, h.agentTask)
-	if resp, err := h.srv.Client().Do(req); err == nil {
-		data, err := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if err == nil {
-			t.Fatalf("the broken log read ended cleanly: %d %s", resp.StatusCode, data)
-		}
+	resp, err := h.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("the broken log read: %d", resp.StatusCode)
 	}
 	code, body := h.do("POST", "/v0/tasks/notes-diagnose-1/finish", "agent",
 		map[string]any{"answer": map[string]any{"summary": "x", "blocks": []any{map[string]any{"id": "a", "component": "LogExcerpt", "step": 1}}}, "check": true})
-	if code != 400 || !strings.Contains(fmt.Sprint(field(body, "error")), "step 1 did not succeed (status 0)") {
+	if code != 400 || !strings.Contains(fmt.Sprint(field(body, "error")), "step 1 did not succeed (status 500)") {
 		t.Errorf("finish with the broken step: %d %v", code, body)
 	}
 }

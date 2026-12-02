@@ -510,7 +510,7 @@ func (r *ChangeReconciler) watch(ctx context.Context, cr *cellv1.ChangeRequest) 
 		// The task comes first: a status written without it would not
 		// open it again.
 		for i, res := range cr.Status.Checks {
-			if cr.Status.FollowedBy != followTask && before[i].State == "" && (res.State == checkFailed || res.State == checkInconclusive) {
+			if !followed(cr) && before[i].State == "" && (res.State == checkFailed || res.State == checkInconclusive) {
 				if err := r.diagnoseCheck(ctx, cr, i); err != nil {
 					return ctrl.Result{}, err
 				}

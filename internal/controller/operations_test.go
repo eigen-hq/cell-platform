@@ -113,11 +113,14 @@ func archived(t *testing.T, ns, sn, at string) {
 	})
 }
 
-// completeBackup plays everything a Backup waits for and returns it. The
-// snapshot is tagged like the real script does: with the job's volumes.
+// completeBackup plays everything a Backup waits for and returns it, the
+// database's part unless dbID is empty. The snapshot is tagged like the
+// real script does: with the job's volumes.
 func completeBackup(t *testing.T, ns, name, dbID, snapshotID string) *cellv1.Backup {
 	t.Helper()
-	completeDatabaseBackup(t, ns, name, dbID)
+	if dbID != "" {
+		completeDatabaseBackup(t, ns, name, dbID)
+	}
 	var job batchv1.Job
 	eventually(t, func() error {
 		return k8s.Get(context.Background(), client.ObjectKey{Namespace: ns, Name: jobName("backup", name)}, &job)
@@ -579,8 +582,10 @@ func TestChangeResumesAfterInterruption(t *testing.T) {
 		t.Fatal(err)
 	}
 	changePhase(t, "journal-resume", cellv1.RunWaitingForApproval)
-	// The interrupted run: the app already carries the change ...
+	// The interrupted run: the app already carries the change, written
+	// with its marker as the change controller writes it ...
 	app.Spec.Version = "1.5"
+	metav1.SetMetaDataAnnotation(&app.ObjectMeta, cellv1.AnnotationChange, string(cr.UID))
 	if err := k8s.Update(ctx, app); err != nil {
 		t.Fatal(err)
 	}
