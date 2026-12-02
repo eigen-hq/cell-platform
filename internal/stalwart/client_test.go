@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,7 +41,7 @@ func TestErrors(t *testing.T) {
 	c := &Client{URL: srv.URL, Password: "pw", Domain: "example.org", HTTP: srv.Client()}
 	ctx := context.Background()
 
-	if _, err := c.Create(ctx, "jane", "Jane", "u1"); !errors.Is(err, ErrExists) {
+	if _, err := c.Create(ctx, "jane", "Jane"); !errors.Is(err, ErrExists) {
 		t.Errorf("create taken: %v", err)
 	}
 	if l, err := c.List(ctx); err != nil || len(l) != 1 || l[0].Owner != "u1" {
@@ -157,5 +158,42 @@ func TestSetupReloadsUntilDone(t *testing.T) {
 	}
 	if reloads != 2 {
 		t.Errorf("%d settings reloads, want the failed one and its retry", reloads)
+	}
+}
+
+// A mailbox the lookup after its creation cannot find goes again, so no
+// mailbox stays that the API never noted.
+func TestCreateUndoesUnseenMailbox(t *testing.T) {
+	var destroyed []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ MethodCalls [][3]json.RawMessage }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var method string
+		var args struct {
+			Destroy []string
+		}
+		_ = json.Unmarshal(req.MethodCalls[0][0], &method)
+		_ = json.Unmarshal(req.MethodCalls[0][1], &args)
+		answer := map[string]any{}
+		switch method {
+		case "x:Domain/get":
+			answer["list"] = []any{map[string]any{"id": "b", "name": "example.org"}}
+		case "x:Account/get":
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		case "x:Account/set":
+			destroyed = append(destroyed, args.Destroy...)
+			answer["created"] = map[string]any{"n": map[string]any{"id": "a9"}}
+		}
+		out, _ := json.Marshal(map[string]any{"methodResponses": []any{[]any{method, answer, "0"}}})
+		_, _ = w.Write(out)
+	}))
+	defer srv.Close()
+	c := &Client{URL: srv.URL, Password: "pw", Domain: "example.org", HTTP: srv.Client()}
+	if _, err := c.Create(context.Background(), "jane", "Jane"); err == nil {
+		t.Fatal("create without a lookup: no error")
+	}
+	if !slices.Equal(destroyed, []string{"a9"}) {
+		t.Errorf("destroyed %v, want the new a9", destroyed)
 	}
 }

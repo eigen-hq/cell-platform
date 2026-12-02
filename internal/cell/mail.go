@@ -25,6 +25,10 @@ const MailSettings = "cell-mail"
 // the DNS records the admin sets.
 const OwnMail = "cell-mail-dns"
 
+// MailboxOwners records whom each mailbox of the own mail server was made
+// for (E-204); only the API writes it.
+const MailboxOwners = "cell-mailboxes"
+
 // OwnMailHost is the cell's own mail server, reachable only inside the cell.
 // It takes plain SMTP: traffic between the machines is WireGuard (E-42).
 const OwnMailHost = "mail.cell-system.svc.cluster.local"

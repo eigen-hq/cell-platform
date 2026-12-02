@@ -2,12 +2,21 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
@@ -18,7 +27,7 @@ import (
 // Mailboxes is the own mail server's side; *stalwart.Client.
 type Mailboxes interface {
 	List(ctx context.Context) ([]stalwart.Mailbox, error)
-	Create(ctx context.Context, name, description, owner string) (stalwart.Mailbox, error)
+	Create(ctx context.Context, name, description string) (stalwart.Mailbox, error)
 	Remove(ctx context.Context, name string) error
 	AddPassword(ctx context.Context, name, description string) (stalwart.Password, string, error)
 	RemovePassword(ctx context.Context, name, id string) error
@@ -102,11 +111,33 @@ func (s *Server) person(ctx context.Context, name string) (authentik.User, error
 	return users[i], nil
 }
 
-// owner is the person a mailbox was made for. A later person of the same
-// username is not: the mail is the earlier one's.
-func owner(users []authentik.User, m stalwart.Mailbox) (authentik.User, bool) {
-	i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == m.Name && u.UID == m.Owner })
-	if i < 0 || m.Owner == "" {
+// ownerRecord is what MailboxOwners keeps under a mailbox's name: when it
+// was made and the fixed id of the person it was made for. A record that
+// outlives its mailbox matches no later one of the name, made at another
+// time.
+func ownerRecord(m stalwart.Mailbox, uid string) string {
+	return m.Created.UTC().Format(time.RFC3339) + " " + uid
+}
+
+// mailboxOwners reads the records of MailboxOwners.
+func (s *Server) mailboxOwners(ctx context.Context) (map[string]string, error) {
+	cm := &corev1.ConfigMap{}
+	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MailboxOwners}, cm); err != nil {
+		return nil, err
+	}
+	return cm.Data, nil
+}
+
+// owner is the person a mailbox was made for: the account of its username
+// and the fixed id its record names, or for a mailbox upstream's image made,
+// the one it keeps itself. A later account of the same username, or another
+// one renamed to it, is not: the mail is the earlier person's.
+func owner(users []authentik.User, owners map[string]string, m stalwart.Mailbox) (authentik.User, bool) {
+	i := slices.IndexFunc(users, func(u authentik.User) bool {
+		return u.Username == m.Name && u.UID != "" &&
+			(!m.Created.IsZero() && owners[m.Name] == ownerRecord(m, u.UID) || u.UID == m.Owner)
+	})
+	if i < 0 {
 		return authentik.User{}, false
 	}
 	return users[i], true
@@ -125,10 +156,14 @@ func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller
 	if err != nil {
 		return identityError(err)
 	}
+	owners, err := s.mailboxOwners(r.Context())
+	if err != nil {
+		return err
+	}
 	out := mailboxesView{Domain: o.domain, Host: "mail." + o.domain, IMAPPort: imapPort, SMTPPort: smtpPort, Mailboxes: []mailboxView{}}
 	for _, m := range list {
 		v := mailboxView{Mailbox: m, Person: "removed"}
-		if u, ok := owner(users, m); ok {
+		if u, ok := owner(users, owners, m); ok {
 			v.Person = map[bool]string{true: "active", false: "locked"}[u.Active]
 		}
 		out.Mailboxes = append(out.Mailboxes, v)
@@ -153,9 +188,27 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request, _ *Caller
 	if err != nil {
 		return err
 	}
-	m, err := mb.Create(r.Context(), name, u.Name, u.UID)
+	// Once made, the mailbox gets its note or goes again, also when the
+	// caller leaves.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
+	defer cancel()
+	m, err := mb.Create(ctx, name, u.Name)
 	if err != nil {
 		return mailboxError(err)
+	}
+	// Without the record the mailbox would be nobody's: take it back.
+	patch, err := json.Marshal(map[string]any{"data": map[string]string{name: ownerRecord(m, u.UID)}})
+	if err == nil {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MailboxOwners}}
+		err = s.Kube.Patch(ctx, cm, client.RawPatch(types.MergePatchType, patch))
+	}
+	if err != nil {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if rerr := mb.Remove(ctx, name); rerr != nil {
+			err = fmt.Errorf("%w; the new mailbox stays without an owner: %v", err, rerr)
+		}
+		return err
 	}
 	writeJSON(w, http.StatusCreated, mailboxView{Mailbox: m, Person: "active"})
 	return nil
@@ -199,7 +252,11 @@ func (s *Server) createMailPassword(w http.ResponseWriter, r *http.Request, _ *C
 		return mailboxError(err)
 	}
 	if i := slices.IndexFunc(list, func(m stalwart.Mailbox) bool { return m.Name == name }); i >= 0 {
-		if _, ok := owner([]authentik.User{u}, list[i]); !ok {
+		owners, err := s.mailboxOwners(r.Context())
+		if err != nil {
+			return err
+		}
+		if _, ok := owner([]authentik.User{u}, owners, list[i]); !ok {
 			return errorf(http.StatusConflict, "%s@ holds the mail of an earlier person of that name; remove the mailbox first", name)
 		}
 	}

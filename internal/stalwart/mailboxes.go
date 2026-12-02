@@ -18,7 +18,9 @@ type Mailbox struct {
 	Created     time.Time  `json:"created"`
 	Used        int64      `json:"used"`
 	Passwords   []Password `json:"passwords"`
-	// Owner is the fixed id of the person it was made for.
+	// Owner is the fixed id of the person a mailbox made by upstream's image
+	// was kept for (externalId, which our build refuses, E-204); empty on
+	// ours.
 	Owner string `json:"-"`
 }
 
@@ -108,9 +110,9 @@ func (c *Client) List(ctx context.Context) ([]Mailbox, error) {
 	return out, nil
 }
 
-// Create makes the mailbox <name>@<domain> for the person with the fixed id
-// owner; description is their name. It has no password until AddPassword.
-func (c *Client) Create(ctx context.Context, name, description, owner string) (Mailbox, error) {
+// Create makes the mailbox <name>@<domain>; description is the person's
+// name. It has no password until AddPassword.
+func (c *Client) Create(ctx context.Context, name, description string) (Mailbox, error) {
 	domain, err := c.domainID(ctx)
 	if err != nil {
 		return Mailbox{}, err
@@ -118,11 +120,18 @@ func (c *Client) Create(ctx context.Context, name, description, owner string) (M
 	if domain == "" {
 		return Mailbox{}, ErrNotReady
 	}
-	if _, err := c.create(ctx, "Account", map[string]any{"@type": "User", "name": name, "domainId": domain, "description": description, "externalId": owner}); err != nil {
+	id, err := c.create(ctx, "Account", map[string]any{"@type": "User", "name": name, "domainId": domain, "description": description})
+	if err != nil {
 		return Mailbox{}, err
 	}
 	a, err := c.account(ctx, name)
 	if err != nil {
+		// The caller cannot note a mailbox it never saw: take it back.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if _, rerr := c.set(ctx, "Account", map[string]any{"destroy": []string{id}}); rerr != nil {
+			err = fmt.Errorf("%w; the new mailbox stays: %v", err, rerr)
+		}
 		return Mailbox{}, err
 	}
 	return a.mailbox(), nil

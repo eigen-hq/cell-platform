@@ -167,7 +167,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Join keys: the joining machine reads the key without the command line, the key expires on join, the policy bounds its lifetime | running, not yet verified on a real cell (E-64) | |
 | Namespaced permissions for operator and API instead of cluster-wide ones | running, not yet verified (E-70) | |
 | Signed releases: the installer checks the release and its downloads against a signature | running, release key committed; not yet verified (E-65) | |
-| Identity without open-core code (E-203): Keycloak replaces authentik, oauth2-proxy signs people in to apps without their own OIDC; the adapter `internal/authentik` becomes one for Keycloak with the same API: accounts, groups, departments and teams, login clients per app, login proxy, login policy and second factor, invitations, account help, events | open | |
+| Identity without open-core code (E-203): Keycloak replaces authentik, oauth2-proxy signs people in to apps without their own OIDC; the adapter `internal/authentik` becomes one for Keycloak with the same API: accounts, groups, departments and teams, login clients per app, login proxy, login policy and second factor, invitations, account help, events; the owner records in `cell-mailboxes` (E-204) name authentik's fixed user ids and move to Keycloak's | open | |
 
 ### Identity
 
