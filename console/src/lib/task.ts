@@ -14,6 +14,19 @@ const packer = { name: "Packer", does: "makes an open-source project installable
 /** The agent that does a kind of task, and what it does. */
 export const agents = { diagnose: ops, package: packer, ask: ops } as const satisfies Record<Task["kind"], { name: string; does: string }>;
 
+/** The agent a task names, else the one whose account took it, if any. */
+export function agentName(t: Task): string | undefined {
+  return t.agent ?? /^cell-agent-([^.]+)\./.exec(t.assignee)?.[1];
+}
+
+/** The agent of a task: the one it names or that took it, else the one for its kind. */
+export function agentFor(t: Task): { name: string; does: string } {
+  const n = agentName(t);
+  if (!n) return agents[t.kind];
+  const name = n.charAt(0).toUpperCase() + n.slice(1);
+  return crew.find((c) => c.name === name) ?? { name, does: "" };
+}
+
 /** Each agent once, with the kinds of task it does. */
 export const crew: { name: string; does: string; kinds: Task["kind"][] }[] = [
   { ...ops, kinds: ["diagnose", "ask"] },
@@ -97,8 +110,19 @@ export function looseChanges(t: Task): string[] {
   return [...new Set(t.changes ?? [])].filter((n) => !named.has(n));
 }
 
-/** Where a task stands. */
-export function taskState(t: Task): { label: string; tone: "ok" | "wait" | "bad" } {
+/**
+ * A child task that asked back while its parent goes on waits for that
+ * agent, not for a person (E-170); once the parent ended, a person answers.
+ */
+export function asksAgent(t: Task, all: Task[]): boolean {
+  if (t.phase !== "WaitingForInput" || !t.parent) return false;
+  const p = all.find((x) => x.name === t.parent);
+  // A parent that asks in turn holds the question a person answers.
+  return p?.phase === "Running" || p?.phase === "Pending" || p?.phase === "WaitingForInput";
+}
+
+/** Where a task stands; toAgent: it asked the agent that asked for it. */
+export function taskState(t: Task, toAgent = false): { label: string; tone: "ok" | "wait" | "bad" } {
   switch (t.phase) {
     case "Pending":
       return { label: t.reply ? "Reply sent, waiting for the agent" : "Waiting for an agent", tone: "wait" };
@@ -110,7 +134,7 @@ export function taskState(t: Task): { label: string; tone: "ok" | "wait" | "bad"
       // A person's stop is no failure of the agent (E-101).
       return t.stopped ? { label: `Stopped by ${t.stopped.by}`, tone: "wait" } : { label: "Could not finish", tone: "bad" };
     case "WaitingForInput":
-      return { label: "Waiting for your reply", tone: "wait" };
+      return { label: toAgent ? "Waiting for the agent that asked" : "Waiting for your reply", tone: "wait" };
   }
 }
 

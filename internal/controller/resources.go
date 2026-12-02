@@ -95,7 +95,7 @@ func namespaceObj(app *cellv1.App, retained bool) *corev1.Namespace {
 // headers only ever come through the ingress or the gateway. A personal
 // app's own pods reach out only to its namespace, DNS, the ingress (the
 // cell's hosts resolve to it) and public addresses on 80 and 443: nothing
-// else of the cell (E-175, A-14).
+// else of the cell (E-191, A-24).
 func network(app *cellv1.App) []client.Object {
 	objs := []client.Object{ingressPolicy(app)}
 	if app.Spec.Owner == "" {
@@ -141,13 +141,9 @@ func ingressPolicy(app *cellv1.App) *networkingv1.NetworkPolicy {
 // caBundle holds the cell CA alone (ca.crt) and together with the public
 // roots of the operator image (ca-certificates.crt), so apps trust both.
 func caBundle(app *cellv1.App, cellCA, systemCAs []byte) *corev1.ConfigMap {
-	bundle := string(systemCAs)
-	if len(cellCA) > 0 {
-		bundle += "\n" + string(cellCA)
-	}
 	return &corev1.ConfigMap{
 		ObjectMeta: meta(app, caConfigMap),
-		Data:       map[string]string{"ca.crt": string(cellCA), "ca-certificates.crt": bundle},
+		Data:       map[string]string{"ca.crt": string(cellCA), "ca-certificates.crt": trustBundle(systemCAs, cellCA)},
 	}
 }
 
@@ -295,7 +291,7 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credent
 		}})
 	}
 
-	// Credentials come last: no env of the manifest replaces them (E-183).
+	// Credentials come last: no env of the manifest replaces them (E-199).
 	var creds []corev1.EnvVar
 	for _, c := range app.Spec.Needs.Credentials {
 		creds = append(creds, corev1.EnvVar{Name: c.Name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{

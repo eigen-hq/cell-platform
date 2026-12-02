@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/store"
@@ -18,6 +19,13 @@ type Transcripts interface {
 	Append(ctx context.Context, task string, from int, items []json.RawMessage) error
 	Items(ctx context.Context, task string) ([]store.Item, error)
 }
+
+// appending orders a transcript post after or before a claim that takes
+// its task up again (E-184): a post of the run's older process either lands
+// before the claim answers or reads the new attempt and is refused.
+// ponytail: one lock for all tasks and one API replica (like asking); a
+// Postgres advisory lock per task when the API runs more than one.
+var appending sync.Mutex
 
 // The bounds of a transcript: a task has at most 200 steps and 40 model
 // turns, and a tool result reaches the model with at most 30000 bytes.
@@ -97,6 +105,8 @@ type appendItemsRequest struct {
 	// after a lost answer, and the positions stored already stay.
 	From  int    `json:"from"`
 	Items []item `json:"items"`
+	// Usage is what the model calls since the last post used (E-169).
+	Usage *tokens `json:"usage"`
 }
 
 func (s *Server) transcripts() (Transcripts, error) {
@@ -128,6 +138,10 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if len(req.Items) == 0 || req.From < 0 || req.From+len(req.Items) > maxItems {
 		return errorf(http.StatusBadRequest, "send 1 or more items at positions 0 to %d", maxItems-1)
 	}
+	// A bound far above any model call's keeps sums from overflowing.
+	if u := req.Usage; u != nil && (u.Input < 0 || u.Output < 0 || u.Input > 1e9 || u.Output > 1e9 || len(u.Call) > 64) {
+		return errorf(http.StatusBadRequest, "usage: 0 to 1e9 tokens, a call name of at most 64 characters")
+	}
 	raw := make([]json.RawMessage, len(req.Items))
 	for i, it := range req.Items {
 		it.clean()
@@ -141,15 +155,29 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 			return errorf(http.StatusBadRequest, "item %d has %d bytes, at most %d", i, len(raw[i]), maxItemSize)
 		}
 	}
+	appending.Lock()
+	defer appending.Unlock()
 	t, err := s.task(r.Context(), r.PathValue("name"))
 	if err != nil {
 		return err
 	}
-	if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
+	if t.Status.Assignee != c.Username {
 		return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
 	}
 	key, err := transcriptOf(t)
 	if err != nil {
+		return err
+	}
+	// A call that ended after a person stopped the task was paid for all
+	// the same: its usage counts, its turn does not go in.
+	if err := s.recordUsage(r.Context(), key, req); err != nil {
+		return err
+	}
+	s.warnLater(r.Context())
+	if t.Status.Phase != cellv1.RunRunning {
+		return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
+	}
+	if err := superseded(r, t); err != nil {
 		return err
 	}
 	if err := ts.Append(r.Context(), key, req.From, raw); err != nil {
@@ -161,6 +189,26 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	s.grown.send(t.Name)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// recordUsage keeps what the agent's model calls used, once per position
+// and call: an agent that sends again after a lost answer is not counted
+// twice.
+func (s *Server) recordUsage(ctx context.Context, task string, req appendItemsRequest) error {
+	a := agentOf(ctx)
+	if req.Usage == nil || s.Usage == nil || a == nil || req.Usage.Input+req.Usage.Output == 0 {
+		return nil
+	}
+	model := req.Usage.Model
+	if model == "" {
+		v, _, err := s.models(ctx)
+		if err != nil {
+			return err
+		}
+		model = v.Model
+	}
+	return s.Usage.RecordUsage(ctx, store.Usage{Task: task, Seq: req.From, Call: req.Usage.Call, Agent: a.Name, Model: model,
+		Input: req.Usage.Input, Output: req.Usage.Output})
 }
 
 // listItems is a task's transcript, for people who may read the task and

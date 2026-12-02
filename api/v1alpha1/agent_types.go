@@ -47,6 +47,11 @@ type AgentSpec struct {
 	// Paused stops the agent: its Deployment runs no pod, and its tasks
 	// wait for another agent that takes them.
 	Paused bool `json:"paused,omitempty"`
+	// MaxTasks is how many tasks the agent works on at once (E-164).
+	// +kubebuilder:default=3
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=20
+	MaxTasks int32 `json:"maxTasks,omitempty"`
 }
 
 // Takes tells whether the agent takes a task of this kind about app (""

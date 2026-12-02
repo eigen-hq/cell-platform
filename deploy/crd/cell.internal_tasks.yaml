@@ -59,11 +59,37 @@ spec:
             type: object
           spec:
             properties:
+              agent:
+                description: |-
+                  Agent is the only agent that may take the task: the one a caller
+                  addressed over A2A (E-145). Empty lets any agent that takes such
+                  tasks claim it.
+                pattern: ^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$
+                type: string
+              ancestors:
+                description: |-
+                  Ancestors are the agents of the tasks above this one, the nearest
+                  last: a call is allowed only if each of them may make it too.
+                items:
+                  maxLength: 30
+                  type: string
+                maxItems: 3
+                type: array
               app:
                 description: |-
                   App to diagnose, the name the packaged app gets, or the app an ask is
                   about. An ask without one sees the cell, not the inside of an app.
                 pattern: ^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$
+                type: string
+              effort:
+                description: |-
+                  Effort is how hard the agent works on the task: how long the model
+                  reasons, how many model calls it gets and how much it checks. Empty
+                  is high. A child task gets its parent's (E-167).
+                enum:
+                - low
+                - medium
+                - high
                 type: string
               input:
                 description: |-
@@ -80,6 +106,10 @@ spec:
                 - diagnose
                 - package
                 - ask
+                type: string
+              parent:
+                description: Parent is the task whose agent asked for this one (E-165).
+                maxLength: 253
                 type: string
               requester:
                 properties:
@@ -112,6 +142,71 @@ spec:
                   what it understood, what it found with the steps that show it, and
                   the options with the one it recommends.
                 properties:
+                  affected:
+                    description: |-
+                      Affected, Healthy and Unchecked are the scope of the answer: what
+                      the problem touches, what the agent checked and found healthy, and
+                      what it did not check (E-173).
+                    items:
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                    maxItems: 8
+                    type: array
+                  blocks:
+                    description: |-
+                      Blocks show readings of the task's steps with the console's own
+                      components (E-126).
+                    items:
+                      description: |-
+                        TaskBlock is one component of the answer in the A2UI shape: an id, the
+                        component from the catalog and its properties. It shows what one step
+                        of the task read; the console reads it again with the viewer's rights.
+                      properties:
+                        component:
+                          enum:
+                          - UsageChart
+                          - AppState
+                          - Containers
+                          - LogExcerpt
+                          - Events
+                          - Change
+                          type: string
+                        container:
+                          description: Container narrows Containers to one container.
+                          maxLength: 63
+                          type: string
+                        figure:
+                          description: Figure is what a UsageChart draws.
+                          enum:
+                          - memory
+                          - cpu
+                          type: string
+                        find:
+                          description: |-
+                            Find marks the lines of a LogExcerpt or the events of Events that
+                            contain it.
+                          maxLength: 200
+                          type: string
+                        id:
+                          pattern: ^[A-Za-z_][A-Za-z0-9_]{0,31}$
+                          type: string
+                        step:
+                          description: Step is the number of the step (from 1) whose
+                            reading the block shows.
+                          format: int32
+                          minimum: 1
+                          type: integer
+                        title:
+                          maxLength: 120
+                          type: string
+                      required:
+                      - component
+                      - id
+                      - step
+                      type: object
+                    maxItems: 6
+                    type: array
                   findings:
                     items:
                       description: |-
@@ -142,6 +237,28 @@ spec:
                       - status
                       type: object
                     maxItems: 12
+                    type: array
+                  healthy:
+                    items:
+                      description: |-
+                        TaskChecked is one thing the agent checked and found healthy, with the
+                        steps of the task whose results show it.
+                      properties:
+                        steps:
+                          items:
+                            format: int32
+                            minimum: 1
+                            type: integer
+                          maxItems: 20
+                          type: array
+                        what:
+                          maxLength: 200
+                          minLength: 1
+                          type: string
+                      required:
+                      - what
+                      type: object
+                    maxItems: 8
                     type: array
                   options:
                     items:
@@ -192,6 +309,13 @@ spec:
                     maxLength: 2000
                     minLength: 1
                     type: string
+                  unchecked:
+                    items:
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                    maxItems: 8
+                    type: array
                   understood:
                     description: Understood is what the agent took the task to be.
                     maxLength: 1000
@@ -201,9 +325,23 @@ spec:
                 type: object
               assignee:
                 type: string
+              attempts:
+                description: |-
+                  Attempts counts how often an agent took a run of the task up again
+                  after it restarted (E-184), over the task's life.
+                format: int32
+                type: integer
               finishedAt:
                 format: date-time
                 type: string
+              from:
+                description: |-
+                  From is the position in the task's transcript where the current run
+                  starts: an agent that restarts takes the run up again from there
+                  (E-184).
+                format: int32
+                minimum: 0
+                type: integer
               phase:
                 description: |-
                   Pending until an agent claims it, Running while it works, then
@@ -263,6 +401,47 @@ spec:
                   plain text.
                 maxLength: 16384
                 type: string
+              runs:
+                description: |-
+                  Runs are the task's ended runs, oldest first: a reply to an answered
+                  task starts a new run, and A2A shows each run as a task of its own
+                  (E-145). Only the last MaxRuns are kept.
+                items:
+                  description: TaskRun is how one run of a task ended.
+                  properties:
+                    finishedAt:
+                      format: date-time
+                      type: string
+                    number:
+                      format: int32
+                      minimum: 1
+                      type: integer
+                    phase:
+                      description: Lifecycle of Backup, Restore, ChangeRequest and
+                        Task.
+                      enum:
+                      - Pending
+                      - WaitingForApproval
+                      - WaitingForInput
+                      - Running
+                      - Completed
+                      - Failed
+                      - Succeeded
+                      - RolledBack
+                      - Rejected
+                      type: string
+                    result:
+                      description: Result is the start of the run's result.
+                      maxLength: 4096
+                      type: string
+                    stopped:
+                      type: boolean
+                  required:
+                  - number
+                  - phase
+                  type: object
+                maxItems: 20
+                type: array
               startedAt:
                 format: date-time
                 type: string
@@ -279,6 +458,18 @@ spec:
                       description: Call is the method and path (with query) of the
                         API call.
                       maxLength: 1024
+                      type: string
+                    code:
+                      description: |-
+                        Code is the HTTP status the API answered the call with; 0 while it
+                        serves the call.
+                      format: int32
+                      type: integer
+                    key:
+                      description: |-
+                        Key names a change call within the run's transcript, so the API
+                        refuses to run it twice when the agent restarts (E-184).
+                      maxLength: 64
                       type: string
                   required:
                   - at

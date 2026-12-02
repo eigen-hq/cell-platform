@@ -343,6 +343,7 @@ func TestChangeRequests(t *testing.T) {
 	}
 
 	// The restore stops the app, restores volumes and database.
+	lookedUp(t, "app-ledger", "update-bad-rollback")
 	eventually(t, func() error {
 		var d appsv1.Deployment
 		_ = k8s.Get(ctx, client.ObjectKey{Namespace: "app-ledger", Name: "ledger"}, &d)
@@ -712,6 +713,7 @@ func TestRollbackNotBlockedByQueuedRestore(t *testing.T) {
 	if rs := restorePhase(t, "atlas-manual", cellv1.RunPending); rs.Status.Phase != cellv1.RunPending {
 		t.Fatal("manual restore started during the change")
 	}
+	lookedUp(t, "app-atlas", rollback)
 	completeJob(t, "app-atlas", jobName("restore", rollback), "[]")
 	var recovered *unstructured.Unstructured
 	eventually(t, func() error {
@@ -884,6 +886,7 @@ func TestRollbackAfterAddingVolume(t *testing.T) {
 	})
 	skew.Store(int64(2 * time.Minute))
 	defer skew.Store(0)
+	lookedUp(t, "app-folio", "folio-add-volume-rollback")
 	job := completeJob(t, "app-folio", jobName("restore", "folio-add-volume-rollback"), "[]")
 	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
 		if e.Name == "CLAIMS" && e.Value != "files" {
@@ -980,6 +983,7 @@ func TestRollbackAfterAddingFirstVolume(t *testing.T) {
 	})
 	skew.Store(int64(2 * time.Minute))
 	defer skew.Store(0)
+	lookedUp(t, "app-tally", "tally-first-volume-rollback")
 	// No volume to restore: straight to the database.
 	eventually(t, func() error {
 		var rs cellv1.Restore
@@ -1148,6 +1152,7 @@ func TestDeletingChangeDuringRollbackWaits(t *testing.T) {
 	if err := k8s.Get(ctx, client.ObjectKey{Name: "spool-bad"}, &cellv1.ChangeRequest{}); err != nil {
 		t.Fatalf("running change gone: %v", err)
 	}
+	lookedUp(t, "app-spool", "spool-bad-rollback")
 	completeJob(t, "app-spool", jobName("restore", "spool-bad-rollback"), "[]")
 	recovered(t, "app-spool", "spool-bad-rollback")
 	restorePhase(t, "spool-bad-rollback", cellv1.RunCompleted)
@@ -2091,6 +2096,41 @@ func TestResticGetsStopSignal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "went-on")); err == nil {
 		t.Error("script went on after the stop request")
+	}
+}
+
+// The lookup asks restic for a recorded snapshot by its ID, otherwise for
+// the newest under the backup's name, or the app's newest.
+func TestLookupScript(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "restic"), []byte("#!/bin/sh\necho \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := resticPrelude + strings.ReplaceAll(lookupScript, "/dev/termination-log", `"$DIR/out"`)
+	for env, want := range map[string]string{
+		"SNAPSHOT=snap-1": "snapshots --json snap-1",
+		"BACKUP=latest":   "snapshots --json --host notes --latest 1",
+		"BACKUP=nightly":  "snapshots --json --host notes --tag backup=nightly --latest 1",
+	} {
+		cmd := exec.Command("sh", "-c", script)
+		cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "DIR=" + dir, "APP=notes", env}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v: %s", env, err, out)
+			continue
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "out")); strings.TrimSpace(string(got)) != want {
+			t.Errorf("%s: restic %q, want %q", env, got, want)
+		}
+	}
+}
+
+// A failed restic job reports restic's error (on stderr; the script
+// writes the termination file only on success), so a failed backup,
+// restore or change names its cause.
+func TestResticJobReportsItsError(t *testing.T) {
+	job := resticJob(&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}}, "restic:test", "restore-x", restoreScript, nil, false)
+	if p := job.Spec.Template.Spec.Containers[0].TerminationMessagePolicy; p != corev1.TerminationMessageFallbackToLogsOnError {
+		t.Errorf("termination message policy %s", p)
 	}
 }
 

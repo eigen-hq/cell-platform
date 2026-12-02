@@ -58,7 +58,10 @@ type ActionFilter struct {
 	Before       int64
 	// KeyPrefix picks only actions whose key starts with it.
 	KeyPrefix string
-	Limit     int
+	// Task and Target pick only the actions of a task, and those that
+	// acted on the target.
+	Task, Target string
+	Limit        int
 }
 
 // ErrNoAction is an end of an action that is not there or ended already.
@@ -124,6 +127,20 @@ func (d *DB) EndAction(ctx context.Context, id int64, at time.Time, outcome, det
 	})
 }
 
+// AddTargets adds targets to the open action id now, before it ends: for
+// a target a later call checks while the action may still be open.
+func (d *DB) AddTargets(ctx context.Context, id int64, targets []string) error {
+	if err := d.migrate(ctx); err != nil {
+		return err
+	}
+	tag, err := d.pool.Exec(ctx, `update actions set targets = targets || array(select t from unnest($2::text[]) t where t <> all(targets))
+		where id = $1 and ended_at is null`, id, merge(nil, targets))
+	if err == nil && tag.RowsAffected() == 0 {
+		err = fmt.Errorf("%w: %d", ErrNoAction, id)
+	}
+	return err
+}
+
 // RecordAction records a whole action (a run) once by its key: a second
 // write with the same key changes nothing and returns false.
 func (d *DB) RecordAction(ctx context.Context, a Action) (bool, error) {
@@ -146,7 +163,9 @@ func (d *DB) Actions(ctx context.Context, f ActionFilter) ([]Action, error) {
 		and ($2::timestamptz is null or started_at < $2)
 		and ($3::bigint = 0 or (started_at, id) < (select started_at, id from actions where id = $3))
 		and ($5::text = '' or starts_with(key, $5))
-		order by started_at desc, id desc limit $4`, orNil(f.Since), orNil(f.Until), f.Before, f.Limit, f.KeyPrefix)
+		and ($6::text = '' or task = $6)
+		and ($7::text = '' or $7 = any(targets))
+		order by started_at desc, id desc limit $4`, orNil(f.Since), orNil(f.Until), f.Before, f.Limit, f.KeyPrefix, f.Task, f.Target)
 	if err != nil {
 		return nil, err
 	}
@@ -171,6 +190,17 @@ func (m *Memory) EndAction(_ context.Context, id int64, at time.Time, outcome, d
 	}
 	a := &m.actions[i]
 	a.EndedAt, a.Outcome, a.Detail, a.Targets = &at, outcome, detail, merge(a.Targets, targets)
+	return nil
+}
+
+func (m *Memory) AddTargets(_ context.Context, id int64, targets []string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	i := slices.IndexFunc(m.actions, func(a Action) bool { return a.ID == id && a.EndedAt == nil })
+	if i < 0 {
+		return fmt.Errorf("%w: %d", ErrNoAction, id)
+	}
+	m.actions[i].Targets = merge(m.actions[i].Targets, targets)
 	return nil
 }
 
@@ -203,7 +233,8 @@ func (m *Memory) Actions(_ context.Context, f ActionFilter) ([]Action, error) {
 		if len(out) == f.Limit {
 			break
 		}
-		if (f.Since.IsZero() || !a.StartedAt.Before(f.Since)) && (f.Until.IsZero() || a.StartedAt.Before(f.Until)) && strings.HasPrefix(a.Key, f.KeyPrefix) {
+		if (f.Since.IsZero() || !a.StartedAt.Before(f.Since)) && (f.Until.IsZero() || a.StartedAt.Before(f.Until)) && strings.HasPrefix(a.Key, f.KeyPrefix) &&
+			(f.Task == "" || a.Task == f.Task) && (f.Target == "" || slices.Contains(a.Targets, f.Target)) {
 			out = append(out, a)
 		}
 	}

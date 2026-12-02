@@ -46,7 +46,10 @@ func (e *Error) Duplicate() bool {
 
 type User struct {
 	Username, Name, Email string
-	Groups                []string
+	// UID is authentik's fixed id of the account; a later account of the
+	// same username gets another.
+	UID    string
+	Groups []string
 	// Active is false for a locked account.
 	Active bool
 	// LastLogin is when the person last signed in; nil for never.
@@ -55,6 +58,8 @@ type User struct {
 	Joined time.Time
 	// Superuser accounts can change everything in the identity.
 	Superuser bool
+	// Machine is a service account: agents and the platform log in with it.
+	Machine bool
 }
 
 type Group struct {
@@ -110,6 +115,12 @@ func internalGroup(name string) bool {
 	return name == PlatformAccount || strings.HasPrefix(name, "authentik ")
 }
 
+// serviceAccount reports a machine account: authentik types them
+// service_account or internal_service_account, and Contains matches both.
+func serviceAccount(u map[string]any) bool {
+	return strings.Contains(fmt.Sprint(u["type"]), "service_account")
+}
+
 func names(objs any, key string) []string {
 	list, _ := objs.([]any)
 	var out []string
@@ -140,7 +151,9 @@ func (c *Client) ListUsers(ctx context.Context) ([]User, error) {
 }
 
 func userFrom(o map[string]any) (User, error) {
-	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true, Superuser: o["is_superuser"] == true}
+	u := User{Username: fmt.Sprint(o["username"]), Name: fmt.Sprint(o["name"]), Email: fmt.Sprint(o["email"]), Active: o["is_active"] == true, Superuser: o["is_superuser"] == true,
+		Machine: serviceAccount(o)}
+	u.UID, _ = o["uid"].(string)
 	if s, _ := o["last_login"].(string); s != "" {
 		t, err := time.Parse(time.RFC3339Nano, s)
 		if err != nil {
@@ -178,7 +191,7 @@ func (c *Client) person(ctx context.Context, username string) (map[string]any, e
 	if u == nil {
 		return nil, fmt.Errorf("user %q: %w", username, ErrNotFound)
 	}
-	if strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+	if serviceAccount(u) {
 		return nil, fmt.Errorf("user %q: %w", username, ErrNotPerson)
 	}
 	if u["is_superuser"] == true {
@@ -344,7 +357,7 @@ func (c *Client) RemoveUser(ctx context.Context, username string) error {
 	if u == nil {
 		return fmt.Errorf("user %q: %w", username, ErrNotFound)
 	}
-	if strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+	if serviceAccount(u) {
 		return fmt.Errorf("user %q: %w", username, ErrServiceAccount)
 	}
 	if u["is_superuser"] == true {
@@ -364,7 +377,7 @@ func (c *Client) RemoveServiceAccount(ctx context.Context, username string) erro
 	if err != nil || u == nil {
 		return err
 	}
-	if !strings.Contains(fmt.Sprint(u["type"]), "service_account") {
+	if !serviceAccount(u) {
 		return fmt.Errorf("user %q is no service account: not removed", username)
 	}
 	return c.do(ctx, http.MethodDelete, fmt.Sprintf("core/users/%v/", u["pk"]), nil, nil)
@@ -622,9 +635,10 @@ func (c *Client) EnsureGroup(ctx context.Context, name string, members ...string
 // issues JWTs to users who log in with username and app password
 // (client credentials grant). Its issuer is <authentik>/application/o/<slug>/.
 // A tokenValidity (authentik's format, e.g. "minutes=5") sets how long its
-// access tokens last; empty keeps authentik's default. allGroups puts
-// inherited groups in the token, not only direct ones.
-func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity string, allGroups bool) error {
+// access tokens last; empty keeps authentik's default. gateway marks the
+// MCP gateway's client: its tokens carry inherited groups, not only direct
+// ones, and a person's own assistant signs in with it (E-140).
+func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity string, gateway bool) error {
 	authz, invalidation, err := c.flows(ctx)
 	if err != nil {
 		return err
@@ -641,7 +655,7 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 		}
 		mappings = append(mappings, pk)
 	}
-	if allGroups {
+	if gateway {
 		pk, err := c.ensure(ctx, "propertymappings/provider/scope/", "pk", url.Values{"name": {allGroupsMapping}},
 			map[string]any{"name": allGroupsMapping, "scope_name": "profile", "expression": allGroupsExpression})
 		if err != nil {
@@ -659,9 +673,29 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 		"property_mappings":  mappings,
 		"redirect_uris":      []map[string]string{},
 		"grant_types":        []string{"client_credentials"},
+		// See EnsureOIDC: sub is the account's id for the API.
+		"sub_mode": "hashed_user_id",
 	}
 	if tokenValidity != "" {
 		provider["access_token_validity"] = tokenValidity
+	}
+	if gateway {
+		// An assistant (Claude, Claude Code, ...) signs the person in
+		// with code and PKCE, asks them to consent, and keeps a refresh
+		// token the person can revoke. App passwords keep working.
+		offline, err := c.pk(ctx, "propertymappings/provider/scope/", url.Values{"managed": {"goauthentik.io/providers/oauth2/scope-offline_access"}})
+		if err != nil {
+			return err
+		}
+		consent, err := c.pk(ctx, "flows/instances/", url.Values{"slug": {"default-provider-authorization-explicit-consent"}})
+		if err != nil {
+			return err
+		}
+		provider["property_mappings"] = append(mappings, offline)
+		provider["authorization_flow"] = consent
+		provider["grant_types"] = []string{"client_credentials", "authorization_code", "refresh_token"}
+		provider["refresh_token_validity"] = "days=30"
+		provider["redirect_uris"] = assistantRedirects
 	}
 	providerPK, err := c.ensure(ctx, "providers/oauth2/", "pk", url.Values{"name": {slug}}, provider)
 	if err != nil {
@@ -670,6 +704,21 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 	return c.ensureApplication(ctx, slug, title, "", providerPK)
 }
 
+// assistantRedirects are where an assistant may receive the person's
+// sign-in: claude.ai's connectors, and any port on the person's own device
+// (Claude Code, MCP Inspector, ...; RFC 8252). A web client with another
+// callback needs an entry here.
+var assistantRedirects = []map[string]string{
+	{"matching_mode": "strict", "url": "https://claude.ai/api/mcp/auth_callback", "redirect_uri_type": "authorization"},
+	{"matching_mode": "strict", "url": "https://claude.com/api/mcp/auth_callback", "redirect_uri_type": "authorization"},
+	{"matching_mode": "regex", "url": loopbackRedirect, "redirect_uri_type": "authorization"},
+}
+
+// loopbackRedirect allows the loopback host itself, not a name that starts
+// like it (localhost.evil.example) or one hidden behind credentials
+// (localhost:1@evil.example).
+const loopbackRedirect = `^http://(localhost|127\.0\.0\.1|\[::1\])(:[0-9]{1,5})?(/[^#]*)?$`
+
 // denyPolicy never passes. Bound to every restricted application, it keeps
 // the application closed when authentik deletes the last group or user
 // binding along with its group or user: without bindings it would pass
@@ -677,7 +726,7 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 const denyPolicy = "cell-deny"
 
 // EnsureAccess limits an application to members of the given groups, or to
-// its owner alone when owner is set (a personal app, E-173). No groups and
+// its owner alone when owner is set (a personal app, E-189). No groups and
 // no owner means everyone may use it (authentik passes without bindings).
 // New bindings come before old ones go, so a failure halfway leaves the
 // application restricted, never open.
@@ -768,7 +817,7 @@ func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string,
 // LastUse is when username last signed in to the application at the cell's
 // login (its newest authorize_application event); zero when never or when
 // the application does not exist. A result that does not match the filters
-// is an error, never a zero: a caller removes apps by it (E-176).
+// is an error, never a zero: a caller removes apps by it (E-192).
 func (c *Client) LastUse(ctx context.Context, slug, username string) (time.Time, error) {
 	app, err := c.findApplication(ctx, slug)
 	if err != nil || app == nil {
@@ -801,4 +850,41 @@ func (c *Client) LastUse(ctx context.Context, slug, username string) (time.Time,
 		return time.Time{}, fmt.Errorf("authentik: the event list ignored its filters (user %q, application %q)", e.User.Username, e.Context.App.PK)
 	}
 	return e.Created, nil
+}
+
+// CheckAccess tells whether a person passes the login policy of the
+// application slug: the check authentik makes when they open the app
+// (E-144). for_user counts only for a superuser, so the platform's account
+// must be one; authentik's check skips whether the account is locked, so
+// that is checked here.
+func (c *Client) CheckAccess(ctx context.Context, slug, username string) (bool, error) {
+	var me struct {
+		User struct {
+			Superuser bool `json:"is_superuser"`
+		} `json:"user"`
+	}
+	if err := c.do(ctx, http.MethodGet, "core/users/me/", nil, &me); err != nil {
+		return false, err
+	}
+	if !me.User.Superuser {
+		return false, fmt.Errorf("authentik: the platform's account is no superuser, so it cannot check access for %q", username)
+	}
+	if internalUser(username) {
+		return false, nil
+	}
+	u, err := c.find(ctx, "core/users/", url.Values{"username": {username}})
+	if err != nil {
+		return false, err
+	}
+	if u == nil || u["is_active"] != true {
+		return false, nil // removed or locked: passes nothing
+	}
+	var out struct {
+		Passing bool `json:"passing"`
+	}
+	path := "core/applications/" + url.PathEscape(slug) + "/check_access/?for_user=" + url.QueryEscape(fmt.Sprint(u["pk"]))
+	if err := c.do(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return false, err
+	}
+	return out.Passing, nil
 }

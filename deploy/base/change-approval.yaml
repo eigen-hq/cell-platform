@@ -2,7 +2,7 @@
 # records the decision, once, in a call of its own (A-10). This holds for
 # every account, cluster admins included.
 #
-# Two policies decide by rule at creation (E-174, E-176): policy:personal,
+# Two policies decide by rule at creation (E-190, E-192): policy:personal,
 # a person's own change to their personal app, recorded by the API (their
 # call) or the operator (the deploy they started); policy:expiry, the
 # operator removing a personal app nobody used for 14 days. The change
@@ -46,7 +46,7 @@ spec:
   policyName: cell-change-approval
   validationActions: [Deny]
 ---
-# A deploy's spec holds who started it and as what (E-174): for a personal
+# A deploy's spec holds who started it and as what (E-190): for a personal
 # deploy that start is the decision. Only the platform API writes it; the
 # operator writes the status.
 apiVersion: admissionregistration.k8s.io/v1

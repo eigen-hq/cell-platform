@@ -272,6 +272,9 @@ func (c *Client) EnsureOIDC(ctx context.Context, o OIDC) error {
 		"signing_key":        key,
 		"property_mappings":  mappings,
 		"grant_types":        []string{"authorization_code", "refresh_token"},
+		// The API keys what a person owns on sub: authentik's hashed user
+		// id, which no later account of the same name gets.
+		"sub_mode": "hashed_user_id",
 	}
 	if o.Public {
 		provider["client_type"] = "public"
@@ -306,7 +309,7 @@ func (c *Client) EnsureProxy(ctx context.Context, p Proxy) error {
 		"external_host":      p.ExternalHost,
 		"mode":               "forward_single",
 		// The outpost's session lasts this long; each new one is a sign-in
-		// the cell sees, which keeps a personal app from expiring (E-176).
+		// the cell sees, which keeps a personal app from expiring (E-192).
 		"access_token_validity": "hours=24",
 	})
 	if err != nil {

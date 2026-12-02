@@ -2,7 +2,7 @@
   // One deploy on its own page: what was given, what the platform found,
   // where it stands and what waits for a person: its start (a name, for the
   // company or for one person), credentials, a manifest, cancelling it,
-  // running it again (E-170, E-179, E-183). Credentials go one way: the
+  // running it again (E-186, E-195, E-199). Credentials go one way: the
   // page sends them and keeps nothing; the API never returns them (E-103).
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";

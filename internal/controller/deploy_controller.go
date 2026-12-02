@@ -33,10 +33,10 @@ import (
 )
 
 // DeployReconciler carries a deploy from what a person dropped in the box
-// to a running app (E-170). It reads the input and says what it found;
+// to a running app (E-186). It reads the input and says what it found;
 // once a person starts it, it records the install as a change, decided by
-// policy for a personal deploy (E-174, E-180). A change that fails goes to
-// the packer (E-171), whose manifests become the next revisions; the
+// policy for a personal deploy (E-190, E-196). A change that fails goes to
+// the packer (E-187), whose manifests become the next revisions; the
 // deploy follows each change to Ready or Failed.
 type DeployReconciler struct {
 	client.Client
@@ -49,7 +49,7 @@ type DeployReconciler struct {
 	// Answer asks a new app's health path at url as host; nil: answers.
 	Answer func(ctx context.Context, url, host string) error
 	// Builder fetches and builds sources; nil: deploys from Git and
-	// uploads fail (E-172).
+	// uploads fail (E-188).
 	Builder *Builder
 	Now     func() time.Time
 }
@@ -57,7 +57,7 @@ type DeployReconciler struct {
 const (
 	// maxDeployHistory is how many stage changes a deploy keeps.
 	maxDeployHistory = 50
-	// maxDeployRevisions is how many manifests a deploy takes (E-171).
+	// maxDeployRevisions is how many manifests a deploy takes (E-187).
 	maxDeployRevisions = 5
 	// registryPatience is how long a registry may fail before the deploy
 	// does.
@@ -66,7 +66,7 @@ const (
 	// it does not watch.
 	packerWait = 15 * time.Second
 	// answerPatience is how long a new app may take to answer 2xx after
-	// its change ended (E-170).
+	// its change ended (E-186).
 	answerPatience = 3 * time.Minute
 )
 
@@ -228,7 +228,7 @@ func (r *DeployReconciler) step(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 const credentialsWait = 5 * time.Second
 
 // askCredentials marks which of the deploy's credentials their store holds
-// (E-183) and asks the person for the rest; it says whether one is missing.
+// (E-199) and asks the person for the rest; it says whether one is missing.
 func (r *DeployReconciler) askCredentials(ctx context.Context, d *cellv1.Deploy) (bool, error) {
 	if len(d.Status.Credentials) == 0 {
 		return false, nil
@@ -393,7 +393,7 @@ func (r *DeployReconciler) registryTrouble(d *cellv1.Deploy, err error) (ctrl.Re
 }
 
 // digest pins every image of an image manifest as the registry gives it
-// now, so the app runs what was read (E-178): the app's by the digest of
+// now, so the app runs what was read (E-194): the app's by the digest of
 // its version, a further container's by a digest after its tag. A tag may
 // hold the app's placeholders ({{ .app.version }}); one the deploy cannot
 // fill is an error asking again does not change.
@@ -494,8 +494,8 @@ func imageNames(name string, s *cellv1.AppSpec) ([]string, error) {
 // named is the read manifest as the start's name installs it. Read pinned
 // its images under the name it found; an image name holding the app's
 // name is another image under the start's, so the manifest is pinned
-// again under it (E-178). A shared app's cannot be, as it would no longer
-// run what was tested (E-177): that is why it fails.
+// again under it (E-194). A shared app's cannot be, as it would no longer
+// run what was tested (E-193): that is why it fails.
 func (r *DeployReconciler) named(ctx context.Context, d *cellv1.Deploy) (raw []byte, why string, err error) {
 	in, name := d.Spec.Input, d.Spec.Start.Name
 	s, was := &cellv1.AppSpec{}, in.App
@@ -685,8 +685,8 @@ func (r *DeployReconciler) openPacker(ctx context.Context, d *cellv1.Deploy, bri
 
 // record records revision rev of the deploy's manifest as a change: the
 // install, or an update of the app an earlier revision installed. A
-// personal deploy's start decided it (E-174); a company deploy's waits for
-// an admin (E-178).
+// personal deploy's start decided it (E-190); a company deploy's waits for
+// an admin (E-194).
 func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int32, raw []byte) (ctrl.Result, error) {
 	st := d.Spec.Start
 	var spec cellv1.AppSpec
@@ -716,7 +716,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	case err != nil && !apierrors.IsAlreadyExists(err):
 		return ctrl.Result{}, err
 	}
-	// Credentials only the person knows come before the change (E-183).
+	// Credentials only the person knows come before the change (E-199).
 	d.Status.Credentials = nil
 	for _, c := range spec.Needs.Credentials {
 		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
@@ -808,7 +808,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		if again {
 			// Run again: only what changed since the manifest last put in
 			// place, d's own or the app's last deploy's, so what people set
-			// on the app since stays (E-179).
+			// on the app since stays (E-195).
 			base, err := r.base(ctx, d)
 			if err != nil {
 				return ctrl.Result{}, err
@@ -1139,7 +1139,7 @@ func take(to, from map[string]any, keys ...string) {
 
 // keepEdits puts what the source changed from base to desired onto live,
 // the app as it is, so what people set on it since its last deploy stays
-// (E-179); why says what both changed where neither can win.
+// (E-195); why says what both changed where neither can win.
 func keepEdits(base, live, desired []byte) (out []byte, why string, err error) {
 	// Numbers stay as written: a float would round a large integer.
 	decode := func(raw []byte, v *any) error {
@@ -1559,7 +1559,7 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 }
 
 // ready makes the deploy ready once its app answers 2xx at its health path
-// through its service (E-170); the change's health check takes any answer
+// through its service (E-186); the change's health check takes any answer
 // below 400, as for running apps.
 func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cellv1.ChangeRequest) (ctrl.Result, error) {
 	var app cellv1.App
@@ -1581,7 +1581,7 @@ func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cell
 	}
 	d.Status.AppUID, d.Status.URL = string(app.UID), app.Status.URL
 	// Its page changes what the app reads now, also a credential an earlier
-	// manifest added and the update kept (E-183); the app runs, so each is set.
+	// manifest added and the update kept (E-199); the app runs, so each is set.
 	d.Status.Credentials = nil
 	for _, c := range app.Spec.Needs.Credentials {
 		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description, Set: true})

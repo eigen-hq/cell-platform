@@ -52,6 +52,13 @@ type fakeIdentity struct {
 	// factors counts the second factors of each person.
 	factors map[string]int
 	policy  authentik.LoginPolicy
+	// access holds who passes which app's login, as {username, app}.
+	access map[[2]string]bool
+	// made counts the accounts made, for their fixed ids.
+	made int
+	// inviting and release, if set, hold InviteUser before it reads the
+	// person.
+	inviting, release chan struct{}
 }
 
 func newFakeIdentity() *fakeIdentity {
@@ -75,6 +82,8 @@ func (f *fakeIdentity) CreateUser(_ context.Context, u authentik.User, _ string)
 		return u, &authentik.Error{Status: http.StatusBadRequest, Body: `{"username":["user with this username already exists."]}`}
 	}
 	u.Active = true
+	f.made++
+	u.UID = fmt.Sprint("uid-", f.made)
 	f.users[u.Username] = u
 	return u, nil
 }
@@ -171,6 +180,10 @@ func (f *fakeIdentity) setMail(m authentik.Mail) {
 }
 
 func (f *fakeIdentity) InviteUser(_ context.Context, username string, valid time.Duration) (authentik.Invite, error) {
+	if f.inviting != nil {
+		f.inviting <- struct{}{}
+		<-f.release
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	u, ok := f.users[username]
@@ -226,6 +239,9 @@ type harness struct {
 	server *Server
 	// agentTask is the task the agent's calls name ("" for none).
 	agentTask string
+	// call is the key an agent sends with its calls (E-184), attempt the
+	// claim it runs under.
+	call, attempt string
 }
 
 // agentWork is the running task the harness's agent works in.
@@ -275,6 +291,8 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 				return &Caller{Username: opsAccount, Role: RoleAgent, Groups: []string{GroupAgents}}, nil
 			case "auditor":
 				return &Caller{Username: "auditor-user", Role: RoleAuditor, Groups: []string{GroupAuditors}}, nil
+			case "assistant":
+				return &Caller{Username: "admin-user", Role: RoleAdmin, Groups: []string{GroupAdmins}, Via: ViaAssistant}, nil
 			}
 			// manager:<group>,...: a manager directly in these groups;
 			// agent-<name>: the account of Agent <name> with UID <name>-1;
@@ -328,14 +346,21 @@ func (h *harness) do(method, path, token string, body any) (int, any) {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if strings.HasPrefix(token, "agent") && h.attempt != "" {
+		req.Header.Set(AttemptHeader, h.attempt)
+	}
 	if strings.HasPrefix(token, "agent") && h.agentTask != "" {
 		req.Header.Set(TaskHeader, h.agentTask)
+		if h.call != "" {
+			req.Header.Set(CallHeader, h.call)
+		}
 	}
 	resp, err := h.srv.Client().Do(req)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	h.server.warning.Wait() // a budget warning runs beside the answer
 	data, _ := io.ReadAll(resp.Body)
 	h.validate(req, raw, resp, data)
 	var out any
@@ -566,6 +591,34 @@ func TestInstallConflictsAndRejection(t *testing.T) {
 	code, body = h.do("POST", "/v0/changes/"+field(body, "name").(string)+"/reject", "admin", nil)
 	if code != 200 || field(body, "approval", "decision") != "Rejected" {
 		t.Errorf("reject: %d %v", code, body)
+	}
+}
+
+// A rejection may say why in a few sentences (E-178). An admin reads the
+// reason on the change; viewers, auditors, managers, agents and a person's
+// assistant do not: the task that
+// proposed the change hears it as the person's reply.
+func TestRejectReason(t *testing.T) {
+	waiting := func(name string) client.Object {
+		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: cellv1.ChangeRequestSpec{App: "notes", Action: "restart", Risk: "low", Task: agentWork,
+				Requester: cellv1.Requester{Kind: "Agent", Name: "ops"}, Approval: cellv1.Approval{Required: true}},
+			Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunWaitingForApproval}}
+	}
+	h := newHarness(t, installed("notes", "oidc"), waiting("said"), waiting("silent"))
+	if code, _ := h.do("POST", "/v0/changes/said/reject", "admin", map[string]any{"reason": strings.Repeat("ä", 1001)}); code != 400 {
+		t.Errorf("long reason: %d", code)
+	}
+	if code, body := h.do("POST", "/v0/changes/said/reject", "admin", map[string]any{"reason": strings.Repeat("ä", 1000)}); code != 200 || len([]rune(field(body, "approval", "reason").(string))) != 1000 {
+		t.Errorf("reason of 1000 characters: %d %v", code, body)
+	}
+	if code, body := h.do("POST", "/v0/changes/silent/reject", "admin", nil); code != 200 || field(body, "approval", "decision") != "Rejected" || field(body, "approval", "reason") != nil {
+		t.Errorf("reject without a body: %d %v", code, body)
+	}
+	for _, token := range []string{"viewer", "auditor", "manager:sales", "agent", "assistant"} {
+		if _, body := h.do("GET", "/v0/changes/said", token, nil); field(body, "approval", "decision") != "Rejected" || field(body, "approval", "reason") != nil {
+			t.Errorf("%s reads the reason: %v", token, body)
+		}
 	}
 }
 
@@ -931,12 +984,15 @@ func TestTaskEvents(t *testing.T) {
 	if e := next(t, admin); e["kind"] != "Task" || e["name"] != "broken" || e["phase"] != "Pending" || e["app"] != "notes" || e["message"] != nil {
 		t.Errorf("admin, new task: %v", e)
 	}
-	// A step of the harness's agent moves its task.
+	// A step of the harness's agent moves its task: once when it is
+	// recorded, once when it is answered.
 	if code, _ := h.do("GET", "/v0/apps", "agent", nil); code != 200 {
 		t.Fatalf("agent step: %d", code)
 	}
-	if e := next(t, admin); e["kind"] != "Task" || e["name"] != agentWork || e["type"] != "MODIFIED" || e["phase"] != "Running" {
-		t.Errorf("admin, step: %v", e)
+	for range 2 {
+		if e := next(t, admin); e["kind"] != "Task" || e["name"] != agentWork || e["type"] != "MODIFIED" || e["phase"] != "Running" {
+			t.Errorf("admin, step: %v", e)
+		}
 	}
 	// So does what it said, which is no step.
 	items := map[string]any{"from": 0, "items": []any{map[string]any{"type": "message", "role": "assistant", "parts": []any{map[string]any{"mediaType": "text/plain", "text": "looking"}}}}}
@@ -1029,17 +1085,19 @@ func jwt(claims map[string]any) string {
 func TestTokens(t *testing.T) {
 	calls := 0
 	accept := map[string]bool{}
+	groups := `["staff","cell-agents"]`
 	userinfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
 		if !accept[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_, _ = io.WriteString(w, `{"preferred_username":"alice","groups":["staff","cell-agents"]}`)
+		_, _ = io.WriteString(w, `{"sub":"u1","preferred_username":"alice","groups":`+groups+`}`)
 	}))
 	defer userinfo.Close()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	tokens := &Tokens{UserinfoURL: userinfo.URL, ClientIDs: []string{"cell-api", "cell-console"}, HTTP: userinfo.Client(), TTL: 30 * time.Second, Now: func() time.Time { return now }}
+	tokens := &Tokens{UserinfoURL: userinfo.URL, ClientIDs: []string{"cell-api", "cell-console"}, Assistant: "cell-mcp",
+		HTTP: userinfo.Client(), TTL: 30 * time.Second, Now: func() time.Time { return now }}
 	exp := float64(now.Add(time.Hour).Unix())
 	good := jwt(map[string]any{"aud": "cell-api", "exp": exp})
 	otherApp := jwt(map[string]any{"aud": "forgejo", "exp": exp})
@@ -1049,23 +1107,32 @@ func TestTokens(t *testing.T) {
 	accept[good], accept[otherApp], accept[gateway], accept[console] = true, true, true, true
 
 	c, err := tokens.Check(context.Background(), good)
-	if err != nil || c.Username != "alice" || c.Role != RoleAgent {
+	if err != nil || c.Username != "alice" || c.ID != "u1" || c.Role != RoleAgent {
 		t.Fatalf("good token: %+v %v", c, err)
 	}
-	if _, err := tokens.Check(context.Background(), good); err != nil || calls != 1 {
-		t.Errorf("cached check: %v, %d userinfo calls", err, calls)
+	checked := now
+	now = now.Add(10 * time.Second)
+	// A cached login keeps the time of its check: a followed log counts from it.
+	if c, err := tokens.Check(context.Background(), good); err != nil || calls != 1 || !c.Checked.Equal(checked) {
+		t.Errorf("cached check: %v, %d userinfo calls, checked %v", err, calls, c)
 	}
-	now = now.Add(31 * time.Second)
-	if _, err := tokens.Check(context.Background(), good); err != nil || calls != 2 {
-		t.Errorf("after the TTL: %v, %d userinfo calls", err, calls)
+	now = now.Add(21 * time.Second)
+	if c, err := tokens.Check(context.Background(), good); err != nil || calls != 2 || !c.Checked.Equal(now) {
+		t.Errorf("after the TTL: %v, %d userinfo calls, checked %v", err, calls, c)
 	}
 	if _, err := tokens.Check(context.Background(), otherApp); err == nil || !strings.Contains(err.Error(), "not for [cell-api cell-console]") {
 		t.Errorf("token of another app: %v", err)
 	}
-	if _, err := tokens.Check(context.Background(), gateway); err == nil {
-		t.Error("token of the MCP gateway accepted")
+	// A token for the MCP gateway is an assistant's (E-141), never an
+	// agent's account's.
+	if _, err := tokens.Check(context.Background(), gateway); err == nil || !strings.Contains(err.Error(), "agent's account") {
+		t.Errorf("token of the MCP gateway for an agent's account: %v", err)
 	}
-	if c, err := tokens.Check(context.Background(), console); err != nil || c.Username != "alice" {
+	groups = `["staff"]`
+	if c, err := tokens.Check(context.Background(), gateway); err != nil || c.Via != ViaAssistant || c.Username != "alice" {
+		t.Errorf("token of the MCP gateway for a person: %+v %v", c, err)
+	}
+	if c, err := tokens.Check(context.Background(), console); err != nil || c.Username != "alice" || c.Via != "" {
 		t.Errorf("console token: %+v %v", c, err)
 	}
 	if _, err := tokens.Check(context.Background(), revoked); err == nil {
@@ -1074,7 +1141,7 @@ func TestTokens(t *testing.T) {
 	if _, err := tokens.Check(context.Background(), "not-a-jwt"); err == nil {
 		t.Error("garbage accepted")
 	}
-	if calls != 4 {
+	if calls != 6 {
 		t.Errorf("userinfo calls %d: the audience must be checked first", calls)
 	}
 }

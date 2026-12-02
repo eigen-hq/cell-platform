@@ -29,6 +29,7 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
 	"github.com/eigen-hq/cell-platform/internal/oci"
+	"github.com/eigen-hq/cell-platform/internal/stalwart"
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
@@ -116,9 +117,10 @@ func run(log *slog.Logger) error {
 				return err
 			}
 		}
-		// The console is for the people who run the cell: admins change it,
-		// managers decide for their departments, auditors and viewers read it.
-		if err := identity.EnsureAccess(ctx, consoleClient, []string{cellapi.GroupAdmins, cellapi.GroupManagers, cellapi.GroupAuditors, cellapi.GroupViewers}, ""); err != nil {
+		// Every account signs in to the console: the people who run the cell
+		// see it by their role, everyone else shares knowledge there (E-147).
+		// The API stays the gate.
+		if err := identity.EnsureAccess(ctx, consoleClient, nil, ""); err != nil {
 			return err
 		}
 		// The mesh (E-56): members of cell-mesh and the admins join it with
@@ -141,7 +143,7 @@ func run(log *slog.Logger) error {
 	// A new cell asks everyone for a second factor; admins may turn it off.
 	// It needs the invite blueprint, which must not hold up the API.
 	go func() { _ = retry(ctx, log, "login policy", func() error { return identity.EnsureLoginPolicy(ctx) }) }()
-	tokens := &cellapi.Tokens{UserinfoURL: authURL + "/application/o/userinfo/", ClientIDs: []string{apiClient, consoleClient}, HTTP: hc, TTL: 30 * time.Second}
+	tokens := &cellapi.Tokens{UserinfoURL: authURL + "/application/o/userinfo/", ClientIDs: []string{apiClient, consoleClient}, Assistant: cellapi.AssistantClient, HTTP: hc, TTL: 30 * time.Second}
 	login := &cellapi.Login{
 		Issuer:                authOrigin + "/application/o/" + consoleClient + "/",
 		AuthorizationEndpoint: authOrigin + "/application/o/authorize/",
@@ -175,16 +177,26 @@ func run(log *slog.Logger) error {
 
 	platform := &cellapi.Server{
 		Kube: kube, Pods: clientset.CoreV1(), Identity: identity, Authenticate: tokens.Check,
-		Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join, Log: log,
-		Transcripts: db,
-		Notes:       db,
-		Actions:     db,
+		Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join,
+		A2A: &cellapi.A2A{URL: "https://" + cellCfg.Host("api"), OpenIDConfig: authOrigin + "/application/o/" + apiClient + "/.well-known/openid-configuration"}, Log: log,
+		Transcripts:  db,
+		Notes:        db,
+		Usage:        db,
+		Actions:      db,
+		ContextIndex: db,
 	}
 	if pw := os.Getenv("REGISTRY_PASSWORD"); pw != "" {
 		platform.Registry = &oci.Registry{Password: pw}
 	}
 	go platform.RecordRuns(ctx, 30*time.Second)
 	go platform.WatchCommits(ctx, 5*time.Minute)
+	// The own mail server (E-120): the API sets it up and keeps it so; its
+	// certificate comes later and renews in place.
+	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {
+		mail := &stalwart.Client{URL: env("MAIL_URL", "http://mail.cell-system.svc.cluster.local:8080"), Password: pw, Domain: domain, HTTP: hc}
+		platform.Mailboxes = mail
+		go keepMail(ctx, log, mail)
+	}
 	srv := &http.Server{
 		Addr:              ":8080",
 		Handler:           platform.Handler(),
@@ -216,6 +228,23 @@ func retry(ctx context.Context, log *slog.Logger, what string, f func() error) e
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+// keepMail sets the mail server up every 30 seconds until it is, then
+// every 10 minutes.
+func keepMail(ctx context.Context, log *slog.Logger, mail *stalwart.Client) {
+	for {
+		wait := 10 * time.Minute
+		if err := mail.Setup(ctx); err != nil {
+			log.Info("mail server setup", "error", err)
+			wait = 30 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
 		}
 	}
 }

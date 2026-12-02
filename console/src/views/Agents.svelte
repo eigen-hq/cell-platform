@@ -13,7 +13,9 @@
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import {
-    agents,
+    agentFor,
+    agentName,
+    asksAgent,
     crew,
     depthFor,
     depthOf,
@@ -33,6 +35,7 @@
     type Stage,
     type Task,
   } from "../lib/task";
+  import { plural } from "../lib/text";
   import { ago, stamp } from "../lib/time";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
@@ -42,21 +45,30 @@
   import Segmented from "../lib/ui/Segmented.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
-  import Composer from "./Composer.svelte";
+  import AnswerBlocks from "./AnswerBlocks.svelte";
+import Composer from "./Composer.svelte";
   import Memory from "./Memory.svelte";
   import Slip from "./Slip.svelte";
 
   type App = components["schemas"]["App"];
   type Entry = components["schemas"]["TranscriptEntry"];
+  type Agent = components["schemas"]["Agent"];
 
   let { open }: { open?: string } = $props();
   let tasks = $state<Task[] | null>(null);
+  // The cell's agents (E-160), for admins; others see the fixed crew.
+  let roster = $state<Agent[] | null>(null);
   let apps = $state<App[]>([]);
   let changes = $state<Change[]>([]);
   let titles = $state<Map<string, string>>(new Map());
   let failed = $state("");
   // The task page: the one task, loaded on its own.
   let t = $state<Task | null>(null);
+  // The parent of a child that asks back: whether it still answers (E-170).
+  let parents = $state<Task[]>([]);
+  // Act on an answer: the reply box starts with what the person means.
+  let composer = $state<Composer>();
+  const about = (text: string) => composer?.pick(text);
   let taskFailed = $state("");
   // Its transcript, from the platform database: the task shows without it.
   let entries = $state<Entry[] | null>(null);
@@ -84,10 +96,11 @@
   const listGuard = newest();
   async function loadList() {
     try {
-      const answer = await listGuard(Promise.all([api.GET("/v0/tasks"), context()]));
+      const answer = await listGuard(Promise.all([api.GET("/v0/tasks"), context(), api.GET("/v0/agents")]));
       if (answer === STALE) return;
       tasks = must(answer[0]);
       keep(answer[1]);
+      roster = answer[2].response.status === 403 ? null : must(answer[2]);
       failed = "";
     } catch (e) {
       failed = msg(e);
@@ -106,11 +119,16 @@
               entries && !entriesFailed && transcriptHolds(t, now)
                 ? Promise.resolve(entries)
                 : api.GET("/v0/tasks/{name}/items", { params: { path: { name } } }).then(must),
-          ),
+          ).then(async (x) => {
+            const up = x.task.phase === "WaitingForInput" ? x.task.parent : undefined;
+            const p = up ? await api.GET("/v0/tasks/{name}", { params: { path: { name: up } } }) : null;
+            return { ...x, parents: !p || p.response.status === 404 ? [] : [must(p)] };
+          }),
           context(),
         ]),
       );
       if (answer === STALE) return;
+      parents = answer[0].parents;
       t = answer[0].task;
       keep(answer[1]);
       entries = answer[0].items;
@@ -149,6 +167,7 @@
     const name = open;
     if (name) {
       t = null;
+      parents = [];
       taskFailed = "";
       stopFailed = "";
       entries = null;
@@ -168,7 +187,7 @@
     const stop = follow(
       (signal) => api.GET("/v0/events", { parseAs: "stream", signal }),
       (e) => {
-        if (!name || e.kind === "ChangeRequest" || (e.kind === "Task" && e.name === name)) later();
+        if (!name || e.kind === "ChangeRequest" || (e.kind === "Task" && (e.name === name || parents.some((p) => p.name === e.name)))) later();
       },
       (up) => {
         if (up && opened++) later();
@@ -186,20 +205,53 @@
   const title = (app: string) => titles.get(app) ?? app;
   const byName = $derived(new Map(apps.map((a) => [a.name, a])));
   const running = (x: Task) => x.phase === "Pending" || x.phase === "Running";
+  // A child that asked its parent's agent is still that agent's work (E-170):
+  // the task page reads its parent, the list the tasks it shows.
+  const toAgent = (x: Task) => asksAgent(x, open ? parents : (tasks ?? []));
+  const busy = (x: Task) => running(x) || toAgent(x);
   // The agent asked the person and waits for the reply (E-99).
-  const asking = (x: Task) => x.phase === "WaitingForInput";
+  const asking = (x: Task) => x.phase === "WaitingForInput" && !toAgent(x);
   const newestFirst = (x: Task, y: Task) => y.createdAt.localeCompare(x.createdAt);
-  let working = $derived((tasks ?? []).filter(running).sort(newestFirst));
+  let working = $derived((tasks ?? []).filter(busy).sort(newestFirst));
   // Questions first: they wait for you.
   let finished = $derived(
     (tasks ?? [])
-      .filter((x) => !running(x))
+      .filter((x) => !busy(x))
       .sort((x, y) => Number(asking(y)) - Number(asking(x)) || (y.finishedAt ?? y.createdAt).localeCompare(x.finishedAt ?? x.createdAt)),
   );
   let questions = $derived(finished.filter(asking).length);
-  const count = (kinds: Task["kind"][], live: boolean) => (tasks ?? []).filter((x) => kinds.includes(x.kind) && running(x) === live).length;
+  // Each agent once: the cell's when the API lists them, else the fixed crew.
+  const shown = $derived(
+    roster
+      ? roster.map((a) => ({
+          id: a.name,
+          name: a.name.charAt(0).toUpperCase() + a.name.slice(1),
+          does: crew.find((c) => c.name.toLowerCase() === a.name)?.does ?? `takes ${a.kinds.join(", ")} tasks`,
+          kinds: a.kinds,
+          paused: !!a.paused,
+          most: a.maxTasks,
+        }))
+      : crew.map((c) => ({ ...c, id: c.name, paused: false, most: undefined })),
+  );
+  let pausing = $state("");
+  async function pause(name: string, paused: boolean) {
+    pausing = name;
+    try {
+      const a = must(await api.PATCH("/v0/agents/{name}", { params: { path: { name } }, body: { paused } }));
+      roster = roster?.map((x) => (x.name === a.name ? a : x)) ?? null;
+    } catch (e) {
+      failed = msg(e);
+    } finally {
+      pausing = "";
+    }
+  }
+  // A task named for or taken by an agent counts for it, another for each agent of its kind.
+  const count = (c: { id: string; kinds: string[] }, live: boolean) =>
+    (tasks ?? []).filter((x) => {
+      const n = agentName(x);
+      return (n ? n === c.id.toLowerCase() : c.kinds.includes(x.kind)) && busy(x) === live;
+    }).length;
   const asker = (x: Task) => (x.requester.kind === "Operator" ? "the platform" : x.requester.kind === "Human" ? x.requester.name : `the ${x.requester.name} agent`);
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
   let lede = $derived(
     tasks
@@ -273,6 +325,7 @@
   // The answer: its summary large, in parts below (E-100); an answer as text
   // has its first paragraph large, the rest under it.
   let ans = $derived(t?.answer ?? null);
+  let scoped = $derived((ans?.affected?.length ?? 0) + (ans?.healthy?.length ?? 0) + (ans?.unchecked?.length ?? 0));
   let answer = $derived.by(() => {
     if (ans) return { first: ans.summary, rest: "" };
     const parts = (t?.result ?? "").trim().split(/\n\s*\n/);
@@ -300,8 +353,8 @@
   <nav class="crumbs" aria-label="Breadcrumb"><a href="/agents">Agents</a><span aria-hidden="true">/</span><span>Task</span></nav>
   {#if taskFailed}<p class="fail" role="alert">{taskFailed}</p>{/if}
   {#if t}
-    {@const a = agents[t.kind]}
-    {@const s = taskState(t)}
+    {@const a = agentFor(t)}
+    {@const s = taskState(t, toAgent(t))}
     {@const last = t.steps.at(-1)}
     <div class="page">
       <div class="main">
@@ -318,7 +371,7 @@
             <h2 id="t-answer">{a.name} agent</h2>
             <span>{t.phase === "Succeeded" ? `answered${took(t) ? ` in ${took(t)}` : ""}` : t.phase === "Failed" ? s.label.toLowerCase() : asking(t) ? "asks you" : s.label.toLowerCase()}</span>
             {#if t.stopped}<Tag>Stopped</Tag>{:else if t.phase === "Failed"}<Tag tone="warn">Could not finish</Tag>{:else if asking(t)}<Tag tone="agent">Waiting for your reply</Tag>{/if}
-            {#if running(t) || asking(t)}<span class="stop"><Button kind="outline" size="sm" disabled={stopping} onclick={() => t && stop(t.name)}>{stopping ? "Stopping" : "Stop"}</Button></span>{/if}
+            {#if running(t) || t.phase === "WaitingForInput"}<span class="stop"><Button kind="outline" size="sm" disabled={stopping} onclick={() => t && stop(t.name)}>{stopping ? "Stopping" : "Stop"}</Button></span>{/if}
           </div>
           {#if stopFailed}<p class="fail" role="alert">{stopFailed}</p>{/if}
 
@@ -340,12 +393,15 @@
           {:else if !running(t)}
             <p class="more">The agent left no answer.</p>
           {/if}
-          {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}</p>{/if}
+          {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}{#if !running(t)} <button type="button" class="ref" onclick={() => about(`You understood: "${ans?.understood}". I mean: `)}>Correct me</button>{/if}</p>{/if}
           {#if ans?.receipt}
             <p class="understood receipt">
               <span>How change {ans.receipt.change} went</span>
               <Tag tone={ans.receipt.outcome === "worked" ? "ok" : ans.receipt.outcome === "didNotWork" ? "warn" : "neutral"}>{receiptWord[ans.receipt.outcome]}</Tag>
             </p>
+          {/if}
+          {#if t && ans?.blocks?.length}
+            <AnswerBlocks task={t.name} blocks={ans.blocks} {title} {byName} onstep={(n) => t && toStep(t.name, n)} onask={running(t) ? undefined : about} />
           {/if}
 
           <div class="depth"><span aria-hidden="true">Depth</span><Segmented label="Depth" options={depths} value={depth} onpick={pick} /></div>
@@ -357,6 +413,7 @@
                 <li class={f.status}>
                   <Tag tone={f.status === "confirmed" ? "agent" : "neutral"}>{findingState[f.status]}</Tag>
                   <span class="claim">{f.claim}</span>
+                  {#if !running(t)}<button type="button" class="ref" onclick={() => about(`About "${f.claim}": `)}>Ask about this</button>{/if}
                   <span class="refs">
                     {#each f.steps ?? [] as n, j (j)}
                       <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
@@ -365,6 +422,32 @@
                     {/each}
                   </span>
                 </li>
+              {/each}
+            </ul>
+          {/if}
+
+          {#if reaches(depth, "reasoning") && scoped}
+            <!-- Where the investigation stopped (E-173). -->
+            <h3>Scope <span>{scoped}</span></h3>
+            <ul class="findings">
+              {#each ans?.affected ?? [] as w, i (i)}
+                <li><Tag tone="warn">Affected</Tag><span class="claim">{w}</span></li>
+              {/each}
+              {#each ans?.healthy ?? [] as h, i (i)}
+                <li>
+                  <Tag tone="ok">Healthy</Tag>
+                  <span class="claim">{h.what}</span>
+                  <span class="refs">
+                    {#each h.steps ?? [] as n, j (j)}
+                      <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
+                    {:else}
+                      <span class="none">No evidence named</span>
+                    {/each}
+                  </span>
+                </li>
+              {/each}
+              {#each ans?.unchecked ?? [] as w, i (i)}
+                <li class="unchecked"><Tag>Not checked</Tag><span class="claim">{w}</span></li>
               {/each}
             </ul>
           {/if}
@@ -393,9 +476,13 @@
               <div class="track"><div class="flow"></div></div>
             </div>
           {:else}
+            {#if toAgent(t)}
+              <!-- The parent's agent answers; a decision for a person shows as the parent's question (E-170). -->
+              <p class="reply">The agent of <a class="go mono" href={itemPath("/agents", t.parent ?? "")}>{t.parent}</a> answers this, and a question for you shows on that task. Reply here only to decide in its place.</p>
+            {/if}
             <!-- keyed by the task: a draft for one task must not reach another -->
             {#key t.name}
-              <div class="reply"><Composer reply={{ task: t.name, asked: asking(t) }} big={false} onsent={reloadTask} /></div>
+              <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: t.phase === "WaitingForInput" }} big={false} onsent={reloadTask} /></div>
             {/key}
           {/if}
 
@@ -422,7 +509,7 @@
             {#if t.steps.length}
               <ol>
                 {#each t.steps as st, i (i)}
-                  <li id="step-{i + 1}" class:hit={jump?.task === t.name && jump.step === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code></li>
+                  <li id="step-{i + 1}" class:hit={jump?.task === t.name && jump.step === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code>{#if !running(t)}<button type="button" class="ref" onclick={() => about(`About step ${i + 1}, ${st.call}: `)}>Ask</button>{/if}</li>
                 {/each}
               </ol>
             {:else}
@@ -467,6 +554,7 @@
           <div><dt>Agent</dt><dd><Tile icon={agentIcon(a.name)} tone="agent" size={22} />{a.name}<small>{a.does}</small></dd></div>
           <div><dt>State</dt><dd><Tag tone={t.phase === "Succeeded" ? "ok" : t.stopped ? "neutral" : t.phase === "Failed" ? "warn" : "agent"}>{s.label}</Tag></dd></div>
           {#if t.app}<div><dt>App</dt><dd><a class="go" href={itemPath("/apps", t.app)}>{title(t.app)}</a></dd></div>{/if}
+          {#if t.parent}<div><dt>Part of</dt><dd><a class="go mono" href={itemPath("/agents", t.parent)}>{t.parent}</a></dd></div>{/if}
           <div><dt>Asked</dt><dd class="mono">{new Date(t.createdAt).toLocaleString()}</dd></div>
           {#if t.startedAt}<div><dt>Started</dt><dd class="mono">{new Date(t.startedAt).toLocaleString()}</dd></div>{/if}
           {#if t.finishedAt}<div><dt>Finished</dt><dd class="mono">{new Date(t.finishedAt).toLocaleString()}</dd></div>{/if}
@@ -491,17 +579,22 @@
     <div class="composer"><Composer {suggestions} /></div>
 
     <section class="sec" aria-labelledby="h-crew">
-      <div class="sec-head"><h2 id="h-crew">The crew</h2><span>{plural(crew.length, "agent")}</span></div>
+      <div class="sec-head"><h2 id="h-crew">The crew</h2><span>{plural(shown.length, "agent")}</span></div>
       <ul class="crew">
-        {#each crew as c (c.name)}
-          {@const now = count(c.kinds, true)}
-          <li>
-            <Tile icon={agentIcon(c.name)} tone="agent" size={36} pulse={now > 0} />
-            <span class="cn"><strong>{c.name}</strong><small>{c.does}</small></span>
+        {#each shown as c (c.id)}
+          {@const now = count(c, true)}
+          <li class:paused={c.paused}>
+            <Tile icon={agentIcon(c.name)} tone="agent" size={36} pulse={now > 0 && !c.paused} />
+            <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}{#if c.most && !c.paused}, up to {c.most} at once{/if}</small></span>
             <span class="nums">
               <span><span class="big">{now}</span>running</span>
-              <span><span class="big">{count(c.kinds, false)}</span>done</span>
+              <span><span class="big">{count(c, false)}</span>done</span>
             </span>
+            {#if roster}
+              <Button kind="outline" size="sm" disabled={pausing === c.id} aria-label="{c.paused ? 'Resume' : 'Pause'} {c.name}" onclick={() => pause(c.id, !c.paused)}
+                >{c.paused ? "Resume" : "Pause"}</Button
+              >
+            {/if}
           </li>
         {/each}
       </ul>
@@ -515,13 +608,13 @@
       </div>
       <ul class="list">
         {#each working as x (x.name)}
-          {@const a = agents[x.kind]}
+          {@const a = agentFor(x)}
           {@const last = x.steps.at(-1)}
           <li>
             <a class="task row" href={itemPath("/agents", x.name)}>
               <span class="who">
                 <Tile icon={agentIcon(a.name)} tone="agent" size={30} pulse />
-                <span><strong>{a.name} agent</strong><small class="shimmer">{taskState(x).label}</small></span>
+                <span><strong>{a.name} agent</strong><small class="shimmer">{taskState(x, toAgent(x)).label}</small></span>
               </span>
               <span class="what">
                 {#if x.app}<Logo app={byName.get(x.app) ?? { name: x.app }} title={title(x.app)} busy />{:else}<Tile icon="cell" size={36} />{/if}
@@ -537,7 +630,7 @@
           </li>
         {/each}
         {#each finished as x (x.name)}
-          {@const a = agents[x.kind]}
+          {@const a = agentFor(x)}
           <li>
             <a class="done row" href={itemPath("/agents", x.name)}>
               <Tile icon={agentIcon(a.name)} tone="agent" size={26} />
@@ -588,6 +681,13 @@
   .cn {
     flex: 1;
     min-width: 0;
+  }
+  .cn strong :global(.tag) {
+    margin-left: 8px;
+    vertical-align: 1px;
+  }
+  .crew li.paused :global(.tile) {
+    opacity: 0.45;
   }
   .cn strong,
   .cn small,
@@ -958,7 +1058,8 @@
     color: var(--color-ink);
     overflow-wrap: anywhere;
   }
-  .ruledOut .claim {
+  .ruledOut .claim,
+  .unchecked .claim {
     color: var(--color-muted);
   }
   .refs {
@@ -1071,6 +1172,11 @@
     gap: 14px;
     padding: 5px 0 5px 16px;
     font-size: 12.5px;
+  }
+  .steps li .ref {
+    margin-left: auto;
+    padding: 0 8px;
+    font-size: 11.5px;
   }
   .steps li.hit {
     background: var(--color-agent-wash);
@@ -1206,6 +1312,64 @@
     }
     a.done time {
       display: none;
+    }
+  }
+  @media (max-width: 720px) {
+    /* The board: the title wraps instead of being cut. */
+    a.done {
+      align-items: flex-start;
+      padding: 12px 16px;
+    }
+    .dt strong {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .task {
+      padding: 16px;
+    }
+    .last {
+      min-width: 0;
+    }
+    .card {
+      padding: 16px;
+    }
+    /* The stages: bars in one row, only the current stage says more below. */
+    .spine {
+      display: grid;
+      grid-auto-flow: column;
+      grid-auto-columns: minmax(0, 1fr);
+      gap: 4px;
+    }
+    .spine li {
+      display: contents;
+    }
+    .spine .seg {
+      grid-row: 1;
+      margin-bottom: 0;
+    }
+    .spine .sl,
+    .spine .sn {
+      grid-column: 1 / -1;
+      white-space: normal;
+    }
+    .spine .sl {
+      grid-row: 2;
+      margin-top: 8px;
+    }
+    .spine .sn {
+      grid-row: 3;
+    }
+    .spine li:not(.current) .sl,
+    .spine li:not(.current) .sn {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+    .steps li,
+    .talk li {
+      gap: 10px;
     }
   }
 </style>

@@ -97,7 +97,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if !userName.MatchString(req.Username) {
 		return errorf(http.StatusBadRequest, "username %q: 2 to 63 lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit", req.Username)
 	}
-	// A personal app belongs to a username (E-173): a new person under a
+	// A personal app belongs to a username (E-189): a new person under a
 	// former one's name would own their apps.
 	var apps cellv1.AppList
 	if err := s.Kube.List(r.Context(), &apps); err != nil {
@@ -137,8 +137,14 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 
 func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	name := r.PathValue("name")
-	if name == c.Username {
-		return errorf(http.StatusBadRequest, "you cannot remove yourself; another admin can")
+	if err := notYourself(name, c, "remove"); err != nil {
+		return err
+	}
+	// The mail passwords go first: a removed person is no retry target.
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	if err := s.revokeMail(r.Context(), name, "nothing is removed"); err != nil {
+		return err
 	}
 	err := s.Identity.RemoveUser(r.Context(), name)
 	if errors.Is(err, authentik.ErrServiceAccount) {
@@ -164,6 +170,8 @@ func (s *Server) updateUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if req.Name == nil && req.Email == nil {
 		return errorf(http.StatusBadRequest, "change the name or the mail address")
 	}
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
 	u, err := s.Identity.UpdateUser(r.Context(), r.PathValue("name"), req.Name, req.Email)
 	if err != nil {
 		return identityError(err)
@@ -186,9 +194,14 @@ func (s *Server) lockUser(w http.ResponseWriter, r *http.Request, c *Caller) err
 	if err := notYourself(name, c, "lock"); err != nil {
 		return err
 	}
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
 	u, err := s.Identity.LockUser(r.Context(), name)
 	if err != nil {
 		return identityError(err)
+	}
+	if err := s.revokeMail(r.Context(), name, name+" is locked"); err != nil {
+		return err
 	}
 	writeJSON(w, http.StatusOK, viewUser(u))
 	return nil
@@ -221,9 +234,14 @@ func (s *Server) resetSecondFactor(w http.ResponseWriter, r *http.Request, c *Ca
 	if err := notYourself(name, c, "reset the second factor of"); err != nil {
 		return err
 	}
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
 	n, err := s.Identity.ResetSecondFactor(r.Context(), name)
 	if err != nil {
 		return identityError(err)
+	}
+	if err := s.revokeMail(r.Context(), name, "the second factor is reset"); err != nil {
+		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]int{"removed": n})
 	return nil

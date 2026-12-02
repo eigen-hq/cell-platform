@@ -1,7 +1,7 @@
 <script lang="ts">
   // The apps of the cell: what is installed, its state, where it runs and
   // its last backup; /apps/<name> opens one app's page. New apps come from
-  // the catalog or as a deploy of anything else (E-170); deploys under way
+  // the catalog or as a deploy of anything else (E-186); deploys under way
   // show above the apps until they end.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
@@ -11,6 +11,7 @@
   import { newest, STALE } from "../lib/newest";
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
+  import { plural } from "../lib/text";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -73,7 +74,6 @@
     }
   }
 
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const host = (url?: string) => (url ? url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "");
   // The machines with a pod of the app: the API knows it per machine.
   const where = (name: string) => nodes.filter((n) => n.apps.includes(name)).map((n) => n.name).sort();

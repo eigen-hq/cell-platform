@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -21,8 +22,16 @@ import (
 // the agents' tools (E-96), the only calls an agent makes in a task (E-97);
 // the id names any call in the action record.
 type operation struct {
-	ID    string `json:"operationId"`
-	Agent bool   `json:"x-agent"`
+	ID        string `json:"operationId"`
+	Agent     bool   `json:"x-agent"`
+	Assistant bool   `json:"x-assistant"`
+}
+
+// forAssistants tells whether the contract opens an operation to a
+// person's assistant (E-141); one it does not name is closed.
+func forAssistants(rt route) bool {
+	ops, err := operations()
+	return err == nil && ops[rt.method+" "+rt.path].Assistant
 }
 
 // operations maps "METHOD /path" of every operation to it.
@@ -110,6 +119,86 @@ type agentView struct {
 	Apps         []string `json:"apps"`
 	Tools        []string `json:"tools"`
 	Instructions string   `json:"instructions"`
+	Paused       bool     `json:"paused,omitempty"`
+	MaxTasks     int32    `json:"maxTasks,omitempty"`
+	// Card is the agent's A2A card, for one that answers over A2A (E-145).
+	Card string `json:"card,omitempty"`
+}
+
+// The cell's agents for admins (E-160): what each takes and may call,
+// whether it is paused, and its A2A card.
+func (s *Server) listAgents(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var l cellv1.AgentList
+	if err := s.Kube.List(r.Context(), &l); err != nil {
+		return err
+	}
+	out := make([]agentView, 0, len(l.Items))
+	for i := range l.Items {
+		if a := &l.Items[i]; a.DeletionTimestamp.IsZero() {
+			out = append(out, s.rosterView(a))
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) rosterView(a *cellv1.Agent) agentView {
+	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused, MaxTasks: a.Spec.MaxTasks}
+	if s.A2A != nil && a.Spec.Takes("ask", "") {
+		v.Card = s.A2A.URL + "/v0/agents/" + a.Name + "/a2a/.well-known/agent-card.json"
+	}
+	return v
+}
+
+// pauseAgent pauses an agent or lets it work again (E-160): a paused agent
+// runs no pod, and its tasks wait for another agent that takes them.
+func (s *Server) pauseAgent(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		Paused *bool `json:"paused"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if req.Paused == nil {
+		return errorf(http.StatusBadRequest, "paused: true or false")
+	}
+	var a cellv1.Agent
+	if err := s.Kube.Get(r.Context(), client.ObjectKey{Name: r.PathValue("name")}, &a); apierrors.IsNotFound(err) || err == nil && !a.DeletionTimestamp.IsZero() {
+		return errorf(http.StatusNotFound, "there is no agent %s", r.PathValue("name"))
+	} else if err != nil {
+		return err
+	}
+	patch := fmt.Appendf(nil, `{"spec":{"paused":%t}}`, *req.Paused)
+	if err := s.Kube.Patch(r.Context(), &a, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, s.rosterView(&a))
+	return nil
+}
+
+// AssistantClient is the identity's client a person's own assistant signs
+// in with, through the MCP gateway (E-140).
+const AssistantClient = "cell-mcp"
+
+// getAssistants counts the caller's assistants that are signed in.
+func (s *Server) getAssistants(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	n, err := s.Identity.AssistantSignIns(r.Context(), c.Username, AssistantClient)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"signedIn": n})
+	return nil
+}
+
+// signOutAssistants ends the caller's assistants' sign-ins.
+func (s *Server) signOutAssistants(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	affects(r.Context(), "user/"+c.Username)
+	n, err := s.Identity.SignOutAssistants(r.Context(), c.Username, AssistantClient)
+	if err != nil {
+		return identityError(err)
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"signedOut": n})
+	return nil
 }
 
 func (s *Server) whoami(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -118,7 +207,7 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request, c *Caller) error
 		Agent *agentView `json:"agent,omitempty"`
 	}{Caller: c}
 	if a := agentOf(r.Context()); a != nil {
-		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions}
+		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, MaxTasks: a.Spec.MaxTasks}
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil

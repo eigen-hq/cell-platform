@@ -142,6 +142,9 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		} else {
 			r.passes.Delete(passKey(&cr))
 		}
+		if cr.Status.Phase == cellv1.RunRejected && cr.Spec.Task != "" {
+			return r.tellRejected(ctx, &cr)
+		}
 		if cr.Status.FollowedBy != followTask {
 			return res, nil
 		}
@@ -169,12 +172,12 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		}
 		cr.Status.Phase, cr.Status.Message, cr.Status.FinishedAt = phase, msg, ptr(metav1.NewTime(r.now()))
 		// The task that proposed the change hears how it went (E-109); a
-		// person rejected it, so there is nothing to follow.
+		// rejected one it hears once, with nothing to follow (E-178).
 		switch {
 		case cr.Spec.Task != "" && phase != cellv1.RunRejected:
 			cr.Status.FollowedBy = followTask
 		case cr.Labels[cellv1.LabelDeploy] != "" && (phase == cellv1.RunFailed || phase == cellv1.RunRolledBack):
-			// A deploy's own change: its person hears it there (E-181).
+			// A deploy's own change: its person hears it there (E-197).
 			cr.Status.FollowedBy = followDeploy
 		}
 		if err := r.Status().Update(ctx, &cr); err != nil {
@@ -217,7 +220,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return r.install(ctx, &cr, gone, &app, holder, set, end)
 		}
 		// A restart neither backs up nor restores: it needs no target; nor
-		// does a personal app, which has no backups (E-173).
+		// does a personal app, which has no backups (E-189).
 		if action != actionRestart && app.Spec.Owner == "" {
 			if why, err := acquireGateway(ctx, r, apiReader(r.Reader, r), lockUser); err != nil || why != "" {
 				if err != nil {
@@ -261,7 +264,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			}
 		}
 		// A deploy's update changes the app the deploy pins, also after an
-		// admin's approval, which pins nothing (E-179).
+		// admin's approval, which pins nothing (E-195).
 		if dep := cr.Labels[cellv1.LabelDeploy]; dep != "" {
 			var d cellv1.Deploy
 			if err := r.Get(ctx, client.ObjectKey{Name: dep}, &d); err != nil {
@@ -657,7 +660,7 @@ func (r *ChangeReconciler) deleteData(ctx context.Context, cr *cellv1.ChangeRequ
 	if !ns.DeletionTimestamp.IsZero() {
 		return set(cellv1.RunRunning, "deleting the app's data", 5*time.Second)
 	}
-	// A personal app leaves only once its own namespace is gone (E-173):
+	// A personal app leaves only once its own namespace is gone (E-189):
 	// one here holds what another app left.
 	var prev cellv1.AppSpec
 	if cr.Status.PreviousSpec != nil {
@@ -681,15 +684,22 @@ func (r *ChangeReconciler) deleteData(ctx context.Context, cr *cellv1.ChangeRequ
 }
 
 // restore brings back a backup's data under the change's hold, after the
-// change's own backup of the current state.
+// change's own backup of the current state. A restore that fails while
+// replacing data is rolled back onto that backup, once (E-185).
 func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest, app *cellv1.App, removing bool, set setFunc, end endFunc) (ctrl.Result, error) {
 	if cr.Status.Restore == "" {
 		cr.Status.Restore = cr.Name + "-restore"
 		return set(cellv1.RunRunning, "restoring backup "+cr.Spec.Backup, time.Second)
 	}
+	// While rolling back, the message keeps why; the change ends Failed.
+	rollback := cr.Status.Restore == cr.Name+"-rollback"
+	backup, done, restored := cr.Spec.Backup, cellv1.RunSucceeded, "backup "+cr.Spec.Backup+" restored"
+	if rollback {
+		backup, done, restored = cr.Status.Backup, cellv1.RunFailed, cr.Status.Message+"; backup "+cr.Status.Backup+" restored"
+	}
 	rs := &cellv1.Restore{
 		ObjectMeta: metav1.ObjectMeta{Name: cr.Status.Restore, Labels: runLabels(map[string]string{cellv1.LabelApp: app.Name}, labelChange, cr.Name)},
-		Spec:       cellv1.RestoreSpec{App: app.Name, Backup: cr.Spec.Backup, Change: cr.Name},
+		Spec:       cellv1.RestoreSpec{App: app.Name, Backup: backup, Change: cr.Name},
 	}
 	if ok, err := ensureChild(ctx, r, rs, string(cr.UID)); err != nil || !ok {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
@@ -697,15 +707,25 @@ func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest
 	switch rs.Status.Phase {
 	case cellv1.RunCompleted:
 	case cellv1.RunFailed:
+		if rollback {
+			return end(cellv1.RunFailed, cr.Status.Message+"; rollback failed: "+rs.Status.Message)
+		}
+		if (rs.Status.Step == stepVolumes || rs.Status.Step == stepDatabase) && cr.Status.Backup != "none" {
+			cr.Status.Restore = cr.Name + "-rollback"
+			return set(cellv1.RunRunning, fmt.Sprintf("restore failed at step %s (%s), rolling back to backup %s", rs.Status.Step, rs.Status.Message, cr.Status.Backup), time.Second)
+		}
 		return end(cellv1.RunFailed, "restore failed: "+rs.Status.Message)
 	default:
+		if rollback {
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
 		return set(cellv1.RunRunning, "restoring backup "+cr.Spec.Backup, 5*time.Second)
 	}
 	if removing {
-		return end(cellv1.RunFailed, "backup "+cr.Spec.Backup+" restored, but app "+app.Name+" was removed")
+		return end(cellv1.RunFailed, restored+", but app "+app.Name+" was removed")
 	}
 	if appReadyAt(app, app.Generation) {
-		return end(cellv1.RunSucceeded, "backup "+cr.Spec.Backup+" restored, app healthy")
+		return end(done, restored+", app healthy")
 	}
 	timeout := healthDeadline(app, app.Generation)
 	if rs.Status.CompletedAt != nil && r.now().Sub(rs.Status.CompletedAt.Time) > timeout {
@@ -713,7 +733,10 @@ func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest
 		if c := apimeta.FindStatusCondition(app.Status.Conditions, condReady); c != nil {
 			reason = c.Message
 		}
-		return end(cellv1.RunFailed, fmt.Sprintf("backup %s restored, but the app is not healthy after %s (%s); backup %s holds the state before the restore", cr.Spec.Backup, timeout, reason, cr.Status.Backup))
+		return end(cellv1.RunFailed, fmt.Sprintf("%s, but the app is not healthy after %s (%s); backup %s holds the state before the restore", restored, timeout, reason, cr.Status.Backup))
+	}
+	if rollback {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	return set(cellv1.RunRunning, "backup restored, waiting for the health check", 5*time.Second)
 }
@@ -830,8 +853,8 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 	return end(cellv1.RunFailed, fmt.Sprintf("unhealthy %s after the restart (%s); spec and data are unchanged, nothing to roll back", timeout, reason))
 }
 
-// byPolicy says why a change decided by rule must not run, or "" (E-174,
-// E-176). Admission lets only the API and the operator record one; this
+// byPolicy says why a change decided by rule must not run, or "" (E-190,
+// E-192). Admission lets only the API and the operator record one; this
 // checks the app it is about. A personal decision runs only on a personal
 // app, and a person's only on their own; an expiry only removes one.
 func byPolicy(cr *cellv1.ChangeRequest, gone bool, app *cellv1.App, now time.Time) string {
@@ -859,7 +882,7 @@ func byPolicy(cr *cellv1.ChangeRequest, gone bool, app *cellv1.App, now time.Tim
 	case by == cellv1.PolicyExpiry && cr.Spec.Action != actionRemove:
 		return by + " only removes an app"
 	case !gone && cr.Spec.Approval.AppUID != string(app.UID) && (by == cellv1.PolicyExpiry || cr.Spec.Approval.AppUID != ""):
-		// A deploy run again names the app it updates (E-179).
+		// A deploy run again names the app it updates (E-195).
 		return "app " + cr.Spec.App + " was installed again after " + by + " decided"
 	case by == cellv1.PolicyExpiry && (cr.Spec.Approval.At == nil || now.Sub(cr.Spec.Approval.At.Time) > expiryFresh):
 		// Its owner may have opened it since: the next pass looks again.

@@ -43,7 +43,9 @@ var clusterWide = map[string][]string{
 		"cell.internal/changerequests:get,list,watch,create,update",
 		"cell.internal/deploys:get,list,watch,create,update",
 		"cell.internal/tasks:get,list,watch,create", "cell.internal/tasks/status:update",
-		"cell.internal/agents:get,list,watch",
+		"cell.internal/agents:get,list,watch,patch",
+		"cell.internal/remoteagents:get,list,create,update,delete",
+		"cell.internal/mcpservers:get,list,create,update,delete",
 		"/namespaces:get", "/nodes:get,list",
 	},
 	// The kubelet's /metrics/* on every machine (E-87).
@@ -52,8 +54,8 @@ var clusterWide = map[string][]string{
 
 // The namespaces an account holds a Role in.
 var roleNamespaces = map[string][]string{
-	// cell-build: the fetch and build Jobs and their Secrets (E-172).
-	// cell-credentials: what people enter for their apps (E-183).
+	// cell-build: the fetch and build Jobs and their Secrets (E-188).
+	// cell-credentials: what people enter for their apps (E-199).
 	"cell-operator": {"cell-system", "cert-manager", "kube-system", "cell-build", "cell-credentials"},
 	"cell-api":      {"cell-system", "kube-system", "longhorn-system", "cell-credentials"},
 }

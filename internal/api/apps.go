@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	yamlv3 "go.yaml.in/yaml/v3"
@@ -244,6 +245,12 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, mine bool) changeView {
 	v := changeForAgent(c, viewChange(cr))
 	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
+	// A rejection's reason is a person's words to the task (E-178): admins
+	// read it here, a model (an agent, a person's assistant) hears it only
+	// as that person's reply.
+	if c.Role != RoleAdmin || c.Via != "" {
+		v.Approval.Reason = ""
+	}
 	if v.MayDecide || !forViewer(c) {
 		return v
 	}
@@ -335,7 +342,7 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 	spec.Approval = cellv1.Approval{Required: true}
 	if c.Role != RoleAgent && spec.Action != "install" {
 		// A person's own change to their personal app is theirs to decide
-		// (E-174): recorded decided, by policy. The operator checks the
+		// (E-190): recorded decided, by policy. The operator checks the
 		// owner again before it runs.
 		var app cellv1.App
 		err := s.Kube.Get(ctx, client.ObjectKey{Name: spec.App}, &app)
@@ -397,7 +404,7 @@ type installRequest struct {
 
 func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	// A deploy's packer hands its manifest to the deploy, which installs it
-	// as its person decided (E-171).
+	// as its person decided (E-187).
 	if ref := taskOf(r.Context()); ref.Name != "" {
 		t, err := s.task(r.Context(), ref.Name)
 		if err != nil {
@@ -635,7 +642,7 @@ func checkPatch(app *cellv1.App, patch json.RawMessage) (*cellv1.AppSpec, error)
 	if len(spec.Access.Groups) > 0 && spec.Access.Auth.Mode == "none" {
 		return nil, errorf(http.StatusBadRequest, "app %s has no login (auth mode none): access groups need one", app.Name)
 	}
-	// Only a deploy takes a credential's value (E-183): a new name here
+	// Only a deploy takes a credential's value (E-199): a new name here
 	// would leave the app waiting for one nobody can enter.
 	for _, n := range spec.Needs.Credentials {
 		if !slices.ContainsFunc(app.Spec.Needs.Credentials, func(c cellv1.Credential) bool { return c.Name == n.Name }) {
@@ -675,7 +682,7 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 		return err
 	}
 	if app.Spec.Owner != "" {
-		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-173)", app.Name)
+		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-189)", app.Name)
 	}
 	var req restoreRequest
 	if err := readJSON(r, &req); err != nil {
@@ -831,7 +838,7 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, c *Caller)
 		return err
 	}
 	if app.Spec.Owner != "" {
-		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-173)", app.Name)
+		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-189)", app.Name)
 	}
 	b := &cellv1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
@@ -901,6 +908,7 @@ type approvalView struct {
 	Decision string     `json:"decision,omitempty"`
 	By       string     `json:"by,omitempty"`
 	At       *time.Time `json:"at"`
+	Reason   string     `json:"reason,omitempty"`
 }
 
 func timePtr(t *metav1.Time) *time.Time {
@@ -916,7 +924,7 @@ func viewChange(cr *cellv1.ChangeRequest) changeView {
 		Requester: requesterView{Kind: cr.Spec.Requester.Kind, Name: cr.Spec.Requester.Name},
 		Restores:  cr.Spec.Backup, DeleteData: cr.Spec.DeleteData, Patch: json.RawMessage("null"),
 		Approval: approvalView{Required: cr.Spec.Approval.Required, Decision: cr.Spec.Approval.Decision,
-			By: cr.Spec.Approval.By, At: timePtr(cr.Spec.Approval.At)},
+			By: cr.Spec.Approval.By, At: timePtr(cr.Spec.Approval.At), Reason: cr.Spec.Approval.Reason},
 		Phase: string(cr.Status.Phase), Message: cr.Status.Message, CreatedAt: cr.CreationTimestamp.Time,
 		StartedAt: timePtr(cr.Status.StartedAt), FinishedAt: timePtr(cr.Status.FinishedAt),
 		Backup: cr.Status.Backup, Restore: cr.Status.Restore, Task: cr.Spec.Task,
@@ -1100,7 +1108,7 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 // decide records a decision on a change, once. The operator writes the
 // change too (finalizer), so a conflict is retried on a fresh copy, and a
 // manager's right to decide is checked on that copy and the app as it is.
-func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision string) error {
+func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision, reason string) error {
 	mine, scope, err := s.decider(r.Context(), c)
 	if err != nil {
 		return err
@@ -1125,6 +1133,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 			return errorf(http.StatusConflict, "change %s already ended: %s", cr.Name, cr.Status.Message)
 		}
 		cr.Spec.Approval.Decision, cr.Spec.Approval.By, cr.Spec.Approval.At = decision, c.Username, &metav1.Time{Time: s.now()}
+		cr.Spec.Approval.Reason = reason
 		// The operator checks the app against the manager's scope again when
 		// the change starts; set for every decider, so none is planted.
 		cr.Spec.Approval.Scope, cr.Spec.Approval.AppUID = scope, ""
@@ -1146,9 +1155,27 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 }
 
 func (s *Server) approveChange(w http.ResponseWriter, r *http.Request, c *Caller) error {
-	return s.decide(w, r, c, "Approved")
+	return s.decide(w, r, c, "Approved", "")
 }
 
+// maxRejectReason is the most characters of a rejection's reason.
+const maxRejectReason = 1000
+
+// rejectChange rejects a change, with a reason if the body has one: the
+// task that proposed the change hears it (E-178). The body is optional.
 func (s *Server) rejectChange(w http.ResponseWriter, r *http.Request, c *Caller) error {
-	return s.decide(w, r, c, "Rejected")
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	// As readJSON, but an empty body is no reason.
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		return errorf(http.StatusBadRequest, "request body: %v", err)
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if n := utf8.RuneCountInString(reason); n > maxRejectReason {
+		return errorf(http.StatusBadRequest, "the reason has %d characters, at most %d", n, maxRejectReason)
+	}
+	return s.decide(w, r, c, "Rejected", reason)
 }

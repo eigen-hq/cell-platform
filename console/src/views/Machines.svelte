@@ -7,7 +7,7 @@
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
-  import { machineName } from "../lib/text";
+  import { machineName, plural } from "../lib/text";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -131,7 +131,6 @@
   const pct = (used: number | undefined, size: number) => (used === undefined || size === 0 ? undefined : Math.round((100 * used) / size));
   const until = (t: string) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const short = machineName;
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const title = (name: string) => apps.get(name)?.title || name;
   // The same rule as the overview: not ready, or a disk at 85% or more.
   const look = (m: Node) => !m.ready || (pct(m.diskUsed, m.disk) ?? 0) >= 85;

@@ -20,12 +20,21 @@ export type Cell = {
   pods: Record<string, S["Pod"][]>;
   events: Record<string, S["AppEvent"][]>;
   mail: S["Mail"];
+  mailboxes: S["Mailboxes"];
   models: S["Models"];
   modelsUsage: S["ModelsUsage"];
+  modelsBudget: S["ModelsBudgetView"];
+  modelPrices: S["ModelPriceList"];
   backupTarget: S["BackupTarget"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
   actions: S["Action"][];
+  context: Omit<S["ContextEntry"], "mine">[];
+  remoteAgents: S["RemoteAgent"][];
+  mcpServers: S["MCPServer"][];
+  // What each outside MCP server's tools/list answers.
+  mcpTools: Record<string, { name: string; description?: string; annotations?: { readOnlyHint?: boolean } }[]>;
+  agents: S["Agent"][];
 };
 
 const GB = 1024 ** 3;
@@ -36,7 +45,7 @@ const DAY = 24 * HOUR;
 /** The cell as it stands at `now`, for the domain the console was opened on. */
 export function cell(now: number, domain: string): Cell {
   const at = (ago: number) => new Date(now - ago).toISOString();
-  const ready: S["Condition"][] = [{ type: "Ready", status: "True", reason: "HealthCheckPassed" }];
+  const ready: S["Condition"][] = [{ type: "Ready", status: "True", reason: "Healthy" }];
 
   const app = (name: string, title: string, version: string, source: object, groups: string[] = [], more: Partial<S["App"]> = {}): S["App"] => ({
     name,
@@ -58,13 +67,16 @@ export function cell(now: number, domain: string): Cell {
     app("nextcloud", "Nextcloud", "33.0.2", { helm: { repo: "https://nextcloud.github.io/helm", chart: "nextcloud", version: "9.1.4" } }),
     app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }),
     app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"]),
-    app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }),
+    app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {
+      phase: "NeedsAttention",
+      conditions: [{ type: "Ready", status: "False", reason: "Unhealthy", message: "The health check fails: GET /alive answers 500 since the container restarted." }],
+    }),
     app("outline", "Outline", "1.4.0", { image: { repository: "docker.io/outlinewiki/outline" } }, [], {
       phase: "Updating",
       runningVersion: "1.3.2",
-      conditions: [{ type: "Ready", status: "True", reason: "HealthCheckPassed" }, { type: "Progressing", status: "True", reason: "Updating" }],
+      conditions: [{ type: "Ready", status: "True", reason: "Healthy" }, { type: "Progressing", status: "True", reason: "Updating" }],
     }),
-    // A personal app: its owner's alone, removed when nobody opens it (E-173, E-176).
+    // A personal app: its owner's alone, removed when nobody opens it (E-189, E-192).
     app("standup", "standup", "a41f9c2", { image: { repository: `registry.cell-system/apps/standup` } }, [], { owner: "lea", expiresAt: at(-12 * DAY), lastBackup: null }),
   ];
 
@@ -122,13 +134,19 @@ export function cell(now: number, domain: string): Cell {
       ],
       checkedFrom: at(26 * HOUR - 4 * MIN),
     }),
+    change("nextcloud-update-3f8a", "nextcloud", "update", "Succeeded", 4 * DAY, {
+      patch: { version: "33.0.2" },
+      reason: "Maintenance release.",
+      approval: { required: true, decision: "Approved", by: "anna", at: at(4 * DAY - 30_000) },
+      backup: "nextcloud-pre-update-3f8a",
+    }),
     change("paperless-restart-b7aa", "paperless", "restart", "Succeeded", 2 * DAY, { requester: { kind: "Operator", name: "operator" }, reason: "The consumer stopped taking files; a restart clears it." }),
     change("memos-access-51ce", "memos", "update", "Rejected", 3 * DAY, {
       requester: { kind: "Agent", name: "ops" },
       risk: "medium",
       reason: "An ask wanted Memos open to everyone without sign-in.",
       patch: { access: { auth: { mode: "none" } } },
-      approval: { required: true, decision: "Rejected", by: "anna", at: at(3 * DAY - 20 * MIN) },
+      approval: { required: true, decision: "Rejected", by: "anna", at: at(3 * DAY - 20 * MIN), reason: "Memos holds private notes: it stays behind sign-in." },
       startedAt: null,
     }),
     change("vaultwarden-update-0e4b", "vaultwarden", "update", "RolledBack", 5 * DAY, {
@@ -198,6 +216,7 @@ export function cell(now: number, domain: string): Cell {
     reply: null,
     stopped: null,
     steps: [],
+    attempt: 0,
     ...more,
   });
   const tasks = [
@@ -209,6 +228,15 @@ export function cell(now: number, domain: string): Cell {
         { at: at(70_000), call: "GET /v0/apps/paperless/pods" },
         { at: at(20_000), call: "GET /v0/apps/paperless/backups" },
       ],
+    }),
+    // Ops asked another agent, which asks Ops back (E-170): not a question for a person.
+    task("ask-paperless-backups-r2kd", "ask", "paperless", "WaitingForInput", MIN, {
+      input: "Which Paperless backups can go to free disk on m3?",
+      requester: { kind: "Human", name: "anna" },
+      assignee: "backups",
+      agent: "backups",
+      parent: "ask-m3-disk-p9wn",
+      result: "Keep the last 7 nights or the last 14?",
     }),
     task("package-plane-h3tz", "package", "plane", "WaitingForInput", 40 * MIN, {
       input: "services:\n  web:\n    image: makeplane/plane-frontend:v1.2.0\n  api:\n    image: makeplane/plane-backend:v1.2.0\n  redis:\n    image: valkey/valkey:8\n",
@@ -231,9 +259,20 @@ export function cell(now: number, domain: string): Cell {
           { claim: "The last update is not the cause: the restarts began two days after it.", status: "ruledOut", steps: [3] },
           { claim: "A user uploaded a few thousand photos on Monday, which the previews are still working through.", status: "suspected" },
         ],
+        affected: ["Nextcloud", "Previews of new photos"],
+        healthy: [{ what: "Machine m2, with 9 GiB of memory free", steps: [6] }, { what: "The other apps on m2" }],
+        unchecked: ["The sync clients on people's phones"],
         options: [
           { title: "Raise the memory limit to 1 GiB", why: "Covers the measured peak of 700 MiB with room to spare. m2 has 9 GiB free. Rolls back by itself if the health check fails.", change: "nextcloud-memory-7k2p", recommended: true },
           { title: "Make previews at night only", why: "Keeps the limit, but people see no previews of new files until the next morning." },
+        ],
+        // The API adds read to each block from its step (E-126).
+        blocks: [
+          { id: "state", component: "AppState", step: 1, read: { operation: "getApp", params: { name: "nextcloud" }, at: at(21 * MIN + 50_000) } },
+          { id: "memory", component: "UsageChart", step: 5, figure: "memory", title: "Memory this week", read: { operation: "appUsage", params: { name: "nextcloud", range: "7d" }, at: at(20 * MIN + 30_000) } },
+          { id: "crash", component: "LogExcerpt", step: 4, find: "SIGKILL", title: "The end of the run before", read: { operation: "appLogs", params: { name: "nextcloud", previous: "true" }, at: at(21 * MIN) } },
+          { id: "oom", component: "Events", step: 8, find: "out of memory", read: { operation: "appEvents", params: { name: "nextcloud" }, at: at(19 * MIN) } },
+          { id: "box", component: "Containers", step: 2, container: "nextcloud", read: { operation: "listPods", params: { name: "nextcloud" }, at: at(21 * MIN + 40_000) } },
         ],
       },
       steps: [
@@ -241,9 +280,10 @@ export function cell(now: number, domain: string): Cell {
         { at: at(21 * MIN + 40_000), call: "GET /v0/apps/nextcloud/pods" },
         { at: at(21 * MIN + 25_000), call: "GET /v0/changes?app=nextcloud" },
         { at: at(21 * MIN), call: "GET /v0/apps/nextcloud/logs?previous=true" },
-        { at: at(20 * MIN + 30_000), call: "GET /v0/apps/nextcloud/usage?range=24h" },
+        { at: at(20 * MIN + 30_000), call: "GET /v0/apps/nextcloud/usage?range=7d" },
         { at: at(20 * MIN), call: "GET /v0/nodes" },
         { at: at(19 * MIN + 30_000), call: "PATCH /v0/apps/nextcloud" },
+        { at: at(19 * MIN), call: "GET /v0/apps/nextcloud/events" },
       ],
       changes: ["nextcloud-memory-7k2p"],
     }),
@@ -254,13 +294,19 @@ export function cell(now: number, domain: string): Cell {
         summary: "Five changes ran this week. Four went through. The Vaultwarden update to 1.36.1 failed its health check and rolled back by itself; nothing was lost.",
         understood: "List the changes of the last seven days and say which need a look.",
         findings: [
-          { claim: "Forgejo was updated to 15.0.11 and Paperless-ngx restarted; both passed their health checks.", status: "confirmed", steps: [1] },
-          { claim: "Vaultwarden 1.36.1 did not pass its health check; version 1.36.0 is back.", status: "confirmed", steps: [1, 2] },
+          { claim: "Forgejo was updated to 15.0.11 and Paperless-ngx restarted; both passed their health checks.", status: "confirmed", steps: [1, 4] },
+          { claim: "Vaultwarden 1.36.1 did not pass its health check; version 1.36.0 is back.", status: "confirmed", steps: [1, 3] },
+        ],
+        blocks: [
+          { id: "rollback", component: "Change", step: 3, title: "The update that rolled back", read: { operation: "getChange", params: { name: "vaultwarden-update-0e4b" }, at: at(7 * HOUR - 40_000) } },
+          { id: "forgejo", component: "Change", step: 4, read: { operation: "getChange", params: { name: "forgejo-update-3fd8" }, at: at(7 * HOUR - 50_000) } },
         ],
       },
       steps: [
         { at: at(7 * HOUR - 10_000), call: "GET /v0/changes" },
         { at: at(7 * HOUR - 25_000), call: "GET /v0/apps/vaultwarden" },
+        { at: at(7 * HOUR - 40_000), call: "GET /v0/changes/vaultwarden-update-0e4b" },
+        { at: at(7 * HOUR - 50_000), call: "GET /v0/changes/forgejo-update-3fd8" },
       ],
     }),
     task("diagnose-paperless-m0vc", "diagnose", "paperless", "Failed", 2 * DAY, {
@@ -293,9 +339,19 @@ export function cell(now: number, domain: string): Cell {
 
   const notes: S["Note"][] = [
     { id: "n-01", scope: { kind: "cell", name: "" }, text: "Updates run after 18:00 only; the team works in the apps until then (anna, 2026-11-20).", writerKind: "person", writer: "anna", createdAt: at(9 * DAY) },
-    { id: "n-02", scope: { kind: "app", name: "nextcloud" }, text: "The preview generator peaks near 700 MiB (usage of 24 h, step 5 of diagnose-nextcloud-x4mq).", writerKind: "agent", writer: "ops", task: "diagnose-nextcloud-x4mq", createdAt: at(20 * MIN) },
+    { id: "n-02", scope: { kind: "app", name: "nextcloud" }, text: "The preview generator peaks near 700 MiB (usage of 7 days, step 5 of diagnose-nextcloud-x4mq).", writerKind: "agent", writer: "ops", task: "diagnose-nextcloud-x4mq", createdAt: at(20 * MIN) },
     { id: "n-03", scope: { kind: "app", name: "vaultwarden" }, text: "1.36.1 fails its health check on this cell: the admin page answers 500 until the config is migrated.", writerKind: "agent", writer: "ops", createdAt: at(5 * DAY) },
     { id: "n-04", scope: { kind: "cell", name: "" }, text: "m3 is the small machine; do not place new apps there.", writerKind: "person", writer: "jonas", createdAt: at(11 * DAY), retiredAt: at(2 * DAY), retiredBy: "anna" },
+  ];
+
+  // What people shared (E-147), newest first; anna is the one signed in.
+  const context: Cell["context"] = [
+    { id: "7", title: "Restarting Nextcloud during work hours", app: "nextcloud", owner: "anna", readers: ["*"], body: "Restarts only after 18:00: the team edits documents in Nextcloud all day.\nIf it must restart earlier, say so in the team chat ten minutes before.", createdAt: at(2 * HOUR), updatedAt: at(2 * HOUR) },
+    { id: "6", title: "Onboarding a new colleague", owner: "jonas", readers: ["*"], body: "Create the account in Organization, add the department, then send the welcome mail from the template.", ref: `https://outline.${domain}/doc/onboarding`, createdAt: at(3 * DAY), updatedAt: at(DAY) },
+    { id: "5", title: "Release checklist for Forgejo", app: "forgejo", owner: "mira", readers: ["group:engineering"], body: "Tag from main only. Wait for the backup of the night before. Announce the release in #engineering.", createdAt: at(4 * DAY), updatedAt: at(4 * DAY) },
+    { id: "4", title: "Restoring a Paperless document", app: "paperless", owner: "anna", readers: ["group:cell-admins", "user:id-jonas"], body: "Restore the nightly backup next to the app, copy the one document over, then delete the copy.", createdAt: at(6 * DAY), updatedAt: at(6 * DAY) },
+    { id: "3", title: "Brand guidelines", owner: "lea", readers: ["*"], ref: `https://outline.${domain}/doc/brand`, createdAt: at(12 * DAY), updatedAt: at(12 * DAY) },
+    { id: "2", title: "My notes on the office VPN", owner: "anna", readers: [], body: "The VPN profile lives in Vaultwarden under Office VPN.", createdAt: at(20 * DAY), updatedAt: at(20 * DAY) },
   ];
 
   const users: S["User"][] = [
@@ -312,42 +368,68 @@ export function cell(now: number, domain: string): Cell {
     kind: name.startsWith("cell-") ? "group" : "department",
   }));
 
-  const pods = Object.fromEntries(
-    apps.map((a) => {
-      const hungry = a.name === "nextcloud";
-      const pod: S["Pod"] = {
-        name: `${a.name}-6d9f7c5b8-xk2lp`,
-        phase: "Running",
-        createdAt: at(hungry ? 3 * HOUR : 6 * DAY),
-        containers: [
-          {
-            name: a.name,
-            image: `registry.example/${a.name}:${a.version}`,
-            ready: true,
-            restarts: hungry ? 4 : 0,
-            state: "running",
-            lastExit: hungry ? { reason: "OOMKilled", exitCode: 137, at: at(3 * HOUR) } : null,
-            cpuUsed: hungry ? 0.42 : 0.06,
-            memoryUsed: (hungry ? 470 : 180) * 1024 ** 2,
-            cpuRequest: 0.1,
-            cpuLimit: 1,
-            memoryRequest: 256 * 1024 ** 2,
-            memoryLimit: 512 * 1024 ** 2,
-          },
-        ],
-      };
-      return [a.name, [pod]];
-    }),
-  );
+  // One healthy pod per app; Nextcloud runs close to its memory limit,
+  // Vaultwarden crashes in a loop, Forgejo has two pods, one with a sidecar.
+  type Box = S["Pod"]["containers"][number];
+  const box = (name: string, image: string, more: Partial<Box> = {}): Box => ({
+    name,
+    image,
+    ready: true,
+    restarts: 0,
+    state: "running",
+    lastExit: null,
+    cpuUsed: 0.06,
+    memoryUsed: 180 * 1024 ** 2,
+    cpuRequest: 0.1,
+    cpuLimit: 1,
+    memoryRequest: 256 * 1024 ** 2,
+    memoryLimit: 512 * 1024 ** 2,
+    ...more,
+  });
+  const pod = (name: string, age: number, containers: Box[], more: Partial<S["Pod"]> = {}): S["Pod"] => ({ name, phase: "Running", createdAt: at(age), containers, ...more });
+  const pods: Cell["pods"] = Object.fromEntries(apps.map((a) => [a.name, [pod(`${a.name}-6d9f7c5b8-xk2lp`, 6 * DAY, [box(a.name, `registry.example/${a.name}:${a.version}`)])]]));
+  pods.nextcloud = [
+    pod("nextcloud-6d9f7c5b8-xk2lp", 3 * HOUR, [
+      box("nextcloud", "registry.example/nextcloud:33.0.2", { restarts: 4, lastExit: { reason: "OOMKilled", exitCode: 137, at: at(3 * HOUR) }, cpuUsed: 0.42, memoryUsed: 470 * 1024 ** 2 }),
+    ]),
+  ];
+  pods.vaultwarden = [
+    pod("vaultwarden-5c8b9d7f4-q7wzn", 2 * HOUR, [
+      box("vaultwarden", "ghcr.io/dani-garcia/vaultwarden:1.36.0", {
+        ready: false,
+        restarts: 12,
+        state: "waiting",
+        reason: "CrashLoopBackOff",
+        message: "back-off 5m0s restarting failed container=vaultwarden pod=vaultwarden-5c8b9d7f4-q7wzn",
+        lastExit: { reason: "Error", exitCode: 1, message: "Error loading config: ADMIN_TOKEN is plain text", at: at(4 * MIN) },
+        cpuUsed: undefined,
+        memoryUsed: undefined,
+      }),
+    ]),
+  ];
+  pods.forgejo = [
+    pod("forgejo-7f6d8c9b5-m4trs", 6 * DAY, [
+      box("forgejo", "code.forgejo.org/forgejo/forgejo:15.0.11", { cpuUsed: 0.18, memoryUsed: 310 * 1024 ** 2, memoryLimit: 1024 ** 3 }),
+      box("metrics", "registry.example/forgejo-exporter:0.4.2", { cpuUsed: 0.004, memoryUsed: 22 * 1024 ** 2, cpuLimit: 0.1, memoryLimit: 64 * 1024 ** 2, memoryRequest: 32 * 1024 ** 2 }),
+    ]),
+    pod("forgejo-postgresql-0", 6 * DAY, [box("postgresql", "docker.io/bitnami/postgresql:17.6.0", { cpuUsed: 0.03, memoryUsed: 96 * 1024 ** 2, memoryLimit: 256 * 1024 ** 2 })]),
+  ];
 
   const events: Cell["events"] = {
+    vaultwarden: [
+      { type: "Warning", reason: "BackOff", object: "Pod/vaultwarden-5c8b9d7f4-q7wzn", message: "Back-off restarting failed container vaultwarden in pod vaultwarden-5c8b9d7f4-q7wzn_app-vaultwarden(3f1c2b7e-9a41-4c55-8d2f-6b0e1a7c9d33)", count: 48, last: at(40_000) },
+      { type: "Warning", reason: "Unhealthy", object: "Pod/vaultwarden-5c8b9d7f4-q7wzn", message: "Readiness probe failed: HTTP probe failed with statuscode: 500", count: 31, last: at(4 * MIN) },
+      { type: "Normal", reason: "Pulled", object: "Pod/vaultwarden-5c8b9d7f4-q7wzn", message: 'Container image "ghcr.io/dani-garcia/vaultwarden:1.36.0" already present on machine', count: 13, last: at(4 * MIN + 5_000) },
+      { type: "Normal", reason: "Scheduled", object: "Pod/vaultwarden-5c8b9d7f4-q7wzn", message: "Successfully assigned app-vaultwarden/vaultwarden-5c8b9d7f4-q7wzn to m2", count: 1, last: at(2 * HOUR) },
+    ],
+    forgejo: [{ type: "Normal", reason: "Pulled", object: "Pod/forgejo-7f6d8c9b5-m4trs", message: 'Container image "code.forgejo.org/forgejo/forgejo:15.0.11" already present on machine', count: 1, last: at(6 * DAY) }],
     nextcloud: [
       { type: "Warning", reason: "OOMKilling", object: "Pod/nextcloud-6d9f7c5b8-xk2lp", message: "Memory cgroup out of memory: killed process 2211 (php-fpm)", count: 4, last: at(3 * HOUR) },
       { type: "Normal", reason: "Started", object: "Pod/nextcloud-6d9f7c5b8-xk2lp", message: "Started container nextcloud", count: 5, last: at(3 * HOUR - 20_000) },
     ],
   };
 
-  // Deploys, newest first: one at each point a person meets (E-170).
+  // Deploys, newest first: one at each point a person meets (E-186).
   const deploy = (name: string, input: S["Deploy"]["input"], stage: S["Deploy"]["stage"], ago: number, steps: [S["Deploy"]["stage"], number, string?][], more: Partial<S["Deploy"]> = {}): S["Deploy"] => ({
     name,
     input,
@@ -420,6 +502,27 @@ export function cell(now: number, domain: string): Cell {
   ];
 
   return {
+    agents: [
+      { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
+      { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "" },
+      { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "" },
+    ],
+    mcpServers: [
+      { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1" },
+      { name: "tickets", url: "https://help.example.com/mcp", description: "", agents: ["*"], readOnly: [], credential: false, version: "1" },
+    ],
+    mcpTools: {
+      wiki: [
+        { name: "search", description: "Finds pages by words in them.", annotations: { readOnlyHint: true } },
+        { name: "read_page", description: "Reads one page." },
+        { name: "edit_page", description: "Changes a page and keeps its history." },
+      ],
+      tickets: [
+        { name: "list_tickets", description: "Open tickets, newest first.", annotations: { readOnlyHint: true } },
+        { name: "close_ticket", description: "Closes a ticket with a note." },
+      ],
+    },
+    remoteAgents: [{ name: "supplier-desk", url: "https://agents.supplier.example/a2a", description: "The supplier's order desk: stock, delivery dates and order status.", agents: ["ops"], credential: true }],
     apps,
     catalog,
     changes,
@@ -429,6 +532,7 @@ export function cell(now: number, domain: string): Cell {
     deploys,
     items,
     notes,
+    context,
     users,
     groups,
     pods,
@@ -450,14 +554,41 @@ export function cell(now: number, domain: string): Cell {
         from: `cell@${domain}`,
         records: [
           { type: "A", name: `mail.${domain}`, value: "203.0.113.11", set: true },
+          { type: "MX", name: domain, value: `10 mail.${domain}`, set: true },
           { type: "TXT", name: domain, value: "v=spf1 a:mail." + domain + " -all", set: true },
           { type: "TXT", name: `cell._domainkey.${domain}`, value: "v=DKIM1; k=rsa; p=MIIBIjANBgkq...", set: true },
           { type: "PTR", name: "203.0.113.11", value: `mail.${domain}`, set: false },
         ],
       },
     },
+    mailboxes: {
+      domain,
+      host: `mail.${domain}`,
+      imapPort: 993,
+      smtpPort: 465,
+      mailboxes: [
+        { name: "anna", address: `anna@${domain}`, description: "Anna Weber", created: at(60 * DAY), used: 412 * 1024 ** 2, person: "active", passwords: [{ id: "1", description: "Phone", created: at(60 * DAY) }, { id: "2", description: "Laptop", created: at(12 * DAY) }] },
+        { name: "mira", address: `mira@${domain}`, description: "Mira Schulz", created: at(2 * DAY), used: 0, person: "active", passwords: [] },
+        { name: "tom", address: `tom@${domain}`, description: "Tom Brandt", created: at(90 * DAY), used: 1.7 * GB, person: "locked", passwords: [] },
+      ],
+    },
     models: { configured: true, provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", tokensPerHour: 2_000_000 },
     modelsUsage: { accounts: [{ account: "ops", inputTokens: 412_300, outputTokens: 38_900 }, { account: "packer", inputTokens: 96_100, outputTokens: 21_400 }] },
+    modelPrices: {
+      source: "https://github.com/BerriAI/litellm",
+      commit: "07cea9e2d4a1ef5b7bd9c981be824a7133718280",
+      prices: {
+        anthropic: { "claude-opus-5-5": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 }, "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 } },
+        openai: { "gpt-4o": { input: 2.5, output: 10, cacheRead: 1.25 } },
+      },
+    },
+    modelsBudget: {
+      currency: "USD",
+      monthly: 200,
+      agents: { ops: 120, packer: 40 },
+      prices: { "claude-opus-5-5": { input: 5, output: 25 } },
+      spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [], nearly: false, agentsNearly: ["packer"] },
+    },
     backupTarget: {
       configured: true,
       kind: "s3",

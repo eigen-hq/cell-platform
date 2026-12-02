@@ -1,8 +1,10 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -175,6 +177,7 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 	if err := r.List(ctx, &restores); err != nil {
 		return a, err
 	}
+	var broken []*cellv1.Restore
 	var brokenBy, lastGood *cellv1.Restore
 	for i := range restores.Items {
 		rs := &restores.Items[i]
@@ -183,9 +186,8 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 		}
 		// Order by when restores ended, not when they were asked for.
 		destructive := rs.Status.Step == stepVolumes || rs.Status.Step == stepDatabase
-		if rs.Status.Phase == cellv1.RunFailed && destructive && rs.Status.CompletedAt != nil &&
-			(brokenBy == nil || rs.Status.CompletedAt.After(brokenBy.Status.CompletedAt.Time)) {
-			brokenBy = rs
+		if rs.Status.Phase == cellv1.RunFailed && destructive && rs.Status.CompletedAt != nil {
+			broken = append(broken, rs)
 		}
 		if rs.Status.Phase == cellv1.RunCompleted && rs.Status.CompletedAt != nil &&
 			(lastGood == nil || rs.Status.CompletedAt.After(lastGood.Status.CompletedAt.Time)) {
@@ -209,14 +211,35 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 	}
 	// A restore that failed while replacing data leaves volumes and database
 	// in between: the app stays stopped until a restore succeeds or someone
-	// deletes the failed one.
-	if rs := brokenBy; !a.paused && !a.restoring && rs != nil && (lastGood == nil || !lastGood.Status.CompletedAt.After(rs.Status.CompletedAt.Time)) {
+	// deletes every failed one since the last that succeeded.
+	// Completion times have whole seconds: the name breaks a tie.
+	slices.SortFunc(broken, func(x, y *cellv1.Restore) int {
+		return cmp.Or(x.Status.CompletedAt.Compare(y.Status.CompletedAt.Time), strings.Compare(x.Name, y.Name))
+	})
+	var holding []string
+	for _, rs := range broken {
+		if lastGood == nil || !lastGood.Status.CompletedAt.After(rs.Status.CompletedAt.Time) {
+			holding, brokenBy = append(holding, rs.Name), rs
+		}
+	}
+	if rs := brokenBy; !a.paused && !a.restoring && rs != nil {
 		a.paused, a.phase = true, cellv1.PhaseNeedsAttention
-		a.reason = fmt.Sprintf("restore %s failed while replacing data (%s); the app stays stopped until a restore succeeds or %s is deleted",
-			rs.Name, rs.Status.Message, rs.Name)
+		deleted := holding[0] + " is"
+		if len(holding) > 1 {
+			deleted = strings.Join(holding[:len(holding)-1], ", ") + " and " + holding[len(holding)-1] + " are"
+		}
+		a.reason = fmt.Sprintf("restore %s failed while replacing data (%s); the app stays stopped until a restore succeeds or %s deleted",
+			rs.Name, rs.Status.Message, deleted)
 		for i := range changes.Items {
-			if cr := &changes.Items[i]; rs.Spec.Change != "" && cr.Name == rs.Spec.Change && cr.Spec.Task != "" {
-				a.brokenFollowed = followed(cr) || cr.Status.FinishedAt == nil
+			cr := &changes.Items[i]
+			if rs.Spec.Change == "" || cr.Name != rs.Spec.Change {
+				continue
+			}
+			// A change that has not ended still handles its restore: it
+			// rolls back (E-185) or ends, and is asked about then.
+			a.brokenFollowed = cr.Status.FinishedAt == nil
+			if cr.Spec.Task != "" {
+				a.brokenFollowed = a.brokenFollowed || followed(cr)
 				a.brokenWarned = warnedFor(cr)
 			}
 		}

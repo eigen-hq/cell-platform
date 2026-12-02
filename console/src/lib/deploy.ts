@@ -41,7 +41,7 @@ export const takesCredentials = (d: Deploy) => !!d.start && !d.cancelled && d.cr
 export const missing = (d: Deploy) => d.credentials.filter((c) => !c.set);
 
 /**
- * How the deploy runs again (E-179): read anew, with a new version of its
+ * How the deploy runs again (E-195): read anew, with a new version of its
  * file, with new files, or not at all (catalog apps update from the catalog).
  */
 export function again(d: Deploy): "read" | "text" | "files" | "none" {

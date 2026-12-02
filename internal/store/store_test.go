@@ -44,7 +44,7 @@ func TestDBNotes(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	for _, sql := range []string{"drop table if exists actions, notes, task_items, schema_version", migrations[0],
+	for _, sql := range []string{"drop table if exists model_usage, context_entries, actions, notes, task_items, schema_version", migrations[0],
 		"insert into task_items (task, seq, item) values ('t', 0, '{}')"} {
 		if _, err := db.pool.Exec(ctx, sql); err != nil {
 			t.Fatal(err)

@@ -1,0 +1,89 @@
+# The speech model (E-162): Parakeet TDT 0.6B v3 on the CPU, model baked
+# into the image, so it starts offline. It writes down what a person says
+# to the ask box; only the platform API calls it, and the recording goes to
+# no provider. It speaks the OpenAI transcription API.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cell-speech
+  namespace: cell-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cell-speech
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cell-speech
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: speech
+          image: ghcr.io/achetronic/parakeet:${SPEECH_VERSION}
+          # In one pass the model's memory grows with the recording's length
+          # (3 minutes took 4 GiB). In 30 s windows it stays flat: 5 minutes
+          # peak at 1.7 GiB, 15 at 2 GiB.
+          args: [-long-audio, -chunk-seconds, "30", -chunk-overlap-seconds, "5"]
+          env:
+            # One recording at a time: each worker holds the model in memory.
+            - name: PARAKEET_WORKERS
+              value: "1"
+          ports:
+            - name: http
+              containerPort: 5092
+          # The models load before the server listens.
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          # No CPU limit: ONNX Runtime runs a thread per core, and a CFS
+          # quota stalls them (a short request took 3x as long at 2 CPUs).
+          resources:
+            requests: {cpu: 50m, memory: 1280Mi}
+            limits: {memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            # The image sets no user.
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities: {drop: [ALL]}
+      volumes:
+        # ffmpeg decodes the recording here.
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cell-speech
+  namespace: cell-system
+spec:
+  selector:
+    app.kubernetes.io/name: cell-speech
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# Only the API sends recordings.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cell-speech
+  namespace: cell-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cell-speech
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-api
+      ports:
+        - port: 5092

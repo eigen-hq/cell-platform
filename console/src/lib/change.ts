@@ -54,7 +54,7 @@ export function steps(c: Change): string[] {
 /** How long a check runs past which it is watched after the change (the controller's verifyWindow). */
 const VERIFY = 900;
 const span = (s: number) => (s % 86400 === 0 ? `${s / 86400} d` : s % 3600 === 0 ? `${s / 3600} h` : s % 60 === 0 ? `${s / 60} min` : `${s} s`);
-const bytes = (b: number) => (b >= 1 << 30 ? `${+(b / (1 << 30)).toFixed(1)} GB` : b >= 1 << 20 ? `${Math.round(b / (1 << 20))} MB` : `${b} bytes`);
+export const bytes = (b: number) => (b >= 1 << 30 ? `${+(b / (1 << 30)).toFixed(1)} GB` : b >= 1 << 20 ? `${Math.round(b / (1 << 20))} MB` : `${b} bytes`);
 
 /** A figure of a check in plain units: bytes, millicores or restarts. */
 export function figure(kind: Check["kind"], v: number): string {

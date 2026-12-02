@@ -6,14 +6,18 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +27,21 @@ import (
 //go:embed prompt.md
 var systemPrompt string
 
-// Agent works on the cell's pending tasks, one at a time.
+// efforts are how hard the agent works on a task (E-167): the model's
+// reasoning effort, how many model calls it gets, and what the prompt asks
+// it to check. A task without an effort works at high, as every task did
+// before.
+var efforts = map[string]struct {
+	turns  int
+	prompt string
+}{
+	"low":    {15, "## Effort: quick\n\nThe person wants a quick answer. Make only the calls the answer needs, check nothing twice, and say in your answer what you did not check. You have at most %d turns."},
+	"medium": {25, "## Effort: balanced\n\nCheck what your answer rests on with the call that shows it, and no more. You have at most %d turns."},
+	"high":   {40, "## Effort: thorough\n\nCheck before you answer: back the cause with a second, independent piece of evidence, check that each change you propose fits what runs now (the app's manifest and version), and look for what would prove you wrong. You have at most %d turns."},
+}
+
+// Agent works on the cell's pending tasks, several at once up to the limit
+// its Agent sets.
 type Agent struct {
 	API *API
 	// Model is the model gateway (E-80); nil without a key to it: tasks
@@ -33,6 +51,16 @@ type Agent struct {
 	// Poll is how often the agent looks for new tasks when the event
 	// stream tells of none (E-106): the stream may be down.
 	Poll time.Duration
+
+	mu      sync.Mutex
+	working map[string]bool // the tasks being worked on
+	// mine are the running tasks this process may take up again, with the
+	// lowest and highest attempt it takes them at: those running at its
+	// first look, those whose run ended here unfinished, and those whose
+	// claim answer got lost. A task another process took up is not among
+	// them (E-184).
+	mine map[string][2]int
+	wg   sync.WaitGroup
 }
 
 // task is what the agent reads of a task.
@@ -44,6 +72,9 @@ type task struct {
 	Phase     string    `json:"phase"`
 	Assignee  string    `json:"assignee"`
 	CreatedAt time.Time `json:"createdAt"`
+	Effort    string    `json:"effort"`
+	// Parent is the task whose agent asked for this one (E-165).
+	Parent string `json:"parent"`
 	// Reply is a person's reply to the agent's answer or question: the
 	// agent goes on from the task's transcript (E-99).
 	Reply *struct {
@@ -53,6 +84,10 @@ type task struct {
 	// Notes are what agents and people kept from earlier tasks (E-105);
 	// only the claim's answer has them.
 	Notes []note `json:"notes"`
+	// From is where the run starts in the transcript (E-184); only the
+	// claim's answer has it. Attempt is the claim the agent's calls carry.
+	From    *int `json:"from"`
+	Attempt int  `json:"attempt"`
 }
 
 type note struct {
@@ -122,20 +157,21 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.follow(ctx, wake)
 	}()
 	defer func() { <-followed }()
-	waiting := false
+	defer a.wg.Wait() // the tasks being worked on end with ctx
+	waiting := ""
 	for {
-		ready, err := a.ready(ctx)
-		if err == nil && ready != !waiting {
-			waiting = !ready
-			if waiting {
-				a.Log.Warn("no model provider set (PUT /v0/models): tasks wait")
+		why, _, err := a.ready(ctx, true)
+		if err == nil && why != waiting {
+			if waiting = why; why != "" {
+				a.Log.Warn(why + ": tasks wait")
 			}
 		}
-		if err == nil && ready {
-			err = a.abandon(ctx)
-			if err == nil {
-				err = a.Once(ctx)
-			}
+		// A task left by a restart goes on even while new ones wait.
+		if err == nil {
+			err = a.resume(ctx, wake)
+		}
+		if err == nil && why == "" {
+			_, err = a.start(ctx, wake)
 		}
 		if err != nil {
 			a.Log.Error("tasks", "error", err)
@@ -153,16 +189,10 @@ func (a *Agent) Run(ctx context.Context) error {
 // so, and each time the stream opens, for what it missed while it was
 // down. It only wakes: Run alone claims and ends tasks.
 func (a *Agent) follow(ctx context.Context, wake chan<- struct{}) {
-	poke := func() {
-		select {
-		case wake <- struct{}{}:
-		default: // Run looks already
-		}
-	}
 	for tries := 0; ; tries++ {
-		err := a.API.Events(ctx, func() { tries = 0; poke() }, func(e Event) {
+		err := a.API.Events(ctx, func() { tries = 0; poke(wake) }, func(e Event) {
 			if e.Kind == "Task" && e.Phase == "Pending" {
-				poke()
+				poke(wake)
 			}
 		})
 		if ctx.Err() != nil {
@@ -179,75 +209,262 @@ func (a *Agent) follow(ctx context.Context, wake chan<- struct{}) {
 	}
 }
 
-// ready tells whether the cell has a model provider: without one, the
-// gateway serves no model and a task would only fail.
-func (a *Agent) ready(ctx context.Context) (bool, error) {
-	var v struct {
-		Configured bool `json:"configured"`
+// poke wakes Run, unless it looks already.
+func poke(wake chan<- struct{}) {
+	select {
+	case wake <- struct{}{}:
+	default:
 	}
-	err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v)
-	return v.Configured, err
 }
 
-// abandon ends the tasks of this agent that are still running between two
-// polls: an earlier run of the agent left them, or the answer to a claim
-// got lost. The transcript keeps what was said; an admin can reply to go
-// on from there.
-func (a *Agent) abandon(ctx context.Context) error {
+// ready is why the agent may make no model call now, or "": the cell has
+// no model provider, so the gateway serves no model, or the agent reached
+// its budget (E-169). Without provider only the budget counts: a task's
+// model may be another gateway, as the scripted one of the e2e tests.
+// counts tells whether the API counts usage: one older than the agent,
+// while a cell updates, refuses it in a transcript post.
+func (a *Agent) ready(ctx context.Context, provider bool) (why string, counts bool, err error) {
+	var v struct {
+		Configured    bool    `json:"configured"`
+		BudgetReached *string `json:"budgetReached"`
+	}
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v); err != nil {
+		return "", false, err
+	}
+	counts = v.BudgetReached != nil
+	switch {
+	case provider && !v.Configured:
+		return "no model provider set (PUT /v0/models)", counts, nil
+	case counts && *v.BudgetReached != "":
+		return "budget reached: " + *v.BudgetReached, counts, nil
+	}
+	return "", counts, nil
+}
+
+// resume takes up again the tasks of this agent that are still running
+// between two polls (E-184): an earlier run of the agent left them, or the
+// answer to a claim got lost. A run the API does not give back fails; the
+// transcript keeps what was said, and a reply goes on from there.
+func (a *Agent) resume(ctx context.Context, done chan<- struct{}) error {
+	// Read before the list. Only Run claims, as resume does, so no task
+	// is claimed in between.
+	busy := a.busy()
 	var running []task
 	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks?phase=Running", "", nil, &running); err != nil {
 		return err
 	}
-	for _, t := range running {
-		if t.Assignee == a.API.Username {
-			if err := a.finish(ctx, t.Name, failed("interrupted: the agent lost the task (restart or lost answer of the API); reply to go on or ask again")); err != nil {
-				return err
-			}
+	a.mu.Lock()
+	if a.mine == nil {
+		a.mine = map[string][2]int{}
+		for _, r := range running {
+			a.mark(r.Name, r.Attempt, r.Attempt)
 		}
 	}
-	return nil
-}
-
-// Once works on every pending task, oldest first, but for replies to
-// another agent.
-func (a *Agent) Once(ctx context.Context) error {
-	var pending []task
-	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks?phase=Pending", "", nil, &pending); err != nil {
-		return err
-	}
-	slices.SortFunc(pending, func(x, y task) int { return x.CreatedAt.Compare(y.CreatedAt) })
-	for _, t := range pending {
-		if t.Assignee != "" && t.Assignee != a.API.Username {
+	a.mu.Unlock()
+	// Up to the Agent's limit: the rest waits for a free slot, ahead of
+	// pending tasks.
+	limit, n := 0, 0
+	for _, r := range running {
+		if r.Assignee != a.API.Username || busy[r.Name] || !a.isMine(r, false) {
 			continue
 		}
-		if err := a.Take(ctx, t.Name); err != nil && !errors.Is(err, errTaken) {
+		if limit == 0 {
+			l, err := a.limit(ctx)
+			if err != nil {
+				return err
+			}
+			limit = l
+		}
+		if len(busy)+n >= limit {
+			return nil
+		}
+		a.isMine(r, true)
+		t, err := a.claim(ctx, r.Name, r.Attempt)
+		if errors.Is(err, errTaken) {
+			err = a.finish(withAttempt(ctx, r.Attempt), r.Name, failed("interrupted: the agent lost the task (restart or lost answer of the API) and could not take it up again ("+err.Error()+"); reply to go on or ask again"))
+		} else if err == nil {
+			n++
+			a.spawn(ctx, t, done)
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-var errTaken = errors.New("another agent took the task")
+// Once works on every pending task, but for replies to another agent, and
+// returns when they are done.
+func (a *Agent) Once(ctx context.Context) error {
+	for {
+		n, err := a.start(ctx, nil)
+		a.wg.Wait()
+		if err != nil || n == 0 {
+			return err
+		}
+	}
+}
+
+// start claims pending tasks, oldest first but for replies to another
+// agent, while fewer than the agent's limit are being worked on, and works
+// on each in a goroutine of its own. It pokes done as each one ends.
+func (a *Agent) start(ctx context.Context, done chan<- struct{}) (int, error) {
+	var pending []task
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks?phase=Pending", "", nil, &pending); err != nil {
+		return 0, err
+	}
+	busy := a.busy()
+	pending = slices.DeleteFunc(pending, func(t task) bool {
+		return busy[t.Name] || t.Assignee != "" && t.Assignee != a.API.Username
+	})
+	if len(pending) == 0 {
+		return 0, nil
+	}
+	limit, err := a.limit(ctx)
+	if err != nil {
+		return 0, err
+	}
+	slices.SortFunc(pending, func(x, y task) int { return x.CreatedAt.Compare(y.CreatedAt) })
+	n := 0
+	for _, p := range pending {
+		if len(busy)+n >= limit {
+			break
+		}
+		t, err := a.claim(ctx, p.Name, -1)
+		if errors.Is(err, errTaken) {
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		n++
+		a.spawn(ctx, t, done)
+	}
+	return n, nil
+}
+
+// spawn works on a claimed task in a goroutine of its own and pokes done
+// as it ends.
+func (a *Agent) spawn(ctx context.Context, t task, done chan<- struct{}) {
+	a.mu.Lock()
+	if a.working == nil {
+		a.working = map[string]bool{}
+	}
+	a.working[t.Name] = true
+	a.mu.Unlock()
+	a.wg.Go(func() {
+		err := a.serve(ctx, t)
+		if err != nil {
+			a.Log.Error("task", "task", t.Name, "error", err)
+		}
+		a.mu.Lock()
+		delete(a.working, t.Name)
+		if err != nil {
+			a.mark(t.Name, t.Attempt, t.Attempt)
+		}
+		a.mu.Unlock()
+		poke(done)
+	})
+}
+
+// isMine tells whether the running task r is this process's to take up
+// again (E-184); take forgets it, as its claim decides anew.
+func (a *Agent) isMine(r task, take bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	at, ok := a.mine[r.Name]
+	if take {
+		delete(a.mine, r.Name)
+	}
+	return ok && at[0] <= r.Attempt && r.Attempt <= at[1]
+}
+
+// mark keeps a task to take up again at attempts lo to hi; a.mu is held.
+func (a *Agent) mark(name string, lo, hi int) {
+	if a.mine == nil {
+		a.mine = map[string][2]int{}
+	}
+	a.mine[name] = [2]int{lo, hi}
+}
+
+// busy are the tasks being worked on.
+func (a *Agent) busy() map[string]bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return maps.Clone(a.working)
+}
+
+// limit is how many tasks the agent works on at once, as its Agent says.
+func (a *Agent) limit(ctx context.Context) (int, error) {
+	var me struct {
+		Agent *struct {
+			MaxTasks int `json:"maxTasks"`
+		} `json:"agent"`
+	}
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/whoami", "", nil, &me); err != nil {
+		return 0, err
+	}
+	if me.Agent == nil {
+		return 1, nil
+	}
+	return max(me.Agent.MaxTasks, 1), nil
+}
+
+var errTaken = errors.New("the API refused the claim")
 
 // Take claims the named task, works on it and finishes it.
 func (a *Agent) Take(ctx context.Context, name string) error {
-	code, body, err := a.API.Do(ctx, http.MethodPost, "/v0/tasks/"+url.PathEscape(name)+"/claim", "", nil)
+	t, err := a.claim(ctx, name, -1)
 	if err != nil {
 		return err
 	}
+	return a.serve(ctx, t)
+}
+
+// claim claims the named task: a pending one, or with resume at least 0
+// the run that runs for this agent at that attempt.
+func (a *Agent) claim(ctx context.Context, name string, resume int) (task, error) {
+	var t task
+	path := "/v0/tasks/" + url.PathEscape(name) + "/claim?resumable=true"
+	if resume >= 0 {
+		path += "&resume=" + strconv.Itoa(resume)
+	}
+	code, body, err := a.API.Do(ctx, http.MethodPost, path, "", nil)
+	if err != nil || code != http.StatusOK && code != http.StatusConflict {
+		// The claim may have gone through: its task is this one's, at the
+		// attempt it read or the one the claim made. A 503 says it did not.
+		lo, hi := 0, math.MaxInt
+		if resume >= 0 {
+			lo, hi = resume, resume+1
+			if code == http.StatusServiceUnavailable {
+				hi = resume
+			}
+		}
+		a.mu.Lock()
+		a.mark(name, lo, hi)
+		a.mu.Unlock()
+	}
+	if err != nil {
+		return t, err
+	}
 	if code == http.StatusConflict {
-		return fmt.Errorf("claim task %s: %w: %s", name, errTaken, body)
+		return t, fmt.Errorf("claim task %s: %w: %s", name, errTaken, body)
 	}
 	if code != http.StatusOK {
-		return fmt.Errorf("claim task %s: HTTP %d: %s", name, code, body)
+		return t, fmt.Errorf("claim task %s: HTTP %d: %s", name, code, body)
 	}
-	var t task
 	if err := json.Unmarshal(body, &t); err != nil {
-		return fmt.Errorf("claim task %s: %w", name, err)
+		return t, fmt.Errorf("claim task %s: %w", name, err)
 	}
+	return t, nil
+}
+
+// serve works on a claimed task and finishes it.
+func (a *Agent) serve(ctx context.Context, t task) error {
+	ctx = withAttempt(ctx, t.Attempt)
 	a.Log.Info("working", "task", t.Name, "kind", t.Kind, "app", t.App)
 	ans := a.work(ctx, t)
-	err = a.finish(ctx, t.Name, ans)
+	err := a.finish(ctx, t.Name, ans)
 	if err != nil && a.lost(ctx, t.Name) {
 		// A person stopped the task (E-101), or the platform ended it: the
 		// API refused the run's next call, and the task stays as it is.
@@ -281,7 +498,8 @@ func (a *Agent) lost(ctx context.Context, name string) bool {
 }
 
 // finish ends a task. It retries while the API is unreachable or failing,
-// to keep the answer; abandon ends the task otherwise.
+// to keep the answer; a task it cannot end stays running, and resume takes
+// it up again.
 func (a *Agent) finish(ctx context.Context, name string, ans answer) error {
 	return a.send(ctx, "/v0/tasks/"+url.PathEscape(name)+"/finish", ans, http.StatusOK, 0)
 }
@@ -305,7 +523,12 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	if err != nil {
 		return failed("tools: " + err.Error())
 	}
-	prompt := systemPrompt
+	level := t.Effort
+	if _, ok := efforts[level]; !ok {
+		level = "high"
+	}
+	effort := efforts[level]
+	prompt := strings.TrimRight(systemPrompt, "\n") + "\n\n" + fmt.Sprintf(effort.prompt, effort.turns) + "\n"
 	if me.Agent.Instructions != "" {
 		prompt = strings.TrimRight(prompt, "\n") + "\n\n## Instructions of this cell\n\n" + me.Agent.Instructions + "\n"
 	}
@@ -313,32 +536,81 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		prompt = strings.TrimRight(prompt, "\n") + s
 	}
 	tr := &transcript{a: a, path: "/v0/tasks/" + url.PathEscape(t.Name) + "/items"}
-	said, err := a.conversation(ctx, t, tr)
+	said, made, err := a.conversation(ctx, t, tr)
 	if err != nil {
 		return failed(err.Error())
 	}
 	msgs := append([]message{{Role: "system", Text: prompt}}, said...)
+	// A run taken up again after a restart (E-184) goes on where it
+	// stopped: with the calls of its last turn that have no output yet,
+	// or with the end that turn's outputs make.
+	// It keeps the model calls it made before (made).
+	switch last := msgs[len(msgs)-1]; {
+	case last.Role == "assistant" && len(last.Calls) == 0:
+		return answer{Result: strings.TrimSpace(last.Text)}
+	case last.Role == "assistant" || last.Role == "tool":
+		turn := len(msgs) - 1
+		for msgs[turn].Role == "tool" {
+			turn--
+		}
+		outputs, end, done, err := a.act(ctx, tools, tr, msgs[turn].Calls, msgs[turn+1:])
+		if err != nil {
+			return failed(err.Error())
+		}
+		if done {
+			return end
+		}
+		msgs = append(msgs, outputs...)
+	}
+	// A run taken up again goes on counting the cuts it ended with.
 	cuts := 0
-	// ponytail: a fixed turn limit, a token budget per task if costs need a cap
-	for range 40 {
-		reply, stop, err := a.Model.complete(ctx, msgs, tools)
+	for i := len(msgs) - 1; made > 0 && i >= 0 && cut(msgs[i]); i-- {
+		cuts++
+	}
+	if cuts >= 2 {
+		return failed("stopped before an answer (cut off twice in a row)")
+	}
+	for range effort.turns - made {
+		// Asked before each call: the budget may run out mid-task (E-169).
+		// ponytail: each running task may spend one call past the budget;
+		// a gateway that prices calls would stop it exactly.
+		why, counts, err := a.ready(ctx, false)
+		if err != nil {
+			return failed("models: " + err.Error())
+		}
+		tr.counts = counts
+		if why != "" {
+			return failed(why)
+		}
+		reply, stop, used, err := a.Model.complete(ctx, msgs, tools, level)
 		if err != nil {
 			return failed("model: " + modelError(err))
 		}
+		// Only an API that keeps where a run starts knows call names: an
+		// older one, while a cell updates, refuses the field.
+		if tr.used.Call == "" && t.From != nil {
+			tr.used.Call = rand.Text()
+		}
+		tr.used.Model = used.Model
+		tr.used.Input += used.Input
+		tr.used.Output += used.Output
 		text := strings.TrimSpace(reply.Text)
 		// A turn cut at the token limit or by a filter may hold half a call,
 		// half an answer, or reasoning without its signature: it is dropped
 		// and the model, told so, does it again. A second cut in a row would
 		// likely repeat. Calls on a turn that ended as "stop" are whole; some
 		// OpenAI-compatible servers end every turn so.
+		// The note goes into the transcript even on the second cut: it
+		// carries the call's usage, and a reply that goes on from there
+		// tells the model what was lost.
 		if stop != "stop" && (stop != "tool_calls" || len(reply.Calls) == 0) {
-			if cuts++; cuts == 2 {
-				return failed(fmt.Sprintf("stopped before an answer (%s, twice in a row). %s", stop, text))
-			}
 			note := message{Role: "user", Text: fmt.Sprintf(cutNote, stop)}
 			msgs = append(msgs, note)
 			if err := tr.add(ctx, note); err != nil {
 				return failed(err.Error())
+			}
+			if cuts++; cuts == 2 {
+				return failed(fmt.Sprintf("stopped before an answer (%s, twice in a row). %s", stop, text))
 			}
 			continue
 		}
@@ -350,69 +622,105 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		if len(reply.Calls) == 0 {
 			return answer{Result: text}
 		}
-		// The calls of one turn are independent: the model made them before
-		// it saw any result. Their results go back in the order of the calls.
-		results := make([]string, len(reply.Calls))
-		var wg sync.WaitGroup
-		for i, c := range reply.Calls {
-			wg.Go(func() { results[i] = run(ctx, tools, c) })
-		}
-		wg.Wait()
-		outputs := make([]message, len(reply.Calls))
-		var asked []string
-		final := -1 // the turn's last answer the platform checked
-		for i, c := range reply.Calls {
-			outputs[i] = message{Role: "tool", CallID: c.ID, Text: results[i]}
-			if q, err := question(c.Args); c.Name == ask.Name && err == nil {
-				asked = append(asked, q)
-			}
-			if c.Name == answerName && !strings.HasPrefix(results[i], "ERROR ") {
-				if final >= 0 {
-					outputs[final].Text = "ERROR not recorded: a later answer of this turn replaced it"
-				}
-				final = i
-			}
-		}
-		if final >= 0 && len(asked) > 0 {
-			outputs[final].Text = "ERROR not recorded: you asked in the same turn; answer once the reply is in"
-			final = -1
-		}
-		msgs = append(msgs, outputs...)
-		if err := tr.add(ctx, outputs...); err != nil {
+		outputs, end, done, err := a.act(ctx, tools, tr, reply.Calls, nil)
+		if err != nil {
 			return failed(err.Error())
 		}
-		// The task waits for the person's reply, after the other calls of
-		// the turn ran.
-		if len(asked) > 0 {
-			return answer{Result: strings.Join(asked, "\n\n"), Waiting: true}
+		if done {
+			return end
 		}
-		if final >= 0 {
-			return answer{Answer: reply.Calls[final].Args}
+		msgs = append(msgs, outputs...)
+	}
+	return failed(fmt.Sprintf("stopped before an answer (%d model calls at %s effort)", effort.turns, level))
+}
+
+// act runs the calls of the model's last turn that have no output yet,
+// the ones after the outputs the transcript had, and records their
+// outputs. The transcript holds the turn's calls last, then had. Each call
+// names its place in the transcript, so the API runs a change once though
+// the agent restarts (E-184). done tells that the turn ends the task, with
+// end.
+func (a *Agent) act(ctx context.Context, tools []tool, tr *transcript, calls []toolCall, had []message) (outputs []message, end answer, done bool, err error) {
+	at := tr.next - len(had) - len(calls)
+	// The calls of one turn are independent: the model made them before
+	// it saw any result. Their results go back in the order of the calls.
+	results := make([]string, len(calls))
+	var wg sync.WaitGroup
+	for i := len(had); i < len(calls); i++ {
+		wg.Go(func() { results[i] = run(withCall(ctx, at+i), tools, calls[i]) })
+	}
+	wg.Wait()
+	all := slices.Clone(had)
+	for i := len(had); i < len(calls); i++ {
+		all = append(all, message{Role: "tool", CallID: calls[i].ID, Text: results[i]})
+	}
+	end, done = settle(calls, all)
+	outputs = all[len(had):]
+	return outputs, end, done, tr.add(ctx, outputs...)
+}
+
+// settle tells whether a turn's outputs end the task: the task waits for
+// the person's reply to its questions, after the other calls of the turn
+// ran, or ends with its last answer the platform checked. It marks the
+// answers that do not count; on outputs it marked already it changes
+// nothing.
+func settle(calls []toolCall, outputs []message) (answer, bool) {
+	var asked []string
+	final := -1
+	for i, c := range calls {
+		if q, err := question(c.Args); c.Name == ask.Name && err == nil {
+			asked = append(asked, q)
+		}
+		if c.Name == answerName && !strings.HasPrefix(outputs[i].Text, "ERROR ") {
+			if final >= 0 {
+				outputs[final].Text = "ERROR not recorded: a later answer of this turn replaced it"
+			}
+			final = i
 		}
 	}
-	return failed("stopped before an answer (40 model calls)")
+	if final >= 0 && len(asked) > 0 {
+		outputs[final].Text = "ERROR not recorded: you asked in the same turn; answer once the reply is in"
+		final = -1
+	}
+	switch {
+	case len(asked) > 0:
+		return answer{Result: strings.Join(asked, "\n\n"), Waiting: true}, true
+	case final >= 0:
+		return answer{Answer: calls[final].Args}, true
+	}
+	return answer{}, false
 }
 
 // conversation is what was said in task before the model's next turn: the
-// brief of a new task, or the transcript and the person's reply (E-99).
+// brief of a new task, or the transcript and the person's reply (E-99); a
+// run taken up again after a restart is the transcript as it is (E-184).
 // The transcript holds what was said; tr goes on after it.
-func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]message, error) {
-	if t.Reply == nil {
-		first := message{Role: "user", Text: brief(t)}
-		return []message{first}, tr.add(ctx, first)
-	}
+func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]message, int, error) {
 	var items []struct {
 		Item item `json:"item"`
 	}
 	if err := a.API.JSON(ctx, http.MethodGet, tr.path, "", nil, &items); err != nil {
-		return nil, fmt.Errorf("transcript: %w", err)
-	}
-	if len(items) == 0 {
-		return nil, errors.New("transcript: empty, nothing to go on from; ask again")
+		return nil, 0, fmt.Errorf("transcript: %w", err)
 	}
 	said := make([]item, len(items))
 	for i, it := range items {
 		said[i] = it.Item
+	}
+	// The run started at from: past it, it goes on.
+	from := len(said)
+	if t.From != nil {
+		from = min(*t.From, len(said))
+	}
+	tr.next = len(said)
+	if from < len(said) {
+		return messagesOf(said), turns(messagesOf(said[from:])), nil
+	}
+	if t.Reply == nil {
+		first := message{Role: "user", Text: brief(t)}
+		return []message{first}, 0, tr.add(ctx, first)
+	}
+	if len(said) == 0 {
+		return nil, 0, errors.New("transcript: empty, nothing to go on from; ask again")
 	}
 	msgs := messagesOf(said)
 	// A call without its output was cut off by a restart of the agent or
@@ -431,9 +739,30 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 			}
 		}
 	}
-	more = append(more, message{Role: "user", Name: t.Reply.By, Text: t.Reply.Text})
-	tr.next = len(items)
-	return append(msgs, more...), tr.add(ctx, more...)
+	text := t.Reply.Text
+	// The agent that asked for a child answers its question (E-170): the
+	// model must not take that for the person's decision.
+	if t.Parent != "" && strings.HasPrefix(t.Reply.By, "cell-agent-") {
+		text = fmt.Sprintf("The agent of task %s answers, not a person:\n\n%s", t.Parent, text)
+	}
+	more = append(more, message{Role: "user", Name: t.Reply.By, Text: text})
+	return append(msgs, more...), 0, tr.add(ctx, more...)
+}
+
+// cut tells the note of a turn cut off.
+func cut(m message) bool {
+	return m.Role == "user" && strings.HasPrefix(m.Text, cutNote[:strings.Index(cutNote, " (")])
+}
+
+// turns counts the model calls in msgs: the turns it answered, each of
+// one or more assistant messages, and the turns cut off.
+func turns(msgs []message) (n int) {
+	for i, m := range msgs {
+		if m.Role == "assistant" && (i == 0 || msgs[i-1].Role != "assistant") || cut(m) {
+			n++
+		}
+	}
+	return n
 }
 
 // interruptedCall is the output of a call that a restart or a stop cut off.
@@ -444,6 +773,7 @@ const interruptedCall = "ERROR interrupted: this call may or may not have run; c
 var ask = tool{
 	Name: "ask",
 	Description: "Ask the person who gave you the task one question you cannot go on without: information or a decision only they have. " +
+		"In a task another agent asked for, the question goes to that agent, which asks the person in turn if it must. " +
 		"Your turn ends after this call's turn and the task waits for their reply, which comes as the next message. " +
 		"Never ask to approve a change: propose it, an admin approves it.",
 	Params: map[string]any{"type": "object", "required": []string{"question"}, "properties": map[string]any{
@@ -497,10 +827,14 @@ func brief(t task) string {
 	case "package":
 		return fmt.Sprintf("Task %s: package this Compose file as app %q and propose installing it.\n\n```yaml\n%s\n```", t.Name, t.App, t.Input)
 	case "ask":
-		if t.App == "" {
-			return fmt.Sprintf("Task %s: an admin asks about the cell:\n\n%s", t.Name, t.Input)
+		who := "an admin"
+		if t.Parent != "" {
+			who = "the agent of task " + t.Parent + ", not a person,"
 		}
-		return fmt.Sprintf("Task %s: an admin asks about app %q:\n\n%s", t.Name, t.App, t.Input)
+		if t.App == "" {
+			return fmt.Sprintf("Task %s: %s asks about the cell:\n\n%s", t.Name, who, t.Input)
+		}
+		return fmt.Sprintf("Task %s: %s asks about app %q:\n\n%s", t.Name, who, t.App, t.Input)
 	default:
 		return fmt.Sprintf("Task %s: app %q needs attention. The operator reports:\n\n%s\n\nFind the cause and propose the repair.", t.Name, t.App, t.Input)
 	}

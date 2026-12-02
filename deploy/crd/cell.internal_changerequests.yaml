@@ -101,6 +101,12 @@ spec:
                     - Approved
                     - Rejected
                     type: string
+                  reason:
+                    description: |-
+                      Reason is why the decider rejected the change, if they said: the
+                      task that proposed it hears it as their reply (E-178).
+                    maxLength: 1000
+                    type: string
                   required:
                     default: true
                     type: boolean
@@ -170,7 +176,7 @@ spec:
               manifest:
                 description: |-
                   Manifest is the whole app spec a deploy's update puts in place, which
-                  later deploys of the app compare with (E-179); an install's is its
+                  later deploys of the app compare with (E-195); an install's is its
                   Patch.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
@@ -185,7 +191,7 @@ spec:
                 description: |-
                   Replace is the whole app spec a deploy's update writes instead of
                   applying Patch, when the update sets a null, which a merge patch
-                  cannot write (E-179). The update pins the app's generation, so no
+                  cannot write (E-195). The update pins the app's generation, so no
                   edit since is lost.
                 type: object
                 x-kubernetes-preserve-unknown-fields: true
@@ -327,7 +333,7 @@ spec:
                   FollowedBy is who hears how the change went (E-109): Task, the task
                   that proposed it, woken with each news; Diagnose, diagnose tasks, as
                   for a change no task proposed, because its task could not take the
-                  news; Deploy, the person of the deploy that recorded it (E-181).
+                  news; Deploy, the person of the deploy that recorded it (E-197).
                   Empty for a change nobody follows.
                 enum:
                 - Task

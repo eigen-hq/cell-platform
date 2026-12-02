@@ -1,0 +1,240 @@
+package api
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"regexp"
+	"slices"
+
+	"github.com/eigen-hq/cell-platform/internal/authentik"
+	"github.com/eigen-hq/cell-platform/internal/stalwart"
+)
+
+// People's mailboxes on the cell's own mail server (E-120). A mailbox is
+// named like its person, <username>@<domain>; mail clients log in with the
+// address and an app password made here.
+
+// Mailboxes is the own mail server's side; *stalwart.Client.
+type Mailboxes interface {
+	List(ctx context.Context) ([]stalwart.Mailbox, error)
+	Create(ctx context.Context, name, description, owner string) (stalwart.Mailbox, error)
+	Remove(ctx context.Context, name string) error
+	AddPassword(ctx context.Context, name, description string) (stalwart.Password, string, error)
+	RemovePassword(ctx context.Context, name, id string) error
+	RevokePasswords(ctx context.Context, name string) error
+}
+
+// Ports mail clients use; deploy/base/mail.yaml opens them.
+const (
+	imapPort = 993
+	smtpPort = 465
+)
+
+// reservedMailboxes are addresses the server or the cell needs for itself:
+// cell@ sends the cell's mail, postmaster@ and abuse@ are for other mail
+// servers (RFC 5321, RFC 2142). admin@, administrator@, hostmaster@,
+// postmaster@ and webmaster@ are kept so no person receives CA
+// domain-validation mail for the cell domain (CA/Browser Forum BR 3.2.2.4.4).
+var reservedMailboxes = []string{"abuse", "admin", "administrator", "cell", "hostmaster", "mailer-daemon", "noreply", "postmaster", "root", "webmaster"}
+
+// mailboxName is a name that is a plain address: lowercase letters, digits
+// and . _ - inside.
+var mailboxName = regexp.MustCompile(`^[a-z0-9]([a-z0-9_-]|\.[a-z0-9_-])*$`)
+
+type mailboxesView struct {
+	Domain string `json:"domain"`
+	// Host is the server mail clients set for IMAP and SMTP.
+	Host      string        `json:"host"`
+	IMAPPort  int           `json:"imapPort"`
+	SMTPPort  int           `json:"smtpPort"`
+	Mailboxes []mailboxView `json:"mailboxes"`
+}
+
+type mailboxView struct {
+	stalwart.Mailbox
+	// Person is active or locked, or removed: the person is gone, the mail
+	// is left.
+	Person string `json:"person"`
+}
+
+func mailboxError(err error) error {
+	switch {
+	case errors.Is(err, stalwart.ErrNotFound):
+		return errorf(http.StatusNotFound, "no such mailbox or password")
+	case errors.Is(err, stalwart.ErrExists):
+		return errorf(http.StatusConflict, "the mailbox exists already")
+	case errors.Is(err, stalwart.ErrNotReady):
+		return errorf(http.StatusServiceUnavailable, "%v", err)
+	}
+	return err
+}
+
+// mailServer is the own mail server, or 409 on a cell without one.
+func (s *Server) mailServer(ctx context.Context) (Mailboxes, *ownMail, error) {
+	o, err := s.ownMail(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.Mailboxes == nil || o == nil {
+		return nil, nil, errorf(http.StatusConflict, "the cell has no own mail server")
+	}
+	return s.Mailboxes, o, nil
+}
+
+// person is the active person of that name: 404 without one, 409 while
+// locked. Superusers and machine accounts get no mailbox, as they get no
+// invite: mail to their address could reset their sign-in.
+func (s *Server) person(ctx context.Context, name string) (authentik.User, error) {
+	users, err := s.Identity.ListUsers(ctx)
+	if err != nil {
+		return authentik.User{}, identityError(err)
+	}
+	i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == name })
+	switch {
+	case i < 0:
+		return authentik.User{}, errorf(http.StatusNotFound, "no person %q", name)
+	case users[i].Superuser || users[i].Machine:
+		return authentik.User{}, errorf(http.StatusForbidden, "%s is a superuser or machine account; those get no mailbox", name)
+	case !users[i].Active:
+		return authentik.User{}, errorf(http.StatusConflict, "%s is locked", name)
+	}
+	return users[i], nil
+}
+
+// owner is the person a mailbox was made for. A later person of the same
+// username is not: the mail is the earlier one's.
+func owner(users []authentik.User, m stalwart.Mailbox) (authentik.User, bool) {
+	i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == m.Name && u.UID == m.Owner })
+	if i < 0 || m.Owner == "" {
+		return authentik.User{}, false
+	}
+	return users[i], true
+}
+
+func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	mb, o, err := s.mailServer(r.Context())
+	if err != nil {
+		return err
+	}
+	list, err := mb.List(r.Context())
+	if err != nil {
+		return mailboxError(err)
+	}
+	users, err := s.Identity.ListUsers(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	out := mailboxesView{Domain: o.domain, Host: "mail." + o.domain, IMAPPort: imapPort, SMTPPort: smtpPort, Mailboxes: []mailboxView{}}
+	for _, m := range list {
+		v := mailboxView{Mailbox: m, Person: "removed"}
+		if u, ok := owner(users, m); ok {
+			v.Person = map[bool]string{true: "active", false: "locked"}[u.Active]
+		}
+		out.Mailboxes = append(out.Mailboxes, v)
+	}
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	name := r.PathValue("name")
+	mb, _, err := s.mailServer(r.Context())
+	if err != nil {
+		return err
+	}
+	if !mailboxName.MatchString(name) || len(name) > 64 {
+		return errorf(http.StatusBadRequest, "%q is no plain mail address; a mailbox needs a username of lowercase letters, digits and . _ -", name)
+	}
+	if slices.Contains(reservedMailboxes, name) {
+		return errorf(http.StatusConflict, "%s@ is kept for the mail server itself", name)
+	}
+	u, err := s.person(r.Context(), name)
+	if err != nil {
+		return err
+	}
+	m, err := mb.Create(r.Context(), name, u.Name, u.UID)
+	if err != nil {
+		return mailboxError(err)
+	}
+	writeJSON(w, http.StatusCreated, mailboxView{Mailbox: m, Person: "active"})
+	return nil
+}
+
+func (s *Server) removeMailbox(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	mb, _, err := s.mailServer(r.Context())
+	if err != nil {
+		return err
+	}
+	if err := mb.Remove(r.Context(), r.PathValue("name")); err != nil {
+		return mailboxError(err)
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) createMailPassword(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		Description string `json:"description"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if req.Description == "" || len(req.Description) > 100 {
+		return errorf(http.StatusBadRequest, "description: where the password is used, such as Phone; at most 100 characters")
+	}
+	name := r.PathValue("name")
+	mb, _, err := s.mailServer(r.Context())
+	if err != nil {
+		return err
+	}
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	u, err := s.person(r.Context(), name)
+	if err != nil {
+		return err
+	}
+	list, err := mb.List(r.Context())
+	if err != nil {
+		return mailboxError(err)
+	}
+	if i := slices.IndexFunc(list, func(m stalwart.Mailbox) bool { return m.Name == name }); i >= 0 {
+		if _, ok := owner([]authentik.User{u}, list[i]); !ok {
+			return errorf(http.StatusConflict, "%s@ holds the mail of an earlier person of that name; remove the mailbox first", name)
+		}
+	}
+	p, secret, err := mb.AddPassword(r.Context(), name, req.Description)
+	if err != nil {
+		return mailboxError(err)
+	}
+	affects(r.Context(), "password/"+p.ID)
+	writeJSON(w, http.StatusCreated, struct {
+		stalwart.Password
+		Secret string `json:"secret"`
+	}{p, secret})
+	return nil
+}
+
+func (s *Server) removeMailPassword(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	mb, _, err := s.mailServer(r.Context())
+	if err != nil {
+		return err
+	}
+	if err := mb.RemovePassword(r.Context(), r.PathValue("name"), r.PathValue("id")); err != nil {
+		return mailboxError(err)
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// revokeMail takes a person's mail passwords away when they are locked,
+// removed or start over with their second factor; the mail stays.
+func (s *Server) revokeMail(ctx context.Context, name, done string) error {
+	if s.Mailboxes == nil {
+		return nil
+	}
+	if err := s.Mailboxes.RevokePasswords(ctx, name); err != nil {
+		return errorf(http.StatusBadGateway, "%s; the mail passwords are still valid, try again: %v", done, err)
+	}
+	return nil
+}

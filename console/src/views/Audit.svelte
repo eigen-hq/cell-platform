@@ -2,9 +2,11 @@
   // The audit log: what people, agents and the operator did in the cell,
   // newest first, over a period. Export gives the whole period as CSV,
   // with the filter that is picked.
+  import { onMount } from "svelte";
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { auditCsv, fits, type Filter } from "../lib/audit";
+  import { download } from "../lib/csv";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
   import Button from "../lib/ui/Button.svelte";
@@ -76,8 +78,8 @@
       more = false;
     }
   }
-  $effect(() => {
-    load();
+  onMount(() => {
+    void load();
   });
 
   let shown = $derived((rows ?? []).filter((a) => fits(a, filter)));
@@ -104,11 +106,7 @@
     exporting = true;
     try {
       const { name, body } = await auditCsv(async (s, before) => must(await page(s, 1000, before)), from, filter);
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob([body], { type: "text/csv" }));
-      link.download = name;
-      link.click();
-      URL.revokeObjectURL(link.href);
+      download(name, body);
       failed = "";
     } catch (e) {
       failed = message(e);
@@ -267,6 +265,49 @@
     }
     .by {
       width: 110px;
+    }
+  }
+  /* Phones: the action gets its own line; time, actor and state sit below it. */
+  @media (max-width: 720px) {
+    .log li {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+      grid-template-areas:
+        "what what what task"
+        "time by tag .";
+      align-items: center;
+      gap: 4px 12px;
+      padding: 10px 0;
+    }
+    .what {
+      grid-area: what;
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+      overflow-wrap: anywhere;
+    }
+    .what span {
+      display: block;
+      margin-left: 0;
+    }
+    time {
+      grid-area: time;
+      width: auto;
+    }
+    .by {
+      grid-area: by;
+      width: auto;
+      min-width: 0;
+    }
+    .log li > :global(.tag) {
+      grid-area: tag;
+    }
+    .task {
+      grid-area: task;
+      width: 32px;
+      height: 32px;
+      align-items: center;
+      justify-content: center;
     }
   }
 </style>

@@ -44,6 +44,8 @@ type AgentIdentity interface {
 // against the Agent.
 type AgentReconciler struct {
 	client.Client
+	// Reader reads Agents past the cache when it fails tasks.
+	Reader   client.Reader
 	Identity AgentIdentity
 	// Image is the platform image, which holds the agent.
 	Image string
@@ -67,7 +69,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if apierrors.IsNotFound(err) {
 			// Gone: what its agent was working on fails. An error comes
 			// back through the queue.
-			return ctrl.Result{}, failTasks(ctx, r.Client, req.Name)
+			return ctrl.Result{}, failTasks(ctx, r.Client, apiReader(r.Reader, r), req.Name)
 		}
 		return ctrl.Result{}, err
 	}
@@ -78,7 +80,7 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if !controllerutil.RemoveFinalizer(a, agentFinalizer) {
 			return ctrl.Result{}, nil
 		}
-		if err := failTasks(ctx, r.Client, a.Name); err != nil {
+		if err := failTasks(ctx, r.Client, apiReader(r.Reader, r), a.Name); err != nil {
 			return ctrl.Result{}, err
 		}
 		if err := r.Identity.RemoveServiceAccount(ctx, account); err != nil {
@@ -86,12 +88,14 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 		return ctrl.Result{}, client.IgnoreNotFound(r.Patch(ctx, a, client.MergeFrom(orig)))
 	}
+	// What an earlier Agent of the name, lost without its finalizer, was
+	// working on fails, and so does a task addressed to this one that it no
+	// longer takes.
+	// ponytail: lists every task on each reconcile; select by agent if a cell keeps many.
+	if err := failTasks(ctx, r.Client, apiReader(r.Reader, r), a.Name); err != nil {
+		return ctrl.Result{}, err
+	}
 	if controllerutil.AddFinalizer(a, agentFinalizer) {
-		// A new Agent: what an earlier one of the name, lost without its
-		// finalizer, was working on fails.
-		if err := failTasks(ctx, r.Client, a.Name); err != nil {
-			return ctrl.Result{}, err
-		}
 		if err := r.Patch(ctx, a, client.MergeFrom(orig)); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -141,23 +145,37 @@ func (r *AgentReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{}, err
 }
 
+// holder names the agent whose work task is: the account that claimed
+// it (E-99) or, while nobody has, the agent a caller addressed it to
+// (E-145), which names no account, so no UID.
+func holder(t *cellv1.Task) (name, uid string, ok bool) {
+	if name, uid, ok := cell.AgentOf(t.Status.Assignee); ok {
+		return name, uid, true
+	}
+	return t.Spec.Agent, "", t.Status.Assignee == "" && t.Spec.Agent != ""
+}
+
 // held tells whether task is an agent's open work: running, waiting for a
-// person's reply, or pending with a reply for that agent (E-99).
+// person's reply, pending with a reply for that agent (E-99), or new and
+// addressed to it (E-145).
 func held(t *cellv1.Task) bool {
-	_, _, ok := cell.AgentOf(t.Status.Assignee)
+	_, _, ok := holder(t)
 	switch t.Status.Phase {
-	case cellv1.RunRunning, cellv1.RunPending, cellv1.RunWaitingForInput:
+	case "", cellv1.RunRunning, cellv1.RunPending, cellv1.RunWaitingForInput:
 		return ok
 	}
 	return false
 }
 
 // AgentTaskReconciler fails each task that becomes the open work of an
-// account whose Agent is gone, being deleted or made again, as a claim or
-// a reply that raced the deletion; AgentReconciler fails those already
-// open.
+// Agent that is gone, being deleted or made again, as a claim, a reply or
+// an addressed task that raced the deletion; AgentReconciler fails those
+// already open.
 type AgentTaskReconciler struct {
 	client.Client
+	// Reader reads Agents past the cache: one made a moment ago may not be
+	// in it yet.
+	Reader client.Reader
 }
 
 func (r *AgentTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -176,19 +194,19 @@ func (r *AgentTaskReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *AgentTaskReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	return ctrl.Result{}, failTask(ctx, r.Client, req.NamespacedName)
+	return ctrl.Result{}, failTask(ctx, r.Client, apiReader(r.Reader, r), req.NamespacedName)
 }
 
 // failTasks fails the open tasks of Agent name's accounts that failTask
 // fails.
-func failTasks(ctx context.Context, c client.Client, name string) error {
+func failTasks(ctx context.Context, c client.Client, agents client.Reader, name string) error {
 	var tasks cellv1.TaskList
 	if err := c.List(ctx, &tasks); err != nil {
 		return err
 	}
 	for _, t := range tasks.Items {
-		if n, _, ok := cell.AgentOf(t.Status.Assignee); ok && n == name && held(&t) {
-			if err := failTask(ctx, c, client.ObjectKeyFromObject(&t)); err != nil {
+		if n, _, ok := holder(&t); ok && n == name && held(&t) {
+			if err := failTask(ctx, c, agents, client.ObjectKeyFromObject(&t)); err != nil {
 				return err
 			}
 		}
@@ -198,8 +216,10 @@ func failTasks(ctx context.Context, c client.Client, name string) error {
 
 // failTask fails an open task whose agent can never finish it: the Agent
 // of its account is gone, being deleted or made again (another UID), so the
-// API refuses the account. The admin sees why and can ask again.
-func failTask(ctx context.Context, c client.Client, key client.ObjectKey) error {
+// API refuses the account; or the Agent it is addressed to is gone or being
+// deleted or no longer takes such tasks, so nobody may claim it. The admin
+// or the calling agent sees why and can ask again. agents reads the Agent.
+func failTask(ctx context.Context, c client.Client, agents client.Reader, key client.ObjectKey) error {
 	// Update checks the task's version: one its agent finished meanwhile
 	// is read again and stays as it is.
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -207,23 +227,29 @@ func failTask(ctx context.Context, c client.Client, key client.ObjectKey) error 
 		if err := c.Get(ctx, key, &t); err != nil {
 			return client.IgnoreNotFound(err)
 		}
-		name, uid, _ := cell.AgentOf(t.Status.Assignee)
+		name, uid, _ := holder(&t)
 		if !held(&t) {
 			return nil
 		}
-		// Cached: the Agent whose credentials the claim used was in the
-		// cache before its Secret was made.
 		var a cellv1.Agent
-		err := c.Get(ctx, client.ObjectKey{Name: name}, &a)
+		err := agents.Get(ctx, client.ObjectKey{Name: name}, &a)
 		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
-		if err == nil && string(a.UID) == uid && a.DeletionTimestamp.IsZero() {
+		// An addressed task goes to whichever Agent has the name, while it
+		// takes such tasks; a claimed one stays with its account.
+		ok := err == nil && a.DeletionTimestamp.IsZero()
+		if uid == "" {
+			ok = ok && a.Spec.Takes(t.Spec.Kind, t.Spec.App)
+		} else {
+			ok = ok && string(a.UID) == uid
+		}
+		if ok {
 			return nil
 		}
 		now := metav1.Now()
 		t.Status.Phase, t.Status.FinishedAt = cellv1.RunFailed, &now
-		t.Status.Result = fmt.Sprintf("interrupted: agent %s was deleted or made again while it worked on this; ask again", name)
+		t.Status.Result = fmt.Sprintf("interrupted: agent %s was deleted, made again or narrowed before it finished this; ask again", name)
 		t.Status.Answer = nil
 		return c.Status().Update(ctx, &t)
 	})

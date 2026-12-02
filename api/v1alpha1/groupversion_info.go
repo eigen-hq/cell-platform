@@ -31,13 +31,13 @@ func register(objs ...runtime.Object) {
 var (
 	LabelApp      = GroupVersion.Group + "/app"
 	LabelRetained = GroupVersion.Group + "/retained"
-	// LabelDeploy names the deploy a change or task belongs to (E-170).
+	// LabelDeploy names the deploy a change or task belongs to (E-186).
 	LabelDeploy = GroupVersion.Group + "/deploy"
-	// AnnotationOwner names the owner of a personal app's namespace (E-173);
+	// AnnotationOwner names the owner of a personal app's namespace (E-189);
 	// an annotation, since a username need not be a valid label value.
 	AnnotationOwner = GroupVersion.Group + "/owner"
 	// AnnotationAppGeneration on a change is the app's generation its patch
-	// was made against; the change fails when the app moved on (E-179).
+	// was made against; the change fails when the app moved on (E-195).
 	AnnotationAppGeneration = GroupVersion.Group + "/app-generation"
 	// AnnotationAppUID on a change is the app its patch was made for; the
 	// change fails on another app under the name, whoever approved it.

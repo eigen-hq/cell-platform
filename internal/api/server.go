@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -56,10 +58,21 @@ var granted = map[string]map[string]bool{
 
 // Caller is the authenticated user of a request.
 type Caller struct {
+	// ID is the account's id, which a later account of the same name does
+	// not get.
+	ID       string   `json:"-"`
 	Username string   `json:"username"`
 	Role     string   `json:"role"`
 	Groups   []string `json:"groups"`
+	// Via is ViaAssistant for a call of the person's own assistant.
+	Via string `json:"via,omitempty"`
+	// Checked is when the identity last vouched for the login; zero when not known.
+	Checked time.Time `json:"-"`
 }
+
+// ViaAssistant marks a call a person's assistant makes through the MCP
+// gateway (E-141).
+const ViaAssistant = "assistant"
 
 // RoleOf maps identity groups to an API role: admins may do everything,
 // managers decide on their departments' changes, auditors read the record,
@@ -103,6 +116,9 @@ type Identity interface {
 	ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (authentik.Group, error)
 	GetMail(ctx context.Context) (*authentik.Mail, error)
 	InviteUser(ctx context.Context, username string, valid time.Duration) (authentik.Invite, error)
+	CheckAccess(ctx context.Context, app, username string) (bool, error)
+	AssistantSignIns(ctx context.Context, username, client string) (int, error)
+	SignOutAssistants(ctx context.Context, username, client string) (int, error)
 }
 
 type Server struct {
@@ -121,8 +137,14 @@ type Server struct {
 	// Actions records every changing call and what the operator ran; nil
 	// records nothing.
 	Actions Actions
-	// Registry takes uploaded sources (E-172); nil answers 503.
+	// Registry takes uploaded sources (E-188); nil answers 503.
 	Registry *oci.Registry
+	// ContextIndex keeps what people share with people and agents (E-147);
+	// nil answers 503.
+	ContextIndex ContextIndex
+	// Usage keeps the tokens of agents' model calls for their budget
+	// (E-169); nil records nothing and bounds nothing priced.
+	Usage Usage
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -130,6 +152,8 @@ type Server struct {
 	// (GET /v0/login); Console, if set, is served on its own host.
 	Login   *Login
 	Console *Console
+	// A2A, if set, serves each agent's A2A card (E-145).
+	A2A *A2A
 	// Join, if set, lets more machines join the cell; a local cell has none.
 	Join *Join
 	// CheckMail checks a mail server before it is taken; nil means a real
@@ -140,6 +164,9 @@ type Server struct {
 	CheckDelivery func(ctx context.Context, domains []string) error
 	// DNS looks up the own mail server's records; nil means the system's.
 	DNS Resolver
+	// Mailboxes keeps people's mailboxes on the own mail server (E-120);
+	// nil answers 409.
+	Mailboxes Mailboxes
 	// CheckModels checks a model provider's key before it is taken; nil
 	// means a real request to the provider.
 	CheckModels func(ctx context.Context, p cell.ModelProvider) error
@@ -151,8 +178,29 @@ type Server struct {
 	Metrics string
 	Now     func() time.Time
 	Log     *slog.Logger
+	// Send is cell.Mail.Send for the budget warning; tests replace it.
+	Send func(ctx context.Context, m cell.Mail, to []string, subject, body string) error
+	// AppTools is the MCP gateway's listener for the API (E-143); empty
+	// means the one in the cell.
+	AppTools string
+	// Speech is the speech model's address (E-162); empty means the one in
+	// the cell.
+	Speech string
 
-	grown grown
+	grown  grown
+	rights rights
+	// mailMu keeps a new mail password and a person's lock, removal or
+	// second-factor reset apart, so none is made after its revocation, and
+	// an invite and a change of the address it goes to.
+	// ponytail: one lock for all people in the one API replica; per person
+	// or in the store if either grows.
+	mailMu sync.Mutex
+	// warning holds the budget warnings under way; warnMu lets one at a time
+	// check, send and mark.
+	warning sync.WaitGroup
+	warnMu  sync.Mutex
+	// warnWaits is set while one warning waits for warnMu.
+	warnWaits atomic.Bool
 }
 
 // route is one operation of the API; the tests check the table against
@@ -206,6 +254,11 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/users/{name}/unlock", RoleAdmin, s.unlockUser},
 		{"DELETE", "/v0/users/{name}/sessions", RoleAdmin, s.endSessions},
 		{"DELETE", "/v0/users/{name}/authenticators", RoleAdmin, s.resetSecondFactor},
+		{"GET", "/v0/mailboxes", RoleAdmin, s.listMailboxes},
+		{"POST", "/v0/users/{name}/mailbox", RoleAdmin, s.createMailbox},
+		{"DELETE", "/v0/users/{name}/mailbox", RoleAdmin, s.removeMailbox},
+		{"POST", "/v0/users/{name}/mailbox/passwords", RoleAdmin, s.createMailPassword},
+		{"DELETE", "/v0/users/{name}/mailbox/passwords/{id}", RoleAdmin, s.removeMailPassword},
 		{"GET", "/v0/security", RoleAdmin, s.security},
 		{"GET", "/v0/actions", RoleAdmin, s.listActions},
 		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},
@@ -215,6 +268,9 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/models", RoleAgent, s.getModels},
 		{"PUT", "/v0/models", RoleAdmin, s.setModels},
 		{"GET", "/v0/models/usage", RoleAdmin, s.modelsUsage},
+		{"GET", "/v0/models/prices", RoleAdmin, s.getModelPrices},
+		{"GET", "/v0/models/budget", RoleAdmin, s.getBudget},
+		{"PUT", "/v0/models/budget", RoleAdmin, s.setBudget},
 		{"GET", "/v0/groups", RoleAdmin, s.listGroups},
 		{"POST", "/v0/groups", RoleAdmin, s.createGroup},
 		{"PATCH", "/v0/groups/{name}", RoleAdmin, s.setGroupStructure},
@@ -230,6 +286,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/apps/{name}/usage", RoleAgent, s.appUsage},
 		{"GET", "/v0/tasks", RoleAgent, s.listTasks},
 		{"POST", "/v0/tasks", RoleAdmin, s.createTask},
+		{"POST", "/v0/transcriptions", RoleAdmin, s.transcribe},
 		{"GET", "/v0/tasks/{name}", RoleAgent, s.getTask},
 		{"POST", "/v0/tasks/{name}/claim", RoleAgent, s.claimTask},
 		{"POST", "/v0/tasks/{name}/finish", RoleAgent, s.finishTask},
@@ -249,6 +306,31 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/nodes/join.sh", "", s.joinScript},
 		{"GET", "/v0/backup-target", RoleViewer, s.getBackupTarget},
 		{"PUT", "/v0/backup-target", RoleAdmin, s.setBackupTarget},
+		{"GET", "/v0/apps/{name}/tools", RoleAgent, s.listAppTools},
+		{"POST", "/v0/apps/{name}/tools/{tool}", RoleAgent, s.callAppTool},
+		{"GET", "/v0/me/assistants", RoleNone, s.getAssistants},
+		{"DELETE", "/v0/me/assistants", RoleNone, s.signOutAssistants},
+		{"GET", "/v0/agents", RoleAdmin, s.listAgents},
+		{"PATCH", "/v0/agents/{name}", RoleAdmin, s.pauseAgent},
+		{"GET", "/v0/agents/{name}/a2a/.well-known/agent-card.json", "", s.agentCard},
+		{"POST", "/v0/agents/{name}/a2a", RoleAdmin, s.callAgent},
+		{"GET", "/v0/remote-agents", RoleAgent, s.listRemoteAgents},
+		{"PUT", "/v0/remote-agents/{name}", RoleAdmin, s.setRemoteAgent},
+		{"DELETE", "/v0/remote-agents/{name}", RoleAdmin, s.removeRemoteAgent},
+		{"POST", "/v0/agents/{name}/messages", RoleAgent, s.askAgent},
+		{"GET", "/v0/agents/{name}/tasks/{id}", RoleAgent, s.getAgentTask},
+		{"POST", "/v0/remote-agents/{name}/messages", RoleAgent, s.sendRemoteMessage},
+		{"GET", "/v0/remote-agents/{name}/tasks/{id}", RoleAgent, s.getRemoteTask},
+		{"GET", "/v0/mcp-servers", RoleAgent, s.listMCPServers},
+		{"PUT", "/v0/mcp-servers/{name}", RoleAdmin, s.setMCPServer},
+		{"DELETE", "/v0/mcp-servers/{name}", RoleAdmin, s.removeMCPServer},
+		{"GET", "/v0/mcp-servers/{name}/tools", RoleAgent, s.listMCPTools},
+		{"POST", "/v0/mcp-servers/{name}/tools/{tool}", RoleAgent, s.callMCPTool},
+		{"GET", "/v0/context", RoleNone, s.searchContext},
+		{"POST", "/v0/context", RoleNone, s.createContextEntry},
+		{"GET", "/v0/context/{id}", RoleNone, s.getContextEntry},
+		{"PUT", "/v0/context/{id}", RoleNone, s.updateContextEntry},
+		{"DELETE", "/v0/context/{id}", RoleNone, s.deleteContextEntry},
 	}
 }
 
@@ -270,6 +352,18 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) wrap(rt route) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		// A GET has no body. Go would wait for an announced one before any
+		// answer, so it is refused at once: the read ends now, and the
+		// connection closes after the answer.
+		if (r.Method == http.MethodGet || r.Method == http.MethodHead) && r.ContentLength != 0 {
+			if err := http.NewResponseController(w).SetReadDeadline(time.Now()); err != nil {
+				writeError(w, errorf(http.StatusInternalServerError, "%v", err))
+				return
+			}
+			_ = r.Body.Close() // fails at once on a body not yet sent; the answer is the same
+			writeError(w, errorf(http.StatusBadRequest, "a %s request has no body", r.Method))
+			return
+		}
 		var c *Caller
 		if rt.role != "" {
 			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -290,6 +384,10 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "needs role %s, you are %s", rt.role, c.Role))
 				return
 			}
+			if c.Via == ViaAssistant && !forAssistants(rt) {
+				s.refuse(rt, w, r, c, errorf(http.StatusForbidden, "an assistant may not call %s %s: do it in the console", rt.method, rt.path))
+				return
+			}
 			if c.Role == RoleAgent {
 				ctx, err := s.withAgent(r.Context(), c)
 				if err != nil {
@@ -306,6 +404,16 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 				r = r.WithContext(ctx)
 				w.Header().Set(StepHeader, strconv.Itoa(taskOf(ctx).Step))
+				sw := &statusWriter{ResponseWriter: w}
+				defer func() {
+					// A call its handler aborted, such as a log stream that
+					// broke, has no answer: its step shows nothing.
+					if p := recover(); p != nil {
+						panic(p)
+					}
+					s.answered(context.WithoutCancel(ctx), sw)
+				}()
+				w = sw
 				// Checked on every call, after it is recorded: an agent whose
 				// spec an admin narrows stops at its next call. It reads and
 				// changes only the app its task is about: what one app's logs
@@ -314,6 +422,9 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				err = mayTake(a, task.Kind, task.App)
 				if err == nil {
 					err = mayCall(a, rt.method, rt.path)
+				}
+				if err == nil {
+					err = s.ancestorsMay(ctx, task, rt.method, rt.path)
 				}
 				if err == nil && strings.HasPrefix(rt.path, "/v0/apps/{name}") && r.PathValue("name") != task.App {
 					err = errorf(http.StatusForbidden, "task %s is about app %s, not %s", task.Name, task.App, r.PathValue("name"))

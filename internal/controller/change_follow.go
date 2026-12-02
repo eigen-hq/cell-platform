@@ -22,7 +22,7 @@ const (
 	followTask     = "Task"
 	followDiagnose = "Diagnose"
 	// followDeploy: a deploy recorded the change and tells its person how
-	// it went (E-181); nobody else hears of it.
+	// it went (E-197); nobody else hears of it.
 	followDeploy = "Deploy"
 	// operatorName is who the platform's news is by.
 	operatorName = "cell-operator"
@@ -81,9 +81,65 @@ func news(cr *cellv1.ChangeRequest) string {
 }
 
 // followed says whether the one who proposed cr hears how it went: its
-// task (E-109) or its deploy (E-181). Diagnose tasks leave it alone.
+// task (E-109) or its deploy (E-197). Diagnose tasks leave it alone.
 func followed(cr *cellv1.ChangeRequest) bool {
 	return cr.Status.FollowedBy == followTask || cr.Status.FollowedBy == followDeploy
+}
+
+// tellRejected wakes the task that proposed cr, which a person rejected, once
+// (E-178): the rejection comes as that person's reply, with an admin's reason
+// if they gave one, when the task's agent is done with what it does now. A task
+// that cannot go on (gone, stopped, full, its agent gone) does not hear it.
+func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRequest) (ctrl.Result, error) {
+	action := cr.Spec.Action
+	if action == "" {
+		action = actionUpdate
+	}
+	text := fmt.Sprintf("Rejected your change %s (%s of %s).", cr.Name, action, cr.Spec.App)
+	// Only admins may reply to tasks: a manager (a decider with a scope,
+	// E-119) wakes the task, but their reason stays on the change.
+	if reason := cr.Spec.Approval.Reason; reason != "" && cr.Spec.Approval.Scope == nil {
+		text = strings.TrimSuffix(text, ".") + ": " + reason
+	}
+	told := cell.NewsID(text)
+	if cr.Status.Told == told {
+		return ctrl.Result{}, nil
+	}
+	var t cellv1.Task
+	err := r.Get(ctx, client.ObjectKey{Name: cr.Spec.Task}, &t)
+	if client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
+	why := ""
+	switch rep := t.Status.Reply; {
+	case err != nil || !t.DeletionTimestamp.IsZero():
+		why = "task " + cr.Spec.Task + " is gone"
+	case rep != nil && rep.By == cr.Spec.Approval.By && rep.Text == text:
+		// The task heard it before the change recorded that.
+	case t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending || t.Status.Phase == cellv1.RunRunning:
+		// A reply that waits for the agent is never replaced.
+		return ctrl.Result{RequeueAfter: followWait}, nil
+	case t.Status.Stopped != nil:
+		why = "task " + t.Name + " was stopped"
+	default:
+		// As a person's reply, also to a task that asked a person.
+		if why, err = cell.CannotGoOn(ctx, r, &t); err != nil {
+			return ctrl.Result{}, err
+		}
+		if why == "" {
+			t.Status.EndRun()
+			t.Status.Phase, t.Status.FinishedAt = cellv1.RunPending, nil
+			t.Status.Reply = &cellv1.TaskReply{By: cr.Spec.Approval.By, At: metav1.NewTime(r.now()), Text: text}
+			if err := r.Status().Update(ctx, &t); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+	if why != "" {
+		logf.FromContext(ctx).Info("rejection not told", "change", cr.Name, "why", why)
+	}
+	cr.Status.Told = told
+	return ctrl.Result{}, r.Status().Update(ctx, cr)
 }
 
 // followUp tells the task that proposed cr its news, once for each news,
@@ -118,7 +174,7 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 	}
 	busy := t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending || t.Status.Phase == cellv1.RunRunning
 	// A deploy's packer may ask its person on the way; the deploy shows the
-	// question and the news waits for the answer (E-171).
+	// question and the news waits for the answer (E-187).
 	deploy := cr.Labels[cellv1.LabelDeploy] != ""
 	why, wait, answered := "", time.Duration(0), false
 	switch {
@@ -126,7 +182,7 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 		why = "task " + cr.Spec.Task + " is gone"
 	case t.Spec.Kind == "package" && t.Labels[cellv1.LabelDeploy] == "":
 		// Its agent installs and cannot repair what it installed; a
-		// deploy's packer writes the next manifest instead (E-171).
+		// deploy's packer writes the next manifest instead (E-187).
 		why = "package task " + t.Name + " hands its app on"
 	case t.Status.Received[cr.Name] == told:
 		// The API recorded the receipt for this news; a person's reply and
@@ -158,6 +214,7 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 			return ctrl.Result{}, err
 		}
 		if why == "" {
+			t.Status.EndRun()
 			t.Status.Phase, t.Status.FinishedAt = cellv1.RunPending, nil
 			t.Status.Reply = &cellv1.TaskReply{By: operatorName, At: metav1.NewTime(r.now()), Text: text, Change: cr.Name}
 			if err := r.Status().Update(ctx, &t); err != nil {
@@ -167,7 +224,7 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 		}
 	}
 	if why != "" && deploy {
-		// The deploy tells its person, who decides what comes next (E-181).
+		// The deploy tells its person, who decides what comes next (E-197).
 		logf.FromContext(ctx).Info("change goes back to its deploy", "change", cr.Name, "why", why)
 		cr.Status.FollowedBy = followDeploy
 	} else if why != "" {

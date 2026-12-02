@@ -1,9 +1,9 @@
-# The cell's registry and builder (E-171, E-172). The registry holds what
+# The cell's registry and builder (E-187, E-188). The registry holds what
 # the cell builds (apps/<app>) and the sources it read (sources/<deploy>).
 # Nodes pull apps/ through the k3s mirror apps.cell.internal, which points
 # at the registry's fixed address; nobody else writes. Fetch and build Jobs
 # run here, made by the operator: rootless BuildKit needs unconfined seccomp
-# and AppArmor (A-15), so the namespace is privileged for pod security; the
+# and AppArmor (A-25), so the namespace is privileged for pod security; the
 # Jobs still run as uid 1000 without the privileged flag, host mounts or a
 # service account token.
 apiVersion: v1
@@ -145,7 +145,7 @@ spec:
 ---
 # A fixed address in the range Kubernetes keeps for fixed addresses: the
 # nodes' container runtime reaches it through the mirror apps.cell.internal
-# (node.sh), without the cluster DNS (A-18).
+# (node.sh), without the cluster DNS (A-28).
 apiVersion: v1
 kind: Service
 metadata:
@@ -161,7 +161,7 @@ spec:
       targetPort: registry
 ---
 # Fetch and build Jobs reach the cluster DNS, the registry and public
-# addresses on 80 and 443 (A-14), nothing inside the cell; nothing reaches
+# addresses on 80 and 443 (A-24), nothing inside the cell; nothing reaches
 # them.
 # ponytail: the cell's own public addresses stay reachable on 80 and 443,
 # as they are from anywhere.

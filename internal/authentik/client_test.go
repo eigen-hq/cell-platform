@@ -30,10 +30,11 @@ func newFakeAPI() *fakeAPI {
 	f := &fakeAPI{objects: map[string][]map[string]any{}, nextPK: 100}
 	f.objects["flows/instances/"] = []map[string]any{
 		{"pk": "flow-authz", "slug": "default-provider-authorization-implicit-consent"},
+		{"pk": "flow-consent", "slug": "default-provider-authorization-explicit-consent"},
 		{"pk": "flow-inval", "slug": "default-provider-invalidation-flow"},
 	}
 	f.objects["crypto/certificatekeypairs/"] = []map[string]any{{"pk": "key-1", "name": "authentik Self-signed Certificate"}}
-	for _, s := range []string{"openid", "email", "profile"} {
+	for _, s := range []string{"openid", "email", "profile", "offline_access"} {
 		f.objects["propertymappings/provider/scope/"] = append(f.objects["propertymappings/provider/scope/"],
 			map[string]any{"pk": "map-" + s, "managed": "goauthentik.io/providers/oauth2/scope-" + s})
 	}
@@ -331,7 +332,7 @@ func bindingsOf(api *fakeAPI) string {
 }
 
 // A personal app opens to its owner alone; an owner the identity does not
-// know leaves the bindings as they were, never open (E-173).
+// know leaves the bindings as they were, never open (E-189).
 func TestEnsureAccessOwner(t *testing.T) {
 	api := newFakeAPI()
 	api.objects["core/users/"] = []map[string]any{{"pk": 7, "username": "ada"}}
@@ -458,8 +459,42 @@ func TestEnsureAPIClientTokenValidity(t *testing.T) {
 		}
 	}
 	if all == nil || all["scope_name"] != "profile" || !strings.Contains(fmt.Sprint(all["expression"]), "all_groups()") ||
-		mappings["cell-api"] != "[map-openid map-email map-profile]" || mappings["cell-mcp"] != fmt.Sprintf("[map-openid map-email %v]", all["pk"]) {
+		mappings["cell-api"] != "[map-openid map-email map-profile]" || mappings["cell-mcp"] != fmt.Sprintf("[map-openid map-email %v map-offline_access]", all["pk"]) {
 		t.Errorf("groups per provider: %v, mapping %v", mappings, all)
+	}
+	// Assistants sign in to the gateway's client only.
+	for _, p := range api.objects["providers/oauth2/"] {
+		grants, flow, uris := fmt.Sprint(p["grant_types"]), p["authorization_flow"], fmt.Sprint(p["redirect_uris"])
+		if p["name"] == "cell-mcp" && (grants != "[client_credentials authorization_code refresh_token]" || flow != "flow-consent" ||
+			p["refresh_token_validity"] != "days=30" || !strings.Contains(uris, "https://claude.ai/api/mcp/auth_callback")) ||
+			p["name"] == "cell-api" && (grants != "[client_credentials]" || uris != "[]") {
+			t.Errorf("provider %v: grants %s flow %v redirects %s", p["name"], grants, flow, uris)
+		}
+	}
+}
+
+// The loopback redirect lets in the person's own device on any port and
+// nothing that only starts like it.
+func TestLoopbackRedirect(t *testing.T) {
+	re := regexp.MustCompile(loopbackRedirect)
+	for uri, want := range map[string]bool{
+		"http://localhost:33418/callback":       true,
+		"http://127.0.0.1:6274/oauth/callback":  true,
+		"http://[::1]:8080/cb?x=1":              true,
+		"http://localhost/":                     true,
+		"http://localhost":                      true,
+		"http://localhost.evil.example/":        false,
+		"http://localhost:1@evil.example/":      false,
+		"http://127.0.0.1.evil.example/":        false,
+		"http://localhost@evil.example/":        false,
+		"https://evil.example/http://localhost": false,
+		"http://evil.example/?http://localhost": false,
+		"http://localhost:80/cb#frag":           false,
+		"http://localhost:123456/":              false,
+	} {
+		if got := re.MatchString(uri); got != want {
+			t.Errorf("%s: allowed %v, want %v", uri, got, want)
+		}
 	}
 }
 
@@ -572,7 +607,7 @@ func TestRevokeAppPasswords(t *testing.T) {
 // group change through the API.
 func TestPlatformAccountHidden(t *testing.T) {
 	api := newFakeAPI()
-	api.objects["core/users/"] = []map[string]any{{"pk": 7, "username": PlatformAccount}, {"pk": 9, "username": "alice", "groups_obj": []any{map[string]any{"name": "finance"}, map[string]any{"name": "authentik Admins"}}}}
+	api.objects["core/users/"] = []map[string]any{{"pk": 7, "username": PlatformAccount}, {"pk": 9, "uid": "u9", "username": "alice", "type": "service_account", "groups_obj": []any{map[string]any{"name": "finance"}, map[string]any{"name": "authentik Admins"}}}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		q.Del("include_users")
@@ -583,7 +618,7 @@ func TestPlatformAccountHidden(t *testing.T) {
 	c := &Client{BaseURL: srv.URL, Token: "t", HTTP: srv.Client()}
 	ctx := context.Background()
 	users, err := c.ListUsers(ctx)
-	if err != nil || len(users) != 1 || users[0].Username != "alice" || len(users[0].Groups) != 1 || users[0].Groups[0] != "finance" {
+	if err != nil || len(users) != 1 || users[0].Username != "alice" || users[0].UID != "u9" || !users[0].Machine || len(users[0].Groups) != 1 || users[0].Groups[0] != "finance" {
 		t.Errorf("users %v, err %v", users, err)
 	}
 	if _, err := c.CreateAppPassword(ctx, PlatformAccount); !errors.Is(err, ErrNotFound) {

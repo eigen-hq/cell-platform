@@ -281,7 +281,7 @@ func TestExtraContainers(t *testing.T) {
 	}
 
 	// Entered credentials reach every container, and no env of the
-	// manifest replaces one; a new version rolls the pod (E-183).
+	// manifest replaces one; a new version rolls the pod (E-199).
 	app.Spec.Needs.Credentials = []cellv1.Credential{{Name: "A"}}
 	for _, o := range imageWorkload(app, src, "", "7") {
 		d, ok := o.(*appsv1.Deployment)

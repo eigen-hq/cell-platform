@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Change } from "../src/lib/change.ts";
-import { depthFor, depthOf, findingsTitle, looseChanges, optionKey, reaches, stages, taskState, transcriptHolds, withTranscript, type Task } from "../src/lib/task.ts";
+import { agentFor, agentName, asksAgent, depthFor, depthOf, findingsTitle, looseChanges, optionKey, reaches, stages, taskState, transcriptHolds, withTranscript, type Task } from "../src/lib/task.ts";
 
 test("the transcript is read only after the task", async () => {
   const order: string[] = [];
@@ -190,4 +190,22 @@ test("a jump to a step opens Evidence on its task only", () => {
   assert.equal(depthFor("reasoning", "task-a", "task-b"), "reasoning");
   assert.equal(depthFor("raw", "task-a", "task-a"), "raw");
   assert.equal(depthFor("summary", "", ""), "summary");
+});
+
+test("a child that asks back waits for its parent until the parent ends (E-170)", () => {
+  const t = (name: string, phase: string, parent?: string) => ({ name, phase, parent }) as unknown as Task;
+  const root = t("root", "WaitingForInput"), mid = t("mid", "WaitingForInput", "root"), leaf = t("leaf", "WaitingForInput", "mid");
+  assert.equal(asksAgent(leaf, [root, mid, leaf]), true);
+  assert.equal(asksAgent(mid, [root, mid, leaf]), true);
+  assert.equal(asksAgent(root, [root, mid, leaf]), false);
+  assert.equal(asksAgent(leaf, [root, { ...mid, phase: "Succeeded" }, leaf]), false);
+});
+
+test("a task counts for the agent it names, else the one that took it, else its kind's", () => {
+  const t = (agent: string | undefined, assignee: string) => ({ kind: "diagnose", agent, assignee }) as unknown as Task;
+  assert.equal(agentName(t("backups", "cell-agent-backups.b-1")), "backups");
+  assert.equal(agentName(t(undefined, "cell-agent-night.n-1")), "night");
+  assert.equal(agentName(t(undefined, "")), undefined);
+  assert.equal(agentFor(t(undefined, "")).name, "Ops");
+  assert.equal(agentFor(t(undefined, "cell-agent-ops.o-1")).name, "Ops");
 });

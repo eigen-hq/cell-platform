@@ -10,8 +10,8 @@
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
-  import { agents, task, taskState, type Task } from "../lib/task";
-  import { machineName } from "../lib/text";
+  import { agentFor, asksAgent, task, taskState, type Task } from "../lib/task";
+  import { machineName, plural } from "../lib/text";
   import { ago } from "../lib/time";
   import Icon from "../lib/ui/Icon.svelte";
   import { agentIcon, type IconName } from "../lib/ui/icons";
@@ -100,9 +100,10 @@
   let running = $derived(apps?.filter(isUp).length ?? 0);
   let down = $derived(apps?.filter(isDown).length ?? 0);
   let backup = $derived(lastBackup(backups));
-  let working = $derived(tasks.filter((t) => t.phase === "Pending" || t.phase === "Running").sort((x, y) => y.createdAt.localeCompare(x.createdAt)));
+  // A child that asked its parent's agent is still that agent's work (E-170).
+  let working = $derived(tasks.filter((t) => t.phase === "Pending" || t.phase === "Running" || asksAgent(t, tasks)).sort((x, y) => y.createdAt.localeCompare(x.createdAt)));
   // Agents' questions to an admin (E-99).
-  let asking = $derived(tasks.filter((t) => t.phase === "WaitingForInput").sort((x, y) => (y.finishedAt ?? y.createdAt).localeCompare(x.finishedAt ?? x.createdAt)));
+  let asking = $derived(tasks.filter((t) => t.phase === "WaitingForInput" && !asksAgent(t, tasks)).sort((x, y) => (y.finishedAt ?? y.createdAt).localeCompare(x.finishedAt ?? x.createdAt)));
   // Apps an agent works on right now: their tile gets the moving ring.
   let busyApps = $derived(new Set(working.flatMap((t) => (t.app ? [t.app] : []))));
   let noTarget = $derived(target?.configured === false);
@@ -112,7 +113,6 @@
     nodes.map((n) => ({ n, p: pct(n.diskUsed, n.disk) })).filter((x) => x.p !== undefined).sort((x, y) => y.p! - x.p!)[0],
   );
 
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   const clock = (iso: string) => {
     const d = new Date(iso);
     if (d.toDateString() === new Date().toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
@@ -181,7 +181,7 @@
           <li><Slip change={c} title={title(c.app)} app={byName.get(c.app)} {admin} ondecided={load} /></li>
         {/each}
         {#each asking.slice(0, 5) as t (t.name)}
-          {@const a = agents[t.kind]}
+          {@const a = agentFor(t)}
           <li>
             <a class="task row" href={itemPath("/agents", t.name)}>
               <span class="who">
@@ -200,13 +200,13 @@
           </li>
         {/each}
         {#each working.slice(0, 5) as t (t.name)}
-          {@const a = agents[t.kind]}
+          {@const a = agentFor(t)}
           {@const last = t.steps.at(-1)}
           <li>
             <a class="task row" href={itemPath("/agents", t.name)}>
               <span class="who">
                 <Tile icon={agentIcon(a.name)} tone="agent" size={30} pulse />
-                <span><strong>{a.name} agent</strong><small class="shimmer">{taskState(t).label}</small></span>
+                <span><strong>{a.name} agent</strong><small class="shimmer">{taskState(t, asksAgent(t, tasks)).label}</small></span>
               </span>
               <span class="what">
                 {#if t.app}<Logo app={byName.get(t.app) ?? { name: t.app }} title={title(t.app)} busy />{:else}<Tile icon="cell" size={36} />{/if}
@@ -436,7 +436,7 @@
   }
   .map {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));
     gap: 22px;
     padding: 28px 24px;
     background-color: var(--color-surface-2);

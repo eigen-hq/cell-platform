@@ -29,7 +29,7 @@ import (
 )
 
 // Builder fetches and builds sources in Jobs of the build namespace
-// (E-172): images it runs, and the registry it reads sources from.
+// (E-188): images it runs, and the registry it reads sources from.
 type Builder struct {
 	// BuildKit also clones repositories: it carries git.
 	BuildKit string

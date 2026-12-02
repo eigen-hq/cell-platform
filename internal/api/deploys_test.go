@@ -36,7 +36,7 @@ func understoodDeploy(name string) *cellv1.Deploy {
 
 // A person drops a link, starts it as theirs; the agent packaging a deploy
 // reads only that deploy and hands its manifest over instead of installing
-// (E-170, E-171, E-174).
+// (E-186, E-187, E-190).
 func TestDeploys(t *testing.T) {
 	packing := understoodDeploy("dep-pack")
 	packing.Status.Task = "dep-pack-package"
@@ -179,7 +179,7 @@ func (f *registryFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // An admin uploads an app's files: the registry keeps them under the
-// deploy's name and the deploy reads them as a repository (E-172).
+// deploy's name and the deploy reads them as a repository (E-188).
 func TestUploadDeploy(t *testing.T) {
 	prev := ranDeploy("dep-up", "upload", "up", "")
 	prev.Spec.Input.Path = "site"
@@ -242,7 +242,7 @@ func TestUploadDeploy(t *testing.T) {
 		!strings.HasPrefix(d.Spec.Input.Source, "sources/"+name+"@sha256:") {
 		t.Fatalf("deploy %v %+v", err, d.Spec.Input)
 	}
-	// New files run an upload deploy again, in its folder (E-179).
+	// New files run an upload deploy again, in its folder (E-195).
 	code, body = upload("admin", "?again=dep-up", archive.Bytes())
 	if code != 201 || field(body, "start", "follows") != "dep-up" || field(body, "input", "path") != "site" {
 		t.Errorf("upload again: %d %v", code, body)
@@ -286,7 +286,7 @@ func appWithUID(name, uid, owner string) *cellv1.App {
 
 // A deploy runs again as a new one that starts by itself and updates the
 // app it made, or installs it again once gone; never someone else's app
-// (E-179).
+// (E-195).
 func TestAgainDeploy(t *testing.T) {
 	running := ranDeploy("dep-run", "git", "busy", "")
 	running.Status.Stage = cellv1.DeployBuild
@@ -380,7 +380,7 @@ func gitFake(t *testing.T, refs ...string) *httptest.Server {
 }
 
 // A branch's new commit runs its deploy again, once; a pinned commit, the
-// same commit and a gone app do not (E-179).
+// same commit and a gone app do not (E-195).
 func TestWatchCommits(t *testing.T) {
 	head, tag, peeled := strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 	srv := gitFake(t, head+" HEAD", head+" refs/heads/main", tag+" refs/tags/v1", peeled+" refs/tags/v1^{}")
@@ -468,7 +468,7 @@ func failedEarly(d *cellv1.Deploy, follows, uid string, age time.Duration) *cell
 }
 
 // The packer reads the source a deploy fetched: a folder's entries, a
-// file's text, never anything past the source (E-179).
+// file's text, never anything past the source (E-195).
 func TestListDeployFiles(t *testing.T) {
 	ctx := context.Background()
 	srv := httptest.NewServer(&registryFake{manifests: map[string][]byte{}})
@@ -632,7 +632,7 @@ func TestListDeployFiles(t *testing.T) {
 }
 
 // A person enters what only they know for an app: written to the cell's
-// store, never shown back; a personal app's are its owner's alone (E-183).
+// store, never shown back; a personal app's are its owner's alone (E-199).
 func TestDeployCredentials(t *testing.T) {
 	asked := []cellv1.DeployCredential{{Name: "API_KEY", Description: "The mail service's key."}, {Name: "TOKEN"}}
 	company := ranDeploy("dep-key", "image", "keyed", "")

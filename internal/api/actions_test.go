@@ -52,7 +52,11 @@ func TestActionRecordKeepsRefusals(t *testing.T) {
 		{"POST", "/v0/apps/notes/restart", "forged"},
 		{"POST", "/v0/apps/wiki/restart", "viewer"}, // a repeat in the same minute
 	} {
-		if code, _ := h.do(call.method, call.path, call.token, map[string]any{}); code != 401 && code != 403 {
+		var body any // a GET has none
+		if call.method == "POST" {
+			body = map[string]any{}
+		}
+		if code, _ := h.do(call.method, call.path, call.token, body); code != 401 && code != 403 {
 			t.Fatalf("%s %s as %q: %d", call.method, call.path, call.token, code)
 		}
 	}
@@ -243,7 +247,7 @@ func TestRecordRuns(t *testing.T) {
 
 // A username that still owns a personal app, or a personal deploy under
 // way, is taken, also when written so that the identity provider would
-// trim it to the same name (E-173).
+// trim it to the same name (E-189).
 func TestCreateUserOwnerName(t *testing.T) {
 	deploy := func(name, owner, stage string) *cellv1.Deploy {
 		return &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: name},
@@ -256,5 +260,70 @@ func TestCreateUserOwnerName(t *testing.T) {
 		if code, body := h.do("POST", "/v0/users", "admin", map[string]any{"username": name, "name": "A"}); code != want {
 			t.Errorf("username %q: %d %v, want %d", name, code, body, want)
 		}
+	}
+}
+
+// A person's assistant calls only what the contract opens to assistants,
+// as the person; the record says it came through the assistant (E-141).
+func TestAssistantCalls(t *testing.T) {
+	h := newHarness(t, installed("notes", "oidc"))
+	mem := &store.Memory{}
+	h.server.Actions = mem
+	if code, body := h.do("GET", "/v0/whoami", "assistant", nil); code != 200 || body.(map[string]any)["via"] != "assistant" {
+		t.Errorf("assistant whoami: %d %v", code, body)
+	}
+	if code, body := h.do("GET", "/v0/apps", "assistant", nil); code != 200 {
+		t.Errorf("list apps: %d %v", code, body)
+	}
+	if code, body := h.do("POST", "/v0/tasks", "assistant", map[string]any{"kind": "ask", "app": "notes", "input": "why is notes slow?"}); code != 201 {
+		t.Errorf("ask: %d %v", code, body)
+	}
+	for _, call := range [][2]string{{"GET", "/v0/users"}, {"POST", "/v0/apps/notes/restart"}, {"POST", "/v0/changes/x/approve"}} {
+		if code, body := h.do(call[0], call[1], "assistant", nil); code != 403 || !strings.Contains(fmt.Sprint(body), "an assistant may not") {
+			t.Errorf("%s %s: %d %v", call[0], call[1], code, body)
+		}
+	}
+	all, _ := mem.Actions(context.Background(), store.ActionFilter{Limit: 10})
+	slices.SortFunc(all, func(a, b store.Action) int { return strings.Compare(a.Action, b.Action) })
+	if len(all) != 3 || all[0].Action != "approveChange" || all[1].Action != "createTask" || all[2].Action != "restartApp" {
+		t.Fatalf("recorded %+v", all)
+	}
+	for _, a := range all {
+		if a.Actor != "admin-user" || a.ActorKind != store.ByPerson || !strings.HasPrefix(a.Detail, "via assistant") {
+			t.Errorf("record %+v", a)
+		}
+	}
+}
+
+func (f *fakeIdentity) AssistantSignIns(_ context.Context, username, client string) (int, error) {
+	if client != AssistantClient {
+		return 0, fmt.Errorf("client %s", client)
+	}
+	return len(username), nil
+}
+
+func (f *fakeIdentity) SignOutAssistants(_ context.Context, username, client string) (int, error) {
+	return f.AssistantSignIns(context.Background(), username, client)
+}
+
+// Anyone signed in sees and ends their own assistants' sign-ins, in the
+// console: an assistant cannot sign the person out.
+func TestOwnAssistants(t *testing.T) {
+	h := newHarness(t)
+	mem := &store.Memory{}
+	h.server.Actions = mem
+	if code, body := h.do("GET", "/v0/me/assistants", "none", nil); code != 200 || field(body, "signedIn") != float64(len("none-user")) {
+		t.Errorf("list: %d %v", code, body)
+	}
+	if code, body := h.do("DELETE", "/v0/me/assistants", "viewer", nil); code != 200 || field(body, "signedOut") != float64(len("viewer-user")) {
+		t.Errorf("sign out: %d %v", code, body)
+	}
+	if code, body := h.do("DELETE", "/v0/me/assistants", "assistant", nil); code != 403 {
+		t.Errorf("assistant signs out: %d %v", code, body)
+	}
+	all, _ := mem.Actions(context.Background(), store.ActionFilter{Limit: 10})
+	slices.SortFunc(all, func(a, b store.Action) int { return strings.Compare(a.Actor, b.Actor) })
+	if len(all) != 2 || all[1].Action != "signOutAssistants" || !slices.Equal(all[1].Targets, []string{"user/viewer-user"}) || all[1].Outcome != store.Succeeded {
+		t.Errorf("recorded %+v", all)
 	}
 }

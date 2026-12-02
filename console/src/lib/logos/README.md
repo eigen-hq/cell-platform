@@ -1,7 +1,9 @@
 # App logos
 
-Shown in the console next to an app of the same Helm chart, image or name
-(`src/lib/logos.ts`). They are the projects' own marks, used to name their
+Shown in the console next to an app or container of the same Helm chart,
+image or name (`src/lib/logos.ts`). A file here wins over the project's mark
+from simple-icons (CC0-1.0 drawings; the marks stay their owners'
+trademarks), which `logos.ts` imports by name for a curated list. They are the projects' own marks, used to name their
 software, and stay under their projects' terms:
 
 | File | Project | Source |

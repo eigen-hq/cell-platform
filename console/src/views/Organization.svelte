@@ -9,8 +9,10 @@
   import type { components } from "../lib/api/schema";
   import { authMode } from "../lib/phase";
   import { itemPath } from "../lib/route";
+  import { plural } from "../lib/text";
   import { newest, STALE, turns } from "../lib/newest";
   import { replaced } from "../lib/draft";
+  import { bytes } from "../lib/change";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -19,6 +21,7 @@
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import { resultRow } from "../lib/row";
+  import { prefill } from "../lib/prices";
   import Segmented from "../lib/ui/Segmented.svelte";
   import GroupDrawer, { KINDS, kindHint } from "./GroupDrawer.svelte";
 
@@ -28,8 +31,10 @@
   type Mail = components["schemas"]["Mail"];
   type Models = components["schemas"]["Models"];
   type Usage = components["schemas"]["ModelsUsage"]["accounts"];
+  type Budget = components["schemas"]["ModelsBudgetView"];
   type Security = components["schemas"]["Security"];
   type LoginPolicy = components["schemas"]["LoginPolicy"];
+  type Mailboxes = components["schemas"]["Mailboxes"];
 
   const ADMINS = "cell-admins";
   const AGENTS = "cell-agents";
@@ -57,6 +62,7 @@
       failed = e instanceof Error ? e.message : String(e);
     }
     loadSecurity();
+    if (admin && mail?.ownServer) loadBoxes();
   }
 
   // Admins, people without a second factor and unused accounts, and the
@@ -83,6 +89,7 @@
     try {
       mail = must(await api.GET("/v0/mail"));
       mailFailed = "";
+      if (mail.ownServer) loadBoxes();
     } catch (e) {
       mailFailed = e instanceof Error ? e.message : String(e);
     }
@@ -114,16 +121,55 @@
   const tokens = (n: number) => n.toLocaleString("en");
   let usageMax = $derived(Math.max(1, ...(usage ?? []).map((a) => a.inputTokens + a.outputTokens)));
 
+  // What the agents may spend on models per month (E-169), and what they
+  // spent this month at the prices set now.
+  let budget = $state<Budget | null>(null);
+  let budgetFailed = $state("");
+  const budgetGuard = newest();
+  async function loadBudget() {
+    try {
+      const answer = await budgetGuard(api.GET("/v0/models/budget"));
+      if (answer === STALE) return;
+      budget = must(answer);
+      budgetFailed = "";
+    } catch (e) {
+      budgetFailed = e instanceof Error ? e.message : String(e);
+    }
+  }
+  const money = (n: number) => n.toLocaleString("en", { style: "currency", currency: budget?.currency || "USD" });
+  let bounded = $derived(!!budget && (budget.monthly > 0 || Object.keys(budget.agents).length > 0));
+  let allReached = $derived(!!budget?.spent.reached);
+  // At 80 percent the admins get a mail (E-176); the screen says it too.
+  let allNearly = $derived(!!budget?.spent.nearly && !allReached);
+  // Each agent with a budget of its own or spend this month, against its
+  // own budget, else the one of all, else the most any agent spent.
+  let spendRows = $derived.by(() => {
+    if (!budget) return [];
+    const b = budget;
+    const names = [...new Set([...Object.keys(b.agents), ...Object.keys(b.spent.agents)])].sort();
+    const most = Math.max(0.01, ...Object.values(b.spent.agents));
+    return names.map((name) => {
+      const spent = b.spent.agents[name] ?? 0;
+      const cap = b.agents[name] ?? 0;
+      return { name, spent, cap, share: Math.min(1, spent / (cap || b.monthly || most)), reached: b.spent.agentsReached.includes(name), nearly: b.spent.agentsNearly.includes(name) && !b.spent.agentsReached.includes(name) };
+    });
+  });
+  let price = $derived(budget && models?.model ? budget.prices[models.model] : undefined);
+
   $effect(() => {
     load();
     if (admin) {
       loadMail();
       loadModels();
       loadUsage();
+      loadBudget();
     }
     const t = setInterval(() => {
       load();
-      if (admin) loadUsage();
+      if (admin) {
+        loadUsage();
+        loadBudget();
+      }
     }, 15000);
     return () => clearInterval(t);
   });
@@ -344,7 +390,7 @@
       must(await api.DELETE("/v0/users/{name}", { params: { path: { name: u.username } } }));
       removing = null;
       about = null;
-      personNote = { text: `${u.name || u.username} is removed: their account, sessions and app passwords are gone.` };
+      personNote = { text: `${u.name || u.username} is removed: their account, sessions and app passwords are gone.${hasBox(u.username) ? " Their mailbox and its mail stay under Mailboxes until you remove them." : ""}` };
       await load();
     } catch (err) {
       removing = null;
@@ -459,6 +505,84 @@
     }
   }
 
+  // The budget form: amounts in the budget's currency, prices per million
+  // tokens for the model the cell uses, each model with a price, each used
+  // this month without one, which keeps budgeted agents waiting, and any an
+  // admin adds before the cell switches to it.
+  type PriceField = { input: number | null; output: number | null };
+  let editingBudget = $state(false);
+  let budgetAgents = $state<string[]>([]);
+  let budgetForm = $state({ currency: "USD", monthly: null as number | null, agents: {} as Record<string, number | null>, prices: {} as Record<string, PriceField> });
+  let bindsBudget = $derived(!!budgetForm.monthly || Object.values(budgetForm.agents).some(Boolean));
+  let budgetNote = $state<{ text: string; bad?: boolean } | null>(null);
+  let savingBudget = $state(false);
+  let newModel = $state("");
+  // The price list of the release (E-177) fills a price that is empty, never one set.
+  type PriceList = components["schemas"]["ModelPriceList"]["prices"];
+  let priceList = $state<PriceList>();
+  let prefilled = $state<string[]>([]);
+  // A dated model name has the price of its base unless it has its own, as the API counts it.
+  function basePriced(m: string) {
+    const base = /^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$/.exec(m)?.[1];
+    const p = base ? budgetForm.prices[base] : undefined;
+    return p?.input != null && p?.output != null;
+  }
+  function addPrice() {
+    const m = newModel.trim();
+    if (m && !budgetForm.prices[m]) {
+      budgetForm.prices[m] = { input: null, output: null };
+      prefilled = [...prefilled, ...prefill({ [m]: budgetForm.prices[m] }, budgetForm.currency, priceList, models?.provider)];
+    }
+    newModel = "";
+  }
+  async function editBudget() {
+    const b = budget;
+    const prices: Record<string, PriceField> = {};
+    for (const m of [models?.model ?? "", ...Object.keys(b?.prices ?? {}), ...(b?.spent.unpriced ?? [])].filter(Boolean)) {
+      prices[m] = { input: b?.prices[m]?.input ?? null, output: b?.prices[m]?.output ?? null };
+    }
+    budgetForm = { currency: b?.currency ?? "USD", monthly: b?.monthly || null, agents: { ...(b?.agents ?? {}) }, prices };
+    budgetAgents = Object.keys(budgetForm.agents).sort();
+    budgetNote = null;
+    newModel = "";
+    prefilled = [];
+    editingBudget = true;
+    try {
+      priceList = must(await api.GET("/v0/models/prices")).prices;
+      prefilled = prefill(budgetForm.prices, budgetForm.currency, priceList, models?.provider);
+    } catch (err) {
+      budgetNote = { text: msg(err), bad: true };
+    }
+    try {
+      const names = must(await api.GET("/v0/agents")).map((a) => a.name);
+      budgetAgents = [...new Set([...budgetAgents, ...names])].sort();
+    } catch (err) {
+      budgetNote = { text: msg(err), bad: true };
+    }
+  }
+  async function saveBudget(e: SubmitEvent) {
+    e.preventDefault();
+    if (savingBudget) return;
+    savingBudget = true;
+    budgetNote = null;
+    try {
+      const f = budgetForm;
+      const agents: Record<string, number> = {};
+      for (const [name, v] of Object.entries(f.agents)) if (v) agents[name] = v;
+      const prices: Record<string, { input: number; output: number }> = {};
+      for (const [m, p] of Object.entries(f.prices)) if (p.input != null && p.output != null) prices[m] = { input: p.input, output: p.output };
+      budget = must(await api.PUT("/v0/models/budget", { body: { currency: f.currency.trim().toUpperCase(), monthly: f.monthly || 0, agents, prices } }));
+      // A guarded reload: a poll started before the save cannot bring the old budget back.
+      loadBudget();
+      editingBudget = false;
+      budgetNote = { text: "Saved. Agents keep to it from their next model call." };
+    } catch (err) {
+      budgetNote = { text: msg(err), bad: true };
+    } finally {
+      savingBudget = false;
+    }
+  }
+
   const isAgent = (u: User) => u.groups.includes(AGENTS);
   let people = $derived((users ?? []).filter((u) => !isAgent(u)));
   let row = $derived(resultRow(about, people));
@@ -487,7 +611,6 @@
   // The apps a group gets through its parent, a team's department.
   const inherited = (g: Group) => (g.parent ? (byGroup.get(g.parent) ?? []).filter((a) => !a.groups.includes(g.name)) : []);
   let admins = $derived(new Set(groups.find((g) => g.name === ADMINS)?.members ?? []).size);
-  const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
   let lede = $derived(
     `${plural(people.length, "person", "people")} in ${plural(teams.length, "group")}, ${plural(admins, "admin")}. Apps are attached to groups; everyone in a group gets them.`,
   );
@@ -518,6 +641,117 @@
         ]
       : [],
   );
+
+  // People's mailboxes on the cell's own mail server (E-120), for admins.
+  // One opens in a drawer: its mail passwords, a new one shown only once,
+  // and removing it with its mail.
+  let boxes = $state<Mailboxes | null>(null);
+  let boxesFailed = $state("");
+  const boxesGuard = newest();
+  async function loadBoxes() {
+    try {
+      const answer = await boxesGuard(api.GET("/v0/mailboxes"));
+      if (answer === STALE) return;
+      boxes = must(answer);
+      boxesFailed = "";
+    } catch (e) {
+      boxesFailed = msg(e);
+    }
+  }
+  const hasBox = (name: string) => !!boxes?.mailboxes.some((m) => m.name === name);
+  let withoutBox = $derived(people.filter((u) => u.active && !hasBox(u.username)));
+  let boxNote = $state<{ text: string; bad?: boolean } | null>(null);
+  let boxError = $state("");
+  let boxBusy = $state(false);
+  let addingBox = $state(false);
+  let boxPerson = $state("");
+  let boxOpen = $state<string | null>(null);
+  let box = $derived(boxes?.mailboxes.find((m) => m.name === boxOpen));
+  let passwordFor = $state("");
+  let secret = $state<{ id: string; description: string; value: string } | null>(null);
+  let removingBox = $state(false);
+  function openBox(name: string) {
+    boxOpen = name;
+    passwordFor = "";
+    secret = null;
+    boxError = "";
+    removingBox = false;
+  }
+  function closeBox() {
+    boxOpen = null;
+    secret = null;
+  }
+  async function addBox(e: SubmitEvent) {
+    e.preventDefault();
+    const name = boxPerson;
+    if (boxBusy || !name) return;
+    boxBusy = true;
+    boxError = "";
+    try {
+      must(await api.POST("/v0/users/{name}/mailbox", { params: { path: { name } } }));
+      addingBox = false;
+      await loadBoxes();
+      openBox(name);
+    } catch (err) {
+      boxError = msg(err);
+    } finally {
+      boxBusy = false;
+    }
+  }
+  async function addMailPassword(e: SubmitEvent) {
+    e.preventDefault();
+    const name = boxOpen;
+    if (!name || boxBusy) return;
+    boxBusy = true;
+    boxError = "";
+    secret = null;
+    try {
+      const p = must(await api.POST("/v0/users/{name}/mailbox/passwords", { params: { path: { name } }, body: { description: passwordFor.trim() } }));
+      // A drawer closed meanwhile drops the secret; the password can go.
+      if (boxOpen === name) {
+        secret = { id: p.id, description: p.description, value: p.secret };
+        passwordFor = "";
+      }
+      await loadBoxes();
+    } catch (err) {
+      boxError = msg(err);
+    } finally {
+      boxBusy = false;
+    }
+  }
+  async function removeMailPassword(id: string) {
+    const name = boxOpen;
+    if (!name || boxBusy) return;
+    boxBusy = true;
+    boxError = "";
+    try {
+      must(await api.DELETE("/v0/users/{name}/mailbox/passwords/{id}", { params: { path: { name, id } } }));
+      if (secret?.id === id) secret = null;
+      await loadBoxes();
+    } catch (err) {
+      boxError = msg(err);
+    } finally {
+      boxBusy = false;
+    }
+  }
+  async function removeBox() {
+    const name = boxOpen;
+    const address = box?.address ?? name;
+    if (!name || boxBusy) return;
+    boxBusy = true;
+    boxError = "";
+    try {
+      must(await api.DELETE("/v0/users/{name}/mailbox", { params: { path: { name } } }));
+      closeBox();
+      boxNote = { text: `${address} is removed with its mail. Mail to it bounces now.` };
+      await loadBoxes();
+    } catch (err) {
+      boxError = msg(err);
+      removingBox = false;
+    } finally {
+      boxBusy = false;
+    }
+  }
 </script>
 
 <!-- A failed poll keeps what is on screen, open edits included. -->
@@ -711,6 +945,41 @@
     </div>
   </section>
 
+  {#if mail?.ownServer}
+  <section class="sec" aria-labelledby="h-mailboxes">
+    <div class="sec-head">
+      <h2 id="h-mailboxes">Mailboxes</h2>
+      <span>{boxes ? `${boxes.mailboxes.length} on ${boxes.domain}` : "on the cell's domain"}</span>
+      <span class="end"><Button kind="outline" size="sm" disabled={!boxes || !withoutBox.length} onclick={() => { addingBox = true; boxPerson = withoutBox[0]?.username ?? ""; boxError = ""; boxNote = null; }}>Add a mailbox</Button></span>
+    </div>
+    {#if boxNote}<p class="note" class:fail={boxNote.bad} role="status">{boxNote.text}</p>{/if}
+    {#if boxesFailed}<p class="fail" role="alert">{boxesFailed}</p>{/if}
+    {#if boxes}
+      <div class="panel">
+        <p class="line"><Tile icon="mail" tone={boxes.mailboxes.length ? "ok" : "neutral"} size={28} /><span>Mail apps sign in at <Tag mono>{boxes.host}</Tag> with the address and a mail password made here: IMAP on port {boxes.imapPort}, SMTP on port {boxes.smtpPort}, both with TLS.</span></p>
+      </div>
+      <ul class="list">
+        {#each boxes.mailboxes as m (m.name)}
+          <li>
+            <div class="person row">
+              <Avatar name={m.description || m.name} size={30} />
+              <span class="who"><strong>{m.description || m.name}</strong><small class="mono">{m.address}</small></span>
+              <span class="in">
+                {#if m.person === "locked"}<Tag tone="warn">Locked</Tag>{:else if m.person === "removed"}<Tag tone="warn">Person removed</Tag>{/if}
+                <Tag>{m.passwords.length ? plural(m.passwords.length, "mail app") : "No mail app yet"}</Tag>
+                <Tag>{bytes(m.used)}</Tag>
+              </span>
+              <span class="acts"><Button kind="plain" size="sm" onclick={() => openBox(m.name)}>Open</Button></span>
+            </div>
+          </li>
+        {:else}
+          <li class="empty">No mailbox yet. Add one for a person, and mail to their address lands there.</li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+  {/if}
+
   <section class="sec" aria-labelledby="h-models">
     <div class="sec-head">
       <h2 id="h-models">Models</h2>
@@ -741,6 +1010,48 @@
         <p class="hint">Tokens since the model gateway last started.</p>
       {/if}
     </div>
+  </section>
+
+  <section class="sec" aria-labelledby="h-budget">
+    <div class="sec-head">
+      <h2 id="h-budget">Budget</h2>
+      <span>what the agents may spend on models each month</span>
+      <!-- Only from a loaded budget: an empty form would replace it. -->
+      {#if budget}<span class="end"><Button kind="outline" size="sm" onclick={editBudget} disabled={savingBudget}>{bounded ? "Change" : "Set up"}</Button></span>{/if}
+    </div>
+    {#if budgetNote && !editingBudget}<p class="note" class:fail={budgetNote.bad} role="status">{budgetNote.text}</p>{/if}
+    {#if budgetFailed}<p class="fail" role="alert">{budgetFailed}</p>{/if}
+    {#if budget}
+      {@const b = budget}
+      <div class="panel">
+        <p class="line">
+          <Tile icon="pulse" tone={allReached || allNearly ? "warn" : "agent"} size={28} />
+          <span>
+            <strong class="mono">{money(b.spent.all)}</strong>
+            {#if b.monthly > 0}of {money(b.monthly)} spent this month by all agents.{#if allReached}{" "}Reached: agent tasks wait until next month or a higher budget.{:else if allNearly}{" "}Nearly used.{/if}
+            {:else}spent this month. {bounded ? "No budget for all agents together." : "No budget yet: agents spend without a bound."}{/if}
+          </span>
+        </p>
+        {#if b.monthly > 0}
+          <span class="bar total" aria-hidden="true"><span class="spend" class:reached={allReached || allNearly} style:width="{Math.min(1, b.spent.all / b.monthly) * 100}%"></span></span>
+        {/if}
+        {#if spendRows.length}
+          <ul class="usage" aria-label="Spend per agent this month">
+            {#each spendRows as r (r.name)}
+              <li>
+                <span class="acct">{r.name} agent</span>
+                <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached || r.nearly} style:width="{r.share * 100}%"></span></span>
+                <small class="mono" class:over={r.reached || r.nearly}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", reached" : r.nearly ? ", nearly used" : ""}</small>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if b.spent.unpriced.length}
+          <p class={bounded ? "fail" : "hint"} role={bounded ? "alert" : undefined}>No price for {b.spent.unpriced.join(", ")}: its tokens are not counted{bounded ? ", so agents with a budget wait until it has one" : ""}.</p>
+        {/if}
+        <p class="hint">Since {new Date(b.spent.since).toLocaleDateString("en", { month: "long", day: "numeric", timeZone: "UTC" })} (UTC), at the prices set now{price ? `: ${money(price.input)} in, ${money(price.output)} out per million tokens of ${models?.model}` : ""}.</p>
+      </div>
+    {/if}
   </section>
 
   {/if}
@@ -777,7 +1088,7 @@
       <section class="help" aria-labelledby="h-help">
         <h3 id="h-help">Account help</h3>
         {#if confirming === "lock"}
-          <p class="ask">Lock {who}? They cannot sign in, and their sessions, app passwords and open invite end. Unlocking later does not bring the app passwords back.</p>
+          <p class="ask">Lock {who}? They cannot sign in, and their sessions, app passwords{hasBox(u.username) ? ", mail passwords" : ""} and open invite end. Unlocking later does not bring the passwords back.</p>
           <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "lock")}>Lock</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
         {:else if confirming === "factor"}
           <p class="ask">Remove every second factor of {who}? Their password, app passwords and sessions end too, and the reset link the cell makes next is the only way back in. With a second factor required, their next sign-in sets up a new one.</p>
@@ -866,6 +1177,96 @@
     </Drawer>
   {/if}
 
+  {#if editingBudget}
+    <Drawer title="Budget" subtitle="Per calendar month (UTC). An agent that reaches its budget, or the one of all, ends its task; new tasks wait." onclose={() => { editingBudget = false; budgetNote = null; }}>
+      <form class="form" onsubmit={saveBudget}>
+        {#if budgetNote?.bad}<p class="fail" role="alert">{budgetNote.text}</p>{/if}
+        <label class="field">Currency<input bind:value={budgetForm.currency} required minlength="3" maxlength="3" autocomplete="off" /></label>
+        <label class="field">All agents together<input type="number" min="0" step="0.01" bind:value={budgetForm.monthly} placeholder="no bound" /><small>a month; the agents' own budgets share it</small></label>
+        {#each budgetAgents as name (name)}
+          <label class="field">{name} agent<input type="number" min="0" step="0.01" bind:value={budgetForm.agents[name]} placeholder="no budget of its own" /></label>
+        {/each}
+        {#each Object.entries(budgetForm.prices) as [m, p] (m)}
+          <!-- Used tokens without a price stop all agents only under the budget of all. -->
+          {@const needed = bindsBudget && !basePriced(m) && (m === models?.model || (!!budgetForm.monthly && !!budget?.spent.unpriced.includes(m)))}
+          <fieldset class="prices">
+            <legend>Price of {m}, per million tokens{m === models?.model ? " (in use)" : ""}</legend>
+            <label class="field">Input<input type="number" min="0" step="0.001" bind:value={p.input} required={needed || p.output != null} /></label>
+            <label class="field">Output<input type="number" min="0" step="0.001" bind:value={p.output} required={needed || p.input != null} /></label>
+            {#if prefilled.includes(m)}<small>filled from the price list of this release; check it against your provider</small>
+            {:else if m === models?.model}<small>from the provider's price list; cache reads count at the full input price</small>{/if}
+          </fieldset>
+        {/each}
+        <div class="add-price">
+          <label class="field">Another model<input bind:value={newModel} placeholder="as the provider names it" autocomplete="off" onkeydown={(e) => { if (e.key === "Enter") { e.preventDefault(); addPrice(); } }} /><small>price it before the cell switches to it</small></label>
+          <Button kind="outline" onclick={addPrice} disabled={!newModel.trim()}>Add a price</Button>
+        </div>
+        <div class="buttons">
+          <Button type="submit" disabled={savingBudget}>Save</Button>
+          <Button kind="plain" onclick={() => { editingBudget = false; budgetNote = null; }}>Cancel</Button>
+        </div>
+      </form>
+    </Drawer>
+  {/if}
+
+  {#if addingBox && boxes}
+    <Drawer title="Add a mailbox" subtitle={`The address is the person's username at ${boxes.domain}.`} onclose={() => (addingBox = false)}>
+      <form class="form" onsubmit={addBox}>
+        {#if boxError}<p class="fail" role="alert">{boxError}</p>{/if}
+        <label class="field">Person
+          <select bind:value={boxPerson} required>
+            {#each withoutBox as u (u.username)}<option value={u.username}>{u.name || u.username}, {u.username}@{boxes.domain}</option>{/each}
+          </select>
+        </label>
+        <div class="buttons"><Button type="submit" disabled={boxBusy}>Add</Button><Button kind="plain" onclick={() => (addingBox = false)}>Cancel</Button></div>
+      </form>
+    </Drawer>
+  {/if}
+
+  {#if box}
+    {@const m = box}
+    <Drawer title={m.address} subtitle={`${m.description || m.name}, ${bytes(m.used)} of mail`} onclose={closeBox}>
+      {#if boxError}<p class="fail" role="alert">{boxError}</p>{/if}
+      {#if secret}
+        <div class="token" role="status">
+          <p><strong>Mail password for {secret.description}</strong>, shown only now. In the mail app: login {m.address} with this password, server {boxes?.host}, IMAP port {boxes?.imapPort} and SMTP port {boxes?.smtpPort}, both with TLS.</p>
+          <div class="copy">
+            <code class="mono">{secret.value}</code>
+            <Button kind="outline" size="sm" onclick={() => copy(secret!.value)}>{copied || "Copy"}</Button>
+            <Button kind="plain" size="sm" onclick={() => (secret = null)}>Done</Button>
+          </div>
+        </div>
+      {/if}
+      {#if m.person === "active"}
+        <form class="form" onsubmit={addMailPassword}>
+          <label class="field">New mail password<input bind:value={passwordFor} required maxlength="100" placeholder="where it is used, e.g. Phone" autocomplete="off" /><small>one for each device, so one can go without the others</small></label>
+          <div class="buttons"><Button type="submit" disabled={boxBusy}>Make a password</Button></div>
+        </form>
+      {:else}
+        <p class="hint">{m.person === "locked" ? `${m.description || m.name} is locked: no mail password until an admin unlocks them.` : "The person is removed. Their mail stays here until the mailbox is removed."}</p>
+      {/if}
+      <section class="help" aria-labelledby="h-mail-passwords">
+        <h3 id="h-mail-passwords">Mail apps</h3>
+        <ul>
+          {#each m.passwords as p (p.id)}
+            <li><span><strong>{p.description}</strong><small>password made {new Date(p.created).toLocaleDateString()}</small></span><Button kind="outline" size="sm" disabled={boxBusy} onclick={() => removeMailPassword(p.id)}>Remove</Button></li>
+          {:else}
+            <li><span><small>None yet: mail arrives, but no mail app can read it.</small></span></li>
+          {/each}
+        </ul>
+      </section>
+      <section class="help" aria-labelledby="h-mailbox-remove">
+        <h3 id="h-mailbox-remove">Remove the mailbox</h3>
+        {#if removingBox}
+          <p class="ask">Remove {m.address} and every mail in it? This cannot be undone, and mail to it bounces.</p>
+          <div class="buttons"><Button kind="warn" size="sm" disabled={boxBusy} onclick={removeBox}>Remove</Button><Button kind="plain" size="sm" onclick={() => (removingBox = false)}>Keep</Button></div>
+        {:else}
+          <ul><li><span><strong>{bytes(m.used)} of mail</strong><small>Gone for good with the mailbox.</small></span><Button kind="warn" size="sm" disabled={boxBusy} onclick={() => (removingBox = true)}>Remove</Button></li></ul>
+        {/if}
+      </section>
+    </Drawer>
+  {/if}
+
   {#if current && admin}
     {#key current.name}
     <GroupDrawer
@@ -939,6 +1340,13 @@
   .in {
     flex: 0 1 auto;
     justify-content: flex-end;
+  }
+  /* A long list of names moves below the text instead of squeezing it. */
+  .finding {
+    flex-wrap: wrap;
+  }
+  .finding .who {
+    flex-basis: 16rem;
   }
   .acts {
     flex: none;
@@ -1101,6 +1509,34 @@
     font-size: 12px;
     color: var(--color-muted);
   }
+  .bar.total {
+    height: 8px;
+    margin: 14px 0 0 40px;
+  }
+  .spend {
+    background: var(--color-agent);
+  }
+  .spend.reached {
+    background: var(--color-warn);
+  }
+  .usage small.over {
+    color: var(--color-warn-text);
+  }
+  .prices {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 16px;
+  }
+  .prices legend,
+  .prices small {
+    grid-column: 1 / -1;
+  }
+  .add-price {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+    align-items: center;
+  }
   .form {
     display: grid;
     gap: 16px;
@@ -1209,6 +1645,69 @@
     .usage .bar {
       grid-column: 1 / -1;
       grid-row: 2;
+    }
+  }
+  /* Phones: the name takes its own line, chips and actions go below it. */
+  @media (max-width: 720px) {
+    .person,
+    .group,
+    .finding {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr);
+      align-items: start;
+      gap: 8px 12px;
+    }
+    .person > :global(:first-child),
+    .group > :global(:first-child),
+    .finding > :global(:first-child) {
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .who {
+      grid-column: 2;
+      grid-row: 1;
+      align-self: center;
+    }
+    .in,
+    .acts,
+    .group .faces,
+    .group .apps {
+      grid-column: 2;
+      justify-content: flex-start;
+      margin-left: 0;
+    }
+    .faces:empty {
+      display: none;
+    }
+    .acts {
+      grid-column: 1 / -1;
+      flex-wrap: wrap;
+      gap: 4px 2px;
+      margin-left: -10px;
+    }
+    .acts small {
+      flex-basis: 100%;
+      margin: 0 0 4px 10px;
+    }
+    .acts :global(button),
+    .acts :global(a) {
+      min-height: 32px;
+    }
+    .sub .group {
+      padding-left: 32px;
+    }
+    .records li {
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 4px 12px;
+    }
+    .help li {
+      flex-wrap: wrap;
+    }
+    .help li > span {
+      flex-basis: 100%;
+    }
+    .buttons {
+      flex-wrap: wrap;
     }
   }
 </style>

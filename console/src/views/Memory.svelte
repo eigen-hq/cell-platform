@@ -8,7 +8,7 @@
   import type { components } from "../lib/api/schema";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
-  import { agents, task as line, type Task } from "../lib/task";
+  import { agentFor, task as line, type Task } from "../lib/task";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -107,7 +107,7 @@
 
 {#snippet by(n: Note)}
   {@const t = n.task ? byTask.get(n.task) : undefined}
-  {#if n.writerKind === "person"}{n.writer}{:else if t}{agents[t.kind].name} agent in <a href={itemPath("/agents", t.name)}>{line(t, title(t.app ?? ""))}</a>{:else}An agent{#if n.task}, task <span class="mono">{n.task}</span>{/if}{/if}, {ago(n.createdAt)}
+  {#if n.writerKind === "person"}{n.writer}{:else if t}{agentFor(t).name} agent in <a href={itemPath("/agents", t.name)}>{line(t, title(t.app ?? ""))}</a>{:else}An agent{#if n.task}, task <span class="mono">{n.task}</span>{/if}{/if}, {ago(n.createdAt)}
 {/snippet}
 
 <section class="sec" aria-labelledby="h-memory">
@@ -278,6 +278,18 @@
     .notes,
     details {
       padding-left: 0;
+    }
+  }
+  @media (max-width: 720px) {
+    /* Text on the full width; the chip and the buttons on a line below. */
+    .txt {
+      flex: 1 1 100%;
+    }
+    .acts {
+      flex-wrap: wrap;
+    }
+    .notes > li {
+      gap: 6px 10px;
     }
   }
 </style>

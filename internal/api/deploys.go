@@ -35,10 +35,10 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/oci"
 )
 
-// Deploys (E-170): one entry for every way an app arrives. The API writes a
+// Deploys (E-186): one entry for every way an app arrives. The API writes a
 // deploy's spec, the operator its status and every change it leads to.
 
-// maxRevisions is how many manifests a deploy takes (E-171).
+// maxRevisions is how many manifests a deploy takes (E-187).
 const maxRevisions = 5
 
 type deployView struct {
@@ -208,7 +208,7 @@ func folder(p string) (string, error) {
 }
 
 // newDeploy records a deploy of in; start, when given, runs another deploy
-// again (E-179): the operator reads the input and goes on by itself.
+// again (E-195): the operator reads the input and goes on by itself.
 func (s *Server) newDeploy(w http.ResponseWriter, r *http.Request, c *Caller, meta metav1.ObjectMeta, in cellv1.DeployInput, start *cellv1.DeployStart) error {
 	d := &cellv1.Deploy{ObjectMeta: meta, Spec: cellv1.DeploySpec{Input: in, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Start: start}}
 	if err := s.Kube.Create(r.Context(), d); err != nil {
@@ -247,7 +247,7 @@ func (s *Server) uploadDeploy(w http.ResponseWriter, r *http.Request, c *Caller)
 	if in.Path, err = folder(q.Get("path")); err != nil {
 		return err
 	}
-	// ?again=<deploy> runs an upload deploy again with new files (E-179),
+	// ?again=<deploy> runs an upload deploy again with new files (E-195),
 	// in the same folder unless the call names one.
 	var start *cellv1.DeployStart
 	name := "deploy-" + randomToken(5)
@@ -289,7 +289,7 @@ func (s *Server) uploadDeploy(w http.ResponseWriter, r *http.Request, c *Caller)
 		return errorf(http.StatusBadRequest, "body: a .tar.gz or .zip archive of the app's files")
 	}
 	// The name first: the upload is stored under it, and only this
-	// deploy's fetch takes it (E-172).
+	// deploy's fetch takes it (E-188).
 	// ponytail: an upload whose deploy is never created stays in the
 	// registry; collect sources without a deploy once that weighs.
 	if in.Source, err = s.Registry.PushSource(r.Context(), "sources/"+name, name+"-upload-"+randomToken(5), oci.UploadType, media, body, maxUpload); err != nil {
@@ -307,7 +307,7 @@ type againRequest struct {
 	Text string `json:"text"`
 }
 
-// againDeploy runs a deploy again (E-179): the same repository, image or
+// againDeploy runs a deploy again (E-195): the same repository, image or
 // app read anew, or a new version of a file. It updates the app the deploy
 // made, settings changed since kept, or installs it again when it is gone.
 func (s *Server) againDeploy(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -352,7 +352,7 @@ func (s *Server) againDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 }
 
 // followName is the name of the deploy that runs old again: one name for
-// every way to run it again, so two at once make one follow-up (E-179).
+// every way to run it again, so two at once make one follow-up (E-195).
 func followName(old *cellv1.Deploy) string {
 	sum := sha256.Sum256([]byte(old.Name + "/" + string(old.UID)))
 	return "deploy-" + hex.EncodeToString(sum[:5])
@@ -703,7 +703,7 @@ func composeNames(text []byte, dir string, secrets, envs map[string]bool) error 
 
 // listDeployFiles lists a folder of the source a deploy fetched, or reads
 // one file of it: what the packer needs beside the file it packages
-// (E-179).
+// (E-195).
 // ponytail: reads the archive from its start on every call.
 func (s *Server) listDeployFiles(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	d, err := s.deploy(r.Context(), r.PathValue("name"))
@@ -848,9 +848,9 @@ type startRequest struct {
 	Port int32  `json:"port"`
 }
 
-// startDeploy is the person's go: the name, and "Just me" (personal, E-173)
+// startDeploy is the person's go: the name, and "Just me" (personal, E-189)
 // or "The company". For a personal deploy it is the decision on every change
-// the deploy leads to (E-174): the operator records them decided by policy.
+// the deploy leads to (E-190): the operator records them decided by policy.
 func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	var req startRequest
 	if err := readJSON(r, &req); err != nil {
@@ -941,7 +941,7 @@ func (s *Server) deployHolding(ctx context.Context, name, self string) (string, 
 	return "", nil
 }
 
-// mayStartPersonal is gate 1 of E-175: personal apps are for admins until
+// mayStartPersonal is gate 1 of E-191: personal apps are for admins until
 // the cell opens them to everyone.
 func (s *Server) mayStartPersonal(c *Caller, mode string) error {
 	if c.Role == RoleAdmin {
@@ -985,7 +985,7 @@ type deployCredentialsRequest struct {
 }
 
 // setDeployCredentials takes what only the person knows for the app a
-// deploy installs (E-183): written to the cell's store, never read back
+// deploy installs (E-199): written to the cell's store, never read back
 // nor shown to an agent. A personal app's are its owner's alone. Any
 // started deploy takes them, so a wrong value can be corrected.
 func (s *Server) setDeployCredentials(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -1045,7 +1045,7 @@ func (s *Server) setDeployCredentials(w http.ResponseWriter, r *http.Request, c 
 		}
 	}
 	// A company app's update (a run again or a repair) waits for an admin
-	// (E-178): a value the running app reads changes with the update, not
+	// (E-194): a value the running app reads changes with the update, not
 	// before it; app is empty while none runs.
 	// A new name entered for an update that ends without its change leaves
 	// the store when it ends (the operator's dropCredentials).
@@ -1115,7 +1115,7 @@ type deployManifestRequest struct {
 	Reason       string          `json:"reason"`
 }
 
-// setDeployManifest takes the packer's manifest for a deploy (E-171): the
+// setDeployManifest takes the packer's manifest for a deploy (E-187): the
 // cluster checks it as the app it becomes, owner included, and the operator
 // records the change. Each one is a revision; a deploy takes five.
 func (s *Server) setDeployManifest(w http.ResponseWriter, r *http.Request, c *Caller) error {

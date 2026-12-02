@@ -74,7 +74,7 @@ func loadNamed(t *testing.T, k client.Client, file string, names ...string) {
 // expire within an hour, the operator deletes only join keys.
 func TestJoinKeyPolicies(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Fatal("KUBEBUILDER_ASSETS is not set: run `make test`")
+		t.Skip("KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./deploy runs this)")
 	}
 	env := &envtest.Environment{}
 	cfg, err := env.Start()
@@ -166,13 +166,13 @@ func TestJoinKeyPolicies(t *testing.T) {
 	}
 }
 
-// The rules on decisions by policy (E-174, E-176) and on who writes a
-// deploy (E-170): only the API and the operator record a change decided by
+// The rules on decisions by policy (E-190, E-192) and on who writes a
+// deploy (E-186): only the API and the operator record a change decided by
 // policy:personal, only the operator one by policy:expiry and only to
 // remove; only the API writes a deploy's spec.
 func TestChangeAndDeployPolicies(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		t.Fatal("KUBEBUILDER_ASSETS is not set: run `make test`")
+		t.Skip("KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./deploy runs this)")
 	}
 	env := &envtest.Environment{CRDDirectoryPaths: []string{"crd"}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()

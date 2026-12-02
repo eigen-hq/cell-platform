@@ -195,7 +195,7 @@ func TestReplyNarrowed(t *testing.T) {
 	done.UID = "u-done"
 	done.Status = cellv1.TaskStatus{Phase: cellv1.RunSucceeded, Assignee: "cell-agent-late.late-1"}
 	next := pendingTask("next")
-	next.Spec.Kind = "package"
+	next.Spec.Kind, next.UID = "package", "u-next"
 	h := newHarness(t, late, done, next)
 	h.agentTask = ""
 	ts := &store.Memory{}
@@ -289,5 +289,77 @@ func TestStop(t *testing.T) {
 	if code, body := h.do("POST", "/v0/tasks/running/reply", "admin", map[string]any{"text": "Go on, but only read."}); code != 200 ||
 		field(body, "phase") != "Pending" || field(body, "stopped") != nil {
 		t.Errorf("reply to the stopped task: %d %v", code, body)
+	}
+}
+
+// The first claim names its attempt, 0, which the agent sends back.
+func TestFirstClaimAttempt(t *testing.T) {
+	first := pendingTask("first")
+	first.UID = "u-first"
+	h := newHarness(t, first)
+	h.agentTask = "first"
+	h.server.Transcripts = &store.Memory{}
+	code, body := h.do("POST", "/v0/tasks/first/claim?resumable=true", "agent", nil)
+	if code != 200 || field(body, "attempt") != float64(0) || field(body, "from") != float64(0) {
+		t.Fatalf("claim: %d %v", code, body)
+	}
+	h.attempt = "0"
+	post := map[string]any{"from": 0, "items": []any{map[string]any{"type": "message", "role": "user", "parts": []any{map[string]any{"mediaType": "text/plain", "text": "brief"}}}}}
+	if code, body := h.do("POST", "/v0/tasks/first/items", "agent", post); code != 204 {
+		t.Errorf("post with attempt 0: %d %v", code, body)
+	}
+}
+
+// Once a restarted agent took a run up again, the calls of the process
+// before it are refused: its tool calls, transcript posts and finish
+// (E-184).
+func TestSuperseded(t *testing.T) {
+	running := pendingTask("running")
+	running.UID = "u-running"
+	running.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32), Attempts: 1}
+	h := newHarness(t, running)
+	h.agentTask = "running"
+	h.server.Transcripts = &store.Memory{}
+	post := map[string]any{"from": 0, "items": []any{map[string]any{"type": "message", "role": "user", "parts": []any{map[string]any{"mediaType": "text/plain", "text": "brief"}}}}}
+	// A run is taken up again only at the attempt the agent read.
+	for _, q := range []string{"", "&resume=0"} {
+		if code, body := h.do("POST", "/v0/tasks/running/claim?resumable=true"+q, "agent", nil); code != 409 {
+			t.Errorf("claim of the running task with %q: %d %v", q, code, body)
+		}
+	}
+	for _, tc := range []struct {
+		attempt, method, path string
+		body                  any
+		code                  int
+	}{
+		{"0", "GET", "/v0/apps", nil, 409},
+		{"", "GET", "/v0/apps", nil, 409},
+		{"0", "POST", "/v0/tasks/running/items", post, 409},
+		{"0", "POST", "/v0/tasks/running/finish", map[string]any{"result": "Done."}, 409},
+		{"1", "GET", "/v0/apps", nil, 200},
+		{"1", "POST", "/v0/tasks/running/items", post, 204},
+		{"1", "POST", "/v0/tasks/running/finish", map[string]any{"result": "Done."}, 200},
+	} {
+		h.attempt = tc.attempt
+		if code, body := h.do(tc.method, tc.path, "agent", tc.body); code != tc.code {
+			t.Errorf("%s %s with attempt %q: %d %v, want %d", tc.method, tc.path, tc.attempt, code, body, tc.code)
+		}
+	}
+	var got cellv1.Task
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "running"}, &got); err != nil || len(got.Status.Steps) != 1 {
+		t.Errorf("steps of the refused calls went in: %+v, %v", got.Status.Steps, err)
+	}
+	// A follow-up keeps the attempt: the first process stays fenced.
+	got.Status.Phase = cellv1.RunPending
+	if err := h.kube.Status().Update(context.Background(), &got); err != nil {
+		t.Fatal(err)
+	}
+	h.attempt = ""
+	if code, body := h.do("POST", "/v0/tasks/running/claim?resumable=true", "agent", nil); code != 200 || field(body, "attempt") != float64(1) {
+		t.Fatalf("follow-up claim: %d %v", code, body)
+	}
+	h.attempt = "0"
+	if code, body := h.do("POST", "/v0/tasks/running/items", "agent", map[string]any{"from": 1, "items": post["items"]}); code != 409 {
+		t.Errorf("post of the first process after a follow-up: %d %v", code, body)
 	}
 }

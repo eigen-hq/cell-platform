@@ -32,7 +32,7 @@ spec:
       openAPIV3Schema:
         description: |-
           Deploy is one way an app arrives, from what a person dropped in the box to
-          a running app (E-170): the API writes its spec, the operator its status.
+          a running app (E-186): the API writes its spec, the operator its status.
           It never writes an App: every install and update is a ChangeRequest.
         properties:
           apiVersion:
@@ -67,7 +67,7 @@ spec:
                 properties:
                   app:
                     description: App is the personal app to share with the company
-                      (E-177).
+                      (E-193).
                     maxLength: 40
                     type: string
                   appUID:
@@ -173,7 +173,7 @@ spec:
               start:
                 description: |-
                   Start is set once, by the API, when a person with the right starts
-                  it; for a personal deploy it is the decision (E-174).
+                  it; for a personal deploy it is the decision (E-190).
                 properties:
                   appUID:
                     description: |-
@@ -188,7 +188,7 @@ spec:
                     type: string
                   follows:
                     description: |-
-                      Follows is the deploy this one runs again (E-179): it updates the
+                      Follows is the deploy this one runs again (E-195): it updates the
                       app that deploy made, or installs it again when it is gone.
                     maxLength: 63
                     type: string
@@ -245,7 +245,7 @@ spec:
                 type: string
               credentials:
                 description: |-
-                  Credentials are what the manifest asks the person to enter (E-183),
+                  Credentials are what the manifest asks the person to enter (E-199),
                   each with whether it is set; never a value.
                 items:
                   properties:
@@ -296,7 +296,7 @@ spec:
                 description: |-
                   From names what holds the manifest a deploy run again compares with
                   while no change of its own is in place, taken once from the deploy it
-                  follows; one that ends with nothing to change names itself (E-179).
+                  follows; one that ends with nothing to change names itself (E-195).
                 properties:
                   change:
                     description: Change is a change, its manifest the one it put in

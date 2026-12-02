@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	// CredentialsNamespace holds what people enter for their apps (E-183):
+	// CredentialsNamespace holds what people enter for their apps (E-199):
 	// the API writes there and never reads, the operator reads and copies
 	// into the app's namespace.
 	CredentialsNamespace = "cell-credentials"

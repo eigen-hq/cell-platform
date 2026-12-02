@@ -43,6 +43,24 @@ type TaskSpec struct {
 	// +kubebuilder:validation:MaxLength=65536
 	Input     string    `json:"input,omitempty"`
 	Requester Requester `json:"requester"`
+	// Agent is the only agent that may take the task: the one a caller
+	// addressed over A2A (E-145). Empty lets any agent that takes such
+	// tasks claim it.
+	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$`
+	Agent string `json:"agent,omitempty"`
+	// Parent is the task whose agent asked for this one (E-165).
+	// +kubebuilder:validation:MaxLength=253
+	Parent string `json:"parent,omitempty"`
+	// Ancestors are the agents of the tasks above this one, the nearest
+	// last: a call is allowed only if each of them may make it too.
+	// +kubebuilder:validation:MaxItems=3
+	// +kubebuilder:validation:items:MaxLength=30
+	Ancestors []string `json:"ancestors,omitempty"`
+	// Effort is how hard the agent works on the task: how long the model
+	// reasons, how many model calls it gets and how much it checks. Empty
+	// is high. A child task gets its parent's (E-167).
+	// +kubebuilder:validation:Enum=low;medium;high
+	Effort string `json:"effort,omitempty"`
 }
 
 type TaskStatus struct {
@@ -59,6 +77,14 @@ type TaskStatus struct {
 	// serves them.
 	// +kubebuilder:validation:MaxItems=200
 	Steps []TaskStep `json:"steps,omitempty"`
+	// From is the position in the task's transcript where the current run
+	// starts: an agent that restarts takes the run up again from there
+	// (E-184).
+	// +kubebuilder:validation:Minimum=0
+	From *int32 `json:"from,omitempty"`
+	// Attempts counts how often an agent took a run of the task up again
+	// after it restarted (E-184), over the task's life.
+	Attempts int32 `json:"attempts,omitempty"`
 	// Result is the agent's answer: the cause it found and what it
 	// proposed, or why it could not. With an Answer it is the answer as
 	// plain text.
@@ -80,6 +106,51 @@ type TaskStatus struct {
 	// records it as it accepts the receipt, and a later answer or reply
 	// leaves it.
 	Received map[string]string `json:"received,omitempty"`
+	// Runs are the task's ended runs, oldest first: a reply to an answered
+	// task starts a new run, and A2A shows each run as a task of its own
+	// (E-145). Only the last MaxRuns are kept.
+	// +kubebuilder:validation:MaxItems=20
+	Runs []TaskRun `json:"runs,omitempty"`
+}
+
+// MaxRuns is the most ended runs a task keeps (status.runs MaxItems).
+const MaxRuns = 20
+
+// TaskRun is how one run of a task ended.
+type TaskRun struct {
+	// +kubebuilder:validation:Minimum=1
+	Number     int32        `json:"number"`
+	Phase      RunPhase     `json:"phase"`
+	Stopped    bool         `json:"stopped,omitempty"`
+	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
+	// Result is the start of the run's result.
+	// +kubebuilder:validation:MaxLength=4096
+	Result string `json:"result,omitempty"`
+}
+
+// Run is the number of the task's current run, from 1.
+func (s *TaskStatus) Run() int32 {
+	if len(s.Runs) == 0 {
+		return 1
+	}
+	return s.Runs[len(s.Runs)-1].Number + 1
+}
+
+// EndRun keeps how the current run ended before a reply starts the next:
+// a run that waits for input goes on instead. It drops the oldest run past
+// MaxRuns.
+func (s *TaskStatus) EndRun() {
+	if s.Phase != RunSucceeded && s.Phase != RunFailed {
+		return
+	}
+	result := []rune(s.Result)
+	if len(result) > 4096 {
+		result = result[:4096]
+	}
+	s.Runs = append(s.Runs, TaskRun{Number: s.Run(), Phase: s.Phase, Stopped: s.Stopped != nil, FinishedAt: s.FinishedAt, Result: string(result)})
+	if len(s.Runs) > MaxRuns {
+		s.Runs = s.Runs[len(s.Runs)-MaxRuns:]
+	}
 }
 
 // MaxSteps is the most steps a task holds (status.steps MaxItems): it
@@ -107,6 +178,59 @@ type TaskAnswer struct {
 	// Receipt is the agent's verdict on a change the task proposed, once
 	// the change ended (E-109).
 	Receipt *TaskReceipt `json:"receipt,omitempty"`
+	// Blocks show readings of the task's steps with the console's own
+	// components (E-126).
+	// +kubebuilder:validation:MaxItems=6
+	Blocks []TaskBlock `json:"blocks,omitempty"`
+	// Affected, Healthy and Unchecked are the scope of the answer: what
+	// the problem touches, what the agent checked and found healthy, and
+	// what it did not check (E-173).
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=200
+	Affected []string `json:"affected,omitempty"`
+	// +kubebuilder:validation:MaxItems=8
+	Healthy []TaskChecked `json:"healthy,omitempty"`
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=200
+	Unchecked []string `json:"unchecked,omitempty"`
+}
+
+// TaskChecked is one thing the agent checked and found healthy, with the
+// steps of the task whose results show it.
+type TaskChecked struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=200
+	What string `json:"what"`
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:items:Minimum=1
+	Steps []int32 `json:"steps,omitempty"`
+}
+
+// TaskBlock is one component of the answer in the A2UI shape: an id, the
+// component from the catalog and its properties. It shows what one step
+// of the task read; the console reads it again with the viewer's rights.
+type TaskBlock struct {
+	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]{0,31}$`
+	ID string `json:"id"`
+	// +kubebuilder:validation:Enum=UsageChart;AppState;Containers;LogExcerpt;Events;Change
+	Component string `json:"component"`
+	// Step is the number of the step (from 1) whose reading the block shows.
+	// +kubebuilder:validation:Minimum=1
+	Step int32 `json:"step"`
+	// +kubebuilder:validation:MaxLength=120
+	Title string `json:"title,omitempty"`
+	// Figure is what a UsageChart draws.
+	// +kubebuilder:validation:Enum=memory;cpu
+	Figure string `json:"figure,omitempty"`
+	// Container narrows Containers to one container.
+	// +kubebuilder:validation:MaxLength=63
+	Container string `json:"container,omitempty"`
+	// Find marks the lines of a LogExcerpt or the events of Events that
+	// contain it.
+	// +kubebuilder:validation:MaxLength=200
+	Find string `json:"find,omitempty"`
 }
 
 // TaskReceipt says whether a change did what the agent proposed it for:
@@ -164,6 +288,13 @@ type TaskStep struct {
 	// Call is the method and path (with query) of the API call.
 	// +kubebuilder:validation:MaxLength=1024
 	Call string `json:"call"`
+	// Code is the HTTP status the API answered the call with; 0 while it
+	// serves the call.
+	Code int32 `json:"code,omitempty"`
+	// Key names a change call within the run's transcript, so the API
+	// refuses to run it twice when the agent restarts (E-184).
+	// +kubebuilder:validation:MaxLength=64
+	Key string `json:"key,omitempty"`
 }
 
 // +kubebuilder:object:root=true

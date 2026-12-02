@@ -87,6 +87,39 @@ var migrations = []string{
 	create index actions_started on actions (started_at desc, id desc)`,
 	`alter table actions drop constraint actions_actor_kind_check,
 		add constraint actions_actor_kind_check check (actor_kind in ('person', 'agent', 'operator', 'machine'))`,
+	`create table context_entries (
+		id bigint generated always as identity primary key,
+		title text not null check (char_length(title) between 1 and 200),
+		body text not null default '' check (octet_length(body) <= 20000),
+		ref text not null default '',
+		app text not null default '',
+		owner text not null,
+		readers text[] not null check (cardinality(readers) <= 50),
+		created_at timestamptz not null default now(),
+		updated_at timestamptz not null default now(),
+		search tsvector generated always as (setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('simple', body), 'B')) stored);
+	create index context_entries_search on context_entries using gin (search);
+	create index context_entries_readers on context_entries using gin (readers)`,
+	// The owner is the account's id; an entry from before has none, so its
+	// readers still read it and nobody changes it.
+	`alter table context_entries add column owner_id text not null default '';
+	alter table context_entries alter column owner_id drop default;
+	alter table context_entries add constraint context_entries_owner_id_check check (owner_id <> '') not valid`,
+	// One row per model call of an agent, at the transcript position its
+	// turn starts at (E-169).
+	`create table model_usage (
+		task text not null,
+		seq integer not null,
+		agent text not null,
+		model text not null,
+		input_tokens bigint not null check (input_tokens >= 0),
+		output_tokens bigint not null check (output_tokens >= 0),
+		at timestamptz not null default now(),
+		primary key (task, seq));
+	create index model_usage_at on model_usage (at)`,
+	// A turn made again after the agent restarted counts anew (E-184).
+	`alter table model_usage add column call_id text not null default '';
+	alter table model_usage drop constraint model_usage_pkey, add primary key (task, seq, call_id)`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
@@ -447,6 +480,8 @@ type Memory struct {
 	items   map[string][]Item
 	notes   []Note
 	actions []Action
+	entries []ContextEntry
+	usage   []Usage
 	ids     int64
 }
 

@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-// The source artifact (E-172): a tar+gzip of a checkout or an upload as the
+// The source artifact (E-188): a tar+gzip of a checkout or an upload as the
 // one layer of an OCI artifact, with the empty config.
 const (
 	SourceType  = "application/vnd.cell.source.v1"

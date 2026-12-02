@@ -2,29 +2,37 @@
 // platform API (/v0/*) from the made-up cell in data.ts and signs the page in
 // with a token that is no token, so design work needs no cluster. Reads are
 // complete; of the writes only a decision on a change, starting or stopping
-// a task and the steps of a deploy are played, in memory. Every other write
-// says so.
+// a task, the steps of a deploy, signing out assistants, sharing knowledge,
+// the mailboxes, outside agents and tools and a new backup target are played,
+// in memory. Every other write says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isIPv6 } from "node:net";
 import type { Plugin } from "vite";
+import { bytes, storedBody, trimSpace } from "../src/lib/text.ts";
 import { cell, usage, type Cell } from "./data.ts";
+import type { components } from "../src/lib/api/schema";
 
-const role = process.env.MOCK_ROLE === "viewer" ? "viewer" : "admin";
-const me = { username: role === "admin" ? "anna" : "paul", role, groups: [role === "admin" ? "cell-admins" : "cell-viewers"] };
+type S = components["schemas"];
+
+// MOCK_ROLE=viewer or none (a person without a console role) signs in as such.
+const people = { admin: { username: "anna", groups: ["cell-admins", "engineering"] }, viewer: { username: "paul", groups: ["cell-viewers"] }, none: { username: "lea", groups: ["finance"] } };
+const role = (["viewer", "none"] as const).find((r) => r === process.env.MOCK_ROLE) ?? "admin";
+const me = { ...people[role], role };
 
 // The token the console's login would have stored. It expires never and was
 // "obtained" long ago, so the client neither logs in nor treats it as new.
 const signedIn = `sessionStorage.setItem("cell.tokens", JSON.stringify({ access: "mock", idToken: "", expires: 8.64e15, obtained: 0 }));`;
 
-class Refused extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
+export class Refused extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
     super(message);
+    this.status = status;
   }
 }
 
 let state: Cell | undefined;
+let assistants = 2; // signed in with the person's account (E-140)
 const streams = new Set<ServerResponse>();
 const tell = (e: object) => streams.forEach((s) => s.write(`data: ${JSON.stringify(e)}\n\n`));
 
@@ -34,14 +42,207 @@ function find<T extends { name: string }>(list: T[], name: string, what: string)
   return hit;
 }
 
-function answer(c: Cell, method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): unknown {
-  const [, , a, b, d] = path.split("/").map(decodeURIComponent); // /v0/<a>/<b>/<d>
+// What a person reads of the shared knowledge (E-147); the mock knows no
+// team's department.
+const readable = (e: Cell["context"][number]) => e.owner === me.username || e.readers.some((r) => r === "*" || r === `user:id-${me.username}` || (r.startsWith("group:") && me.groups.includes(r.slice(6))));
+// A person reader is user:<account id>, here id-<username>, named in names;
+// one whose account is gone is left out (E-161).
+function asRead(e: Cell["context"][number], c: Cell) {
+  const names: Record<string, string> = {};
+  for (const u of c.users) names[`user:id-${u.username}`] = u.username;
+  const readers = e.readers.filter((r) => !r.startsWith("user:") || names[r]);
+  const named = Object.fromEntries(readers.filter((r) => names[r]).map((r) => [r, names[r]]));
+  return { ...e, readers, ...(Object.keys(named).length ? { names: named } : {}), mine: e.owner === me.username };
+}
+// Ids only grow, as the database's: past the highest ever given.
+let lastEntry = 0;
+const seen = (c: Cell) => (lastEntry = Math.max(lastEntry, ...c.context.map((x) => +x.id)));
+const fields = ["title", "body", "ref", "app", "readers"];
+const APP = /^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/;
+// Go's url.Parse (1.27), as far as the API's check of a ref needs it:
+// whether an http or https URL parses with a host.
+const hostByte = /[\w\-.~!$&'()*+,;=:[\]<>"]/;
+function unescape(s: string, mode: "host" | "zone" | "other") {
+  let out = "";
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "%") {
+      const hex = s.slice(i + 1, i + 3);
+      if (!/^[0-9a-f]{2}$/i.test(hex)) return null;
+      const v = parseInt(hex, 16);
+      if (mode === "host" && v < 0x80 && hex !== "25") return null;
+      if (mode === "zone" && hex !== "25" && v !== 0x20 && !hostByte.test(String.fromCharCode(v))) return null;
+      out += String.fromCharCode(v);
+      i += 3;
+    } else {
+      if (mode !== "other" && s.charCodeAt(i) < 0x80 && !hostByte.test(s[i])) return null;
+      out += s[i++];
+    }
+  }
+  return out;
+}
+function goHost(host: string) {
+  const open = host.lastIndexOf("[");
+  if (open > 0) return false;
+  if (open === 0) {
+    const close = host.lastIndexOf("]");
+    if (close < 0 || !/^(:\d*)?$/.test(host.slice(close + 1))) return false;
+    const name = host.slice(1, close);
+    const zone = name.indexOf("%25");
+    const parts = zone < 0 ? [unescape(name, "host")] : [unescape(name.slice(0, zone), "host"), unescape(name.slice(zone), "zone")];
+    if (parts.includes(null)) return false;
+    // netip.ParseAddr: an IPv6 address and, after the first %, a zone that is not empty.
+    const [addr, ...zoneName] = parts.join("").split("%");
+    return isIPv6(addr) && (!zoneName.length || zoneName.join("%") !== "");
+  }
+  const colon = host.indexOf(":");
+  return (colon < 0 || /^:\d*$/.test(host.slice(colon))) && unescape(host, "host") !== null;
+}
+export function goRef(ref: string) {
+  const [raw, ...fragment] = ref.split("#");
+  const scheme = /^([a-z][a-z0-9+\-.]*):/i.exec(raw);
+  if (/[\x00-\x1f\x7f]/.test(raw) || unescape(fragment.join("#"), "other") === null || !scheme || !/^https?$/i.test(scheme[1])) return false;
+  const rest = raw.slice(scheme[0].length).split("?")[0];
+  if (!rest.startsWith("//")) return false;
+  const [authority, path] = [rest.slice(2).split("/")[0], rest.slice(2).replace(/^[^/]*/, "")];
+  const at = authority.lastIndexOf("@");
+  const [user, host] = [authority.slice(0, Math.max(at, 0)), authority.slice(at + 1)];
+  return host !== "" && goHost(host) && /^[\w\-.~!$&'()*+,;=%@:]*$/.test(user) && unescape(user, "other") !== null && unescape(path, "other") !== null;
+}
+
+// The fields a person writes, checked as the API checks them; the rest is
+// the platform's. JSON null is no value, as in Go.
+function written(x: Record<string, unknown>, c: Cell, kept: string[] = []) {
+  const s = (k: string) => (typeof x[k] === "string" ? x[k] : "");
+  const [title, body, ref, app] = [trimSpace(s("title")), storedBody(s("body")), trimSpace(s("ref")), s("app")];
+  const readers: unknown[] = [...new Set(Array.isArray(x.readers) ? x.readers : [])];
+  const refused = (
+    [
+      [Object.keys(x).some((k) => !fields.includes(k)), `only ${fields.join(", ")} are written`],
+      [fields.some((k) => x[k] != null && (k === "readers" ? !Array.isArray(x[k]) : typeof x[k] !== "string")), "readers is a list, the other fields text"],
+      [!title || [...title].length > 200 || /[\x00-\x1f]/.test(title), "title: 1 to 200 characters on one line"],
+      [bytes(body) > 20000, "body: at most 20000 bytes; link a longer document by ref"],
+      [!!ref && (bytes(ref) > 2048 || !goRef(ref)), "ref: an http or https URL of at most 2048 bytes"],
+      [!body && !ref, "an entry needs a body, a ref or both"],
+      [!!app && !APP.test(app), `app ${app} is no app name`],
+      [readers.length > 50 || readers.some((r) => typeof r !== "string" || !/^(\*|(group|user):[^\x00-\x1f\x7f]{1,150})$/u.test(r)), "readers: *, group:<name> or user:<username>, at most 50"],
+    ] as const
+  ).find(([bad]) => bad);
+  if (refused) throw new Refused(400, refused[1]);
+  // A person kept as read stays that account; one added is named by username.
+  const accounts = (readers as string[]).map((r) => {
+    if (!r.startsWith("user:") || kept.includes(r)) return r;
+    if (!c.users.some((u) => u.username === r.slice(5))) throw new Refused(400, `reader ${r}: there is no person ${r.slice(5)}`);
+    return `user:id-${r.slice(5)}`;
+  });
+  return { title, readers: [...new Set(accounts)].sort(), ...(body ? { body } : {}), ...(ref ? { ref } : {}), ...(app ? { app } : {}) };
+}
+
+// What the API opens to an account without a console role.
+const noRole = `${me.username} is in none of the groups cell-viewers, cell-auditors, cell-managers, cell-admins: ask an admin for access`;
+const openToAll = ["GET whoami", "GET me/:name", "DELETE me/:name", "GET context", "POST context", "GET context/:name", "PUT context/:name", "DELETE context/:name"];
+
+/** An RFC 3339 instant as Go reads a time.Time: its milliseconds since 1970 and a key that is equal for the same instant at any precision; undefined if it is none. */
+function instant(t: unknown) {
+  const m = typeof t === "string" ? /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)(?:\.(\d+))?(?:Z|([+-])(\d\d):(\d\d))$/.exec(t) : null;
+  if (!m) return undefined;
+  const [y, mo, d, h, mi, s, , , zh, zm] = m.slice(1).map(Number);
+  const at = new Date(0);
+  at.setUTCFullYear(y, mo - 1, d);
+  at.setUTCHours(h, mi, s);
+  // A field out of range (February 30, 24:00, second 60) rolls over in a Date; Go refuses it.
+  if (at.getUTCFullYear() !== y || at.getUTCMonth() !== mo - 1 || at.getUTCDate() !== d || at.getUTCHours() !== h || at.getUTCMinutes() !== mi || at.getUTCSeconds() !== s || zh > 23 || zm > 59) return undefined;
+  const offset = m[8] ? (m[8] === "-" ? -1 : 1) * (zh * 60 + zm) * 60000 : 0;
+  const [whole, fraction] = [at.getTime() - offset, (m[7] ?? "").replace(/0+$/, "")];
+  return { ms: whole + Number(fraction.slice(0, 3).padEnd(3, "0")), key: `${whole}.${fraction}` };
+}
+
+function limit(v: string) {
+  if (!/^[+-]?\d+$/.test(v) || +v < 1 || +v > 20) throw new Refused(400, "limit: 1 to 20");
+  return +v;
+}
+
+// The i-th line of a made-up log: requests, now and then a slow one;
+// Vaultwarden fails at its config, the run before a crash ends in it.
+const pages = ["/", "/login", "/api/v1/status", "/assets/app.js", "/index.php/apps/files"];
+function logLine(app: string, t: number, i: number, previous: boolean): string {
+  const ts = new Date(t).toISOString();
+  if (app === "vaultwarden")
+    return i % 4 === 3
+      ? `${ts} ERROR [vaultwarden::config] Error loading config: ADMIN_TOKEN is plain text. Since 1.36 it must be an Argon2 PHC string; hash it with 'vaultwarden hash' and set the result. at src/config.rs:1182 in vaultwarden::config::Config::load <- vaultwarden::main <- core::ops::function::FnOnce::call_once`
+      : `${ts} INFO  [rocket::server] GET /alive answered 500 in ${2 + (i % 5)} ms`;
+  if (previous) return i === 39 ? `${ts} FATAL php-fpm child 2211 exited on signal 9 (SIGKILL) after 61.2 s` : `${ts} WARN  preview generator holds ${380 + i * 3} MiB`;
+  return i % 9 === 8 ? `${ts} WARN  slow request ${600 + ((i * 37) % 400)} ms GET ${pages[i % pages.length]}` : `${ts} INFO  request served 200 GET ${pages[i % pages.length]} in ${8 + ((i * 13) % 40)} ms`;
+}
+
+// A usage span ends at end, or now.
+const end = (q: URLSearchParams) => (q.get("end") ? Date.parse(q.get("end")!) : Date.now());
+
+export function answer(c: Cell, method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): unknown {
+  const parts = path.split("/");
+  // The API has no route with an empty part or past /v0/<a>/<b>/<d>/<e>/<f>: /v0/context/7/ is none.
+  if (parts.length > 7 || parts.slice(1).includes("")) throw new Refused(404, `No route ${method} ${path}.`);
+  const [, , a, b, d, e, f] = parts.map(decodeURIComponent); // /v0/<a>/<b>/<d>/<e>/<f>
   const now = new Date().toISOString();
   // models/usage is the one path whose second part is no name.
-  const key = `${method} ${[a, b && (a === "models" ? b : ":name"), d].filter(Boolean).join("/")}`;
+  const key = `${method} ${[a, b && (a === "models" ? b : ":name"), d, e, f && ":id"].filter(Boolean).join("/")}`;
+  if (role === "none" && !openToAll.includes(key)) throw new Refused(403, noRole);
   switch (key) {
     case "GET whoami":
       return me;
+    case "GET me/:name":
+      return { signedIn: assistants };
+    case "DELETE me/:name": {
+      const signedOut = assistants;
+      assistants = 0;
+      return { signedOut };
+    }
+    case "GET agents":
+      return c.agents;
+    case "PATCH agents/:name": {
+      const { paused } = body as { paused?: unknown };
+      if (typeof paused !== "boolean") throw new Refused(400, "paused: true or false");
+      const a = find(c.agents, b!, "agent");
+      if (paused) a.paused = true;
+      else delete a.paused;
+      return a;
+    }
+    case "GET remote-agents":
+      return c.remoteAgents;
+    case "PUT remote-agents/:name": {
+      const { url, description = "", agents = [], token } = body as { url?: unknown; description?: unknown; agents?: unknown; token?: unknown };
+      if (typeof url !== "string" || !url.startsWith("https://") || typeof description !== "string" || !Array.isArray(agents) || (token !== undefined && typeof token !== "string"))
+        throw new Refused(400, "url: the agent's A2A endpoint, https; description, agents and token as the API takes them");
+      const i = c.remoteAgents.findIndex((r) => r.name === b);
+      const old = c.remoteAgents[i];
+      // No token keeps the saved one while the URL stays; an empty one drops it.
+      const r = { name: b!, url, description, agents: agents.map(String), credential: token === undefined ? !!old?.credential && old.url === url : token !== "" };
+      if (i < 0) c.remoteAgents.push(r);
+      else c.remoteAgents[i] = r;
+      return r;
+    }
+    case "DELETE remote-agents/:name":
+      c.remoteAgents.splice(c.remoteAgents.indexOf(find(c.remoteAgents, b!, "remote agent")), 1);
+      return undefined;
+    case "GET mcp-servers":
+      return c.mcpServers;
+    case "PUT mcp-servers/:name": {
+      const { url, description = "", agents = [], readOnly = [], token, version = "" } = body as { url?: unknown; description?: unknown; agents?: unknown; readOnly?: unknown; token?: unknown; version?: unknown };
+      if (typeof url !== "string" || !url.startsWith("https://") || typeof description !== "string" || !Array.isArray(agents) || !Array.isArray(readOnly) || (token !== undefined && typeof token !== "string"))
+        throw new Refused(400, "url: the server's MCP endpoint, https; description, agents, readOnly and token as the API takes them");
+      const i = c.mcpServers.findIndex((r) => r.name === b);
+      const old = c.mcpServers[i];
+      if (version !== (old?.version ?? "")) throw new Refused(409, `MCP server ${b} changed meanwhile: read it again and change what it says now`);
+      const r = { name: b!, url, description, agents: agents.map(String), readOnly: readOnly.map(String), credential: token === undefined ? !!old?.credential && old.url === url : token !== "", version: String(Number(old?.version ?? 0) + 1) };
+      if (i < 0) c.mcpServers.push(r);
+      else c.mcpServers[i] = r;
+      return r;
+    }
+    case "DELETE mcp-servers/:name":
+      c.mcpServers.splice(c.mcpServers.indexOf(find(c.mcpServers, b!, "MCP server")), 1);
+      return undefined;
+    case "GET mcp-servers/:name/tools":
+      find(c.mcpServers, b!, "MCP server");
+      return { tools: c.mcpTools[b!] ?? [] };
     case "GET apps":
       return c.apps;
     case "GET apps/:name":
@@ -53,17 +254,19 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
     case "GET apps/:name/pods":
       return c.pods[b!] ?? [];
     case "GET apps/:name/logs":
-      return Array.from({ length: 40 }, (_, i) => `${new Date(Date.now() - (40 - i) * 7000).toISOString()} ${i % 9 === 8 ? "WARN  slow request 812 ms GET /index.php/apps/files" : "INFO  request served 200"}`).join("\n");
+      return Array.from({ length: 40 }, (_, i) => logLine(b!, Date.now() - (40 - i) * 7000, i, query.get("previous") === "true")).join("\n");
     case "GET apps/:name/usage":
-      return usage(Date.now(), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
+      return usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
     case "GET nodes":
       return c.nodes;
     case "GET nodes/:name/usage": {
       const n = find(c.nodes, b!, "machine");
-      return usage(Date.now(), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);
+      return usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);
     }
     case "GET changes":
       return c.changes.filter((x) => !query.get("app") || x.app === query.get("app"));
+    case "GET changes/:name":
+      return find(c.changes, b!, "change");
     case "GET tasks":
       return c.tasks;
     case "GET tasks/:name":
@@ -84,6 +287,16 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
       return c.models;
     case "GET models/usage":
       return c.modelsUsage;
+    case "GET models/prices":
+      return c.modelPrices;
+    case "GET models/budget":
+      return c.modelsBudget;
+    case "PUT models/budget": {
+      // The mock checks nothing; the spend stays.
+      const { currency, monthly = 0, agents = {}, prices = {} } = body as S["ModelsBudget"];
+      c.modelsBudget = { currency, monthly, agents, prices, spent: c.modelsBudget.spent };
+      return c.modelsBudget;
+    }
     case "GET backup-target":
       return c.backupTarget;
     case "GET security":
@@ -170,7 +383,78 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
         delete deploy.question;
         deploy.history.push({ stage: "Start", at: now, note: "Credentials entered." });
       }
-      return null;
+      return undefined;
+    }
+    // ponytail: every word must start a word of the title or text; the
+    // mock knows no phrases, or and ranking.
+    case "GET context": {
+      const [q, app] = [query.get("q") ?? "", query.get("app") ?? ""];
+      if ([...q].length > 500) throw new Refused(400, "q: at most 500 characters of UTF-8");
+      if (app && !APP.test(app)) throw new Refused(400, `app ${app} is no app name`);
+      const most = limit(query.get("limit") || "10");
+      const words = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+      const asked = words(q);
+      return c.context
+        .filter(readable)
+        .filter((e) => !app || e.app === app)
+        .filter((e) => asked.every((w) => words(`${e.title} ${e.body ?? ""}`).some((h) => h.startsWith(w))))
+        .slice(0, most)
+        .map(({ body, ...e }) => ({ ...asRead(e, c), ...(asked.length && body ? { snippet: body.split("\n")[0] } : {}) }));
+    }
+    case "GET context/:name": {
+      const e = c.context.find((x) => x.id === b && readable(x));
+      if (!e) throw new Refused(404, `There is no entry ${b} that ${me.username} may read.`);
+      return asRead(e, c);
+    }
+    case "POST context": {
+      seen(c);
+      const e = { id: String(++lastEntry), owner: me.username, createdAt: now, updatedAt: now, ...written(body, c) };
+      c.context.unshift(e);
+      return asRead(e, c);
+    }
+    case "PUT context/:name":
+    case "DELETE context/:name": {
+      const i = c.context.findIndex((e) => e.id === b && e.owner === me.username);
+      seen(c);
+      if (i < 0) throw new Refused(404, `No entry ${b} of ${me.username}: only its owner changes an entry.`);
+      if (method === "DELETE") return void c.context.splice(i, 1);
+      const { updatedAt, ...change } = body;
+      // Go's zero time counts as none.
+      const at = instant(updatedAt);
+      if (!at || at.key === instant("0001-01-01T00:00:00Z")?.key) throw new Refused(400, "updatedAt: when the entry was last changed, as read");
+      if (at.key !== instant(c.context[i].updatedAt)?.key) throw new Refused(409, `the entry changed since it was read: ${b}: read it again and change what it says now`);
+      const fresh = written(change, c, c.context[i].readers);
+      const { id, owner, createdAt } = c.context[i];
+      // The version moves on, also when the clock repeats or goes back.
+      const next = new Date(Math.max(Date.parse(now), at.ms + 1)).toISOString();
+      return asRead((c.context[i] = { id, owner, createdAt, updatedAt: next, ...fresh }), c);
+    }
+    case "GET mailboxes":
+      return c.mailboxes;
+
+    case "POST users/:name/mailbox": {
+      const u = c.users.find((x) => x.username === b);
+      if (!u) throw new Refused(404, `no person "${b}"`);
+      if (c.mailboxes.mailboxes.some((m) => m.name === b)) throw new Refused(409, "the mailbox exists already");
+      const m = { name: b!, address: `${b}@${c.mailboxes.domain}`, description: u.name, created: now, used: 0, person: "active" as const, passwords: [] };
+      c.mailboxes.mailboxes = [...c.mailboxes.mailboxes, m].sort((x, y) => x.name.localeCompare(y.name));
+      return m;
+    }
+    case "DELETE users/:name/mailbox":
+      find(c.mailboxes.mailboxes, b!, "mailbox");
+      c.mailboxes.mailboxes = c.mailboxes.mailboxes.filter((m) => m.name !== b);
+      return undefined;
+    case "POST users/:name/mailbox/passwords": {
+      const m = find(c.mailboxes.mailboxes, b!, "mailbox");
+      const p = { id: String(Date.now()), description: String(body.description ?? ""), created: now };
+      m.passwords.push(p);
+      return { ...p, secret: "mock-" + Math.random().toString(36).slice(2, 18) };
+    }
+    case "DELETE users/:name/mailbox/passwords/:id": {
+      const m = find(c.mailboxes.mailboxes, b!, "mailbox");
+      if (!m.passwords.some((p) => p.id === f)) throw new Refused(404, "no such mailbox or password");
+      m.passwords = m.passwords.filter((p) => p.id !== f);
+      return undefined;
     }
 
     case "POST changes/:name/approve":
@@ -178,7 +462,8 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
       const change = find(c.changes, b!, "change");
       if (change.phase !== "WaitingForApproval") throw new Refused(409, `${b} does not wait for a decision.`);
       const approved = d === "approve";
-      change.approval = { ...change.approval, decision: approved ? "Approved" : "Rejected", by: me.username, at: now };
+      const reason = approved ? "" : String(body.reason ?? "").trim();
+      change.approval = { ...change.approval, decision: approved ? "Approved" : "Rejected", by: me.username, at: now, ...(reason ? { reason } : {}) };
       change.phase = approved ? "Succeeded" : "Rejected";
       change.startedAt = approved ? now : null;
       change.finishedAt = now;
@@ -203,17 +488,43 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
         reply: null,
         stopped: null,
         steps: [{ at: now, call: "GET /v0/apps" }],
+        attempt: 0,
       };
       c.tasks.unshift(task);
       tell({ type: "ADDED", kind: "Task", name: task.name, phase: task.phase });
       return task;
     }
+    case "PUT backup-target": {
+      // Checked for a few seconds, then in use; the mock checks nothing.
+      if (c.backupTarget.check?.state === "checking") throw new Refused(409, "a backup target is being checked; wait for its result");
+      const q = body as S["BackupTargetRequest"];
+      const type = q.type ?? "s3";
+      const port = q.port ?? (type === "sftp" ? 22 : 445);
+      const root = [type === "s3" ? q.bucket : type === "smb" ? q.share : "", q.prefix || c.backupTarget.prefix].filter(Boolean).join("/");
+      const where = type === "sftp" || type === "smb" ? `${type}://${q.host}:${port}/${root}` : `${(q.endpoint ?? "").replace(/\/$/, "")}/${root}`;
+      const check = { state: "checking" as const, target: where, at: now, by: me.username };
+      c.backupTarget = { ...c.backupTarget, check };
+      setTimeout(() => {
+        const t: S["BackupTarget"] = { configured: true, kind: type, where, prefix: q.prefix || c.backupTarget.prefix };
+        if (type === "s3") Object.assign(t, { endpoint: q.endpoint, region: q.region ?? "us-east-1", bucket: q.bucket, accessKey: q.accessKey });
+        else Object.assign(t, { endpoint: q.endpoint, host: q.host, port: type === "webdav" ? undefined : port, user: q.user, share: q.share, domain: q.domain, vendor: q.vendor });
+        if (type === "sftp") t.hostKeys = ["ssh-ed25519 SHA256:pUQ4gk2Hn3mXxL3W8nX5vE0dYp9n1VQ6xqzK2mR7cJo", "ecdsa-sha2-nistp256 SHA256:Bq2m7xW0yJ4Vh1t8LkE3sZ9rN6cU5aP2dG7fQ0iHwXk"];
+        c.backupTarget = { ...t, check: { ...check, state: "passed", at: new Date().toISOString() } };
+      }, 4000);
+      return c.backupTarget;
+    }
     case "POST tasks/:name/stop": {
       const task = find(c.tasks, b!, "task");
-      task.phase = "Failed";
-      task.finishedAt = now;
-      task.stopped = { by: me.username, at: now };
-      tell({ type: "MODIFIED", kind: "Task", name: task.name, phase: task.phase });
+      // As the API: the tasks it asked for stop with it, down to the last (E-170).
+      const stop = (t: typeof task) => {
+        if (t.phase === "Succeeded" || t.phase === "Failed") return;
+        t.phase = "Failed";
+        t.finishedAt = now;
+        t.stopped = { by: me.username, at: now };
+        tell({ type: "MODIFIED", kind: "Task", name: t.name, phase: t.phase });
+        c.tasks.filter((x) => x.parent === t.name).forEach(stop);
+      };
+      stop(task);
       return task;
     }
   }
@@ -221,11 +532,23 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
   throw new Refused(501, `The mock cell plays no ${method} ${path}. Use a real cell (make cell-up) for this.`);
 }
 
-async function json(req: IncomingMessage): Promise<Record<string, unknown>> {
+export async function json(req: IncomingMessage): Promise<Record<string, unknown>> {
+  req.setEncoding("utf8"); // a character split across chunks stays whole
   let raw = "";
   for await (const chunk of req) raw += chunk;
-  return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+  // As Go's decoder: null is an empty object; anything else not an object is refused.
+  let v: unknown = null;
+  try {
+    v = raw ? JSON.parse(raw) : null;
+  } catch (e) {
+    throw new Refused(400, `The body is no JSON: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (v !== null && (typeof v !== "object" || Array.isArray(v))) throw new Refused(400, "The body is no JSON object.");
+  return (v ?? {}) as Record<string, unknown>;
 }
+
+// The path as sent: URL parsing would resolve %2e segments the API refuses.
+export const rawPath = (url = "/") => url.split(/[?#]/)[0];
 
 export function mock(): Plugin {
   return {
@@ -234,10 +557,17 @@ export function mock(): Plugin {
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
         const url = new URL(req.url ?? "/", "http://mock");
-        if (!url.pathname.startsWith("/v0/")) return next();
+        const path = rawPath(req.url);
+        if (!path.startsWith("/v0/")) return next();
         // The cell's domain is the one the console was opened on, as on a real cell.
         state ??= cell(Date.now(), (req.headers.host ?? "localhost").replace(/:\d+$/, "").replace(/^console\./, ""));
-        if (url.pathname === "/v0/events") {
+        const send = (status: number, body: unknown) => {
+          const text = typeof body === "string";
+          res.writeHead(status, { "Content-Type": text ? "text/plain; charset=utf-8" : "application/json" });
+          res.end(text ? body : JSON.stringify(body));
+        };
+        if (path === "/v0/events") {
+          if (role === "none") return send(403, { error: noRole });
           res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
           res.write(": connected\n\n");
           streams.add(res);
@@ -245,23 +575,46 @@ export function mock(): Plugin {
           req.on("close", () => (clearInterval(beat), streams.delete(res)));
           return;
         }
-        const send = (status: number, body: unknown) => {
-          const text = typeof body === "string";
-          res.writeHead(status, { "Content-Type": text ? "text/plain; charset=utf-8" : "application/json" });
-          res.end(text ? body : JSON.stringify(body));
-        };
+        // A followed log: its end, then a new line every second or two. Like
+        // the API (after 15 minutes), it ends after a while: here 90 seconds.
+        const logs = /^\/v0\/apps\/([^/]+)\/logs$/.exec(path);
+        if (logs && url.searchParams.get("follow") === "true") {
+          const app = decodeURIComponent(logs[1]!);
+          res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache" });
+          const n = Math.min(40, Number(url.searchParams.get("tail") ?? 40));
+          let i = 0;
+          for (; i < n; i++) res.write(logLine(app, Date.now() - (n - i) * 7000, i, false) + "\n");
+          const next = () => (beat = setTimeout(() => (res.write(logLine(app, Date.now(), i++, false) + "\n"), next()), 700 + Math.random() * 1600));
+          let beat = setTimeout(next, 0);
+          const end = setTimeout(() => (clearTimeout(beat), res.end()), 90_000);
+          req.on("close", () => (clearTimeout(beat), clearTimeout(end)));
+          return;
+        }
+        // A recording: the mock has no speech model, so it hears as many
+        // words of a set line as the recording (16 kHz WAV) is long, as one
+        // sentence, after a CPU's moment.
+        if (path === "/v0/transcriptions" && req.method === "POST") {
+          if (role !== "admin") return send(403, { error: "Only an admin speaks to Ops." });
+          let size = 0;
+          for await (const chunk of req) size += (chunk as Uint8Array).length;
+          if (!size) return send(400, { error: "the recording is empty" });
+          const words = "Why did the notes app restart last night, and is the backup from this morning complete?".split(" ");
+          const seconds = (size - 44) / 32_000;
+          const text = words.slice(0, Math.max(1, Math.round(seconds * 2.2))).join(" ");
+          return void setTimeout(() => send(200, { text, segments: [{ start: 0, end: seconds, text }] }), 400);
+        }
         try {
           const method = req.method ?? "GET";
           // An upload's body is an archive, not JSON: the mock drops it.
-          const upload = url.pathname === "/v0/deploys/upload";
+          const upload = path === "/v0/deploys/upload";
           if (upload) await new Promise((done) => req.on("end", done).resume());
-          const body = method === "GET" || upload ? {} : await json(req);
-          const result = answer(state, method, url.pathname, url.searchParams, body);
-          const created = method === "POST" && (url.pathname === "/v0/tasks" || /^\/v0\/deploys(\/upload|\/[^/]+\/again)?$/.test(url.pathname));
-          if (result === null) {
-            res.writeHead(204);
-            res.end();
-          } else send(created ? 201 : method === "POST" && url.pathname.startsWith("/v0/deploys/") ? 202 : 200, result);
+          const out = answer(state, method, path, url.searchParams, method === "GET" || upload ? {} : await json(req));
+          if (out === undefined) {
+            res.writeHead(204).end();
+            return;
+          }
+          const created = method === "POST" && /^\/v0\/(tasks|context$|users\/[^/]+\/mailbox|deploys(\/upload|\/[^/]+\/again)?$)/.test(path);
+          send(created ? 201 : method === "POST" && path.startsWith("/v0/deploys/") ? 202 : 200, out);
         } catch (e) {
           if (!(e instanceof Refused)) server.config.logger.error(String(e));
           send(e instanceof Refused ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });

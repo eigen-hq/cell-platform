@@ -28,7 +28,7 @@ var gitClient = oci.SafeClient()
 var commitID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 // WatchCommits runs a repository's deploy again when its branch or tag
-// names a new commit (E-179), every interval until ctx ends: a personal
+// names a new commit (E-195), every interval until ctx ends: a personal
 // app updates itself, a company app's update waits for an admin. An app
 // that is gone stays gone.
 // The starter's account and right are checked again: a locked account or

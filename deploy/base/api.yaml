@@ -21,7 +21,7 @@ rules:
   - apiGroups: [cell.internal]
     resources: [changerequests]
     verbs: [get, list, watch, create, update]
-  # Deploys (E-170): what a person dropped in, their start and cancel, the
+  # Deploys (E-186): what a person dropped in, their start and cancel, the
   # packer's manifests. Only the API writes their spec (cell-deploy-spec).
   - apiGroups: [cell.internal]
     resources: [deploys]
@@ -38,10 +38,19 @@ rules:
   - apiGroups: [cell.internal]
     resources: [tasks/status]
     verbs: [update]
-  # Every call of an agent is checked against its Agent (E-97).
+  # Every call of an agent is checked against its Agent (E-97); an admin
+  # pauses one through the API (E-160).
   - apiGroups: [cell.internal]
     resources: [agents]
-    verbs: [get, list, watch]
+    verbs: [get, list, watch, patch]
+  # Remote agents (E-146): an admin registers them through the API.
+  - apiGroups: [cell.internal]
+    resources: [remoteagents]
+    verbs: [get, list, create, update, delete]
+  # Outside MCP servers (E-163): an admin registers them through the API.
+  - apiGroups: [cell.internal]
+    resources: [mcpservers]
+    verbs: [get, list, create, update, delete]
   # Checking a manifest before anyone approves it: dry runs only, see the
   # policy cell-api-dry-run below.
   - apiGroups: [cell.internal]
@@ -93,7 +102,7 @@ subjects:
     name: cell-api
     namespace: cell-system
 ---
-# Credentials people enter for their apps (E-183): written, never read.
+# Credentials people enter for their apps (E-199): written, never read.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -255,8 +264,8 @@ spec:
     - name: api
       expression: "request.userInfo.username == 'system:serviceaccount:cell-system:cell-api'"
   validations:
-    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail'] && object.type == 'Opaque'"
-      message: "in cell-system the platform API only creates the request for a new backup target, the model provider and the mail server"
+    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail', 'cell-remote-agents', 'cell-mcp-servers'] && object.type == 'Opaque'"
+      message: "in cell-system the platform API only creates the request for a new backup target, the model provider, the mail server and the tokens of remote agents and MCP servers"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -265,6 +274,14 @@ metadata:
 spec:
   policyName: cell-api-backup-target
   validationActions: [Deny]
+---
+# What the agents may spend on models (E-169). It ships without data: the
+# API writes it, and applying the base again keeps what it wrote.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cell-budget
+  namespace: cell-system
 ---
 # The model provider (E-80): the API reads what the operator tells about it
 # and writes the provider; it never reads the provider's key back.
@@ -276,8 +293,12 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-models-status, cell-mail-dns]
+    resourceNames: [cell-models-status, cell-mail-dns, cell-budget]
     verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [cell-budget]
+    verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]
     resourceNames: [cell-agent-llm, cell-mail]
@@ -399,12 +420,19 @@ spec:
                   name: mesh-oidc
                   key: client_secret
                   optional: true
-            # The builder's account in the cell's registry: uploads go there (E-172).
+            # The builder's account in the cell's registry: uploads go there (E-188).
             - name: REGISTRY_PASSWORD
               valueFrom:
                 secretKeyRef:
                   name: registry-builder
                   key: password
+            # The own mail server's admin (E-120); without it, no mailboxes.
+            - name: MAIL_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cell-mail-admin
+                  key: password
+                  optional: true
           ports:
             - name: http
               containerPort: 8080
@@ -485,3 +513,30 @@ spec:
               service:
                 name: cell-api
                 port: {name: http}
+---
+# The tokens of remote agents (E-146) and outside MCP servers (E-163): the
+# API alone reads them, to call each with its own.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cell-api-remote-agents
+  namespace: cell-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [cell-remote-agents, cell-mcp-servers]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cell-api-remote-agents
+  namespace: cell-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cell-api-remote-agents
+subjects:
+  - kind: ServiceAccount
+    name: cell-api
+    namespace: cell-system

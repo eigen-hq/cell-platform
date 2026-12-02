@@ -196,7 +196,7 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 	if app.Spec.Owner != "" {
-		// A personal app's data is a trial's: no backups (E-173).
+		// A personal app's data is a trial's: no backups (E-189).
 		target = nil
 	}
 	healthy, msg, err := r.install(ctx, &app, target)
@@ -355,7 +355,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	}
 	if app.Spec.Owner != "" {
 		// A personal app starts in a namespace of its own, never in one an
-		// app of the company or another person left behind (E-173).
+		// app of the company or another person left behind (E-189).
 		var cur corev1.Namespace
 		err := r.Get(ctx, client.ObjectKey{Name: ns}, &cur)
 		if err == nil && cur.Annotations[cellv1.AnnotationOwner] != app.Spec.Owner {
@@ -398,7 +398,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		data["credentials"] = map[string]any{"secretName": cell.AppCredentialsSecret, "version": version}
 	} else if err := r.dropCredentialCopy(ctx, ns, app); err != nil {
 		// An app that reads no credential keeps no copy; the store keeps
-		// the values for a rollback (E-183).
+		// the values for a rollback (E-199).
 		return false, "", err
 	}
 	if app.Spec.Needs.Models {
@@ -1002,7 +1002,7 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 			return ctrl.Result{}, err
 		}
 		if err == nil && cur.Annotations[cellv1.AnnotationOwner] == app.Spec.Owner {
-			// A personal app's data is a trial's (E-173): its namespace goes
+			// A personal app's data is a trial's (E-189): its namespace goes
 			// with it. Once it is gone, the next pass finishes the removal.
 			if cur.DeletionTimestamp.IsZero() {
 				if err := r.Delete(ctx, &cur, client.Preconditions{UID: &cur.UID}); client.IgnoreNotFound(err) != nil {
@@ -1144,7 +1144,7 @@ func findKind(objs []*unstructured.Unstructured, kind string) *unstructured.Unst
 	return nil
 }
 
-// ensureCredentials copies what people entered for app (E-183) from its
+// ensureCredentials copies what people entered for app (E-199) from its
 // store into the app's namespace, the declared names alone, and returns
 // the copy's version; missing names those not entered yet.
 // ponytail: a corrected value reaches the app at its next reconcile.

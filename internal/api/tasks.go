@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,6 +33,29 @@ const TaskHeader = "X-Cell-Task"
 // answer names the steps that show what it found (E-100).
 const StepHeader = "X-Cell-Step"
 
+// CallHeader names an agent's change call by its place in the task's
+// transcript (E-184): the API records it with the step and refuses the
+// same name again, so an agent that restarts does not change twice.
+const CallHeader = "X-Cell-Call"
+
+// AttemptHeader carries the claim an agent process runs a task under
+// (E-184): once a restarted process takes the run up again, the calls of
+// the one before are refused.
+const AttemptHeader = "X-Cell-Attempt"
+
+// superseded refuses a call of an agent process whose run its restarted
+// successor took up again (E-184).
+func superseded(r *http.Request, t *cellv1.Task) error {
+	if t.Status.From != nil && r.Header.Get(AttemptHeader) != strconv.Itoa(int(t.Status.Attempts)) {
+		return errorf(http.StatusConflict, "task %s was taken up again by a newer run of its agent", t.Name)
+	}
+	return nil
+}
+
+// maxResumes is how often an agent takes a run up again after it
+// restarted, before the run fails (E-184).
+const maxResumes = 3
+
 const maxSteps = cellv1.MaxSteps
 
 // taskFree are the calls an agent makes outside a task: finding, claiming
@@ -48,7 +73,22 @@ type taskKey struct{}
 type taskRef struct {
 	Name, Kind, App string
 	Step            int
+	Requester       cellv1.Requester
+	// Parent and Ancestors are the task that asked for this one and the
+	// agents above it (E-165).
+	Parent    string
+	Ancestors []string
+	Effort    string
+	// At is when the step was recorded, to the second as it is stored.
+	At time.Time
+	// Key names the step's call in the run (E-184); Ran says how the call
+	// of that key already ran, for an app tool that may only read.
+	Key, Ran string
 }
+
+// callAnnotation names, on a child task, the key of the call that asked for
+// it, so that call, run again after a restart, finds it (E-184).
+var callAnnotation = cellv1.GroupVersion.Group + "/call"
 
 // taskOf is the task the request's agent works in (zero for people).
 func taskOf(ctx context.Context) taskRef {
@@ -68,6 +108,15 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 	if len(call) > 1024 {
 		call = call[:1024]
 	}
+	// A read repeats freely; an agent calls only read-only tools of an
+	// outside MCP server.
+	key := r.Header.Get(CallHeader)
+	if r.Method == http.MethodGet || r.Pattern == "POST /v0/mcp-servers/{name}/tools/{tool}" {
+		key = ""
+	}
+	if len(key) > 64 {
+		return nil, errorf(http.StatusBadRequest, "header %s has at most 64 characters", CallHeader)
+	}
 	backoff := wait.Backoff{Steps: 10, Duration: 10 * time.Millisecond, Factor: 1.5, Jitter: 0.5}
 	var ref taskRef
 	err := retry.RetryOnConflict(backoff, func() error {
@@ -75,21 +124,85 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 		if err != nil {
 			return err
 		}
-		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App}
+		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors, Effort: t.Spec.Effort}
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", name, t.Status.Phase, t.Status.Assignee)
+		}
+		if err := superseded(r, t); err != nil {
+			return err
 		}
 		if len(t.Status.Steps) >= maxSteps {
 			return errorf(http.StatusConflict, "task %s has %d steps, the most a task can have: finish it", name, maxSteps)
 		}
-		t.Status.Steps = append(t.Status.Steps, cellv1.TaskStep{At: metav1.NewTime(s.now()), Call: call})
-		ref.Step = len(t.Status.Steps)
+		if i := slices.IndexFunc(t.Status.Steps, func(st cellv1.TaskStep) bool { return key != "" && st.Key == key }); i >= 0 {
+			ran := fmt.Sprintf("HTTP %d", t.Status.Steps[i].Code)
+			if c := t.Status.Steps[i].Code; c == 0 || c >= 500 {
+				ran = "its answer is unknown: it may or may not have run"
+			}
+			var all cellv1.TaskList
+			if err := s.Kube.List(r.Context(), &all); err != nil {
+				return err
+			}
+			for _, x := range all.Items {
+				if x.Spec.Parent == t.Name && x.Annotations[callAnnotation] == key {
+					ran += fmt.Sprintf("; it asked agent %s for task %s: read it with getAgentTask", x.Spec.Agent, x.Name)
+				}
+			}
+			if s.Actions != nil {
+				found, err := s.Actions.Actions(r.Context(), store.ActionFilter{Task: t.Name, Target: "call/" + key, Limit: 1})
+				if err != nil {
+					return err
+				}
+				for _, a := range found {
+					for _, tg := range a.Targets {
+						if ra, id, ok := fromTarget("remote-task", tg); ok {
+							ran += fmt.Sprintf("; it started remote task %s of agent %s: read it with getRemoteTask", id, ra)
+						}
+					}
+				}
+			}
+			ran = fmt.Sprintf("this call already ran as step %d (%s) before the agent restarted: check what it did before you call it again", i+1, ran)
+			// Only the app knows whether its tool reads: callAppTool decides.
+			if r.Pattern != "POST /v0/apps/{name}/tools/{tool}" {
+				return errorf(http.StatusConflict, "%s", ran)
+			}
+			ref.Ran = ran
+		}
+		ref.At = s.now().Truncate(time.Second)
+		t.Status.Steps = append(t.Status.Steps, cellv1.TaskStep{At: metav1.NewTime(ref.At), Call: call, Key: key})
+		ref.Step, ref.Key = len(t.Status.Steps), key
 		return s.Kube.Status().Update(r.Context(), t)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return context.WithValue(r.Context(), taskKey{}, ref), nil
+}
+
+// answered records the status the API answered a step with, so an answer
+// shows only readings that succeeded (E-126).
+func (s *Server) answered(ctx context.Context, sw *statusWriter) {
+	ref := taskOf(ctx)
+	// A handler that writes nothing, such as a read of an empty log,
+	// answers 200 (net/http).
+	code := sw.status
+	if code == 0 {
+		code = http.StatusOK
+	}
+	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
+		t, err := s.task(ctx, ref.Name)
+		if err != nil {
+			return err
+		}
+		if ref.Step > len(t.Status.Steps) {
+			return nil
+		}
+		t.Status.Steps[ref.Step-1].Code = int32(code)
+		return s.Kube.Status().Update(ctx, t)
+	})
+	if err != nil {
+		s.log().Error("recording a step's answer failed", "task", ref.Name, "step", ref.Step, "error", err)
+	}
 }
 
 func (s *Server) task(ctx context.Context, name string) (*cellv1.Task, error) {
@@ -109,23 +222,31 @@ type stepView struct {
 }
 
 type taskView struct {
-	Name       string        `json:"name"`
-	Kind       string        `json:"kind"`
-	App        string        `json:"app"`
-	Input      string        `json:"input"`
-	Requester  requesterView `json:"requester"`
-	Phase      string        `json:"phase"`
-	Assignee   string        `json:"assignee"`
-	CreatedAt  time.Time     `json:"createdAt"`
-	StartedAt  *time.Time    `json:"startedAt"`
-	FinishedAt *time.Time    `json:"finishedAt"`
-	Result     string        `json:"result"`
+	Name      string        `json:"name"`
+	Kind      string        `json:"kind"`
+	App       string        `json:"app"`
+	Input     string        `json:"input"`
+	Requester requesterView `json:"requester"`
+	// Agent is the agent a caller addressed over A2A (E-145).
+	Agent string `json:"agent,omitempty"`
+	// Parent is the task whose agent asked for this one (E-165).
+	Parent     string     `json:"parent,omitempty"`
+	Effort     string     `json:"effort,omitempty"`
+	Phase      string     `json:"phase"`
+	Assignee   string     `json:"assignee"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	StartedAt  *time.Time `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt"`
+	Result     string     `json:"result"`
 	// Answer is the answer in parts, when the agent gave one (E-100).
-	Answer *cellv1.TaskAnswer `json:"answer"`
-	Reply  *replyView         `json:"reply"`
+	Answer *answerView `json:"answer"`
+	Reply  *replyView  `json:"reply"`
 	// Stopped: who stopped the task, while it stays stopped (E-101).
 	Stopped *stopView  `json:"stopped"`
 	Steps   []stepView `json:"steps"`
+	// Attempt is how often the run was taken up again; its agent sends it
+	// back in AttemptHeader (E-184).
+	Attempt int32 `json:"attempt"`
 	// Changes the agent proposed in the task (only for a single task).
 	Changes []string `json:"changes,omitempty"`
 }
@@ -145,10 +266,10 @@ type replyView struct {
 
 func viewTask(t *cellv1.Task) taskView {
 	v := taskView{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Input: t.Spec.Input,
-		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name},
-		Phase:     string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
+		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
+		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
-		Answer: t.Status.Answer, Steps: []stepView{}}
+		Answer: viewAnswer(t), Steps: []stepView{}, Attempt: t.Status.Attempts}
 	if v.Phase == "" {
 		v.Phase = string(cellv1.RunPending)
 	}
@@ -168,7 +289,16 @@ func viewTask(t *cellv1.Task) taskView {
 // and an agent the tasks it takes and the ones it holds.
 func agentSees(ctx context.Context, c *Caller, t *cellv1.Task) bool {
 	a := agentOf(ctx)
-	return a == nil || t.Status.Assignee == c.Username || a.Spec.Takes(t.Spec.Kind, t.Spec.App)
+	return a == nil || t.Status.Assignee == c.Username || mayTakeTask(a, t) == nil
+}
+
+// mayTakeTask refuses a task the agent does not take, and one a caller
+// addressed to another agent (E-145).
+func mayTakeTask(a *cellv1.Agent, t *cellv1.Task) error {
+	if t.Spec.Agent != "" && t.Spec.Agent != a.Name {
+		return errorf(http.StatusForbidden, "task %s is for agent %s", t.Name, t.Spec.Agent)
+	}
+	return mayTake(a, t.Spec.Kind, t.Spec.App)
 }
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -195,7 +325,7 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request, c *Caller) erro
 		return err
 	}
 	if !agentSees(r.Context(), c, t) {
-		return mayTake(agentOf(r.Context()), t.Spec.Kind, t.Spec.App)
+		return mayTakeTask(agentOf(r.Context()), t)
 	}
 	v := viewTask(t)
 	var changes cellv1.ChangeRequestList
@@ -217,6 +347,11 @@ type createTaskRequest struct {
 	Kind  string `json:"kind"`
 	App   string `json:"app"`
 	Input string `json:"input"`
+	// Effort: low, medium or high (E-167); empty is high.
+	Effort string `json:"effort"`
+	// parent is the task an agent asks another agent from (E-165); it is
+	// never read from a request.
+	parent *taskRef
 }
 
 // maxAsk bounds a person's request: a request, not a document.
@@ -230,55 +365,78 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
+	t, err := s.newTask(r.Context(), c, req, "")
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusCreated, viewTask(t))
+	return nil
+}
+
+// newTask makes the task c asks for; agent, if set, is the only agent that
+// may take it.
+func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, agent string) (*cellv1.Task, error) {
 	switch req.Kind {
 	case "diagnose":
-		if _, err := s.app(r.Context(), req.App); err != nil {
-			return err
+		if _, err := s.app(ctx, req.App); err != nil {
+			return nil, err
 		}
 	case "package":
 		if req.Input == "" {
-			return errorf(http.StatusBadRequest, "a package task needs the Compose file as input")
+			return nil, errorf(http.StatusBadRequest, "a package task needs the Compose file as input")
 		}
-		if _, err := s.app(r.Context(), req.App); err == nil {
-			return errorf(http.StatusConflict, "app %q is already installed", req.App)
+		if _, err := s.app(ctx, req.App); err == nil {
+			return nil, errorf(http.StatusConflict, "app %q is already installed", req.App)
 		}
 	case "ask":
 		if strings.TrimSpace(req.Input) == "" {
-			return errorf(http.StatusBadRequest, "an ask task needs the request as input")
+			return nil, errorf(http.StatusBadRequest, "an ask task needs the request as input")
 		}
 		if n := utf8.RuneCountInString(req.Input); n > maxAsk {
-			return errorf(http.StatusBadRequest, "the request has %d characters, at most %d", n, maxAsk)
+			return nil, errorf(http.StatusBadRequest, "the request has %d characters, at most %d", n, maxAsk)
 		}
-		if req.App != "" {
-			if _, err := s.app(r.Context(), req.App); err != nil {
-				return err
+		// A child's app is its parent's, checked then: a package task's is
+		// not installed yet.
+		if req.App != "" && req.parent == nil {
+			if _, err := s.app(ctx, req.App); err != nil {
+				return nil, err
 			}
 		}
 	default:
-		return errorf(http.StatusBadRequest, "kind must be diagnose, package or ask")
+		return nil, errorf(http.StatusBadRequest, "kind must be diagnose, package or ask")
+	}
+	if req.Effort != "" && !slices.Contains([]string{"low", "medium", "high"}, req.Effort) {
+		return nil, errorf(http.StatusBadRequest, "effort must be low, medium or high")
 	}
 	prefix := req.App + "-" + req.Kind + "-"
 	if req.App == "" {
 		prefix = req.Kind + "-"
 	}
 	t := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix},
-		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}}}
-	if err := s.Kube.Create(r.Context(), t); err != nil {
-		if apierrors.IsInvalid(err) {
-			return errorf(http.StatusBadRequest, "%v", err)
+		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Agent: agent, Effort: req.Effort}}
+	if p := req.parent; p != nil {
+		t.Spec.Requester, t.Spec.Parent = p.Requester, p.Name
+		t.Spec.Ancestors = append(slices.Clone(p.Ancestors), agentOf(ctx).Name)
+		if p.Key != "" {
+			t.Annotations = map[string]string{callAnnotation: p.Key}
 		}
-		return err
+	}
+	if err := s.Kube.Create(ctx, t); err != nil {
+		if apierrors.IsInvalid(err) {
+			return nil, errorf(http.StatusBadRequest, "%v", err)
+		}
+		return nil, err
 	}
 	if t.Spec.App != "" {
-		affects(r.Context(), "app/"+t.Spec.App)
+		affects(ctx, "app/"+t.Spec.App)
 	}
-	affects(r.Context(), "task/"+t.Name)
-	actionDetail(r.Context(), t.Spec.Kind)
-	writeJSON(w, http.StatusCreated, viewTask(t))
-	return nil
+	affects(ctx, "task/"+t.Name)
+	actionDetail(ctx, t.Spec.Kind)
+	return t, nil
 }
 
-// claimTask gives a pending task to the calling agent.
+// claimTask gives a pending task to the calling agent, or the task it
+// ran when it restarted back to it (E-184).
 func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	if c.Role != RoleAgent {
 		return errorf(http.StatusForbidden, "tasks are for agents; you are %s", c.Role)
@@ -287,17 +445,36 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err != nil {
 		return err
 	}
-	if t.Status.Phase != "" && t.Status.Phase != cellv1.RunPending {
+	// A run is taken up again only by name of the attempt the agent saw: a
+	// claim of a task another process just claimed is refused (E-184).
+	resume := r.URL.Query().Has("resume")
+	switch {
+	case resume && (t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username):
+		return errorf(http.StatusConflict, "task %s is not running for you (phase %s)", t.Name, t.Status.Phase)
+	case resume && r.URL.Query().Get("resume") != strconv.Itoa(int(t.Status.Attempts)):
+		return errorf(http.StatusConflict, "task %s was taken up again by another process of its agent", t.Name)
+	case resume && t.Status.From == nil:
+		return errorf(http.StatusConflict, "task %s ran before the platform kept where its run starts", t.Name)
+	case resume && t.Status.Attempts >= maxResumes:
+		return errorf(http.StatusConflict, "task %s was taken up again %d times already", t.Name, t.Status.Attempts)
+	case !resume && t.Status.Phase != "" && t.Status.Phase != cellv1.RunPending:
 		return errorf(http.StatusConflict, "task %s is %s", t.Name, t.Status.Phase)
 	}
-	// A reply goes to the agent that holds the conversation (E-99).
+	// A reply goes to the agent that holds the conversation (E-99), a task
+	// a caller addressed to its agent (E-145).
 	if t.Status.Assignee != "" && t.Status.Assignee != c.Username {
 		return errorf(http.StatusConflict, "task %s waits for %s", t.Name, t.Status.Assignee)
+	}
+	if t.Spec.Agent != "" && t.Spec.Agent != agentOf(r.Context()).Name {
+		return errorf(http.StatusConflict, "task %s is for agent %s", t.Name, t.Spec.Agent)
 	}
 	now := metav1.NewTime(s.now())
 	if err := mayTake(agentOf(r.Context()), t.Spec.Kind, t.Spec.App); err != nil {
 		if t.Status.Assignee != c.Username {
 			return err
+		}
+		if resume {
+			return errorf(http.StatusConflict, "task %s: %v", t.Name, err)
 		}
 		// A reply waits for this agent, which no longer takes such tasks
 		// since: the task fails, so the reply waits for nobody and the agent
@@ -315,22 +492,55 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err != nil {
 		return err
 	}
-	t.Status.Phase, t.Status.Assignee, t.Status.StartedAt = cellv1.RunRunning, c.Username, &now
+	if resume {
+		t.Status.Attempts++
+	} else {
+		t.Status.Phase, t.Status.Assignee, t.Status.StartedAt = cellv1.RunRunning, c.Username, &now
+		// The run starts where the transcript ends. It goes on after a
+		// restart only with a database and an agent that keys its calls:
+		// one from before, while a cell updates, does not.
+		// Attempts go on counting: a follow-up keeps fencing a process of
+		// an earlier run, and the limit holds for the task's life.
+		t.Status.From = nil
+		if s.Transcripts != nil && r.URL.Query().Get("resumable") == "true" {
+			key, err := transcriptOf(t)
+			if err != nil {
+				return err
+			}
+			items, err := s.Transcripts.Items(r.Context(), key)
+			if err != nil {
+				return err
+			}
+			from := int32(len(items))
+			t.Status.From = &from
+		}
+	}
+	if resume {
+		appending.Lock()
+		defer appending.Unlock()
+	}
 	// The resource version makes two agents claiming at once safe: one wins.
 	if err := s.Kube.Status().Update(r.Context(), t); err != nil {
+		if apierrors.IsConflict(err) && resume {
+			// A step of the run's last call may land just now: the agent
+			// tries again.
+			return errorf(http.StatusServiceUnavailable, "task %s changed while it was taken up again: claim it again", t.Name)
+		}
 		if apierrors.IsConflict(err) {
 			return errorf(http.StatusConflict, "task %s was just claimed", t.Name)
 		}
 		return err
 	}
-	writeJSON(w, http.StatusOK, claimView{viewTask(t), notes})
+	writeJSON(w, http.StatusOK, claimView{viewTask(t), notes, t.Status.From})
 	return nil
 }
 
-// claimView is the claimed task with the notes it reads (E-105).
+// claimView is the claimed task with the notes it reads (E-105) and where
+// its run starts in the transcript (E-184).
 type claimView struct {
 	taskView
 	Notes []store.Note `json:"notes"`
+	From  *int32       `json:"from,omitempty"`
 }
 
 type finishTaskRequest struct {
@@ -373,6 +583,9 @@ func (s *Server) finishTask(w http.ResponseWriter, r *http.Request, c *Caller) e
 		}
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
+		}
+		if err := superseded(r, t); err != nil {
+			return err
 		}
 		// The news of a change is answered with a receipt (E-109); a plain
 		// result would end the task as if the change were seen to.
@@ -440,6 +653,23 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		return nil
 	}
 	bad := func(format string, args ...any) error { return errorf(http.StatusBadRequest, format, args...) }
+	steps := func(what string, ns []int32) error {
+		if len(ns) > 20 {
+			return bad("%s names more than 20 steps", what)
+		}
+		for _, n := range ns {
+			if n < 1 || int(n) > len(t.Status.Steps) {
+				return bad("%s names step %d; the task has steps 1 to %d", what, n, len(t.Status.Steps))
+			}
+		}
+		return nil
+	}
+	item := func(what, v string) error {
+		if strings.TrimSpace(v) == "" {
+			return bad("%s needs text", what)
+		}
+		return long(what, v, 200)
+	}
 	if strings.TrimSpace(a.Summary) == "" {
 		return bad("the answer needs a summary")
 	}
@@ -464,13 +694,30 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		default:
 			return bad("finding %d: status must be confirmed, suspected or ruledOut", i+1)
 		}
-		if len(f.Steps) > 20 {
-			return bad("finding %d names more than 20 steps", i+1)
+		if err := steps(fmt.Sprintf("finding %d", i+1), f.Steps); err != nil {
+			return err
 		}
-		for _, n := range f.Steps {
-			if n < 1 || int(n) > len(t.Status.Steps) {
-				return bad("finding %d names step %d; the task has steps 1 to %d", i+1, n, len(t.Status.Steps))
-			}
+	}
+	if len(a.Affected) > 8 || len(a.Healthy) > 8 || len(a.Unchecked) > 8 {
+		return bad("an answer lists at most 8 affected, 8 healthy and 8 unchecked items")
+	}
+	for i, v := range a.Affected {
+		if err := item(fmt.Sprintf("affected item %d", i+1), v); err != nil {
+			return err
+		}
+	}
+	for i, h := range a.Healthy {
+		what := fmt.Sprintf("healthy item %d", i+1)
+		if err := item(what, h.What); err != nil {
+			return err
+		}
+		if err := steps(what, h.Steps); err != nil {
+			return err
+		}
+	}
+	for i, v := range a.Unchecked {
+		if err := item(fmt.Sprintf("unchecked item %d", i+1), v); err != nil {
+			return err
 		}
 	}
 	recommended, changes := 0, 0
@@ -505,6 +752,9 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 	}
 	if recommended > 1 {
 		return bad("at most one option is recommended")
+	}
+	if err := s.checkBlocks(ctx, t, a.Blocks); err != nil {
+		return err
 	}
 	return s.checkReceipt(ctx, t, a.Receipt)
 }
@@ -567,19 +817,9 @@ func render(a *cellv1.TaskAnswer) string {
 		b.WriteString("\n\nFound:")
 	}
 	for _, f := range a.Findings {
-		fmt.Fprintf(&b, "\n- [%s] %s", f.Status, f.Claim)
-		if len(f.Steps) > 0 {
-			steps := make([]string, len(f.Steps))
-			for i, n := range f.Steps {
-				steps[i] = strconv.Itoa(int(n))
-			}
-			label := " (steps "
-			if len(steps) == 1 {
-				label = " (step "
-			}
-			b.WriteString(label + strings.Join(steps, ", ") + ")")
-		}
+		fmt.Fprintf(&b, "\n- [%s] %s%s", f.Status, f.Claim, stepsText(f.Steps))
 	}
+	renderBlocks(&b, a.Blocks)
 	if len(a.Options) > 0 {
 		b.WriteString("\n\nOptions:")
 	}
@@ -598,7 +838,36 @@ func render(a *cellv1.TaskAnswer) string {
 	if rc := a.Receipt; rc != nil {
 		fmt.Fprintf(&b, "\n\nReceipt for change %s: %s", rc.Change, rc.Outcome)
 	}
+	// The scope comes last: a long one must not cut the options off the result.
+	healthy := make([]string, len(a.Healthy))
+	for i, h := range a.Healthy {
+		healthy[i] = h.What + stepsText(h.Steps)
+	}
+	for _, l := range []struct {
+		title string
+		items []string
+	}{{"Affected", a.Affected}, {"Checked and healthy", healthy}, {"Not checked", a.Unchecked}} {
+		if len(l.items) > 0 {
+			b.WriteString("\n\n" + l.title + ":\n- " + strings.Join(l.items, "\n- "))
+		}
+	}
 	return b.String()
+}
+
+// stepsText names the steps that show a claim, as " (steps 1, 3)".
+func stepsText(ns []int32) string {
+	if len(ns) == 0 {
+		return ""
+	}
+	steps := make([]string, len(ns))
+	for i, n := range ns {
+		steps[i] = strconv.Itoa(int(n))
+	}
+	label := " (steps "
+	if len(steps) == 1 {
+		label = " (step "
+	}
+	return label + strings.Join(steps, ", ") + ")"
 }
 
 type replyRequest struct {
@@ -614,29 +883,45 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	text := strings.TrimSpace(req.Text)
+	t, err := s.reply(r.Context(), c, r.PathValue("name"), req.Text, nil)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, viewTask(t))
+	return nil
+}
+
+// reply hands c's reply to task name; check, if set, may refuse the task
+// first. A reply to an answered task ends its run (E-145).
+func (s *Server) reply(ctx context.Context, c *Caller, name, text string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
+	text = strings.TrimSpace(text)
 	if text == "" {
-		return errorf(http.StatusBadRequest, "a reply needs text")
+		return nil, errorf(http.StatusBadRequest, "a reply needs text")
 	}
 	if n := utf8.RuneCountInString(text); n > maxAsk {
-		return errorf(http.StatusBadRequest, "the reply has %d characters, at most %d", n, maxAsk)
+		return nil, errorf(http.StatusBadRequest, "the reply has %d characters, at most %d", n, maxAsk)
 	}
 	ts, err := s.transcripts()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var t *cellv1.Task
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var err error
-		if t, err = s.task(r.Context(), r.PathValue("name")); err != nil {
+		if t, err = s.task(ctx, name); err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(t); err != nil {
+				return err
+			}
 		}
 		switch t.Status.Phase {
 		case cellv1.RunSucceeded, cellv1.RunFailed, cellv1.RunWaitingForInput:
 		default:
 			return errorf(http.StatusConflict, "task %s is %s: reply when the agent has answered or asked", t.Name, viewTask(t).Phase)
 		}
-		if why, err := cell.CannotGoOn(r.Context(), s.Kube, t); err != nil || why != "" {
+		if why, err := cell.CannotGoOn(ctx, s.Kube, t); err != nil || why != "" {
 			if err != nil {
 				return err
 			}
@@ -646,7 +931,7 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		if err != nil {
 			return err
 		}
-		items, err := ts.Items(r.Context(), key)
+		items, err := ts.Items(ctx, key)
 		if err != nil {
 			return err
 		}
@@ -654,15 +939,12 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 			return errorf(http.StatusConflict, "task %s has no transcript to go on from: start a new task", t.Name)
 		}
 		now := metav1.NewTime(s.now())
+		t.Status.EndRun()
 		t.Status.Phase, t.Status.FinishedAt, t.Status.Stopped = cellv1.RunPending, nil, nil
 		t.Status.Reply = &cellv1.TaskReply{By: c.Username, At: now, Text: text}
-		return s.Kube.Status().Update(r.Context(), t)
+		return s.Kube.Status().Update(ctx, t)
 	})
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, viewTask(t))
-	return nil
+	return t, err
 }
 
 // stopTask stops a task that waits or runs (E-101). The task fails at
@@ -671,26 +953,89 @@ func (s *Server) replyTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 // already serves finishes, and a model call in flight is not cut off. The
 // conversation stays: a reply goes on from it.
 func (s *Server) stopTask(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	t, err := s.stop(r.Context(), c, r.PathValue("name"), nil)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, viewTask(t))
+	return nil
+}
+
+// stop stops task name for c, and the tasks it asked for down to the last
+// (E-170); check, if set, may refuse the task first.
+func (s *Server) stop(ctx context.Context, c *Caller, name string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
+	// A dropped connection must not leave the children running: a second
+	// stop finds the parent stopped and refuses.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	t, err := s.stopOne(ctx, c, name, check)
+	if err != nil {
+		return nil, err
+	}
+	// Under asking, so a child an agent asks for now is made before the
+	// list or refused after it: its parent no longer runs.
+	asking.Lock()
+	defer asking.Unlock()
+	var all cellv1.TaskList
+	if err := s.Kube.List(ctx, &all); err != nil {
+		return nil, fmt.Errorf("task %s stopped, the tasks it asked for not: %w", name, err)
+	}
+	below := map[string]bool{name: true}
+	for grew := true; grew; {
+		grew = false
+		for _, x := range all.Items {
+			if below[x.Spec.Parent] && !below[x.Name] {
+				below[x.Name], grew = true, true
+			}
+		}
+	}
+	var errs []error
+	for _, x := range all.Items {
+		if x.Name == name || !below[x.Name] || !stoppable(x.Status.Phase) {
+			continue
+		}
+		if _, err := s.stopOne(ctx, c, x.Name, nil); err != nil {
+			var e *Error
+			if errors.As(err, &e) && e.Status == http.StatusConflict {
+				continue // it ended meanwhile
+			}
+			errs = append(errs, fmt.Errorf("task %s, which it asked for: %w", x.Name, err))
+			continue
+		}
+		affects(ctx, "task/"+x.Name)
+	}
+	return t, errors.Join(errs...)
+}
+
+func stoppable(p cellv1.RunPhase) bool {
+	switch p {
+	case "", cellv1.RunPending, cellv1.RunRunning, cellv1.RunWaitingForInput:
+		return true
+	}
+	return false
+}
+
+// stopOne stops task name alone.
+func (s *Server) stopOne(ctx context.Context, c *Caller, name string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
 	var t *cellv1.Task
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		var err error
-		if t, err = s.task(r.Context(), r.PathValue("name")); err != nil {
+		if t, err = s.task(ctx, name); err != nil {
 			return err
 		}
-		switch t.Status.Phase {
-		case "", cellv1.RunPending, cellv1.RunRunning, cellv1.RunWaitingForInput:
-		default:
+		if check != nil {
+			if err := check(t); err != nil {
+				return err
+			}
+		}
+		if !stoppable(t.Status.Phase) {
 			return errorf(http.StatusConflict, "task %s is %s: only a task that waits or runs can be stopped", t.Name, t.Status.Phase)
 		}
 		now := metav1.NewTime(s.now())
 		t.Status.Phase, t.Status.FinishedAt, t.Status.Answer = cellv1.RunFailed, &now, nil
 		t.Status.Result = "Stopped by " + c.Username + "."
 		t.Status.Stopped = &cellv1.TaskStop{By: c.Username, At: now}
-		return s.Kube.Status().Update(r.Context(), t)
+		return s.Kube.Status().Update(ctx, t)
 	})
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, viewTask(t))
-	return nil
+	return t, err
 }

@@ -23,9 +23,17 @@ spec:
         - name: gateway
           image: cr.agentgateway.dev/agentgateway:${AGENTGATEWAY_VERSION}
           args: [-f, /config/config.yaml]
+          # The gateway reads the identity's metadata at its public address:
+          # public roots plus, on a self-signed cell, the cell CA (E-142).
+          env:
+            - name: SSL_CERT_FILE
+              value: /config/ca-certificates.crt
           ports:
             - name: http
               containerPort: 3000
+            # The listener for the platform API (E-143).
+            - name: agents
+              containerPort: 3001
             - name: ready
               containerPort: 15021
           readinessProbe:
@@ -61,6 +69,9 @@ spec:
     - name: http
       port: 80
       targetPort: http
+    - name: agents
+      port: 3001
+      targetPort: agents
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -84,3 +95,26 @@ spec:
               service:
                 name: cell-mcp
                 port: {name: http}
+---
+# The listener on 3001 sets the person an app sees from a header: only the
+# platform API may reach it (E-143).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cell-mcp
+  namespace: cell-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cell-mcp
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 3000
+        - port: 15021
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-api
+      ports:
+        - port: 3001

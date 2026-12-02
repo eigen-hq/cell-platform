@@ -202,7 +202,7 @@ type ChangeRequestSpec struct {
 	// +kubebuilder:validation:Type=object
 	Patch *apiextensionsv1.JSON `json:"patch,omitempty"`
 	// Manifest is the whole app spec a deploy's update puts in place, which
-	// later deploys of the app compare with (E-179); an install's is its
+	// later deploys of the app compare with (E-195); an install's is its
 	// Patch.
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +kubebuilder:validation:Schemaless
@@ -210,7 +210,7 @@ type ChangeRequestSpec struct {
 	Manifest *apiextensionsv1.JSON `json:"manifest,omitempty"`
 	// Replace is the whole app spec a deploy's update writes instead of
 	// applying Patch, when the update sets a null, which a merge patch
-	// cannot write (E-179). The update pins the app's generation, so no
+	// cannot write (E-195). The update pins the app's generation, so no
 	// edit since is lost.
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +kubebuilder:validation:Schemaless
@@ -278,6 +278,11 @@ type Approval struct {
 	Decision string       `json:"decision,omitempty"`
 	By       string       `json:"by,omitempty"`
 	At       *metav1.Time `json:"at,omitempty"`
+	// Reason is why the decider rejected the change, if they said: the
+	// task that proposed it hears it as their reply (E-178).
+	// +kubebuilder:validation:MaxLength=1000
+	// +optional
+	Reason string `json:"reason,omitempty"`
 	// The groups a decider limited to some apps decides for: their
 	// departments and those departments' teams. The change runs only while
 	// its app, as it is and as the change makes it, is Within them.
@@ -333,7 +338,7 @@ type ChangeRequestStatus struct {
 	// FollowedBy is who hears how the change went (E-109): Task, the task
 	// that proposed it, woken with each news; Diagnose, diagnose tasks, as
 	// for a change no task proposed, because its task could not take the
-	// news; Deploy, the person of the deploy that recorded it (E-181).
+	// news; Deploy, the person of the deploy that recorded it (E-197).
 	// Empty for a change nobody follows.
 	// +kubebuilder:validation:Enum=Task;Deploy;Diagnose
 	FollowedBy string `json:"followedBy,omitempty"`

@@ -2,7 +2,7 @@
   // Anything an app comes as becomes a deploy: a link to a repository or
   // an image, an archive of its files, or a Compose file or manifest. The
   // platform reads it, says what it found and waits for its start on the
-  // deploy's page (E-170).
+  // deploy's page (E-186).
   import { api, must } from "../lib/api/client";
   import { fileKind, linkKind, uploadProblem, type Deploy } from "../lib/deploy";
   import { MAX_CHARS } from "../lib/package";

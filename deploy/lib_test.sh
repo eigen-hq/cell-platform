@@ -21,6 +21,12 @@ case "$FAKE:$*" in
   value:*get*) printf '%s' "$(printf 'secret-pw' | base64)" ;;
   oldtarget:*rclone*) ;;
   oldtarget:*get*) printf '%s' "$(printf 'v' | base64)" ;;
+  stalwart:*get*) echo 1 stalwart ;;
+  postfix:*get* | queued:*get* | busy:*get*) echo 1 postfix ;;
+  drained:*get*) echo 0 postfix ;;
+  busy:*comm*) [ -e "$FAKE_LOG.busy" ] && echo 0 || { touch "$FAKE_LOG.busy"; echo 1; } ;;
+  *comm*) echo 0 ;;
+  queued:*"postqueue -j"*) printf '{"queue_id":"A"}\n{"queue_id":"B"}\n' ;;
 esac
 EOF
 chmod +x "$tmp/kubectl"
@@ -43,6 +49,30 @@ check "old_images keeps all while the tag is missing" "" "$(old_images r/op v9 <
 check "old_images tells tag 01 from tag 1" "sha256:b" "$(printf 'r/op 01 sha256:a 1MB\nr/op 1 sha256:b 1MB\n' | old_images r/op 01)"
 export FAKE=value; check "secret_value decodes" "secret-pw" "$(secret_value ns s password)"
 export FAKE=notfound; check "secret_value on missing secret prints nothing" "" "$(secret_value ns s password)"
+drained() { (RETRY_ATTEMPTS=2 RETRY_DELAY=0 drain_old_mail) >/dev/null 2>&1 && echo ok || echo stopped; }
+# The cutover's steps in the order kubectl saw them.
+cutover() { sed -n 's/.*master_service_disable=inet.*/close/p; s/.*master_service_disable= .*/reopen/p; s/.*postqueue -f.*/flush/p; s/.*comm.*/sessions/p; s/.*postqueue -j.*/queue/p; s/.* scale .*/stop/p; s/.* wait .*/gone/p' "$FAKE_LOG" | xargs; }
+for c in "notfound|a cell without a mail server drains nothing|ok " \
+  "stalwart|Stalwart has no old queue to drain|ok " \
+  "drained|a Postfix an earlier run stopped is left as it is|ok " \
+  "postfix|Postfix stops taking mail, sends its queue and is stopped|ok close flush sessions queue stop gone" \
+  "busy|a sender still connected is waited for before the last queue check|ok close flush sessions queue sessions queue stop gone" \
+  "queued|a Postfix queue with mail stops the upgrade and Postfix takes mail again|stopped close flush sessions queue sessions queue reopen" \
+  "down|drain_old_mail aborts on API error|stopped "; do
+  IFS='|' read -r FAKE what want <<<"$c"
+  export FAKE
+  : >"$FAKE_LOG"
+  rm -f "$FAKE_LOG.busy"
+  got=$(drained)
+  check "$what" "$want" "$got $(cutover)"
+done
+for c in "notfound|a cell without its own mail server goes on|ok" \
+  "stalwart|a mail server an earlier run started stops the run|stopped" \
+  "down|no_mail_server aborts on API error|stopped"; do
+  IFS='|' read -r FAKE what want <<<"$c"
+  export FAKE
+  check "$what" "$want" "$( (CELL_INGRESS_IP=203.0.113.5 no_mail_server) >/dev/null 2>&1 && echo ok || echo stopped)"
+done
 export FAKE=down; check "secret_value aborts on API error" "1" "$( (secret_value ns s password >/dev/null 2>&1) && echo 0 || echo 1)"
 
 # node.sh's port check (node.sh runs on its own, so the function comes from there)
@@ -77,6 +107,12 @@ check "the private network card is found" 10.0.0.2 "$(private_addrs "$tmp/net" <
 check "no private network, no address" "" "$(private_addrs "$tmp/net" <<<"${addrs4/10.0.0.2/203.0.113.5}")"
 check "172.16/12 is private" 0 "$(private_ip 172.31.0.1; echo $?)"
 check "172.32 is not private" 1 "$(private_ip 172.32.0.1; echo $?)"
+check "mail from the cell's own address" 203.0.113.5 "$(mail_address 203.0.113.5 203.0.113.5)"
+check "mail from behind 1:1 NAT" 203.0.113.5 "$(mail_address 203.0.113.5 10.0.0.2)"
+check "no route, the cell's address" 203.0.113.5 "$(mail_address 203.0.113.5 '')"
+check "mail from another public address: no own server" "" "$(mail_address 203.0.113.5 198.51.100.7)"
+check "behind NAT: no own server" "" "$(mail_address 10.0.0.2 203.0.113.5)"
+check "a local cell: no own server" "" "$(mail_address 127.0.0.1 '')"
 check "a new cell is asked domain and email" "domain email" "$(unset CELL_DOMAIN CELL_ACME_EMAIL CELL_TLS CELL_NAME; questions "$tmp/none" | xargs)"
 check "a given domain is still asked the email" email "$(CELL_DOMAIN=c.example.com; unset CELL_ACME_EMAIL CELL_TLS CELL_NAME; questions "$tmp/none" | xargs)"
 check "acme without email is asked the email" email "$(CELL_DOMAIN=c.example.com CELL_TLS=acme; unset CELL_ACME_EMAIL CELL_NAME; questions "$tmp/none" | xargs)"
@@ -101,7 +137,7 @@ export FAKE=oldtarget
 check "a target from before the gateway is kept" "v v v" "$(stored_backup_target; echo "$CELL_BACKUP_S3_ENDPOINT $CELL_BACKUP_S3_SECRET_KEY $CELL_BACKUP_PASSWORD")"
 export FAKE=value
 check "a stored gateway target is kept" "secret-pw" "$(stored_backup_target; echo "$stored")"
-check "a target in the environment wins" "" "$(CELL_BACKUP_PATH=/b; stored_backup_target; echo "$stored")"
+check "a target in the environment wins" "" "$(CELL_BACKUP_S3_ENDPOINT=https://b; stored_backup_target; echo "$stored")"
 export FAKE=notfound
 check "no stored target" "" "$(stored_backup_target; echo "$stored${CELL_BACKUP_S3_ENDPOINT:-}")"
 export FAKE=down
@@ -450,6 +486,88 @@ for v in v0.2.6 v0.2.05 v00.2.5 v0.2.5-rc1 v0.2.5.1 v0.10.0 v1.0.0; do
 done
 unset -f curl fail
 
+# get.sh's update (E-180), with fake releases in $upd: release <dir> <version>
+# <exit> [command] makes one whose installer notes its run in $upd/runs, runs
+# the command and ends so.
+source <(sed -n '/^say()/,/^}/p; /^run_install()/p; /^update()/,/^}/p' "$here/../get.sh")
+on_terminal() { false; }
+upd=$(mktemp -d)
+settings=$upd/install.env
+release() {
+  mkdir -p "$1/deploy"
+  echo "$2" >"$1/VERSION"
+  printf '#!/usr/bin/env bash\necho %s >>"%s/runs"\n%s\nexit %s\n' "$2" "$upd" "${4:-}" "$3" >"$1/deploy/install.sh"
+  chmod +x "$1/deploy/install.sh"
+}
+# updates <version> <exit> [command] runs update to a new release as get.sh does and
+# prints "<exit>:<release in cell>:<installer runs>:<what is left>".
+updates() {
+  local rc
+  : >"$upd/runs"
+  new=$(mktemp -d "$upd/cell.XXXXXX")
+  release "$new" "$1" "$2" "${3:-}"
+  set +e
+  (set -e; dir=$upd/cell log=$upd/log version=$1; update) >"$upd/out" 2>&1
+  rc=$?
+  set -e
+  echo "$rc:$(cat "$upd/cell/VERSION"):$(paste -sd, "$upd/runs"):$(cd "$upd" && ls -d cell* | paste -sd, -)"
+}
+release "$upd/cell" v1 0
+check "a healthy update keeps no release before it" "0:v2:v2:cell" "$(updates v2 0)"
+check "a failed update goes back and installs the release before again" "1:v2:v3,v2:cell" "$(updates v3 1)"
+check "a failed update says where it went" "1:1:1" "$(grep -c 'the update to v3 failed: going back to v2' "$upd/out"):$(grep -c 'the cell runs v2 again' "$upd/out"):$(grep -c 'the cell runs v2 again' "$upd/log")"
+release "$upd/cell" v2 1
+check "going back that fails keeps the release before" "1:v2:v3,v2:cell" "$(updates v3 1)"
+check "going back that fails says so" 1 "$(grep -c 'going back to v2 failed too' "$upd/out")"
+rm -rf "$upd/cell"
+check "a failed first install stays, with the installer's exit" "3:v1:v1:cell" "$(updates v1 3)"
+release "$upd/cell" v1 0
+check "a failed rerun of the same release does not go back to itself" "1:v1:v1:cell,cell.old" "$(updates v1 1)"
+rm -rf "$upd"/cell*
+release "$upd/cell.old" v1 0
+release "$upd/cell" v2 1
+check "after an update that did not finish, its release before is the way back" "1:v1:v3,v1:cell" "$(updates v3 1)"
+release "$upd/cell.old" v1 0
+release "$upd/cell" v2 1
+check "an update that did not finish, run again, goes back on failure too" "1:v1:v2,v1:cell" "$(updates v2 1)"
+release "$upd/cell.old" v1 0
+release "$upd/cell" v2 1
+check "an update that did not finish, run again, can come up" "0:v2:v2:cell" "$(updates v2 0)"
+set +e
+(set -e; dir=$upd/cell log=$upd/log version=v3 new=$upd/missing; update) >"$upd/out" 2>&1
+rc=$?
+set -e
+check "a failed swap leaves the release that ran" "1:v2:cell" "$rc:$(cat "$upd/cell/VERSION"):$(cd "$upd" && ls -d cell* | paste -sd, -)"
+check "a stopped installer (pkill) is no failure to go back from" "143:v3:v3:cell,cell.old" "$(updates v3 143)"
+rm -rf "$upd"/cell*
+release "$upd/cell" v1 0 "echo its first line; echo reached >$upd/seen"
+: >"$upd/runs"
+new=$(mktemp -d "$upd/cell.XXXXXX")
+release "$new" v2 1
+set +e
+(set -e; dir=$upd/cell log=$upd/log version=v2; sleep 1; update) 2>&1 | (exec true)
+set -e
+check "a closed output pipe stops neither going back nor its installer" "v1:v2,v1:reached" "$(cat "$upd/cell/VERSION"):$(paste -sd, "$upd/runs"):$(cat "$upd/seen")"
+: >"$upd/target"
+ln -sf "$upd/target" "$upd/log"
+updates v3 1 >/dev/null
+check "going back writes no log through a link" "" "$(cat "$upd/target")"
+rm -rf "$upd"/cell*
+echo CELL_DOMAIN=a >"$settings"
+release "$upd/cell" v1 0 "echo \"\${CELL_BACKUP_S3_ENDPOINT:-none} \$(cat $settings)\" >$upd/seen"
+check "an update with new settings that fails goes back" "1:v1:v2,v1:cell" "$(export CELL_BACKUP_S3_ENDPOINT=https://rejected; updates v2 1 "echo CELL_DOMAIN=b >$settings")"
+check "going back runs with the settings the release before ran with" "none CELL_DOMAIN=a" "$(cat "$upd/seen")"
+check "going back leaves no copy of the settings in the release" no "$([ -e "$upd/cell/.install.env" ] && echo yes || echo no)"
+rm -rf "$upd"/cell*
+release "$upd/cell.old" v1 0
+echo CELL_DOMAIN=a >"$upd/cell.old/.install.env"
+release "$upd/cell" v2 1
+echo CELL_DOMAIN=b >"$settings"
+check "the release before, installed by hand after an update that did not finish, comes back" "0:v1:v1:cell" "$(updates v1 0 "cat $settings >$upd/seen")"
+check "it comes back with the settings it ran with" CELL_DOMAIN=a "$(cat "$upd/seen")"
+rm -rf "$upd"
+unset -f on_terminal release say run_install update
+
 # A target named again on a live cell goes through the operator (E-69).
 # The fake cell's backup-target: one file per key in $tmp/bt.
 kubectl() {
@@ -480,10 +598,8 @@ check "another bucket alone asks the operator" "1|1|$s3a|bk/c.x|c.x" "$(CELL_BAC
 live_cell "$s3a" bk/from/console from/console
 check "without a prefix named, the cell's prefix counts" "|1|$s3a|bk/from/console|from/console" "$(CELL_BACKUP_S3_ENDPOINT=https://a again "$s3a" bk/c.x c.x)"
 check "a prefix named counts" "1|1|$s3a|bk/from/console|from/console" "$(CELL_BACKUP_S3_ENDPOINT=https://a CELL_BACKUP_PREFIX=c.x again "$s3a" bk/c.x c.x)"
-check "a directory instead of a stored target is refused" "refused" "$(CELL_BACKUP_PATH=/b again $'[target]\ntype = local' /backup/c.x c.x 'hostPath: {path: "/b", type: DirectoryOrCreate}')"
 live_cell "" "" c.x
 check "a cell without a target asks the operator for its first S3 one" "1|1|||c.x" "$(CELL_BACKUP_S3_ENDPOINT=https://b again "$s3b" bk/c.x c.x)"
-check "a cell with a gateway takes no directory, also without a target" "refused" "$(CELL_BACKUP_PATH=/b again $'[target]\ntype = local' /backup/c.x c.x 'hostPath: {path: "/b", type: DirectoryOrCreate}')"
 rm -rf "$tmp/bt"
 check "a fresh cell writes the target itself" "||$s3b|bk/c.x|c.x" "$(CELL_BACKUP_S3_ENDPOINT=https://b again "$s3b" bk/c.x c.x)"
 live_cell "$s3a" bk/c.x c.x

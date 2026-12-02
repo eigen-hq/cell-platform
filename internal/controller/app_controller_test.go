@@ -104,8 +104,9 @@ func (f *fakeIdentity) Delete(_ context.Context, slug string) error {
 
 func TestMain(m *testing.M) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
-		fmt.Fprintln(os.Stderr, "KUBEBUILDER_ASSETS is not set: run `make test`")
-		os.Exit(1)
+		// Fast runs (make check) skip the envtest suite; make test and make test-pkg set the assets.
+		fmt.Fprintln(os.Stderr, "skipping the controller tests: KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./internal/controller runs them)")
+		os.Exit(0)
 	}
 	env := &envtest.Environment{CRDDirectoryPaths: []string{"../../deploy/crd", "testdata"}, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()

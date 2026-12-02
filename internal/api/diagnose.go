@@ -6,10 +6,12 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
@@ -185,7 +187,7 @@ func (s *Server) listPods(w http.ResponseWriter, r *http.Request, c *Caller) err
 
 // printsCredentials tells whether an agent reads an app that may print a
 // credential people entered bare, with no name to withhold it by; the API
-// never reads the values (E-183), so an admin reads those apps' logs. A
+// never reads the values (E-199), so an admin reads those apps' logs. A
 // pod an older spec started with credentials counts too.
 func (s *Server) printsCredentials(ctx context.Context, c *Caller, name string, pods []corev1.Pod) (bool, error) {
 	if c.Role != RoleAgent {
@@ -216,11 +218,40 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 			return errorf(http.StatusBadRequest, "tail must be a number from 1 to 5000")
 		}
 	}
+	var since *metav1.Time
+	if v := q.Get("since"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			return errorf(http.StatusBadRequest, "since must be a time like 2026-01-02T15:04:05Z")
+		}
+		since = &metav1.Time{Time: t}
+	}
+	contains := strings.ToLower(q.Get("contains"))
 	previous := false
 	if v := q.Get("previous"); v != "" {
 		if previous, err = strconv.ParseBool(v); err != nil {
 			return errorf(http.StatusBadRequest, "previous must be true or false")
 		}
+	}
+	// People follow a log as it grows. A run that ended does not grow, and
+	// an agent's call must end: it reads the end of a log.
+	follow := false
+	if v := q.Get("follow"); v != "" {
+		if follow, err = strconv.ParseBool(v); err != nil {
+			return errorf(http.StatusBadRequest, "follow must be true or false")
+		}
+	}
+	if follow && contains != "" {
+		return errorf(http.StatusBadRequest, "a followed log cannot be filtered")
+	}
+	if follow && previous {
+		return errorf(http.StatusBadRequest, "the previous run has ended: it cannot be followed")
+	}
+	if follow && agentOf(r.Context()) != nil {
+		return errorf(http.StatusBadRequest, "an agent reads the end of a log; following it is for people")
+	}
+	if follow && r.Method == http.MethodHead { // the stream would stay open behind the headers
+		return errorf(http.StatusBadRequest, "a followed log has no end: ask for it with GET")
 	}
 	var pod *corev1.Pod
 	for i := range pods {
@@ -244,31 +275,151 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 	if container == "" && len(pod.Spec.Containers) > 0 {
 		container = pod.Spec.Containers[0].Name
 	}
-	limit := int64(512 << 10)
-	stream, err := s.Pods.Pods(ns).GetLogs(pod.Name, &corev1.PodLogOptions{
-		Container: container, TailLines: &tail, Previous: previous, LimitBytes: &limit,
-	}).Stream(r.Context())
+	opts := &corev1.PodLogOptions{Container: container, TailLines: &tail, Previous: previous, Follow: follow, SinceTime: since}
+	if !follow { // a followed log has no end: the tail bounds what comes first
+		limit := int64(512 << 10)
+		opts.LimitBytes = &limit
+	}
+	if contains != "" {
+		// Filter here, so the tail counts matching lines: read the window
+		// from its start, up to filterBytes (ponytail: a window longer than
+		// that is cut at its end; narrow it with since).
+		limit := int64(filterBytes)
+		opts.TailLines, opts.LimitBytes = nil, &limit
+	}
+	ctx := r.Context()
+	if follow {
+		var cancel context.CancelFunc
+		// The time counts from the identity's last check of the login.
+		start := time.Now()
+		if c != nil && !c.Checked.IsZero() {
+			start = c.Checked
+		}
+		ctx, cancel = context.WithDeadline(ctx, start.Add(followFor-closeTime))
+		defer cancel()
+	}
+	stream, err := s.Pods.Pods(ns).GetLogs(pod.Name, opts).Stream(ctx)
 	if err != nil {
 		return errorf(http.StatusBadRequest, "logs of %s/%s: %v", pod.Name, container, err)
 	}
 	defer func() { _ = stream.Close() }()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Cell-Pod", pod.Name)
-	if c.Role == RoleAgent {
-		// What an agent reads reaches the model provider (E-103): a value
-		// under a name of a secret, a URL's password, a key stays back.
-		// Concern (open): a generated secret (a database password) a log
-		// prints bare still passes.
-		text, err := io.ReadAll(stream)
+	if contains != "" || (c != nil && c.Role == RoleAgent) {
+		raw, err := io.ReadAll(stream)
 		if err != nil {
 			return err
 		}
-		out, _ := cell.WithholdSecrets(string(text))
+		out := string(raw)
+		if contains != "" {
+			out = filterLines(out, contains, tail)
+		}
+		if c != nil && c.Role == RoleAgent {
+			// What an agent reads reaches the model provider (E-103): a value
+			// under a name of a secret, a URL's password, a key stays back.
+			// Concern (open): a generated secret (a database password) a log
+			// prints bare still passes.
+			out, _ = cell.WithholdSecrets(out)
+		}
+		if len(out) > 512<<10 { // the answer is as small as an unfiltered one
+			out = out[len(out)-512<<10:]
+		}
 		_, err = io.WriteString(w, out)
 		return err
 	}
-	_, err = io.Copy(w, stream)
-	return err
+
+	if !follow {
+		n, err := io.Copy(w, stream)
+		if err != nil && n > 0 && r.Context().Err() == nil {
+			s.broken(r, err)
+		}
+		if n > 0 {
+			return nil // the client went away
+		}
+		return err
+	}
+	return s.live(ctx, w, r, stream)
+}
+
+// filterLines keeps the last tail lines of text that contain contains.
+func filterLines(text, contains string, tail int64) string {
+	var keep []string
+	for _, l := range strings.Split(text, "\n") {
+		if strings.Contains(strings.ToLower(l), contains) {
+			keep = append(keep, l)
+		}
+	}
+	if int64(len(keep)) > tail {
+		keep = keep[int64(len(keep))-tail:]
+	}
+	out := strings.Join(keep, "\n")
+	if len(keep) > 0 {
+		out += "\n"
+	}
+	return out
+}
+
+// filterBytes is how much of a log one filtered read looks through.
+const filterBytes = 16 << 20
+
+// followFor is how long a followed log stays open after the identity last
+// checked the login. Then it ends and the client asks again, so the login
+// is checked again: a revoked one stops reading within this time.
+var followFor = 15 * time.Minute
+
+// closeTime is the end of followFor kept for a clean close: the log stops
+// before it, the last writes end with it.
+const closeTime = 2 * time.Second
+
+// live sends a followed log piece by piece as it comes, the headers at
+// once, so a quiet container does not keep the client waiting for them.
+// It ends cleanly when ctx ends: the client went away or the time is up.
+// A client that stops reading cannot hold it open: writes end shortly
+// after ctx, the short wait leaves time for a clean close.
+func (s *Server) live(ctx context.Context, w http.ResponseWriter, r *http.Request, stream io.Reader) error {
+	rc := http.NewResponseController(w)
+	if end, ok := ctx.Deadline(); ok {
+		if err := rc.SetWriteDeadline(end.Add(closeTime)); err != nil {
+			return err
+		}
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	err := rc.Flush()
+	if err == nil {
+		_, err = io.Copy(flushing{ctx, w, rc}, stream)
+	}
+	if err != nil && ctx.Err() == nil {
+		s.broken(r, err)
+	}
+	return nil
+}
+
+// broken ends an answer whose log broke after its first bytes went out: an
+// error can no longer replace the text, and JSON after it would read as
+// part of the log. The cut connection tells the client it is incomplete.
+func (s *Server) broken(r *http.Request, err error) {
+	s.log().Error("log stream broke", "path", r.URL.Path, "error", err)
+	panic(http.ErrAbortHandler)
+}
+
+// flushing sends every write to the client at once, and nothing once ctx
+// ended: lines the log had buffered by then stay unsent.
+type flushing struct {
+	ctx context.Context
+	w   io.Writer
+	rc  *http.ResponseController
+}
+
+func (f flushing) Write(p []byte) (int, error) {
+	if err := f.ctx.Err(); err != nil {
+		return 0, err
+	}
+	n, err := f.w.Write(p)
+	if err == nil {
+		err = f.rc.Flush()
+	}
+	return n, err
 }
 
 type eventView struct {

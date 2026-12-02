@@ -81,7 +81,7 @@ func startDeploy(t *testing.T, name string, start cellv1.DeployStart) {
 }
 
 // A person's own image: read by rules, installed as their decision,
-// behind the cell login, ready at its address (E-170, E-174).
+// behind the cell login, ready at its address (E-186, E-190).
 func TestDeployImagePersonal(t *testing.T) {
 	ctx := context.Background()
 	newDeploy(t, "dep-whoami", "ghcr.io/o/whoami:1.0")
@@ -117,7 +117,7 @@ func TestDeployImagePersonal(t *testing.T) {
 		t.Errorf("ready %s %s", d.Status.URL, d.Status.App)
 	}
 
-	// Removed, its namespace and data go with it (E-173).
+	// Removed, its namespace and data go with it (E-189).
 	if err := k8s.Delete(ctx, app); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +297,7 @@ func TestByPolicy(t *testing.T) {
 	}
 }
 
-// A later manifest never installs an image by tag alone (E-178): a
+// A later manifest never installs an image by tag alone (E-194): a
 // registry that does not answer is asked again, one that refuses the
 // image fails the deploy, and no change is recorded meanwhile.
 func TestDeployFollowPinsImage(t *testing.T) {
@@ -325,7 +325,7 @@ func TestDeployFollowPinsImage(t *testing.T) {
 }
 
 // A manifest's further containers run pinned images too, and a tag's
-// placeholders are filled before the registry is asked (E-178).
+// placeholders are filled before the registry is asked (E-194).
 func TestDeployDigestPinsEveryImage(t *testing.T) {
 	asked := map[string]bool{}
 	r := &DeployReconciler{Resolve: func(_ context.Context, ref string) (*oci.Image, error) {
@@ -393,7 +393,7 @@ func TestDeployFollowsAChangeTheCacheMisses(t *testing.T) {
 }
 
 // A person's later manifest needs no packer's task: the change is theirs,
-// decided by the policy only for the deploy's owner (E-174).
+// decided by the policy only for the deploy's owner (E-190).
 func TestDeployHumanManifest(t *testing.T) {
 	ctx := context.Background()
 	manifest := `{"version":"2.0","source":{"image":{"repository":"ghcr.io/o/memo"}},"access":{"subdomain":"memo","port":8080}}`
@@ -420,7 +420,7 @@ func TestDeployHumanManifest(t *testing.T) {
 }
 
 // A manifest that asks for credentials waits for the person and records
-// its change once they are entered (E-183).
+// its change once they are entered (E-199).
 func TestDeployWaitsForCredentials(t *testing.T) {
 	ctx := context.Background()
 	manifest := `{"version":"2.0","source":{"image":{"repository":"ghcr.io/o/mail"}},"access":{"subdomain":"mail","port":8080},` +
@@ -487,7 +487,7 @@ func TestDeployWaitsForCredentials(t *testing.T) {
 
 // A deploy run again updates only what changed since the app's last
 // deploy, so what people set on the app since stays; it updates only the
-// app it names (E-179).
+// app it names (E-195).
 func TestDeployRunAgain(t *testing.T) {
 	ctx := context.Background()
 	manifest := func(version string) cellv1.AppSpec {
@@ -875,7 +875,7 @@ func TestDeployChangeSize(t *testing.T) {
 }
 
 // A run again puts what the source changed in a list onto the list as it
-// is now: what people added since stays (E-179).
+// is now: what people added since stays (E-195).
 func TestKeepEdits(t *testing.T) {
 	base := `{"version":"1","source":{"image":{"env":[{"name":"A","value":"1"},{"name":"GONE","value":"x"}]}},"access":{"groups":["a"]}}`
 	live := `{"version":"1","source":{"image":{"env":[{"name":"A","value":"1"},{"name":"GONE","value":"x"},{"name":"MINE","value":"set since"}]}},"access":{"groups":["a","b"]}}`
@@ -977,7 +977,7 @@ func TestKeepEdits(t *testing.T) {
 }
 
 // Removing a personal app with its data never deletes a namespace another
-// app left, even one marked as retained data (E-173).
+// app left, even one marked as retained data (E-189).
 func TestPersonalRemovalKeepsForeignData(t *testing.T) {
 	ctx := context.Background()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-gone", Labels: map[string]string{cellv1.LabelRetained: "true"}}}
@@ -1005,7 +1005,7 @@ func TestPersonalRemovalKeepsForeignData(t *testing.T) {
 }
 
 // Sharing a personal app copies it as tested: an image it runs by tag
-// could have moved since, so the deploy fails instead (E-177).
+// could have moved since, so the deploy fails instead (E-193).
 func TestDeployShareNeedsPinnedImages(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -1043,7 +1043,7 @@ func TestDeployShareNeedsPinnedImages(t *testing.T) {
 }
 
 // A cancelled deploy counts as cancelled only once its packer stopped: a
-// failed stop is tried again (E-171). A packer task and a waiting change
+// failed stop is tried again (E-187). A packer task and a waiting change
 // made before a failed status write, the change not yet in the cache, are
 // found and stopped or taken back too.
 // The packer's model reads no token of a pasted JSON Compose file.
@@ -1145,7 +1145,7 @@ func TestDeployCancelAfterInstallKeepsApp(t *testing.T) {
 }
 
 // An expiry that resumes after an outage removes nothing: the owner may
-// have opened the app meanwhile (E-176).
+// have opened the app meanwhile (E-192).
 func TestExpiryRecheckedBeforeRemoval(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -1280,8 +1280,8 @@ func TestDeployReadyWaitsFor2xx(t *testing.T) {
 }
 
 // An image name holding the app's name is pinned again under the name the
-// deploy starts with; a shared app's cannot be, so its share fails (E-177,
-// E-178).
+// deploy starts with; a shared app's cannot be, so its share fails (E-193,
+// E-194).
 func TestDeployStartPinsUnderItsName(t *testing.T) {
 	ctx := context.Background()
 	other := "sha256:" + strings.Repeat("b", 64)
