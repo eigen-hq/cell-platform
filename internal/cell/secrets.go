@@ -55,36 +55,42 @@ var (
 	inlineSecret = regexp.MustCompile(`(?i)(\b[\w.-]*` + secretWords + `[\w.-]*=)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'<]\S*)`)
 	// connSecret is a connection string's password.
 	connSecret = regexp.MustCompile(`(?i)\b((?:password|pwd)\s*=\s*)(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|[^;"'\s]+)`)
-	// A key the read cut has no end: the rest goes.
-	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|.*)`)
+	// A key the read cut has no end: the rest goes, but for one a logger
+	// clipped in a JSON string (an escaped line break, then body), which
+	// takes that string and keeps its closing quote in $1.
+	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\\n(?:[^"\\\n]|\\.)+(")|.*)`)
 )
 
 // WithholdSecrets takes the values set under names of secrets, URL and
 // connection string passwords, private keys and tokens out of text;
 // whether it took any.
 func WithholdSecrets(text string) (string, bool) {
-	// Private keys go first: a key in a quoted value over lines keeps its
-	// markers only until a line goes.
-	out := privateKey.ReplaceAllString(jsonLines(text), "<withheld private key>")
+	// Private keys go first: a key in a quoted value over lines, or logged
+	// one JSON record per line, keeps its markers only until a line goes.
+	out := jsonLines(privateKey.ReplaceAllString(text, "<withheld private key>$1"))
 	// Tokens before URL passwords: a rule may need the whole URL (Sidekiq's
-	// user and password are one credential).
-	out = urlSecret.ReplaceAllString(scanTokens(withholdNamed(out), out, false), "${1}<withheld>@")
+	// user and password are one credential). Keywords come from text, as a
+	// withheld value may have been one (secretName: sourcegraph).
+	out = urlSecret.ReplaceAllString(scanTokens(withholdNamed(out), text, false), "${1}<withheld>@")
 	return out, out != text
 }
 
-// jsonLines withholds a structured log's lines whose strings JSON escapes
-// by their decoded strings: a rule sees the quotes and line breaks it reads
-// (curl's header in a message). A line nothing is withheld from stays as it
-// was. ponytail: such a line costs about four times a plain one (300 KB of
-// them in about 0.3 s); walk only its escaped strings if logs grow.
+// jsonLines withholds what a structured log's lines hide from the passes on
+// the raw line, as WithholdJSON does: a rule sees the quotes and line breaks
+// JSON escapes (curl's header in a message), a line that starts in a string
+// (password: x) and a value's key. Only a line with an escape or a word of a
+// secret's name is decoded; a line nothing is withheld from stays as it was.
+// ponytail: such a line costs about four times a plain one (300 KB of them
+// in about 0.3 s); the token scan of a log with a keyword on every line
+// costs more (E-204).
 func jsonLines(text string) string {
-	if !strings.Contains(text, `\`) {
+	if !strings.Contains(text, "{") {
 		return text
 	}
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		t := strings.TrimSpace(line)
-		if !strings.HasPrefix(t, "{") || !strings.Contains(t, `\`) || !json.Valid([]byte(t)) {
+		if !strings.HasPrefix(t, "{") || !strings.Contains(t, `\`) && !hintsSecret(strings.ToLower(t)) || !json.Valid([]byte(t)) {
 			continue
 		}
 		doc, err := decodeJSON([]byte(t))
@@ -96,7 +102,7 @@ func jsonLines(text string) string {
 			continue
 		}
 		if after, err := encodeJSON(withhold(doc, "", "")); err == nil && !bytes.Equal(before, after) {
-			lines[i] = string(after)
+			lines[i] = strings.Replace(line, t, string(after), 1) // keeps the indent YAML reads
 		}
 	}
 	return strings.Join(lines, "\n")

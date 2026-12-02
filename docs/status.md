@@ -4,7 +4,7 @@ What the platform can do today and how it is verified. One line per capability: 
 
 ## Overview
 
-- Last updated: 2026-12-01
+- Last updated: 2026-12-02
 - `make demo` runs the target demo against the local cell (steps 2 to 6, each an end-to-end test with a log); step 1 on a fresh VM is `make vm-test`
 - Open questions are in `decisions.md`
 
@@ -45,7 +45,7 @@ Status 2026-11-19:
 | Database backups and WAL encrypted in the cell (E-67) | `TestGatewayProxy`, `TestArchiveStores`, `TestPlainArchiveIsEncryptedByTheNextBackup`, `TestUnrecordedBaseBackupFailsAfterAWhile`, `TestLateRecordedBaseBackupCompletes`, `TestUnconfirmedBackupAfterASwitchFails`, `TestStoppedAppGetsNewBackupResources`, `TestPlainArchiveIsBackedUpAtOnce`, `TestScheduledBackup` | built; not yet: `make e2e` on a fresh cell, `make dr-test`, installer rerun on the two VPS cells (daily run) |
 | Backup targets over https only (E-68) | `internal/cell/testdata/endpoints.txt` (30 cases) with `go test ./internal/cell` and `deploy/lib_test.sh`, `go test ./internal/api`, envtest `TestBackupTargetCheck`, `npm run check`, `bash -n`, `shellcheck` | built; not yet: `make e2e` with `CELL_BACKUP_S3_PRIVATE_NETWORK=true` (`TestBootstrapIdempotent`), installer rerun on the two VPS cells (daily run) |
 | A target named again by the installer goes through the operator (E-69) | `deploy/lib_test.sh` with fake `kubectl`, `bash -n`, `shellcheck`, envtest `TestBackupTargetCheck` | built; not yet: `make e2e` (`TestBootstrapIdempotent`), installer reruns on the two VPS cells (daily run) |
-| Backup targets SFTP (Storage Box), WebDAV and SMB in the console and through the API (E-121) | `go test ./internal/cell`, `go test ./internal/api`, envtest `TestBackupTargetSFTP`, `TestScanHostKeys`, `TestCheckJob`; `npm run check`; form on `make console-mock`; on the test cell (2026-12-01) a Hetzner Storage Box on port 22: check passed with its host key, the first backups of Nextcloud and Forgejo (volumes and database) and continuous WAL archiving went to it, and a scratch pod read Nextcloud back from it: `restic restore` of the volume (900 MiB) plus `restic check --read-data` without errors, `barman-cloud-restore` of the database and `barman-cloud-wal-restore` of a WAL segment | open: a restore change through the operator from the box; SMB and WebDAV against real servers; the view in both tones on the VPS |
+| Backup targets SFTP (Storage Box), WebDAV and SMB in the console and through the API (E-121) | `go test ./internal/cell`, `go test ./internal/api`, envtest `TestBackupTargetSFTP`, `TestScanHostKeys`, `TestCheckJob`; `npm run check`; form on `make console-mock`; on the test cell (2026-12-01) a Hetzner Storage Box on port 22: check passed with its host key, the first backups of Nextcloud and Forgejo (volumes and database) and continuous WAL archiving went to it, and a scratch pod read Nextcloud back from it: `restic restore` of the volume (900 MiB) plus `restic check --read-data` without errors, `barman-cloud-restore` of the database and `barman-cloud-wal-restore` of a WAL segment; restores of Forgejo and Nextcloud through the operator from the box (`TestBackupAndRestore`, 2026-12-02) | open: SMB and WebDAV against real servers; the view in both tones on the VPS |
 | The installer takes only an S3 bucket or no backup target (E-123) | `deploy/lib_test.sh`, `bash -n`; `CELL_BACKUP_PATH` or `CELL_BACKUP_RCLONE_CONFIG` stops `bootstrap.sh` before any change | the test cell moved from `/var/lib/cell-backups` to the Storage Box on 2026-12-01; the gateway still reads a folder or rclone target an installer wrote, until no cell uses one |
 
 ### Cell across several machines
@@ -64,7 +64,7 @@ Status 2026-11-24:
 | Server installation | `make vm-test`, first machine | 47 s VM start, 438 s to the login page; second run changes nothing |
 | Resources | `kubectl top` after 60 s idle | server 3.6 GiB, agent 0.8 GiB |
 | API and key | `make test`, `TestNodes`, `TestJoin` against `api/openapi.yaml`, policy `cell-api-join-keys` | passed |
-| Full `make e2e` on two machines (2026-11-27) | test cell (Hetzner 4 vCPU/8 GiB server, ARM agent, ACME certificates), three runs | passed; `TestCellCAConstraints` skips with public certificates |
+| Full `make e2e` on two machines (2026-11-27, again 2026-12-02 on main 755ecc9) | test cell (Hetzner 4 vCPU/8 GiB server, ARM agent, ACME certificates, a live Ops agent) | passed; `TestCellCAConstraints` skips with public certificates; on 2026-12-02 `TestMCPGateway` lost its task to the live Ops agent and passed once it paused Ops like the other agent tests |
 | Own address for 80/443 (E-53) | Ubuntu VM (Lima), `install.sh`, `node.sh` | passed (2026-11-25); not yet: full `make vm-test` (daily run) |
 
 ### App manifest and operator
@@ -192,8 +192,8 @@ Status 2026-11-20: agentgateway as MCP gateway (E-36), field `mcp`, Memos first.
 | Access rules | `make test`, `TestGatewayConfig` | passed |
 | Memory | gateway idle, local cell | 11 MiB |
 | Short-lived tokens (E-74) | `go test ./internal/authentik` `TestEnsureAPIClientTokenValidity`; `TestMCPGateway` | unit test passed; not yet: token lifetime and the installer rerun on an existing provider (daily run) |
-| Tools per agent: app tools through the API (E-143, E-144) | `go test ./internal/api -run AppTools`; `make e2e`, `TestMCPGateway` | passed locally, e2e not yet: daily run |
-| Your own assistant over MCP (E-140 to E-142) | `go test ./internal/controller -run 'GatewayConfig|AssistantContract'`; `go test ./internal/api -run Assistant`; `make e2e`, `TestMCPGateway` | passed locally, e2e not yet: daily run |
+| Tools per agent: app tools through the API (E-143, E-144) | `go test ./internal/api -run AppTools`; `make e2e`, `TestMCPGateway` | passed locally and on the test cell (2026-12-02) |
+| Your own assistant over MCP (E-140 to E-142) | `go test ./internal/controller -run 'GatewayConfig|AssistantContract'`; `go test ./internal/api -run Assistant`; `make e2e`, `TestMCPGateway`; on the test cell (2026-12-02) a call without a token or with a bad one gets 401 naming the resource metadata, which answers 200 | passed locally and on the test cell (2026-12-02) |
 
 ### Console
 
