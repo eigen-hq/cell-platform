@@ -519,6 +519,23 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		return nil
 	}
 	bad := func(format string, args ...any) error { return errorf(http.StatusBadRequest, format, args...) }
+	steps := func(what string, ns []int32) error {
+		if len(ns) > 20 {
+			return bad("%s names more than 20 steps", what)
+		}
+		for _, n := range ns {
+			if n < 1 || int(n) > len(t.Status.Steps) {
+				return bad("%s names step %d; the task has steps 1 to %d", what, n, len(t.Status.Steps))
+			}
+		}
+		return nil
+	}
+	item := func(what, v string) error {
+		if strings.TrimSpace(v) == "" {
+			return bad("%s needs text", what)
+		}
+		return long(what, v, 200)
+	}
 	if strings.TrimSpace(a.Summary) == "" {
 		return bad("the answer needs a summary")
 	}
@@ -543,13 +560,30 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		default:
 			return bad("finding %d: status must be confirmed, suspected or ruledOut", i+1)
 		}
-		if len(f.Steps) > 20 {
-			return bad("finding %d names more than 20 steps", i+1)
+		if err := steps(fmt.Sprintf("finding %d", i+1), f.Steps); err != nil {
+			return err
 		}
-		for _, n := range f.Steps {
-			if n < 1 || int(n) > len(t.Status.Steps) {
-				return bad("finding %d names step %d; the task has steps 1 to %d", i+1, n, len(t.Status.Steps))
-			}
+	}
+	if len(a.Affected) > 8 || len(a.Healthy) > 8 || len(a.Unchecked) > 8 {
+		return bad("an answer lists at most 8 affected, 8 healthy and 8 unchecked items")
+	}
+	for i, v := range a.Affected {
+		if err := item(fmt.Sprintf("affected item %d", i+1), v); err != nil {
+			return err
+		}
+	}
+	for i, h := range a.Healthy {
+		what := fmt.Sprintf("healthy item %d", i+1)
+		if err := item(what, h.What); err != nil {
+			return err
+		}
+		if err := steps(what, h.Steps); err != nil {
+			return err
+		}
+	}
+	for i, v := range a.Unchecked {
+		if err := item(fmt.Sprintf("unchecked item %d", i+1), v); err != nil {
+			return err
 		}
 	}
 	recommended, changes := 0, 0
@@ -649,18 +683,7 @@ func render(a *cellv1.TaskAnswer) string {
 		b.WriteString("\n\nFound:")
 	}
 	for _, f := range a.Findings {
-		fmt.Fprintf(&b, "\n- [%s] %s", f.Status, f.Claim)
-		if len(f.Steps) > 0 {
-			steps := make([]string, len(f.Steps))
-			for i, n := range f.Steps {
-				steps[i] = strconv.Itoa(int(n))
-			}
-			label := " (steps "
-			if len(steps) == 1 {
-				label = " (step "
-			}
-			b.WriteString(label + strings.Join(steps, ", ") + ")")
-		}
+		fmt.Fprintf(&b, "\n- [%s] %s%s", f.Status, f.Claim, stepsText(f.Steps))
 	}
 	renderBlocks(&b, a.Blocks)
 	if len(a.Options) > 0 {
@@ -681,7 +704,36 @@ func render(a *cellv1.TaskAnswer) string {
 	if rc := a.Receipt; rc != nil {
 		fmt.Fprintf(&b, "\n\nReceipt for change %s: %s", rc.Change, rc.Outcome)
 	}
+	// The scope comes last: a long one must not cut the options off the result.
+	healthy := make([]string, len(a.Healthy))
+	for i, h := range a.Healthy {
+		healthy[i] = h.What + stepsText(h.Steps)
+	}
+	for _, l := range []struct {
+		title string
+		items []string
+	}{{"Affected", a.Affected}, {"Checked and healthy", healthy}, {"Not checked", a.Unchecked}} {
+		if len(l.items) > 0 {
+			b.WriteString("\n\n" + l.title + ":\n- " + strings.Join(l.items, "\n- "))
+		}
+	}
 	return b.String()
+}
+
+// stepsText names the steps that show a claim, as " (steps 1, 3)".
+func stepsText(ns []int32) string {
+	if len(ns) == 0 {
+		return ""
+	}
+	steps := make([]string, len(ns))
+	for i, n := range ns {
+		steps[i] = strconv.Itoa(int(n))
+	}
+	label := " (steps "
+	if len(steps) == 1 {
+		label = " (step "
+	}
+	return label + strings.Join(steps, ", ") + ")"
 }
 
 type replyRequest struct {

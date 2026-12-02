@@ -70,6 +70,11 @@ func TestFinishAnswer(t *testing.T) {
 		{`{"summary":"x","options":[{"title":"a","change":"CH"},{"title":"b","change":"CH"}]}`, "at most one option names a change"},
 		{`{"summary":"x","options":[{"title":"a","change":"nothing"}]}`, "this task did not propose"},
 		{`{"summary":"x","options":[{"title":"a","change":"foreign"}]}`, "this task did not propose"},
+		{`{"summary":"x","healthy":[{"what":"the database","steps":[4]}]}`, "healthy item 1 names step 4; the task has steps 1 to 3"},
+		{`{"summary":"x","healthy":[{"what":" "}]}`, "healthy item 1 needs text"},
+		{`{"summary":"x","unchecked":["a"," "]}`, "unchecked item 2 needs text"},
+		{`{"summary":"x","affected":["` + strings.Repeat("a", 201) + `"]}`, "affected item 1 has 201 characters, at most 200"},
+		{`{"summary":"x","affected":["a","b","c","d","e","f","g","h","i"]}`, "at most 8 affected"},
 	} {
 		code, body := finish(map[string]any{"answer": json.RawMessage(strings.ReplaceAll(c.answer, "CH", change)), "check": true})
 		if msg, _ := field(body, "error").(string); code != 400 || !strings.Contains(msg, c.want) {
@@ -86,6 +91,11 @@ func TestFinishAnswer(t *testing.T) {
 	}
 	if code, body := finish(map[string]any{"answer": answer, "check": true}); code != 200 || field(body, "phase") != "Running" || field(body, "answer") != nil {
 		t.Errorf("check: %d %v", code, body)
+	}
+	// Where the investigation stopped: what it touches, what was fine, what was not looked at.
+	scoped := map[string]any{"summary": "x", "affected": []string{"notes"}, "healthy": []any{map[string]any{"what": "the database", "steps": []int{2}}}, "unchecked": []string{"the mail server"}}
+	if code, body := finish(map[string]any{"answer": scoped, "check": true}); code != 200 {
+		t.Errorf("check with scope: %d %v", code, body)
 	}
 	if n := len(h.steps("notes-diagnose-1")); n != 3 {
 		t.Errorf("the task has %d steps after the check, want 3", n)
@@ -160,6 +170,18 @@ func TestFinishReceipt(t *testing.T) {
 	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: told.Name}, &got); err != nil ||
 		got.Status.Received["notes-fix"] != cell.NewsID(told.Status.Reply.Text) {
 		t.Errorf("receipt not recorded: %v %v", got.Status.Received, err)
+	}
+}
+
+// The scope of an answer comes last in its text, after the options and
+// the receipt, so a long one never cuts them off the result.
+func TestRenderScope(t *testing.T) {
+	got := render(&cellv1.TaskAnswer{Summary: "Notes is down.", Options: []cellv1.TaskOption{{Title: "Restart it"}},
+		Affected: []string{"notes", "its sign-in"}, Healthy: []cellv1.TaskChecked{{What: "the database", Steps: []int32{2}}, {What: "the machine"}},
+		Unchecked: []string{"the mail server"}})
+	want := "Notes is down.\n\nOptions:\n1. Restart it\n\nAffected:\n- notes\n- its sign-in\n\nChecked and healthy:\n- the database (step 2)\n- the machine\n\nNot checked:\n- the mail server"
+	if got != want {
+		t.Errorf("render = %q\nwant %q", got, want)
 	}
 }
 

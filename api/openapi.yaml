@@ -765,11 +765,13 @@ paths:
     get:
       operationId: appLogs
       x-agent: true
-      description: The end of a container's log, at most 512 KiB.
+      description: "The end of a container's log, at most 512 KiB. To find something, do not read the last 200 lines: set `since` to read a time window and `contains` to keep only the lines with a text (such as an error or a request id)."
       parameters:
         - {name: pod, in: query, description: "Default: the app's newest pod.", schema: {type: string}}
         - {name: container, in: query, description: "Default: the pod's first container.", schema: {type: string}}
         - {name: tail, in: query, schema: {type: integer, minimum: 1, maximum: 5000, default: 200}}
+        - {name: since, in: query, description: "Only lines written at or after this time, such as the minute a problem began.", schema: {type: string, format: date-time}}
+        - {name: contains, in: query, description: "Only lines with this text, in any case. `tail` then counts matching lines: the last `tail` of them come back, out of the first 16 MiB of the window (narrow it with `since`).", schema: {type: string}}
         - {name: previous, in: query, description: The container's previous run (after a crash)., schema: {type: boolean, default: false}}
         - {name: follow, in: query, x-agent: false, description: "Keep the answer open and send each new line as it comes, until the caller hangs up or 15 minutes after the last check of the login (then ask again). For people only (an agent's call must end), not with previous.", schema: {type: boolean, default: false}}
       responses:
@@ -2534,6 +2536,27 @@ components:
               claim: {type: string, maxLength: 1000, description: "One thing you found, in one or two sentences."}
               status: {type: string, enum: [confirmed, suspected, ruledOut], description: "confirmed: a result shows it; suspected: likely, not shown; ruledOut: a result shows it is not so."}
               steps: {type: array, maxItems: 20, items: {type: integer, minimum: 1}, description: "The numbers of the steps whose results show it: every tool result starts with its step number, [step N]. Name them for confirmed and ruled-out findings."}
+        affected:
+          type: array
+          maxItems: 8
+          description: "What the problem touches: apps, machines, people or data, a few words each, such as uploads since Monday. With healthy and unchecked it shows where your investigation stopped: fill the three when you investigated something."
+          items: {type: string, minLength: 1, maxLength: 200}
+        healthy:
+          type: array
+          maxItems: 8
+          description: "What you checked and found working, such as the database or the machine's disk. A suspected cause you disproved is a ruled-out finding instead."
+          items:
+            type: object
+            additionalProperties: false
+            required: [what]
+            properties:
+              what: {type: string, minLength: 1, maxLength: 200, description: "What you checked, in a few words."}
+              steps: {type: array, maxItems: 20, items: {type: integer, minimum: 1}, description: "The numbers of the steps whose results show it works: every tool result starts with its step number, [step N]."}
+        unchecked:
+          type: array
+          maxItems: 8
+          description: "What you did not check that could matter: what you could not read or left out, a few words each, such as the mail server."
+          items: {type: string, minLength: 1, maxLength: 200}
         options:
           type: array
           maxItems: 4

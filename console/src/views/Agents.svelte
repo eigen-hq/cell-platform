@@ -326,6 +326,7 @@ import Composer from "./Composer.svelte";
   // The answer: its summary large, in parts below (E-100); an answer as text
   // has its first paragraph large, the rest under it.
   let ans = $derived(t?.answer ?? null);
+  let scoped = $derived((ans?.affected?.length ?? 0) + (ans?.healthy?.length ?? 0) + (ans?.unchecked?.length ?? 0));
   let answer = $derived.by(() => {
     if (ans) return { first: ans.summary, rest: "" };
     const parts = (t?.result ?? "").trim().split(/\n\s*\n/);
@@ -422,6 +423,32 @@ import Composer from "./Composer.svelte";
                     {/each}
                   </span>
                 </li>
+              {/each}
+            </ul>
+          {/if}
+
+          {#if reaches(depth, "reasoning") && scoped}
+            <!-- Where the investigation stopped (E-173). -->
+            <h3>Scope <span>{scoped}</span></h3>
+            <ul class="findings">
+              {#each ans?.affected ?? [] as w, i (i)}
+                <li><Tag tone="warn">Affected</Tag><span class="claim">{w}</span></li>
+              {/each}
+              {#each ans?.healthy ?? [] as h, i (i)}
+                <li>
+                  <Tag tone="ok">Healthy</Tag>
+                  <span class="claim">{h.what}</span>
+                  <span class="refs">
+                    {#each h.steps ?? [] as n, j (j)}
+                      <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
+                    {:else}
+                      <span class="none">No evidence named</span>
+                    {/each}
+                  </span>
+                </li>
+              {/each}
+              {#each ans?.unchecked ?? [] as w, i (i)}
+                <li class="unchecked"><Tag>Not checked</Tag><span class="claim">{w}</span></li>
               {/each}
             </ul>
           {/if}
@@ -1032,7 +1059,8 @@ import Composer from "./Composer.svelte";
     color: var(--color-ink);
     overflow-wrap: anywhere;
   }
-  .ruledOut .claim {
+  .ruledOut .claim,
+  .unchecked .claim {
     color: var(--color-muted);
   }
   .refs {
