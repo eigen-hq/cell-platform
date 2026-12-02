@@ -77,6 +77,60 @@ func news(cr *cellv1.ChangeRequest) string {
 	return s
 }
 
+// tellRejected wakes the task that proposed cr, which a person rejected, once
+// (E-178): the rejection comes as that person's reply, with their reason if
+// they gave one, when the task's agent is done with what it does now. A task
+// that cannot go on (gone, stopped, full, its agent gone) does not hear it.
+func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRequest) (ctrl.Result, error) {
+	action := cr.Spec.Action
+	if action == "" {
+		action = actionUpdate
+	}
+	text := fmt.Sprintf("Rejected your change %s (%s of %s).", cr.Name, action, cr.Spec.App)
+	if reason := cr.Spec.Approval.Reason; reason != "" {
+		text = strings.TrimSuffix(text, ".") + ": " + reason
+	}
+	told := cell.NewsID(text)
+	if cr.Status.Told == told {
+		return ctrl.Result{}, nil
+	}
+	var t cellv1.Task
+	err := r.Get(ctx, client.ObjectKey{Name: cr.Spec.Task}, &t)
+	if client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
+	why := ""
+	switch rep := t.Status.Reply; {
+	case err != nil || !t.DeletionTimestamp.IsZero():
+		why = "task " + cr.Spec.Task + " is gone"
+	case rep != nil && rep.By == cr.Spec.Approval.By && rep.Text == text:
+		// The task heard it before the change recorded that.
+	case t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending || t.Status.Phase == cellv1.RunRunning:
+		// A reply that waits for the agent is never replaced.
+		return ctrl.Result{RequeueAfter: followWait}, nil
+	case t.Status.Stopped != nil:
+		why = "task " + t.Name + " was stopped"
+	default:
+		// As a person's reply, also to a task that asked a person.
+		if why, err = cell.CannotGoOn(ctx, r, &t); err != nil {
+			return ctrl.Result{}, err
+		}
+		if why == "" {
+			t.Status.EndRun()
+			t.Status.Phase, t.Status.FinishedAt = cellv1.RunPending, nil
+			t.Status.Reply = &cellv1.TaskReply{By: cr.Spec.Approval.By, At: metav1.NewTime(r.now()), Text: text}
+			if err := r.Status().Update(ctx, &t); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
+	}
+	if why != "" {
+		logf.FromContext(ctx).Info("rejection not told", "change", cr.Name, "why", why)
+	}
+	cr.Status.Told = told
+	return ctrl.Result{}, r.Status().Update(ctx, cr)
+}
+
 // followUp tells the task that proposed cr its news, once for each news,
 // when the task's agent is done with what it does now, and follows it until
 // the agent answered with a receipt (status.answered). A task that cannot

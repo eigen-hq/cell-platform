@@ -1135,6 +1135,18 @@ paths:
     parameters: [{$ref: "#/components/parameters/change"}]
     post:
       operationId: rejectChange
+      description: |
+        Rejects the change. The body is optional: a short reason, which the
+        task that proposed the change hears as the person's reply.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                reason: {type: string, maxLength: 1000}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The change., content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
@@ -2066,6 +2078,7 @@ components:
             decision: {type: string, enum: [Approved, Rejected]}
             by: {type: string}
             at: {type: string, format: date-time, nullable: true}
+            reason: {type: string, description: "Why it was rejected, if the person said; admins only."}
         phase:
           type: string
           enum: ["", Pending, WaitingForApproval, Running, Succeeded, RolledBack, Failed, Rejected]

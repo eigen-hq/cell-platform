@@ -172,6 +172,7 @@
           {#if onFail(c)}<div><dt>If a check fails</dt><dd>{onFail(c)}</dd></div>{/if}
           {#if c.checkedFrom}<div><dt>Checks from</dt><dd>{full(c.checkedFrom)}</dd></div>{/if}
           {#if c.reason}<div><dt>Why</dt><dd>{c.reason}</dd></div>{/if}
+          {#if c.approval.reason}<div><dt>Why declined</dt><dd>{c.approval.reason}</dd></div>{/if}
           {#if c.message}<div><dt>Message</dt><dd>{c.message}</dd></div>{/if}
           {#if c.action === "restore"}<div><dt>Brings back</dt><dd class="mono">{backupOf(c)}</dd></div>{/if}
           {#if groups}<div><dt>Open to</dt><dd>{groups.length ? groups.join(", ") : "everyone"}</dd></div>{/if}

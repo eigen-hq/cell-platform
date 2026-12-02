@@ -101,6 +101,12 @@ spec:
                     - Approved
                     - Rejected
                     type: string
+                  reason:
+                    description: |-
+                      Reason is why the decider rejected the change, if they said: the
+                      task that proposed it hears it as their reply (E-178).
+                    maxLength: 1000
+                    type: string
                   required:
                     default: true
                     type: boolean

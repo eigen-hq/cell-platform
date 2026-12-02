@@ -25,13 +25,20 @@
   let declining = $state(false);
   let plan = $state(false);
   let failed = $state("");
+  // Why the person declines, if they say: the agent hears it (E-178).
+  let reason = $state("");
 
   async function decide(verb: "approve" | "reject") {
     busy = true;
     failed = "";
     try {
       const path = { params: { path: { name: c.name } } };
-      must(await (verb === "approve" ? api.POST("/v0/changes/{name}/approve", path) : api.POST("/v0/changes/{name}/reject", path)));
+      const why = reason.trim();
+      must(
+        await (verb === "approve"
+          ? api.POST("/v0/changes/{name}/approve", path)
+          : api.POST("/v0/changes/{name}/reject", why ? { ...path, body: { reason: why } } : path)),
+      );
       ondecided();
     } catch (e) {
       failed = e instanceof Error ? e.message : String(e);
@@ -74,6 +81,11 @@
     {/if}
     <Button kind="plain" aria-expanded={plan} onclick={() => (plan = !plan)}>{plan ? "Hide the plan" : "See the plan"}</Button>
   </div>
+  {#if c.mayDecide && declining}
+    <label class="field reason">Why, optional{c.task ? ": the agent that proposed it hears it" : ""}
+      <textarea bind:value={reason} maxlength={1000} rows="2" disabled={busy} placeholder="e.g. Not during office hours; try after 18:00."></textarea>
+    </label>
+  {/if}
   {#if failed}<p class="fail" role="alert">{failed}</p>{/if}
   {#if plan}
     <div class="plan">
@@ -166,9 +178,14 @@
     gap: 8px;
   }
   .fail,
+  .reason,
   .plan {
     grid-column: 2 / -1;
     margin: 0;
+  }
+  .reason textarea {
+    resize: vertical;
+    font-family: inherit;
   }
   .plan {
     display: grid;
@@ -262,6 +279,7 @@
       grid-template-columns: minmax(0, 1fr);
     }
     .fail,
+    .reason,
     .plan {
       grid-column: 1;
     }

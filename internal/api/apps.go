@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	yamlv3 "go.yaml.in/yaml/v3"
@@ -230,6 +231,11 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, mine bool) changeView {
 	v := viewChange(cr)
 	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
+	// A rejection's reason is a person's words to the task (E-178): admins
+	// read it here, an agent hears it only as that person's reply.
+	if c.Role != RoleAdmin {
+		v.Approval.Reason = ""
+	}
 	if v.MayDecide || !forViewer(c) {
 		return v
 	}
@@ -807,6 +813,7 @@ type approvalView struct {
 	Decision string     `json:"decision,omitempty"`
 	By       string     `json:"by,omitempty"`
 	At       *time.Time `json:"at"`
+	Reason   string     `json:"reason,omitempty"`
 }
 
 func timePtr(t *metav1.Time) *time.Time {
@@ -822,7 +829,7 @@ func viewChange(cr *cellv1.ChangeRequest) changeView {
 		Requester: requesterView{Kind: cr.Spec.Requester.Kind, Name: cr.Spec.Requester.Name},
 		Restores:  cr.Spec.Backup, DeleteData: cr.Spec.DeleteData, Patch: json.RawMessage("null"),
 		Approval: approvalView{Required: cr.Spec.Approval.Required, Decision: cr.Spec.Approval.Decision,
-			By: cr.Spec.Approval.By, At: timePtr(cr.Spec.Approval.At)},
+			By: cr.Spec.Approval.By, At: timePtr(cr.Spec.Approval.At), Reason: cr.Spec.Approval.Reason},
 		Phase: string(cr.Status.Phase), Message: cr.Status.Message, CreatedAt: cr.CreationTimestamp.Time,
 		StartedAt: timePtr(cr.Status.StartedAt), FinishedAt: timePtr(cr.Status.FinishedAt),
 		Backup: cr.Status.Backup, Restore: cr.Status.Restore, Task: cr.Spec.Task,
@@ -998,7 +1005,7 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 // decide records a decision on a change, once. The operator writes the
 // change too (finalizer), so a conflict is retried on a fresh copy, and a
 // manager's right to decide is checked on that copy and the app as it is.
-func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision string) error {
+func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision, reason string) error {
 	mine, scope, err := s.decider(r.Context(), c)
 	if err != nil {
 		return err
@@ -1023,6 +1030,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 			return errorf(http.StatusConflict, "change %s already ended: %s", cr.Name, cr.Status.Message)
 		}
 		cr.Spec.Approval.Decision, cr.Spec.Approval.By, cr.Spec.Approval.At = decision, c.Username, &metav1.Time{Time: s.now()}
+		cr.Spec.Approval.Reason = reason
 		// The operator checks the app against the manager's scope again when
 		// the change starts; set for every decider, so none is planted.
 		cr.Spec.Approval.Scope, cr.Spec.Approval.AppUID = scope, ""
@@ -1044,9 +1052,27 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 }
 
 func (s *Server) approveChange(w http.ResponseWriter, r *http.Request, c *Caller) error {
-	return s.decide(w, r, c, "Approved")
+	return s.decide(w, r, c, "Approved", "")
 }
 
+// maxRejectReason is the most characters of a rejection's reason.
+const maxRejectReason = 1000
+
+// rejectChange rejects a change, with a reason if the body has one: the
+// task that proposed the change hears it (E-178). The body is optional.
 func (s *Server) rejectChange(w http.ResponseWriter, r *http.Request, c *Caller) error {
-	return s.decide(w, r, c, "Rejected")
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	// As readJSON, but an empty body is no reason.
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		return errorf(http.StatusBadRequest, "request body: %v", err)
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if n := utf8.RuneCountInString(reason); n > maxRejectReason {
+		return errorf(http.StatusBadRequest, "the reason has %d characters, at most %d", n, maxRejectReason)
+	}
+	return s.decide(w, r, c, "Rejected", reason)
 }

@@ -141,7 +141,7 @@ export function cell(now: number, domain: string): Cell {
       risk: "medium",
       reason: "An ask wanted Memos open to everyone without sign-in.",
       patch: { access: { auth: { mode: "none" } } },
-      approval: { required: true, decision: "Rejected", by: "anna", at: at(3 * DAY - 20 * MIN) },
+      approval: { required: true, decision: "Rejected", by: "anna", at: at(3 * DAY - 20 * MIN), reason: "Memos holds private notes: it stays behind sign-in." },
       startedAt: null,
     }),
     change("vaultwarden-update-0e4b", "vaultwarden", "update", "RolledBack", 5 * DAY, {
