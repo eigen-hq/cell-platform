@@ -351,6 +351,7 @@ func (h *harness) do(method, path, token string, body any) (int, any) {
 		h.t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	h.server.warning.Wait() // a budget warning runs beside the answer
 	data, _ := io.ReadAll(resp.Body)
 	h.validate(req, raw, resp, data)
 	var out any

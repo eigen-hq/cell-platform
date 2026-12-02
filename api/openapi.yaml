@@ -2714,7 +2714,7 @@ components:
         spent:
           type: object
           additionalProperties: false
-          required: [since, all, agents, unpriced, reached, agentsReached]
+          required: [since, all, agents, unpriced, reached, agentsReached, nearly, agentsNearly]
           properties:
             since: {type: string, format: date-time, description: The start of this month.}
             all: {type: number}
@@ -2722,6 +2722,8 @@ components:
             unpriced: {type: array, items: {type: string}, description: Models used this month without a price; their tokens are not in the sums.}
             reached: {type: boolean, description: All agents together reached the monthly budget.}
             agentsReached: {type: array, items: {type: string}, description: The agents that reached their own budget.}
+            nearly: {type: boolean, description: All agents together spent 80 percent or more of the monthly budget.}
+            agentsNearly: {type: array, items: {type: string}, description: The agents at 80 percent or more of their own budget; those that reached it are in too.}
     ModelsUsage:
       type: object
       additionalProperties: false

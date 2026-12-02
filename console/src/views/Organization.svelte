@@ -138,6 +138,8 @@
   const money = (n: number) => n.toLocaleString("en", { style: "currency", currency: budget?.currency || "USD" });
   let bounded = $derived(!!budget && (budget.monthly > 0 || Object.keys(budget.agents).length > 0));
   let allReached = $derived(!!budget?.spent.reached);
+  // At 80 percent the admins get a mail (E-176); the screen says it too.
+  let allNearly = $derived(!!budget?.spent.nearly && !allReached);
   // Each agent with a budget of its own or spend this month, against its
   // own budget, else the one of all, else the most any agent spent.
   let spendRows = $derived.by(() => {
@@ -148,7 +150,7 @@
     return names.map((name) => {
       const spent = b.spent.agents[name] ?? 0;
       const cap = b.agents[name] ?? 0;
-      return { name, spent, cap, share: Math.min(1, spent / (cap || b.monthly || most)), reached: b.spent.agentsReached.includes(name) };
+      return { name, spent, cap, share: Math.min(1, spent / (cap || b.monthly || most)), reached: b.spent.agentsReached.includes(name), nearly: b.spent.agentsNearly.includes(name) && !b.spent.agentsReached.includes(name) };
     });
   });
   let price = $derived(budget && models?.model ? budget.prices[models.model] : undefined);
@@ -1008,23 +1010,23 @@
       {@const b = budget}
       <div class="panel">
         <p class="line">
-          <Tile icon="pulse" tone={allReached ? "warn" : "agent"} size={28} />
+          <Tile icon="pulse" tone={allReached || allNearly ? "warn" : "agent"} size={28} />
           <span>
             <strong class="mono">{money(b.spent.all)}</strong>
-            {#if b.monthly > 0}of {money(b.monthly)} spent this month by all agents.{#if allReached}{" "}Reached: agent tasks wait until next month or a higher budget.{/if}
+            {#if b.monthly > 0}of {money(b.monthly)} spent this month by all agents.{#if allReached}{" "}Reached: agent tasks wait until next month or a higher budget.{:else if allNearly}{" "}Nearly used.{/if}
             {:else}spent this month. {bounded ? "No budget for all agents together." : "No budget yet: agents spend without a bound."}{/if}
           </span>
         </p>
         {#if b.monthly > 0}
-          <span class="bar total" aria-hidden="true"><span class="spend" class:reached={allReached} style:width="{Math.min(1, b.spent.all / b.monthly) * 100}%"></span></span>
+          <span class="bar total" aria-hidden="true"><span class="spend" class:reached={allReached || allNearly} style:width="{Math.min(1, b.spent.all / b.monthly) * 100}%"></span></span>
         {/if}
         {#if spendRows.length}
           <ul class="usage" aria-label="Spend per agent this month">
             {#each spendRows as r (r.name)}
               <li>
                 <span class="acct">{r.name} agent</span>
-                <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached} style:width="{r.share * 100}%"></span></span>
-                <small class="mono" class:over={r.reached}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", reached" : ""}</small>
+                <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached || r.nearly} style:width="{r.share * 100}%"></span></span>
+                <small class="mono" class:over={r.reached || r.nearly}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", reached" : r.nearly ? ", nearly used" : ""}</small>
               </li>
             {/each}
           </ul>

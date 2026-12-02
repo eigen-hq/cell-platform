@@ -497,7 +497,7 @@ export function cell(now: number, domain: string): Cell {
       monthly: 200,
       agents: { ops: 120, packer: 40 },
       prices: { "claude-opus-5-5": { input: 5, output: 25 } },
-      spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [] },
+      spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [], nearly: false, agentsNearly: ["packer"] },
     },
     backupTarget: {
       configured: true,
