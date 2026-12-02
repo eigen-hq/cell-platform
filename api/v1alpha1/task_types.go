@@ -77,6 +77,14 @@ type TaskStatus struct {
 	// serves them.
 	// +kubebuilder:validation:MaxItems=200
 	Steps []TaskStep `json:"steps,omitempty"`
+	// From is the position in the task's transcript where the current run
+	// starts: an agent that restarts takes the run up again from there
+	// (E-171).
+	// +kubebuilder:validation:Minimum=0
+	From *int32 `json:"from,omitempty"`
+	// Attempts counts how often an agent took a run of the task up again
+	// after it restarted (E-171), over the task's life.
+	Attempts int32 `json:"attempts,omitempty"`
 	// Result is the agent's answer: the cause it found and what it
 	// proposed, or why it could not. With an Answer it is the answer as
 	// plain text.
@@ -259,6 +267,10 @@ type TaskStep struct {
 	// Code is the HTTP status the API answered the call with; 0 while it
 	// serves the call.
 	Code int32 `json:"code,omitempty"`
+	// Key names a change call within the run's transcript, so the API
+	// refuses to run it twice when the agent restarts (E-171).
+	// +kubebuilder:validation:MaxLength=64
+	Key string `json:"key,omitempty"`
 }
 
 // +kubebuilder:object:root=true

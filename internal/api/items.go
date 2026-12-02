@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/store"
@@ -18,6 +19,13 @@ type Transcripts interface {
 	Append(ctx context.Context, task string, from int, items []json.RawMessage) error
 	Items(ctx context.Context, task string) ([]store.Item, error)
 }
+
+// appending orders a transcript post after or before a claim that takes
+// its task up again (E-171): a post of the run's older process either lands
+// before the claim answers or reads the new attempt and is refused.
+// ponytail: one lock for all tasks and one API replica (like asking); a
+// Postgres advisory lock per task when the API runs more than one.
+var appending sync.Mutex
 
 // The bounds of a transcript: a task has at most 200 steps and 40 model
 // turns, and a tool result reaches the model with at most 30000 bytes.
@@ -131,8 +139,8 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 		return errorf(http.StatusBadRequest, "send 1 or more items at positions 0 to %d", maxItems-1)
 	}
 	// A bound far above any model call's keeps sums from overflowing.
-	if u := req.Usage; u != nil && (u.Input < 0 || u.Output < 0 || u.Input > 1e9 || u.Output > 1e9) {
-		return errorf(http.StatusBadRequest, "usage: 0 to 1e9 tokens")
+	if u := req.Usage; u != nil && (u.Input < 0 || u.Output < 0 || u.Input > 1e9 || u.Output > 1e9 || len(u.Call) > 64) {
+		return errorf(http.StatusBadRequest, "usage: 0 to 1e9 tokens, a call name of at most 64 characters")
 	}
 	raw := make([]json.RawMessage, len(req.Items))
 	for i, it := range req.Items {
@@ -147,6 +155,8 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 			return errorf(http.StatusBadRequest, "item %d has %d bytes, at most %d", i, len(raw[i]), maxItemSize)
 		}
 	}
+	appending.Lock()
+	defer appending.Unlock()
 	t, err := s.task(r.Context(), r.PathValue("name"))
 	if err != nil {
 		return err
@@ -166,6 +176,9 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if t.Status.Phase != cellv1.RunRunning {
 		return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
 	}
+	if err := superseded(r, t); err != nil {
+		return err
+	}
 	if err := ts.Append(r.Context(), key, req.From, raw); err != nil {
 		if errors.Is(err, store.ErrGap) {
 			return errorf(http.StatusConflict, "task %s: %v", t.Name, err)
@@ -177,8 +190,9 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	return nil
 }
 
-// recordUsage keeps what the agent's model calls used, once per position:
-// an agent that sends again after a lost answer is not counted twice.
+// recordUsage keeps what the agent's model calls used, once per position
+// and call: an agent that sends again after a lost answer is not counted
+// twice.
 func (s *Server) recordUsage(ctx context.Context, task string, req appendItemsRequest) error {
 	a := agentOf(ctx)
 	if req.Usage == nil || s.Usage == nil || a == nil || req.Usage.Input+req.Usage.Output == 0 {
@@ -192,7 +206,7 @@ func (s *Server) recordUsage(ctx context.Context, task string, req appendItemsRe
 		}
 		model = v.Model
 	}
-	return s.Usage.RecordUsage(ctx, store.Usage{Task: task, Seq: req.From, Agent: a.Name, Model: model,
+	return s.Usage.RecordUsage(ctx, store.Usage{Task: task, Seq: req.From, Call: req.Usage.Call, Agent: a.Name, Model: model,
 		Input: req.Usage.Input, Output: req.Usage.Output})
 }
 

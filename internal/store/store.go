@@ -117,6 +117,9 @@ var migrations = []string{
 		at timestamptz not null default now(),
 		primary key (task, seq));
 	create index model_usage_at on model_usage (at)`,
+	// A turn made again after the agent restarted counts anew (E-171).
+	`alter table model_usage add column call_id text not null default '';
+	alter table model_usage drop constraint model_usage_pkey, add primary key (task, seq, call_id)`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two

@@ -211,6 +211,7 @@ export function cell(now: number, domain: string): Cell {
     reply: null,
     stopped: null,
     steps: [],
+    attempt: 0,
     ...more,
   });
   const tasks = [

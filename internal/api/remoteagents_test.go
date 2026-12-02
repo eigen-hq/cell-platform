@@ -156,6 +156,16 @@ func TestRemoteAgents(t *testing.T) {
 	if code != 200 || field(body, "id") != "slow" || field(body, "state") != "TASK_STATE_WORKING" {
 		t.Fatalf("slow send: %d %v", code, body)
 	}
+	// The same send again, after the agent restarts, names the run to read
+	// instead of starting the work twice (E-171).
+	h.call = "5"
+	for i, want := range []int{200, 409} {
+		code, body := h.do("POST", "/v0/remote-agents/peer/messages", "agent", map[string]any{"text": "slow"})
+		if code != want || want == 409 && !strings.Contains(fmt.Sprint(field(body, "error")), "it started remote task slow of agent peer: read it with getRemoteTask") {
+			t.Fatalf("keyed send %d: %d %v, want %d", i, code, body, want)
+		}
+	}
+	h.call = ""
 	if code, _ := h.do("GET", "/v0/remote-agents/peer/tasks/gone", "agent", nil); code != 404 {
 		t.Fatalf("unknown remote task: %d, want 404", code)
 	}

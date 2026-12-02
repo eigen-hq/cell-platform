@@ -11,10 +11,13 @@ import (
 
 // Usage is what one model call of an agent used (E-169).
 type Usage struct {
-	// Task is the task's UID and Seq the transcript position the call's
-	// turn starts at: together they make a repeated record harmless.
+	// Task is the task's UID, Seq the transcript position the call's turn
+	// starts at and Call the agent's name for the calls: together they make
+	// a repeated record harmless, while a turn made again after a restart
+	// counts (E-171).
 	Task          string
 	Seq           int
+	Call          string
 	Agent         string
 	Model         string
 	Input, Output int64
@@ -33,8 +36,8 @@ func (d *DB) RecordUsage(ctx context.Context, u Usage) error {
 	if err := d.migrate(ctx); err != nil {
 		return err
 	}
-	_, err := d.pool.Exec(ctx, `insert into model_usage (task, seq, agent, model, input_tokens, output_tokens)
-		values ($1, $2, $3, $4, $5, $6) on conflict do nothing`, u.Task, u.Seq, u.Agent, u.Model, u.Input, u.Output)
+	_, err := d.pool.Exec(ctx, `insert into model_usage (task, seq, call_id, agent, model, input_tokens, output_tokens)
+		values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing`, u.Task, u.Seq, u.Call, u.Agent, u.Model, u.Input, u.Output)
 	return err
 }
 
@@ -55,7 +58,7 @@ func (d *DB) Spent(ctx context.Context, since time.Time) ([]Spend, error) {
 func (m *Memory) RecordUsage(_ context.Context, u Usage) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !slices.ContainsFunc(m.usage, func(x Usage) bool { return x.Task == u.Task && x.Seq == u.Seq }) {
+	if !slices.ContainsFunc(m.usage, func(x Usage) bool { return x.Task == u.Task && x.Seq == u.Seq && x.Call == u.Call }) {
 		u.At = time.Now()
 		m.usage = append(m.usage, u)
 	}

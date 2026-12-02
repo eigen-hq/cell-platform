@@ -128,6 +128,24 @@ func TestMayUseWithoutLogin(t *testing.T) {
 	}
 }
 
+// After the agent restarts, a call of a tool that only reads runs again; one
+// that adds runs once (E-171).
+func TestAppToolsReplay(t *testing.T) {
+	h, _, _ := toolsHarness(t, true)
+	for _, try := range []struct {
+		call, tool string
+		codes      [2]int
+	}{{"4", "whoami", [2]int{200, 200}}, {"5", "fails", [2]int{200, 409}}} {
+		h.call = try.call
+		for i, want := range try.codes {
+			code, body := h.do("POST", "/v0/apps/notes/tools/"+try.tool, "agent", map[string]any{})
+			if e, _ := field(body, "error").(string); code != want || want == 409 && !strings.Contains(e, "already ran as step") {
+				t.Fatalf("%s, call %d: %d %v, want %d", try.tool, i, code, body, want)
+			}
+		}
+	}
+}
+
 func TestAppToolsRefused(t *testing.T) {
 	// The requester does not pass the app's login.
 	h, reqs, _ := toolsHarness(t, false)

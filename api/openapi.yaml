@@ -43,6 +43,13 @@ info:
     finishing tasks, every call of an agent names the task it belongs to in
     the header `X-Cell-Task`; the API records the call as a step of the
     task before it serves it, and changes the agent proposes name the task.
+    A change call may also name its place in the task's transcript in the
+    header `X-Cell-Call` (E-171): the API records it with the step and
+    answers the same name again with 409, so an agent that restarted and
+    takes its run up again does not change twice. Such an agent sends the
+    claim's `attempt` back in the header `X-Cell-Attempt` with every call
+    of the run; once a restarted agent took the run up again, the calls
+    of the one before get 409.
     An agent proposes changes only for the app of its task (403 otherwise).
     Operations marked `x-agent` are the agents' tools: each becomes a tool
     with its description and its parameters and request body as arguments.
@@ -861,7 +868,10 @@ paths:
     parameters: [{$ref: "#/components/parameters/task"}]
     post:
       operationId: claimTask
-      description: "An agent takes a pending task, with the notes the task reads (E-105); 409 if it is not pending (any more) or a reply waits for the agent that holds its conversation. 503 when the notes cannot be read: the task stays pending."
+      parameters:
+        - {name: resumable, in: query, schema: {type: boolean}, description: "The agent sends the header X-Cell-Call with each call, so its run can be taken up again after a restart (E-171); without it, a restart fails the run."}
+        - {name: resume, in: query, schema: {type: integer}, description: "Take up again the run of a task that runs for this agent, at the attempt the agent read (E-171); 409 if another process took it up since. Without it, only a pending task is claimed."}
+      description: "An agent takes a pending task, with the notes the task reads (E-105), or after a restart takes up again the run of a task that runs for it (E-171); 409 if it is not pending (any more), a reply waits for the agent that holds its conversation, or the run cannot be taken up again. 503 when the notes cannot be read: the task stays pending."
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The task., content: {application/json: {schema: {$ref: "#/components/schemas/Task"}}}}
@@ -2309,7 +2319,7 @@ components:
     Task:
       type: object
       additionalProperties: false
-      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, stopped, steps]
+      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, stopped, steps, attempt]
       properties:
         name: {type: string}
         kind: {type: string, enum: [diagnose, package, ask]}
@@ -2370,6 +2380,8 @@ components:
           type: array
           items: {$ref: "#/components/schemas/Note"}
           description: "Only in the answer to a claim: the live notes the task reads (E-105), the cell's first, then the app's, oldest first."
+        from: {type: integer, description: "Only in the answer to a claim: where the run starts in the task's transcript (E-171). A claim of a task that runs for the caller takes the run up again after a restart, at most 3 times."}
+        attempt: {type: integer, description: "How often a run of the task was taken up again after its agent restarted (E-171), over the task's life; its agent sends it in the header X-Cell-Attempt."}
     TaskRequest:
       type: object
       additionalProperties: false
@@ -2487,8 +2499,9 @@ components:
         usage:
           type: object
           additionalProperties: false
-          description: What the model calls since the last post used; counted once per position (E-169).
+          description: What the model calls since the last post used; counted once per position and call (E-169, E-171).
           properties:
+            call: {type: string, maxLength: 64, description: "Names the model calls; an agent sends the same name again only when it sends the same post again."}
             model: {type: string, description: "The model the gateway named in its answers; default: the one the cell uses now."}
             inputTokens: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
             outputTokens: {type: integer, format: int64, minimum: 0, maximum: 1000000000}
