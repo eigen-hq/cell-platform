@@ -73,11 +73,7 @@ type remoteAgentView struct {
 
 func remoteView(ra *cellv1.RemoteAgent, creds map[string]remoteCred) remoteAgentView {
 	c, ok := creds[ra.Name]
-	agents := ra.Spec.Agents
-	if agents == nil {
-		agents = []string{}
-	}
-	return remoteAgentView{Name: ra.Name, URL: ra.Spec.URL, Description: ra.Spec.Description, Agents: agents,
+	return remoteAgentView{Name: ra.Name, URL: ra.Spec.URL, Description: ra.Spec.Description, Agents: orEmpty(ra.Spec.Agents),
 		Credential: ok && c.URL == ra.Spec.URL}
 }
 
@@ -287,7 +283,7 @@ func (s *Server) remote(ctx context.Context, name string) (*cellv1.RemoteAgent, 
 	if err != nil || !ra.DeletionTimestamp.IsZero() || !allowed(ctx, ra.Spec.Allows) {
 		return nil, remoteCred{}, errorf(http.StatusNotFound, "no remote agent %q", name)
 	}
-	c, err := s.credFor(ctx, remoteAgentsSecret, "remote agent", name, ra.Spec.URL)
+	c, err := s.credFor(ctx, name, ra.Spec.URL)
 	if err != nil {
 		return nil, remoteCred{}, err
 	}
@@ -296,14 +292,14 @@ func (s *Server) remote(ctx context.Context, name string) (*cellv1.RemoteAgent, 
 
 // credFor is the credential of name if it was saved for the URL it is
 // registered with now.
-func (s *Server) credFor(ctx context.Context, secretName, what, name, url string) (remoteCred, error) {
-	creds, err := s.creds(ctx, secretName)
+func (s *Server) credFor(ctx context.Context, name, url string) (remoteCred, error) {
+	creds, err := s.creds(ctx, remoteAgentsSecret)
 	if err != nil {
 		return remoteCred{}, err
 	}
 	c, ok := creds[name]
 	if ok && c.URL != url {
-		return remoteCred{}, errorf(http.StatusConflict, "the token of %s %s was saved for another URL; an admin sets it again", what, name)
+		return remoteCred{}, errorf(http.StatusConflict, "the token of remote agent %s was saved for another URL; an admin sets it again", name)
 	}
 	return c, nil
 }

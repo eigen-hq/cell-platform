@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -43,6 +45,17 @@ var restoreFinalizer = cellv1.GroupVersion.Group + "/restore"
 // restoreAnnotation marks the database cluster a restore created (by the
 // restore's UID: names repeat).
 var restoreAnnotation = cellv1.GroupVersion.Group + "/restore"
+
+// cnpgUnrecoverable is the phase CloudNativePG (1.30) gives a cluster it
+// stopped working on, for example once its recovery job gave up.
+const cnpgUnrecoverable = "Cluster is unrecoverable and needs manual intervention"
+
+// recoveryDeadline is the backstop for a database recovery that never
+// ends and that CloudNativePG does not report as failed (E-185).
+const recoveryDeadline = 6 * time.Hour
+
+// errRecoveryFailed reports a database recovery that will not finish.
+var errRecoveryFailed = errors.New("database recovery failed")
 
 // RestoreReconciler brings an app back to a backup. Until the data is back,
 // the App reconciler leaves the app alone.
@@ -277,6 +290,9 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	case stepDatabase:
 		if app.Spec.Needs.Database != nil {
 			ready, msg, err := r.recoverDatabase(ctx, &rs, &app)
+			if errors.Is(err, errRecoveryFailed) {
+				return fail("database: " + msg)
+			}
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -325,24 +341,31 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 // lookup resolves the backup: a completed Backup of this cell, or the
 // newest matching restic snapshot in the bucket (also from other cells).
+// A record's snapshot is looked up in the bucket too: before the app is
+// stopped, a backup listed but gone fails without touching it.
 func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app *cellv1.App) (*cellv1.ResolvedBackup, bool, error) {
 	name := rs.Spec.Backup
 	if name == "" {
 		name = "latest"
 	}
+	var record *cellv1.Backup
 	if name != "latest" {
 		var b cellv1.Backup
 		err := r.Get(ctx, client.ObjectKey{Name: name}, &b)
 		if err == nil && b.Spec.App == app.Name && b.Status.Phase == cellv1.RunCompleted {
-			return &cellv1.ResolvedBackup{Backup: b.Name, VolumesSnapshot: b.Status.VolumesSnapshot, Database: b.Status.Database,
-				Claims: b.Status.Claims, ClaimsRecorded: b.Status.ClaimsRecorded}, true, nil
+			record = &b
 		}
 		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, false, err
 		}
 	}
-	job := resticJob(app, r.ResticImage, jobName("lookup", rs.Name), lookupScript, nil, true,
-		corev1.EnvVar{Name: "BACKUP", Value: name})
+	env := []corev1.EnvVar{{Name: "BACKUP", Value: name}}
+	if record != nil {
+		// By ID: a backup name can repeat (a name used again, a second
+		// cell on the same bucket), so the newest under it may be another.
+		env = append(env, corev1.EnvVar{Name: "SNAPSHOT", Value: record.Status.VolumesSnapshot})
+	}
+	job := resticJob(app, r.ResticImage, jobName("lookup", rs.Name), lookupScript, nil, true, env...)
 	job.Labels = runLabels(job.Labels, labelRestore, rs.Name)
 	if ok, err := ensureChild(ctx, r, job, string(rs.UID)); err != nil || !ok {
 		return nil, false, err
@@ -353,7 +376,11 @@ func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app 
 	}
 	snap, err := parseSnapshot(out)
 	if err != nil {
-		return nil, true, fmt.Errorf("backup %q of %s: %w", name, app.Name, err)
+		return nil, true, fmt.Errorf("volume snapshot of backup %q of %s: %w", name, app.Name, err)
+	}
+	if record != nil {
+		return &cellv1.ResolvedBackup{Backup: record.Name, VolumesSnapshot: record.Status.VolumesSnapshot, Database: record.Status.Database,
+			Claims: record.Status.Claims, ClaimsRecorded: record.Status.ClaimsRecorded}, true, nil
 	}
 	resolved := &cellv1.ResolvedBackup{Backup: snap.tag("backup"), VolumesSnapshot: snap.ID,
 		Claims: snap.tags("claim"), ClaimsRecorded: snap.tag("claims") == "recorded"}
@@ -411,6 +438,19 @@ func (r *RestoreReconciler) stop(ctx context.Context, rs *cellv1.Restore, ns str
 				rs.Status.Replicas["CronJob/"+c.Name] = 1
 			}
 		}
+		// A rollback of a change's failed restore (E-185) finds the app
+		// stopped by that restore: it sets back what that one recorded.
+		if run := rs.Labels[labelRun]; rs.Spec.Change != "" && run != "" {
+			var restores cellv1.RestoreList
+			if err := r.List(ctx, &restores, client.MatchingLabels{labelRun: run}); err != nil {
+				return false, err
+			}
+			for _, o := range restores.Items {
+				if o.Name != rs.Name && o.Status.Phase == cellv1.RunFailed {
+					maps.Copy(rs.Status.Replicas, o.Status.Replicas)
+				}
+			}
+		}
 		if err := r.Status().Update(ctx, rs); err != nil {
 			return false, err
 		}
@@ -419,14 +459,16 @@ func (r *RestoreReconciler) stop(ctx context.Context, rs *cellv1.Restore, ns str
 		return false, err
 	}
 	// The app's own Jobs (from its chart or CronJobs) may write to the
-	// volumes too; they finish first. The operator's Jobs carry a run label.
+	// volumes too; they finish first. The operator's Jobs carry a run label;
+	// the database's (CloudNativePG, e.g. a recovery that never ends) go
+	// with its cluster in the database step.
 	var jobs batchv1.JobList
 	if err := r.List(ctx, &jobs, client.InNamespace(ns)); err != nil {
 		return false, err
 	}
 	ours := map[string]bool{}
 	for _, j := range jobs.Items {
-		if j.Labels[labelRun] != "" {
+		if _, isDB := j.Labels["cnpg.io/cluster"]; j.Labels[labelRun] != "" || isDB {
 			ours[j.Name] = true
 			continue
 		}
@@ -602,7 +644,14 @@ func (r *RestoreReconciler) recoverDatabase(ctx context.Context, rs *cellv1.Rest
 	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: dbCluster}, cluster)
 	switch {
 	case err == nil && cluster.GetAnnotations()[restoreAnnotation] == string(rs.UID):
-		return readyCondition(cluster)
+		ready, msg, err := readyCondition(cluster)
+		if ready || err != nil {
+			return ready, msg, err
+		}
+		if why := recoveryFailed(cluster, r.now()); why != "" {
+			return false, why, errRecoveryFailed
+		}
+		return false, msg, nil
 	case err == nil:
 		if cluster.GetDeletionTimestamp() == nil {
 			if err := r.Delete(ctx, cluster); client.IgnoreNotFound(err) != nil {
@@ -625,6 +674,19 @@ func (r *RestoreReconciler) recoverDatabase(ctx context.Context, rs *cellv1.Rest
 		return false, "", err
 	}
 	return false, "recovering the database", nil
+}
+
+// recoveryFailed says why a recovering database cluster will not become
+// ready: CloudNativePG gave up on it, or it ran past recoveryDeadline.
+func recoveryFailed(cluster *unstructured.Unstructured, now time.Time) string {
+	if phase, _, _ := unstructured.NestedString(cluster.Object, "status", "phase"); phase == cnpgUnrecoverable {
+		reason, _, _ := unstructured.NestedString(cluster.Object, "status", "phaseReason")
+		return "CloudNativePG cannot recover the database: " + reason
+	}
+	if age := now.Sub(cluster.GetCreationTimestamp().Time); age > recoveryDeadline {
+		return fmt.Sprintf("the database was not recovered within %s", recoveryDeadline)
+	}
+	return ""
 }
 
 // missingClaim names a volume of the backup that the app does not have.

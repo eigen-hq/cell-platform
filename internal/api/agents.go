@@ -121,7 +121,7 @@ type agentView struct {
 	Instructions string   `json:"instructions"`
 	Paused       bool     `json:"paused,omitempty"`
 	MaxTasks     int32    `json:"maxTasks,omitempty"`
-	// Model is the agent's own model; empty for the cell's (E-185).
+	// Model is the agent's own model; empty for the cell's (E-201).
 	Model string `json:"model,omitempty"`
 	// Card is the agent's A2A card, for one that answers over A2A (E-145).
 	Card string `json:"card,omitempty"`
@@ -153,7 +153,7 @@ func (s *Server) rosterView(a *cellv1.Agent) agentView {
 }
 
 // updateAgent changes what admins may change of an agent: whether it is
-// paused (E-160), its model, instructions and task limit (E-185). Kinds,
+// paused (E-160), its model, instructions and task limit (E-201). Kinds,
 // apps and tools of the built-in agents come with each release.
 func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	var req struct {

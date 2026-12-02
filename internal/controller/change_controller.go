@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -171,8 +173,12 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		cr.Status.Phase, cr.Status.Message, cr.Status.FinishedAt = phase, msg, ptr(metav1.NewTime(r.now()))
 		// The task that proposed the change hears how it went (E-109); a
 		// rejected one it hears once, with nothing to follow (E-178).
-		if cr.Spec.Task != "" && phase != cellv1.RunRejected {
+		switch {
+		case cr.Spec.Task != "" && phase != cellv1.RunRejected:
 			cr.Status.FollowedBy = followTask
+		case cr.Labels[cellv1.LabelDeploy] != "" && (phase == cellv1.RunFailed || phase == cellv1.RunRolledBack):
+			// A deploy's own change: its person hears it there (E-197).
+			cr.Status.FollowedBy = followDeploy
 		}
 		if err := r.Status().Update(ctx, &cr); err != nil {
 			return ctrl.Result{}, err
@@ -207,11 +213,15 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		case cr.Spec.Approval.Required && cr.Spec.Approval.Decision != "Approved":
 			return set(cellv1.RunWaitingForApproval, "waiting for approval", 0)
 		}
+		if why := byPolicy(&cr, gone, &app, r.now()); why != "" {
+			return end(cellv1.RunFailed, why)
+		}
 		if action == actionInstall {
 			return r.install(ctx, &cr, gone, &app, holder, set, end)
 		}
-		// A restart neither backs up nor restores: it needs no target.
-		if action != actionRestart {
+		// A restart neither backs up nor restores: it needs no target; nor
+		// does a personal app, which has no backups (E-189).
+		if action != actionRestart && app.Spec.Owner == "" {
 			if why, err := acquireGateway(ctx, r, apiReader(r.Reader, r), lockUser); err != nil || why != "" {
 				if err != nil {
 					return ctrl.Result{}, err
@@ -253,11 +263,35 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 				return end(cellv1.RunFailed, "app "+app.Name+" is no longer open only to the departments of "+cr.Spec.Approval.By+", who approved: propose the change again for an admin")
 			}
 		}
+		// A deploy's update changes the app the deploy pins, also after an
+		// admin's approval, which pins nothing (E-195).
+		if dep := cr.Labels[cellv1.LabelDeploy]; dep != "" {
+			var d cellv1.Deploy
+			if err := r.Get(ctx, client.ObjectKey{Name: dep}, &d); err != nil {
+				if apierrors.IsNotFound(err) {
+					return end(cellv1.RunFailed, "deploy "+dep+", whose change this is, is gone")
+				}
+				return ctrl.Result{}, err
+			}
+			if pin := d.Spec.Start; pin != nil && pin.AppUID != "" {
+				var now cellv1.App
+				if err := apiReader(r.Reader, r).Get(ctx, client.ObjectKey{Name: app.Name}, &now); err != nil {
+					return ctrl.Result{}, err
+				}
+				if string(now.UID) != pin.AppUID {
+					return end(cellv1.RunFailed, "app "+app.Name+" is not the one deploy "+dep+" updates: run the deploy again")
+				}
+			}
+		}
 		cr.Status.StartedAt, cr.Status.AppUID = ptr(metav1.NewTime(r.now())), string(app.UID)
 		if action == actionRestart {
 			return set(cellv1.RunRunning, "restarting the app", time.Second)
 		}
 		return set(cellv1.RunRunning, "backing up", time.Second)
+	}
+	if action == actionInstall && cr.Status.AppliedAt == nil {
+		// Started; its app is not created yet, or not recorded.
+		return r.install(ctx, &cr, gone, &app, holder, set, end)
 	}
 	if gone && action == actionInstall {
 		// The cache may not show the app this change just created yet. A
@@ -293,10 +327,18 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return r.restart(ctx, &cr, &app, set, end)
 	}
 
+	// A change made for another state of the app ends before its backup,
+	// and again right before its snapshot.
+	if cr.Status.PreviousSpec == nil {
+		if why := pinned(&cr, &app); why != "" {
+			return end(cellv1.RunFailed, why)
+		}
+	}
+
 	// 1. Rollback point.
 	if cr.Status.Backup == "" {
 		cr.Status.Backup = "none"
-		if hasData(&app) {
+		if hasData(&app) && app.Spec.Owner == "" {
 			cr.Status.Backup = cr.Name + "-pre"
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
@@ -322,7 +364,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	switch action {
 	case actionRemove:
-		return r.removeApp(ctx, &cr, &app, set)
+		return r.removeApp(ctx, &cr, &app, set, end)
 	case actionRestore:
 		return r.restore(ctx, &cr, &app, removing, set, end)
 	}
@@ -333,6 +375,9 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if cr.Spec.Patch == nil {
 			return end(cellv1.RunFailed, "no patch")
 		}
+		if why := pinned(&cr, &app); why != "" {
+			return end(cellv1.RunFailed, why)
+		}
 		prev, err := json.Marshal(app.Spec)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -342,7 +387,13 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
 	}
 	if cr.Status.AppliedGeneration == 0 {
-		spec, err := patched(cr.Status.PreviousSpec.Raw, cr.Spec.Patch.Raw)
+		var spec cellv1.AppSpec
+		var err error
+		if w := cr.Spec.Replace; w != nil {
+			err = json.Unmarshal(w.Raw, &spec)
+		} else {
+			spec, err = patched(cr.Status.PreviousSpec.Raw, cr.Spec.Patch.Raw)
+		}
 		if err != nil {
 			return end(cellv1.RunFailed, err.Error())
 		}
@@ -351,13 +402,24 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 		if want, _ := json.Marshal(spec); !sameJSON(cur, want) {
+			// The spec is made from the snapshot: an edit since would be
+			// lost. The update below fails when one comes in meanwhile.
+			if app.Generation != cr.Status.BaseGeneration {
+				return end(cellv1.RunFailed, "app "+app.Name+" changed after this change was made for it: make it again")
+			}
 			app.Spec = spec
+			metav1.SetMetaDataAnnotation(&app.ObjectMeta, cellv1.AnnotationChange, string(cr.UID))
 			if err := r.Update(ctx, &app); err != nil {
 				if apierrors.IsInvalid(err) {
 					return end(cellv1.RunFailed, "patched spec rejected: "+err.Error())
 				}
 				return ctrl.Result{}, err
 			}
+		} else if app.Generation != cr.Status.BaseGeneration &&
+			(app.Annotations[cellv1.AnnotationChange] != string(cr.UID) || app.Generation != cr.Status.BaseGeneration+1) {
+			// The spec is as this change would make it, but another writer
+			// made it so: not this change's to check or roll back.
+			return end(cellv1.RunFailed, "app "+app.Name+" changed after this change was made for it: make it again")
 		}
 		if app.Generation == cr.Status.BaseGeneration {
 			return end(cellv1.RunSucceeded, "nothing to change")
@@ -382,8 +444,15 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if cr.Status.CheckedFrom != nil || appReadyAt(&app, cr.Status.AppliedGeneration) {
 			return r.verify(ctx, &cr, &app, cr.Status.AppliedGeneration, "app healthy with the change", rollback, set, end)
 		}
+		from, err := r.healthFrom(ctx, &cr, &app)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if from == nil {
+			return set(cellv1.RunRunning, rollingOut, wait)
+		}
 		timeout := healthDeadline(&app, cr.Status.AppliedGeneration)
-		if r.now().Sub(cr.Status.AppliedAt.Time) < timeout {
+		if r.now().Sub(from.Time) < timeout {
 			return set(cellv1.RunRunning, "waiting for the health check", wait)
 		}
 		reason := "no condition"
@@ -432,13 +501,44 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{RequeueAfter: wait}, nil
 }
 
-// sameJSON compares two JSON documents by value.
+// sameJSON compares two JSON documents by value, numbers as written: a
+// float would make two large integers one.
 func sameJSON(a, b []byte) bool {
 	var x, y any
-	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+	read := func(raw []byte, v *any) error {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		return dec.Decode(v)
+	}
+	if read(a, &x) != nil || read(b, &y) != nil {
 		return false
 	}
 	return equality.Semantic.DeepEqual(x, y)
+}
+
+// fluxGrace is how long a change waits for Flux to be done with its spec
+// before the health window starts anyway: a Helm action waits up to five
+// minutes by default, and Flux may first finish other apps' actions.
+const (
+	fluxGrace  = 10 * time.Minute
+	rollingOut = "waiting for the change to roll out"
+)
+
+// healthFrom is when the health window of the applied spec started, nil
+// while the operator or Flux is not done with that spec yet: a slow Flux
+// does not count against the app. It waits at most fluxGrace.
+func (r *ChangeReconciler) healthFrom(ctx context.Context, cr *cellv1.ChangeRequest, app *cellv1.App) (*metav1.Time, error) {
+	if cr.Status.HealthFrom != nil {
+		return cr.Status.HealthFrom, nil
+	}
+	gen := cr.Status.AppliedGeneration
+	w := apimeta.FindStatusCondition(app.Status.Conditions, condWorkload)
+	busy := app.Status.ObservedGeneration < gen || w != nil && w.Reason == reasonFluxPending && w.ObservedGeneration >= gen
+	if busy && r.now().Sub(cr.Status.AppliedAt.Time) < fluxGrace {
+		return nil, nil
+	}
+	cr.Status.HealthFrom = ptr(metav1.NewTime(r.now()))
+	return cr.Status.HealthFrom, r.Status().Update(ctx, cr)
 }
 
 // appReadyAt reports whether the app passed its health check for the given
@@ -508,6 +608,12 @@ func (r *ChangeReconciler) install(ctx context.Context, cr *cellv1.ChangeRequest
 		if err := json.Unmarshal(cr.Spec.Patch.Raw, &spec); err != nil {
 			return end(cellv1.RunFailed, "spec: "+err.Error())
 		}
+		// Started before its app exists: deleting the change as it was
+		// read while it waited then fails, so no app stays behind it.
+		if cr.Status.Phase != cellv1.RunRunning {
+			cr.Status.StartedAt = ptr(metav1.NewTime(r.now()))
+			return set(cellv1.RunRunning, "installing the app", time.Second)
+		}
 		*app = cellv1.App{
 			ObjectMeta: metav1.ObjectMeta{Name: cr.Spec.App, Annotations: map[string]string{lockKey: holder}},
 			Spec:       spec,
@@ -533,8 +639,15 @@ func (r *ChangeReconciler) installed(ctx context.Context, cr *cellv1.ChangeReque
 			return end(cellv1.RunFailed, why+"; the app stays installed for diagnosis")
 		}, set, end)
 	}
+	from, err := r.healthFrom(ctx, cr, app)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if from == nil {
+		return set(cellv1.RunRunning, rollingOut, 5*time.Second)
+	}
 	timeout := healthDeadline(app, cr.Status.AppliedGeneration)
-	if r.now().Sub(cr.Status.AppliedAt.Time) < timeout {
+	if r.now().Sub(from.Time) < timeout {
 		return set(cellv1.RunRunning, "waiting for the health check", 5*time.Second)
 	}
 	reason := "no condition"
@@ -547,10 +660,22 @@ func (r *ChangeReconciler) installed(ctx context.Context, cr *cellv1.ChangeReque
 // removeApp deletes the app once its backup is done. The change then lets
 // go of the app (see Reconcile); nothing new starts on an app that is being
 // removed.
-func (r *ChangeReconciler) removeApp(ctx context.Context, cr *cellv1.ChangeRequest, app *cellv1.App, set setFunc) (ctrl.Result, error) {
+func (r *ChangeReconciler) removeApp(ctx context.Context, cr *cellv1.ChangeRequest, app *cellv1.App, set setFunc, end endFunc) (ctrl.Result, error) {
 	if cr.Status.AppliedAt == nil {
+		// The spec it removes: deleteData reads whose app it was.
+		prev, err := json.Marshal(app.Spec)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		cr.Status.PreviousSpec = &apiextensionsv1.JSON{Raw: prev}
 		cr.Status.AppliedAt = ptr(metav1.NewTime(r.now()))
 		return set(cellv1.RunRunning, "removing the app", time.Second)
+	}
+	// An expiry resumed after an outage may meet an app opened since: the
+	// next look at the sign-ins decides again.
+	if a := cr.Spec.Approval; a.By == cellv1.PolicyExpiry && app.DeletionTimestamp.IsZero() &&
+		(a.At == nil || r.now().Sub(a.At.Time) > expiryFresh) {
+		return end(cellv1.RunFailed, a.By+" decided too long ago, the app stays; the operator looks again")
 	}
 	if err := r.Delete(ctx, app, client.Preconditions{UID: &app.UID}); client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, err
@@ -574,6 +699,17 @@ func (r *ChangeReconciler) deleteData(ctx context.Context, cr *cellv1.ChangeRequ
 	if !ns.DeletionTimestamp.IsZero() {
 		return set(cellv1.RunRunning, "deleting the app's data", 5*time.Second)
 	}
+	// A personal app leaves only once its own namespace is gone (E-189):
+	// one here holds what another app left.
+	var prev cellv1.AppSpec
+	if cr.Status.PreviousSpec != nil {
+		if err := json.Unmarshal(cr.Status.PreviousSpec.Raw, &prev); err != nil {
+			return end(cellv1.RunFailed, "app removed, but its spec does not read: "+err.Error())
+		}
+	}
+	if prev.Owner != "" {
+		return end(cellv1.RunSucceeded, "personal app and its data removed; namespace "+ns.Name+" holds another app's data and stays")
+	}
 	if ns.Labels[cellv1.LabelRetained] != "true" {
 		return end(cellv1.RunFailed, "app removed, but namespace "+ns.Name+" is not marked as retained data; it was kept")
 	}
@@ -587,15 +723,22 @@ func (r *ChangeReconciler) deleteData(ctx context.Context, cr *cellv1.ChangeRequ
 }
 
 // restore brings back a backup's data under the change's hold, after the
-// change's own backup of the current state.
+// change's own backup of the current state. A restore that fails while
+// replacing data is rolled back onto that backup, once (E-185).
 func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest, app *cellv1.App, removing bool, set setFunc, end endFunc) (ctrl.Result, error) {
 	if cr.Status.Restore == "" {
 		cr.Status.Restore = cr.Name + "-restore"
 		return set(cellv1.RunRunning, "restoring backup "+cr.Spec.Backup, time.Second)
 	}
+	// While rolling back, the message keeps why; the change ends Failed.
+	rollback := cr.Status.Restore == cr.Name+"-rollback"
+	backup, done, restored := cr.Spec.Backup, cellv1.RunSucceeded, "backup "+cr.Spec.Backup+" restored"
+	if rollback {
+		backup, done, restored = cr.Status.Backup, cellv1.RunFailed, cr.Status.Message+"; backup "+cr.Status.Backup+" restored"
+	}
 	rs := &cellv1.Restore{
 		ObjectMeta: metav1.ObjectMeta{Name: cr.Status.Restore, Labels: runLabels(map[string]string{cellv1.LabelApp: app.Name}, labelChange, cr.Name)},
-		Spec:       cellv1.RestoreSpec{App: app.Name, Backup: cr.Spec.Backup, Change: cr.Name},
+		Spec:       cellv1.RestoreSpec{App: app.Name, Backup: backup, Change: cr.Name},
 	}
 	if ok, err := ensureChild(ctx, r, rs, string(cr.UID)); err != nil || !ok {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
@@ -603,15 +746,25 @@ func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest
 	switch rs.Status.Phase {
 	case cellv1.RunCompleted:
 	case cellv1.RunFailed:
+		if rollback {
+			return end(cellv1.RunFailed, cr.Status.Message+"; rollback failed: "+rs.Status.Message)
+		}
+		if (rs.Status.Step == stepVolumes || rs.Status.Step == stepDatabase) && cr.Status.Backup != "none" {
+			cr.Status.Restore = cr.Name + "-rollback"
+			return set(cellv1.RunRunning, fmt.Sprintf("restore failed at step %s (%s), rolling back to backup %s", rs.Status.Step, rs.Status.Message, cr.Status.Backup), time.Second)
+		}
 		return end(cellv1.RunFailed, "restore failed: "+rs.Status.Message)
 	default:
+		if rollback {
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
 		return set(cellv1.RunRunning, "restoring backup "+cr.Spec.Backup, 5*time.Second)
 	}
 	if removing {
-		return end(cellv1.RunFailed, "backup "+cr.Spec.Backup+" restored, but app "+app.Name+" was removed")
+		return end(cellv1.RunFailed, restored+", but app "+app.Name+" was removed")
 	}
 	if appReadyAt(app, app.Generation) {
-		return end(cellv1.RunSucceeded, "backup "+cr.Spec.Backup+" restored, app healthy")
+		return end(done, restored+", app healthy")
 	}
 	timeout := healthDeadline(app, app.Generation)
 	if rs.Status.CompletedAt != nil && r.now().Sub(rs.Status.CompletedAt.Time) > timeout {
@@ -619,7 +772,10 @@ func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest
 		if c := apimeta.FindStatusCondition(app.Status.Conditions, condReady); c != nil {
 			reason = c.Message
 		}
-		return end(cellv1.RunFailed, fmt.Sprintf("backup %s restored, but the app is not healthy after %s (%s); backup %s holds the state before the restore", cr.Spec.Backup, timeout, reason, cr.Status.Backup))
+		return end(cellv1.RunFailed, fmt.Sprintf("%s, but the app is not healthy after %s (%s); backup %s holds the state before the restore", restored, timeout, reason, cr.Status.Backup))
+	}
+	if rollback {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	return set(cellv1.RunRunning, "backup restored, waiting for the health check", 5*time.Second)
 }
@@ -734,4 +890,56 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 		}
 	}
 	return end(cellv1.RunFailed, fmt.Sprintf("unhealthy %s after the restart (%s); spec and data are unchanged, nothing to roll back", timeout, reason))
+}
+
+// byPolicy says why a change decided by rule must not run, or "" (E-190,
+// E-192). Admission lets only the API and the operator record one; this
+// checks the app it is about. A personal decision runs only on a personal
+// app, and a person's only on their own; an expiry only removes one.
+func byPolicy(cr *cellv1.ChangeRequest, gone bool, app *cellv1.App, now time.Time) string {
+	by := cr.Spec.Approval.By
+	if by != cellv1.PolicyPersonal && by != cellv1.PolicyExpiry {
+		return ""
+	}
+	owner := ""
+	switch {
+	case cr.Spec.Action == actionInstall:
+		// The install's own app exists while it runs: it holds the app.
+		if !gone && app.Annotations[lockKey] != "ChangeRequest/"+cr.Name {
+			return "app " + cr.Spec.App + " exists already"
+		}
+		var spec cellv1.AppSpec
+		if cr.Spec.Patch != nil && json.Unmarshal(cr.Spec.Patch.Raw, &spec) == nil {
+			owner = spec.Owner
+		}
+	case !gone:
+		owner = app.Spec.Owner
+	}
+	switch {
+	case owner == "":
+		return "decided by " + by + ", but app " + cr.Spec.App + " is not personal: an admin decides"
+	case by == cellv1.PolicyExpiry && cr.Spec.Action != actionRemove:
+		return by + " only removes an app"
+	case !gone && cr.Spec.Approval.AppUID != string(app.UID) && (by == cellv1.PolicyExpiry || cr.Spec.Approval.AppUID != ""):
+		// A deploy run again names the app it updates (E-195).
+		return "app " + cr.Spec.App + " was installed again after " + by + " decided"
+	case by == cellv1.PolicyExpiry && (cr.Spec.Approval.At == nil || now.Sub(cr.Spec.Approval.At.Time) > expiryFresh):
+		// Its owner may have opened it since: the next pass looks again.
+		return by + " decided too long ago; the operator looks again"
+	case cr.Spec.Requester.Kind == "Human" && cr.Spec.Requester.Name != owner:
+		return "app " + cr.Spec.App + " belongs to " + owner + ", not to " + cr.Spec.Requester.Name + ": an admin decides"
+	}
+	return ""
+}
+
+// pinned says why change cr, made for another state of app, may not run on
+// it; "" when it may.
+func pinned(cr *cellv1.ChangeRequest, app *cellv1.App) string {
+	if g := cr.Annotations[cellv1.AnnotationAppGeneration]; g != "" && g != strconv.FormatInt(app.Generation, 10) {
+		return "app " + app.Name + " changed after this change was made for it: make it again"
+	}
+	if u := cr.Annotations[cellv1.AnnotationAppUID]; u != "" && u != string(app.UID) {
+		return "app " + app.Name + " is not the one this change was made for: make it again"
+	}
+	return ""
 }

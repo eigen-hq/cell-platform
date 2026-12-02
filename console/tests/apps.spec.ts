@@ -45,18 +45,15 @@ test("the admin sees the apps and one app on its page", async ({ page, baseURL }
   expect(errors).toEqual([]);
 });
 
-// Packaging asks Packer; the form checks the name before anything is sent.
-test("the package form checks the name and needs a Compose file", async ({ page, baseURL }) => {
+// The deploy box needs something to read; nothing is sent before that.
+test("the deploy box needs a link, files or a Compose file", async ({ page, baseURL }) => {
   const errors = watchErrors(page, baseURL!);
   await signIn(page, env("CONSOLE_ADMIN_USER"), env("CONSOLE_ADMIN_PASSWORD"), "/apps");
   await page.getByRole("button", { name: "Add an app" }).click();
   const drawer = page.getByRole("dialog", { name: "Add an app" });
-  await expect(drawer.getByRole("heading", { name: /^From a Compose file or a manifest/ })).toBeVisible();
-  const submit = drawer.getByRole("button", { name: "Let Packer package it" });
-  await drawer.getByLabel("Name of the app").fill("Bad Name");
-  await expect(drawer.getByText("Starts with a letter; lowercase letters, digits and dashes, up to 40.")).toBeVisible();
-  await drawer.getByLabel("Name of the app").fill("e2e-wiki");
+  const submit = drawer.getByRole("button", { name: "Read it" });
   await expect(submit).toBeDisabled();
+  await drawer.getByRole("button", { name: "A file" }).click();
   await drawer.getByLabel("or paste it").fill("services:\n  wiki:\n    image: ghcr.io/requarks/wiki:2.5\n");
   await expect(submit).toBeEnabled();
   expect(errors).toEqual([]);

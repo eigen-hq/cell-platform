@@ -1037,7 +1037,7 @@ func TestResume(t *testing.T) {
 // A reply's run taken up again after a restart sends its reasoning back as
 // recorded; under instructions an admin edited meanwhile, Claude refuses
 // thinking made under another system prompt, and the run goes on without
-// any (E-185).
+// any (E-201).
 func TestResumeAReply(t *testing.T) {
 	tk := askTask("Which version runs?")
 	from := int32(3)

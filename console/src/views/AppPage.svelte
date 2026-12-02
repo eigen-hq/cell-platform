@@ -6,6 +6,7 @@
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { deciders, ended, headline, open, withChange, type Change } from "../lib/change";
+  import { again, given, type Deploy } from "../lib/deploy";
   import { appState, isDown, isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
@@ -24,7 +25,7 @@
   import Spans from "../lib/ui/Spans.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import UsageChart from "../lib/ui/UsageChart.svelte";
-  import { series, spanMs, type Span, type Usage } from "../lib/usage";
+  import { roof, series, spanMs, type Span, type Usage } from "../lib/usage";
   import Composer from "./Composer.svelte";
   import ContainerPanel from "./ContainerPanel.svelte";
   import Slip from "./Slip.svelte";
@@ -39,8 +40,10 @@
     admin,
     machines,
     offered,
+    source,
+    onnavigate,
     onchange,
-  }: { app: App; admin: boolean; machines: string[]; offered: string; onchange: () => void } = $props();
+  }: { app: App; admin: boolean; machines: string[]; offered: string; source?: Deploy; onnavigate: (href: string) => void; onchange: () => void } = $props();
   // null until the list loads; the app's own last backup stands in until then.
   let backups = $state<Backup[] | null>(null);
   let changes = $state<Change[]>([]);
@@ -127,10 +130,18 @@
       clearInterval(t);
     };
   });
-  // An app has no fixed size: its axis reaches a little past its peak.
-  const roof = (pts: { v: number }[]) => 1.15 * pts.reduce((m, p) => Math.max(m, p.v), 0) || 1;
 
   const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  // A deploy that updates the app from its source or makes a personal app
+  // a company app; its page shows the rest.
+  async function toDeploy(send: () => Promise<Deploy>) {
+    note = null;
+    try {
+      onnavigate(itemPath("/deploys", (await send()).name));
+    } catch (e) {
+      note = { text: why(e), bad: true };
+    }
+  }
   // Runs an action, then says what became of it.
   async function act(what: () => Promise<{ text: string; task?: string }>) {
     confirming = "";
@@ -380,8 +391,14 @@
     <span class="sub">
       {#if app.runningVersion && app.runningVersion !== app.version}Asked for {app.version}{updating ? "; the update waits or runs" : ""}.{:else if updating}An update waits or runs.{:else if admin && offered && offered !== app.version}The catalog has {offered}.{:else}An update backs up first and rolls back by itself if the health check fails.{/if}
     </span>
-    {#if admin && nextVersion === null}
-      <span class="more-links"><button class="go" onclick={() => (nextVersion = offered && offered !== app.version ? offered : app.version)}>Change version<Icon name="arrow" size={13} stroke={2.2} /></button></span>
+    {#if admin && (nextVersion === null || source)}
+      <span class="more-links">
+        {#if nextVersion === null}<button class="go" onclick={() => (nextVersion = offered && offered !== app.version ? offered : app.version)}>Change version<Icon name="arrow" size={13} stroke={2.2} /></button>{/if}
+        {#if source && again(source) === "read"}
+          <button class="go" onclick={() => toDeploy(async () => must(await api.POST("/v0/deploys/{name}/again", { params: { path: { name: source.name } }, body: {} })))}>Update from source<Icon name="arrow" size={13} stroke={2.2} /></button>
+        {/if}
+        {#if source}<a class="from" href={itemPath("/deploys", source.name)}>From {given(source)}</a>{/if}
+      </span>
     {/if}
   </div>
   <div class="fact">
@@ -502,12 +519,16 @@
     <section class="sec" aria-labelledby="h-access">
       <div class="sec-head">
         <h2 id="h-access">Who can open it</h2>
-        <span>{authMode(app) === "none" ? "no sign-in of the cell" : app.groups.length ? plural(new Set(app.groups).size, "group") : "everyone with an account"}</span>
+        <span>{app.owner ? "its owner only" : authMode(app) === "none" ? "no sign-in of the cell" : app.groups.length ? plural(new Set(app.groups).size, "group") : "everyone with an account"}</span>
       </div>
       <div class="access">
         <p class="chips">
           {#each audience(app) as g (g)}<Tag>{g}</Tag>{/each}
         </p>
+        {#if app.owner}
+          <p class="hint">Personal app of {app.owner}{app.expiresAt ? `; it goes away after ${new Date(app.expiresAt).toLocaleDateString()} unless opened` : ""}.</p>
+          {#if admin}<button class="go" onclick={() => toDeploy(async () => must(await api.POST("/v0/deploys", { body: { kind: "app", app: app.name } })))}>Make it a company app<Icon name="right" size={13} stroke={2} /></button>{/if}
+        {/if}
         {#if authMode(app) === "none"}<p class="hint">This app has no sign-in of the cell, so it cannot be limited to groups.</p>{/if}
         {#if admin && authMode(app) !== "none"}<button class="go" onclick={editAccess}>Change who can open it<Icon name="arrow" size={13} stroke={2.2} /></button>{/if}
       </div>
@@ -828,6 +849,12 @@
   }
   .more-links a:hover {
     color: var(--color-ink);
+  }
+  .from {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* What runs on the left, the record on the right. */

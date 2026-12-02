@@ -205,6 +205,31 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
+                  credentials:
+                    description: |-
+                      Credentials are values only a person knows, such as another service's
+                      key: entered write-only at the deploy that installs the app (E-199),
+                      never generated and never shown to a model. An image app gets each as
+                      an env variable of its name; templates see the Secret that holds them
+                      as {{ .credentials.secretName }}, one key per name.
+                    items:
+                      properties:
+                        description:
+                          description: Description tells the person what to enter.
+                          maxLength: 200
+                          type: string
+                        name:
+                          maxLength: 63
+                          pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   database:
                     properties:
                       engine:
@@ -268,6 +293,12 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                 type: object
+              owner:
+                description: |-
+                  Owner makes the app personal (E-189): the identity username of the one
+                  person who may reach it. Set at install, never changed.
+                maxLength: 150
+                type: string
               source:
                 description: |-
                   Source says where the app comes from. Strings in it may contain
@@ -860,6 +891,15 @@ spec:
                 || self.source.image.containers.all(c, !has(c.mounts) || c.mounts.all(m,
                 has(self.needs) && has(self.needs.volumes) && self.needs.volumes.exists(v,
                 v.name == m.volume)))'
+            - message: owner is set once, at install, and never changes
+              rule: has(self.owner) == has(oldSelf.owner) && (!has(self.owner) ||
+                self.owner == oldSelf.owner)
+            - message: a personal app (owner set) runs an image behind the cell login
+                (auth proxy), without MCP, access groups or model access
+              rule: '!has(self.owner) || (has(self.source.image) && !has(self.mcp)
+                && (!has(self.access.groups) || size(self.access.groups) == 0) &&
+                !(has(self.needs.models) && self.needs.models) && self.access.auth.mode
+                == ''proxy'')'
           status:
             properties:
               conditions:
@@ -921,6 +961,16 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              expiresAt:
+                description: |-
+                  ExpiresAt is when the operator removes a personal app unless its
+                  owner opens it before (E-192); unset for a company app.
+                format: date-time
+                type: string
+              expiryWarned:
+                description: ExpiryWarned is the expiresAt the owner was warned of.
+                format: date-time
+                type: string
               lastBackup:
                 description: LastBackup is the newest completed backup.
                 properties:

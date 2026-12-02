@@ -223,7 +223,7 @@ func poke(wake chan<- struct{}) {
 // model may be another gateway, as the scripted one of the e2e tests.
 // counts tells whether the API counts usage: one older than the agent,
 // while a cell updates, refuses it in a transcript post.
-// own is the agent's model of its own, "" for the cell's (E-185).
+// own is the agent's model of its own, "" for the cell's (E-201).
 func (a *Agent) ready(ctx context.Context, provider bool) (why string, counts bool, own string, err error) {
 	var v struct {
 		Configured    bool    `json:"configured"`
@@ -501,7 +501,8 @@ func (a *Agent) lost(ctx context.Context, name string) bool {
 }
 
 // finish ends a task. It retries while the API is unreachable or failing,
-// to keep the answer; abandon ends the task otherwise.
+// to keep the answer; a task it cannot end stays running, and resume takes
+// it up again.
 func (a *Agent) finish(ctx context.Context, name string, ans answer) error {
 	return a.send(ctx, "/v0/tasks/"+url.PathEscape(name)+"/finish", ans, http.StatusOK, 0)
 }
@@ -581,7 +582,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		if err != nil {
 			return failed("models: " + err.Error())
 		}
-		// The gateway routes a model of the agent's own to the provider (E-185).
+		// The gateway routes a model of the agent's own to the provider (E-201).
 		model.Name = a.Model.Name
 		if own != "" {
 			model.Name = own

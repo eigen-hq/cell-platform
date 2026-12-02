@@ -75,7 +75,7 @@ func TestModelsConfig(t *testing.T) {
 		t.Error("the agent's key is in the gateway's configuration")
 	}
 	// The alias and an app's names go to the cell's model; an agent's own
-	// model goes by its name, on an agent's key only (E-185).
+	// model goes by its name, on an agent's key only (E-201).
 	m := conf.LLM.Models
 	if len(m) != 3 || m[0].Name != cell.ModelAlias || m[1].Name != "*" || m[2].Name != "*" {
 		t.Fatalf("models %+v", m)

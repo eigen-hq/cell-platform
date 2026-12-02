@@ -60,8 +60,6 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Feature | Status | Depends on |
 |---|---|---|
 | Installed apps with state, version, address | running | |
-| Bug: an app update rolls back when Flux is slow: the Forgejo update on the test cell (2026-11-27, change `forgejo-update-8hfdz`) rolled back because the HelmRelease's new generation was not observed within the 1m30s health window, not because the new version was unhealthy. The health clock should start once Flux has picked the change up | open | |
-| Bug: removing an app keeps its TLS Certificate in the retained namespace, so cert-manager keeps renewing a certificate for a host the app released; after the cell moved to another domain (E-151) the renewal fails. Delete the Certificate and its Secret with the other running parts | open | |
 | Install by IT: catalog, own manifest | running | |
 | Default set: apps a new cell starts with (among them parts of the office UI), installed and updated like any catalog app | open | First setup |
 | Own domain per app (e.g. the office UI on `eigen-office.com`): DNS check, certificate, login redirects and the app's base URL follow the domain; the cell address stays as a fallback | open | |
@@ -90,10 +88,19 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 
 | Feature | Status | Depends on |
 |---|---|---|
-| Build pipeline for custom-built and adapted apps | open | |
-| Personal trial version: an adapted app for one person only, restricted, without approval | open | Build pipeline, data access per app |
-| Rollout to everyone after approval by IT | open | |
+| Deploys: one box for every way in (Git link, image, Compose file, manifest, catalog name, upload), stages the API owns (Queued, Reading, Understood, Build, Start, Check, Ready, waiting for you or for approval, Failed, Cancelled), cancel and retry (E-186) | built, unit-tested (E-186); waits for the test on the cell | |
+| Sources and detection: a Git repo fetched in a constrained Job into the cell's registry, detection by rules that never run project code, one plain question where the rules cannot decide (E-187) | built, unit-tested (E-187); waits for the test on the cell | Deploys |
+| Build pipeline: registry and builder in the cell, builds as Jobs without credentials in the build step, images by digest (E-188) | built, unit-tested (E-188); waits for the test on the cell | Sources |
+| Personal apps, gate 1: one owner, only the owner reaches it, no Helm, MCP, groups, models or backups, fresh namespace, the API decides as `policy:personal` (E-189, E-190) | built, unit-tested (E-189, E-190); waits for the test on the cell | Deploys |
+| Expiry of personal apps: 14 days without the owner opening it, warned at day 10, opening it resets the clock (E-192) | built, unit-tested (E-192); waits for the test on the cell | Personal apps, gate 1 |
+| Share with the company: a new install of the tested image, approved by an admin (E-193) | built, unit-tested (E-193); waits for the test on the cell | Personal apps, gate 1 |
+| Credentials the person enters for a deploy, write-only (E-103, E-199) | built, unit-tested (E-199); waits for the test on the cell | Deploys |
+| The packer for every input: reads the source, writes the manifest of the deploy, tries it as a personal app within 5 attempts (E-187) | built, unit-tested (E-187); waits for the test on the cell | Deploys, build pipeline |
+| Placement and preflight: an image's platforms decide where it runs; capacity checked before a start | open | Deploys |
+| Updates from source: a new commit rebuilds; a personal app updates itself, a company app gets an update change for an admin (E-195) | built, unit-tested (E-195): run again for every kind, commits followed every 5 minutes; waits for the test on the cell | Build pipeline |
+| Personal apps, gate 2: every member, behind a sandbox runtime, second domain, quotas (egress limits run for every personal app already); opens after an adversarial run on the test cell (E-191, A-23) | open | Personal apps, gate 1 |
 | Reapply adaptations on every update | open | |
+| Pin a version set by hand: a deploy pins its image by digest, but a version people change on the app pulls its tag, which can move | open | |
 
 ### Monitoring and observability
 
@@ -211,7 +218,7 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 |---|---|---|
 | Tool gateway for all apps | API running | O-18, O-19, O-20 |
 | Tools from the API contract: every operation in `api/openapi.yaml` marked for agents is a tool with its description and schema; one catalog for the loop and for MCP; replaces the 12 hand-written tools | running for the loop (E-96); MCP with Interop | Neutral model API |
-| Agents as accounts with permissions per app: an `Agent` resource with its own account, instructions, tools, apps, model and budget; Ops and Packer become two of them; an agent can hand part of a task to another (a child task, with at most the rights and the remaining budget of its parent, nested to a fixed depth); every call in a task has only the rights that both the agent and the requester have | API running for accounts, kinds, apps, tools and instructions (E-97); console lists, pauses and edits them, a model of the cell's provider per agent (E-160, E-185); child tasks with the rights of every agent above, three deep (E-165); money budget per agent, a child's calls count against its own agent (E-169); a parent stops its children and answers one that asks back (E-170); open: requester rights, editing kinds, apps and tools of the built-in agents | Tools from the API contract |
+| Agents as accounts with permissions per app: an `Agent` resource with its own account, instructions, tools, apps, model and budget; Ops and Packer become two of them; an agent can hand part of a task to another (a child task, with at most the rights and the remaining budget of its parent, nested to a fixed depth); every call in a task has only the rights that both the agent and the requester have | API running for accounts, kinds, apps, tools and instructions (E-97); console lists, pauses and edits them, a model of the cell's provider per agent (E-160, E-201); child tasks with the rights of every agent above, three deep (E-165); money budget per agent, a child's calls count against its own agent (E-169); a parent stops its children and answers one that asks back (E-170); open: requester rights, editing kinds, apps and tools of the built-in agents | Tools from the API contract |
 | Autonomy levels: agents apply changes the operator can undo themselves, with snapshot, checks and automatic rollback; a person decides deleting data or backups, uninstalling, restoring over the current state, unreviewed manifests, patches to source, needs or subdomain, spend, anything outside the cell and every widening of rights (E-95, replaces A-10); admins tighten per agent and kind of change | open | Checks on a change, agents as accounts |
 | Context index, the rest: agents read what other people wrote, within the requester's rights (E-147 reads only admins' entries; every admin reads a task's transcript, so this decides who sees a person's private entries) | open | Context index (E-147) |
 | Context from the apps: documents, tickets, people and their references across all apps, in the platform's database and storage; own apps write directly, third-party apps are indexed; permissions per document come from the app, a document is private when they are unknown, checked at query time when an app cannot export them, and removed when deleted in the app. Learned from: Onyx (the pattern only, own code: Onyx's code for this is under its enterprise license) | open | Context index, data access per app |
@@ -234,7 +241,7 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 |---|---|---|
 | Model gateway: one open model API in the cell, any provider or own model behind it; no agent code bound to one provider's SDK | built (E-80); the agent speaks Chat Completions to it (E-94) | |
 | Providers and keys in the console and the API (the customer's own keys), not only at install (`CELL_LLM_API_KEY`) | built (E-80) | Model gateway |
-| Model per task: several providers in the gateway at once (today one entry for all models), which model an agent uses, fallback to another provider: an ordered list, a pause for a provider after repeated failures, another model when the context is too long. Learned from: LiteLLM (router) | built: a model of the cell's one provider per agent (E-185); open: several providers, fallback, a model per task | Neutral model API, providers and keys |
+| Model per task: several providers in the gateway at once (today one entry for all models), which model an agent uses, fallback to another provider: an ordered list, a pause for a provider after repeated failures, another model when the context is too long. Learned from: LiteLLM (router) | built: a model of the cell's one provider per agent (E-201); open: several providers, fallback, a model per task | Neutral model API, providers and keys |
 | Usage and costs, budget and limits per agent, app or department | built: tokens per account and one hourly token limit for each (E-81); a money budget a month for all agents and per agent, with usage kept in the platform database (E-169); open: budgets per app or department (E-102) | Model gateway, platform database |
 | Soft budget, the line in the task: a task says in its answer that its budget is nearly used (the mail to the admins is built, E-176). Learned from: LiteLLM | open | Usage and costs |
 | Run open models in the cell | open | Model gateway |

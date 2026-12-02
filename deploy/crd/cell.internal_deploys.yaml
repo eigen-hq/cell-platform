@@ -1,0 +1,385 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: deploys.cell.internal
+spec:
+  group: cell.internal
+  names:
+    kind: Deploy
+    listKind: DeployList
+    plural: deploys
+    singular: deploy
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.input.kind
+      name: Input
+      type: string
+    - jsonPath: .status.stage
+      name: Stage
+      type: string
+    - jsonPath: .status.app
+      name: App
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Deploy is one way an app arrives, from what a person dropped in the box to
+          a running app (E-186): the API writes its spec, the operator its status.
+          It never writes an App: every install and update is a ChangeRequest.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              cancelled:
+                type: boolean
+              cancelledBy:
+                description: |-
+                  CancelledBy is the person who cancelled it; the operator stops the
+                  packer's task in their name.
+                type: string
+              input:
+                description: 'DeployInput is what the person gave: a link, a file
+                  or a name.'
+                properties:
+                  app:
+                    description: App is the personal app to share with the company
+                      (E-193).
+                    maxLength: 40
+                    type: string
+                  appUID:
+                    description: |-
+                      AppUID is App's uid when it was shared: an app that took its name
+                      since is not shared by a run again.
+                    maxLength: 36
+                    type: string
+                  catalog:
+                    maxLength: 63
+                    type: string
+                  file:
+                    description: File is the name of the uploaded archive.
+                    maxLength: 200
+                    type: string
+                  kind:
+                    enum:
+                    - git
+                    - image
+                    - compose
+                    - manifest
+                    - catalog
+                    - upload
+                    - app
+                    type: string
+                  path:
+                    description: Path is the folder of the app inside the repository.
+                    maxLength: 200
+                    type: string
+                  ref:
+                    description: 'Ref is a Git branch, tag or commit; empty: the default
+                      branch.'
+                    maxLength: 200
+                    type: string
+                  source:
+                    description: Source is the uploaded source artifact (sources/<deploy>@digest).
+                    maxLength: 100
+                    type: string
+                  text:
+                    description: Text is a Compose file or a manifest.
+                    maxLength: 65536
+                    type: string
+                  url:
+                    description: URL is a Git repository (https) or an image reference.
+                    maxLength: 500
+                    type: string
+                required:
+                - kind
+                type: object
+                x-kubernetes-validations:
+                - message: git and image need a url
+                  rule: 'self.kind in [''git'', ''image''] ? has(self.url) : true'
+                - message: compose and manifest need the text
+                  rule: 'self.kind in [''compose'', ''manifest''] ? has(self.text)
+                    : true'
+                - message: catalog needs the entry
+                  rule: self.kind != 'catalog' || has(self.catalog)
+                - message: app needs the personal app to share
+                  rule: self.kind != 'app' || has(self.app)
+                - message: upload needs the uploaded source
+                  rule: self.kind != 'upload' || has(self.source)
+              manifest:
+                description: |-
+                  Manifest is the App spec the packer (or a person) wrote for it,
+                  checked by the API; it replaces what the rules found. Each new one
+                  raises Revision.
+                x-kubernetes-preserve-unknown-fields: true
+              manifestBy:
+                description: 'ManifestBy wrote Manifest: the packer''s agent or a
+                  person.'
+                properties:
+                  kind:
+                    enum:
+                    - Human
+                    - Agent
+                    - Operator
+                    type: string
+                  name:
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+              requester:
+                description: Requester is the person who dropped it in the box.
+                properties:
+                  kind:
+                    enum:
+                    - Human
+                    - Agent
+                    - Operator
+                    type: string
+                  name:
+                    type: string
+                required:
+                - kind
+                - name
+                type: object
+              revision:
+                format: int32
+                maximum: 5
+                type: integer
+              start:
+                description: |-
+                  Start is set once, by the API, when a person with the right starts
+                  it; for a personal deploy it is the decision (E-190).
+                properties:
+                  appUID:
+                    description: |-
+                      AppUID is the app a deploy run again updates, as the API found it at
+                      the start; empty: the app was gone, and the deploy installs it.
+                    maxLength: 36
+                    type: string
+                  at:
+                    format: date-time
+                    type: string
+                  by:
+                    type: string
+                  follows:
+                    description: |-
+                      Follows is the deploy this one runs again (E-195): it updates the
+                      app that deploy made, or installs it again when it is gone.
+                    maxLength: 63
+                    type: string
+                  mode:
+                    enum:
+                    - personal
+                    - company
+                    type: string
+                  name:
+                    description: Name is the app's name, which is also its subdomain.
+                    pattern: ^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$
+                    type: string
+                  owner:
+                    description: Owner of a personal app; the person who started it.
+                    type: string
+                  port:
+                    description: Port overrides the port the rules found.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - at
+                - by
+                - mode
+                - name
+                type: object
+            required:
+            - input
+            - requester
+            type: object
+            x-kubernetes-validations:
+            - message: input and requester are immutable; start a new deploy
+              rule: self.input == oldSelf.input && self.requester == oldSelf.requester
+            - message: a deploy starts once
+              rule: '!has(oldSelf.start) || (has(self.start) && self.start == oldSelf.start)'
+            - message: a cancelled deploy stays cancelled
+              rule: '!has(oldSelf.cancelled) || !oldSelf.cancelled || (has(self.cancelled)
+                && self.cancelled)'
+            - message: a personal deploy belongs to the person who starts it
+              rule: '!has(self.start) || self.start.mode != ''personal'' || self.start.owner
+                == self.start.by'
+          status:
+            properties:
+              app:
+                type: string
+              appUID:
+                description: |-
+                  AppUID is the app the deploy put in place, so a later app of the
+                  name does not take it as its source.
+                type: string
+              change:
+                description: Change is the latest change the deploy recorded.
+                type: string
+              credentials:
+                description: |-
+                  Credentials are what the manifest asks the person to enter (E-199),
+                  each with whether it is set; never a value.
+                items:
+                  properties:
+                    description:
+                      type: string
+                    name:
+                      type: string
+                    set:
+                      type: boolean
+                  required:
+                  - name
+                  type: object
+                type: array
+              detected:
+                properties:
+                  kind:
+                    enum:
+                    - manifest
+                    - compose
+                    - dockerfile
+                    - language
+                    - image
+                    - catalog
+                    - app
+                    - unknown
+                    type: string
+                  path:
+                    description: Path is the file the decision rests on (Dockerfile,
+                      compose.yaml).
+                    type: string
+                  platforms:
+                    description: Platforms the image runs on, as os/arch.
+                    items:
+                      type: string
+                    type: array
+                  port:
+                    format: int32
+                    type: integer
+                  services:
+                    description: Services of a Compose file.
+                    items:
+                      type: string
+                    type: array
+                required:
+                - kind
+                type: object
+              from:
+                description: |-
+                  From names what holds the manifest a deploy run again compares with
+                  while no change of its own is in place, taken once from the deploy it
+                  follows; one that ends with nothing to change names itself (E-195).
+                properties:
+                  change:
+                    description: Change is a change, its manifest the one it put in
+                      place.
+                    type: string
+                  deploy:
+                    description: |-
+                      Deploy is a deploy run again that changed nothing, its status.manifest
+                      what its app has.
+                    type: string
+                type: object
+              history:
+                items:
+                  properties:
+                    at:
+                      format: date-time
+                      type: string
+                    note:
+                      type: string
+                    stage:
+                      type: string
+                  required:
+                  - at
+                  - stage
+                  type: object
+                type: array
+              image:
+                description: Image is the built or resolved image, repository:tag@digest.
+                type: string
+              job:
+                description: Job is the fetch or build Job that runs now.
+                type: string
+              manifest:
+                description: Manifest is the App spec that will be installed, image
+                  pinned.
+                x-kubernetes-preserve-unknown-fields: true
+              name:
+                description: Name is the app name the platform proposes.
+                type: string
+              question:
+                description: Question is what only the person can answer.
+                type: string
+              revision:
+                description: Revision is the manifest revision Change installs.
+                format: int32
+                type: integer
+              source:
+                properties:
+                  artifact:
+                    description: Artifact is the source in the cell's registry, by
+                      digest.
+                    type: string
+                  commit:
+                    type: string
+                type: object
+              stage:
+                enum:
+                - Queued
+                - Reading
+                - Understood
+                - WaitingForYou
+                - Build
+                - Start
+                - Check
+                - Ready
+                - WaitingForApproval
+                - Failed
+                - Cancelled
+                type: string
+              summary:
+                description: Summary says in one sentence what was found or what happens.
+                type: string
+              task:
+                description: Task is the packer's task, when the rules could not finish
+                  it.
+                type: string
+              url:
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

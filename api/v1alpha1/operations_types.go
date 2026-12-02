@@ -162,6 +162,7 @@ type ChangeRequest struct {
 
 // +kubebuilder:validation:XValidation:rule="!has(oldSelf.patch) || self.patch == oldSelf.patch",message="patch is immutable"
 // +kubebuilder:validation:XValidation:rule="self.action == oldSelf.action",message="action is immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.replace) == has(oldSelf.replace) && (!has(self.replace) || self.replace == oldSelf.replace)",message="replace is immutable"
 // +kubebuilder:validation:XValidation:rule="has(self.backup) == has(oldSelf.backup) && (!has(self.backup) || self.backup == oldSelf.backup)",message="backup is immutable"
 // +kubebuilder:validation:XValidation:rule="(has(self.deleteData) && self.deleteData) == (has(oldSelf.deleteData) && oldSelf.deleteData)",message="deleteData is immutable"
 // +kubebuilder:validation:XValidation:rule="self.action in ['remove', 'restore', 'restart'] || has(self.patch)",message="install and update need a patch"
@@ -200,6 +201,21 @@ type ChangeRequestSpec struct {
 	// +kubebuilder:validation:Schemaless
 	// +kubebuilder:validation:Type=object
 	Patch *apiextensionsv1.JSON `json:"patch,omitempty"`
+	// Manifest is the whole app spec a deploy's update puts in place, which
+	// later deploys of the app compare with (E-195); an install's is its
+	// Patch.
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:validation:Type=object
+	Manifest *apiextensionsv1.JSON `json:"manifest,omitempty"`
+	// Replace is the whole app spec a deploy's update writes instead of
+	// applying Patch, when the update sets a null, which a merge patch
+	// cannot write (E-195). The update pins the app's generation, so no
+	// edit since is lost.
+	// +kubebuilder:pruning:PreserveUnknownFields
+	// +kubebuilder:validation:Schemaless
+	// +kubebuilder:validation:Type=object
+	Replace *apiextensionsv1.JSON `json:"replace,omitempty"`
 	// Approval is required before anything changes (A-10). Only the
 	// platform API decides, in a call of its own, and records who decided
 	// (admission policy cell-change-approval).
@@ -299,6 +315,9 @@ type ChangeRequestStatus struct {
 	Backup string `json:"backup,omitempty"`
 	// AppliedAt is when the change was written to the App.
 	AppliedAt *metav1.Time `json:"appliedAt,omitempty"`
+	// HealthFrom is when the health window started: once the operator and
+	// Flux were done with the applied spec.
+	HealthFrom *metav1.Time `json:"healthFrom,omitempty"`
 	// Restore used for the rollback.
 	Restore string `json:"restore,omitempty"`
 	// PreviousSpec is the App spec before the change.
@@ -322,8 +341,9 @@ type ChangeRequestStatus struct {
 	// FollowedBy is who hears how the change went (E-109): Task, the task
 	// that proposed it, woken with each news; Diagnose, diagnose tasks, as
 	// for a change no task proposed, because its task could not take the
-	// news. Empty for a change no task follows.
-	// +kubebuilder:validation:Enum=Task;Diagnose
+	// news; Deploy, the person of the deploy that recorded it (E-197).
+	// Empty for a change nobody follows.
+	// +kubebuilder:validation:Enum=Task;Deploy;Diagnose
 	FollowedBy string `json:"followedBy,omitempty"`
 	// Told is the last news its task heard, as a hash: new news wakes the
 	// task again.

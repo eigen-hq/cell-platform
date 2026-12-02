@@ -40,6 +40,7 @@ const (
 	hibernateKey  = "cnpg.io/hibernation"
 	helmDeployer  = "helm-deployer"
 	appNetwork    = "cell-ingress"
+	appEgress     = "cell-egress"
 	cacheName     = "cell-cache"
 	cachePort     = 6379
 )
@@ -81,14 +82,52 @@ func namespaceObj(app *cellv1.App, retained bool) *corev1.Namespace {
 	if retained {
 		l[cellv1.LabelRetained] = "true"
 	}
-	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace(app.Name), Labels: l}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: Namespace(app.Name), Labels: l}}
+	if app.Spec.Owner != "" {
+		ns.Annotations = map[string]string{cellv1.AnnotationOwner: app.Spec.Owner}
+	}
+	return ns
 }
 
 // network lets into an app's pods only its own namespace, the ingress
 // (kube-system), the platform (cell-system: MCP gateway, operator) and the
 // database operator. Other apps cannot reach it, so the login proxy's
-// headers only ever come through the ingress or the gateway.
-func network(app *cellv1.App) *networkingv1.NetworkPolicy {
+// headers only ever come through the ingress or the gateway. A personal
+// app's pods (all but its database's) reach out only to its namespace,
+// DNS, the ingress (the cell's hosts resolve to it) and public addresses on
+// 80 and 443: nothing else of the cell (E-191, A-24).
+func network(app *cellv1.App) []client.Object {
+	objs := []client.Object{ingressPolicy(app)}
+	if app.Spec.Owner == "" {
+		return objs
+	}
+	kube := func(key, value string) networkingv1.NetworkPolicyPeer {
+		return networkingv1.NetworkPolicyPeer{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: "kube-system"}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{key: value}},
+		}
+	}
+	public := networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0",
+		Except: []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}}}
+	return append(objs, &networkingv1.NetworkPolicy{
+		ObjectMeta: meta(app, appEgress),
+		Spec: networkingv1.NetworkPolicySpec{
+			// Every pod of the namespace, also the cache's, which carry no app
+			// label. Only the database's are left out: its operator's instance
+			// manager talks to the Kubernetes API, and the app's own user is
+			// no superuser, so it cannot make Postgres connect out.
+			PodSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "cnpg.io/cluster", Operator: metav1.LabelSelectorOpDoesNotExist}}},
+			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+			Egress: []networkingv1.NetworkPolicyEgressRule{
+				{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}, kube("k8s-app", "kube-dns"), kube("app.kubernetes.io/name", "traefik")}},
+				{To: []networkingv1.NetworkPolicyPeer{public}, Ports: []networkingv1.NetworkPolicyPort{{Port: ptr(intstr.FromInt32(443))}, {Port: ptr(intstr.FromInt32(80))}}},
+			},
+		},
+	})
+}
+
+func ingressPolicy(app *cellv1.App) *networkingv1.NetworkPolicy {
 	from := []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}}
 	for _, ns := range []string{"kube-system", cell.SystemNamespace, "cnpg-system"} {
 		from = append(from, networkingv1.NetworkPolicyPeer{NamespaceSelector: &metav1.LabelSelector{
@@ -196,7 +235,9 @@ func digestSuffix(app *cellv1.App) string {
 
 // imageWorkload is the Deployment, Service, volumes and files of an image app.
 // bridgeImage, if set, adds the loopback bridge of local cells (see bridge.go).
-func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) []client.Object {
+// credentials is the version of the app's credentials Secret: pods start
+// again when it changes.
+func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credentials string) []client.Object {
 	var objs []client.Object
 	tag := src.Tag
 	if tag == "" {
@@ -255,22 +296,29 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) 
 		}})
 	}
 
+	// Credentials come last: no env of the manifest replaces them (E-199).
+	var creds []corev1.EnvVar
+	for _, c := range app.Spec.Needs.Credentials {
+		creds = append(creds, corev1.EnvVar{Name: c.Name, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: cell.AppCredentialsSecret}, Key: c.Name,
+		}}})
+	}
 	containers := []corev1.Container{{
 		Name:         "app",
 		Image:        image,
 		Command:      src.Command,
 		Args:         src.Args,
-		Env:          mergeEnv(shared, src.Env),
+		Env:          mergeEnv(shared, src.Env, creds),
 		Ports:        []corev1.ContainerPort{{Name: "http", ContainerPort: app.Spec.Access.Port}},
 		VolumeMounts: slices.Concat(mounts, appMounts, fileMounts),
 		Resources:    src.Resources,
 	}}
 	names := []string{"app"}
 	for _, c := range src.Containers {
-		img, env := c.Repository+":"+c.Tag, mergeEnv(shared, c.Env)
+		img, env := c.Repository+":"+c.Tag, mergeEnv(shared, c.Env, creds)
 		if c.Repository == "" {
 			// The app's image: its settings too.
-			img, env = image, mergeEnv(shared, src.Env, c.Env)
+			img, env = image, mergeEnv(shared, src.Env, c.Env, creds)
 			if c.Tag != "" {
 				img = src.Repository + ":" + c.Tag
 			}
@@ -304,6 +352,10 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) 
 		pod.SecurityContext = &corev1.PodSecurityContext{Sysctls: []corev1.Sysctl{{Name: "net.ipv4.ip_unprivileged_port_start", Value: "0"}}}
 	}
 	selector := map[string]string{cellv1.LabelApp: app.Name}
+	annotations := map[string]string{cellv1.GroupVersion.Group + "/files-hash": hex.EncodeToString(hash.Sum(nil))[:16]}
+	if credentials != "" {
+		annotations[cellv1.GroupVersion.Group+"/credentials-version"] = credentials
+	}
 	objs = append(objs,
 		&appsv1.Deployment{
 			ObjectMeta: meta(app, app.Name),
@@ -315,7 +367,7 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage string) 
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{
 						Labels:      labels(app),
-						Annotations: map[string]string{cellv1.GroupVersion.Group + "/files-hash": hex.EncodeToString(hash.Sum(nil))[:16]},
+						Annotations: annotations,
 					},
 					Spec: pod,
 				},
@@ -449,7 +501,7 @@ func archSelector(app *cellv1.App) map[string]string {
 // OCI chart and version). Any source change therefore renames the source,
 // which changes the HelmRelease spec: readiness for the HelmRelease's
 // current generation then always means "deployed from the current source".
-func helmWorkload(app *cellv1.App, src cellv1.HelmSource) ([]client.Object, error) {
+func helmWorkload(app *cellv1.App, src cellv1.HelmSource, credentials string) ([]client.Object, error) {
 	ns := Namespace(app.Name)
 	m := func(apiVersion, kind, name string, spec map[string]any) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
@@ -482,6 +534,16 @@ func helmWorkload(app *cellv1.App, src cellv1.HelmSource) ([]client.Object, erro
 			patches = append(patches, map[string]any{
 				"target": map[string]any{"kind": kind},
 				"patch":  fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    spec:\n      nodeSelector:\n        %s: %s\n", api, kind, k, v),
+			})
+		}
+	}
+	// Its pods restart when people enter a credential anew, as an image
+	// app's do.
+	if credentials != "" {
+		for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
+			patches = append(patches, map[string]any{
+				"target": map[string]any{"kind": kind},
+				"patch":  fmt.Sprintf("apiVersion: apps/v1\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    metadata:\n      annotations:\n        %s/credentials-version: %q\n", kind, cellv1.GroupVersion.Group, credentials),
 			})
 		}
 	}

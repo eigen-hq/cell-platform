@@ -245,6 +245,24 @@ func TestRecordRuns(t *testing.T) {
 	}
 }
 
+// A username that still owns a personal app, or a personal deploy under
+// way, is taken, also when written so that the identity provider would
+// trim it to the same name (E-189).
+func TestCreateUserOwnerName(t *testing.T) {
+	deploy := func(name, owner, stage string) *cellv1.Deploy {
+		return &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{By: owner, Name: "notes-" + owner, Mode: "personal", Owner: owner}},
+			Status: cellv1.DeployStatus{Stage: stage}}
+	}
+	h := newHarness(t, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "memo"}, Spec: cellv1.AppSpec{Owner: "ada"}},
+		deploy("dep-cy", "cy", cellv1.DeployBuild), deploy("dep-di", "di", cellv1.DeployFailed))
+	for name, want := range map[string]int{"ada": 409, " ada ": 400, "Ada": 400, "ada\n": 400, "bea": 201, "cy": 409, "di": 201} {
+		if code, body := h.do("POST", "/v0/users", "admin", map[string]any{"username": name, "name": "A"}); code != want {
+			t.Errorf("username %q: %d %v, want %d", name, code, body, want)
+		}
+	}
+}
+
 // A person's assistant calls only what the contract opens to assistants,
 // as the person; the record says it came through the assistant (E-141).
 func TestAssistantCalls(t *testing.T) {

@@ -57,7 +57,7 @@ type fakeIdentity struct {
 	deleted []string
 }
 
-func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []string) error {
+func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []string, owner string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_, oidc := f.oidc[slug]
@@ -69,6 +69,9 @@ func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []str
 		if g == "missing" {
 			return fmt.Errorf("group %q: %w", g, authentik.ErrNotFound)
 		}
+	}
+	if owner != "" {
+		groups = []string{"user:" + owner}
 	}
 	f.access[slug] = groups
 	return nil
@@ -165,6 +168,10 @@ func TestMain(m *testing.M) {
 	if err := (&AgentTaskReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		panic(err)
 	}
+	answer := func(context.Context, string, string) error { return nil }
+	if err := (&DeployReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Resolve: fakeResolve, Answer: answer, Now: now}).SetupWithManager(mgr); err != nil {
+		panic(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
 		if err := mgr.Start(ctx); err != nil {
@@ -227,8 +234,6 @@ func setReadyObserved(t *testing.T, u *unstructured.Unstructured, generation int
 		t.Fatal(err)
 	}
 }
-
-var gvkCertificate = schema.GroupVersionKind{Group: "cert-manager.io", Version: "v1", Kind: "Certificate"}
 
 // issued plays cert-manager: the app's certificate is ready.
 func issued(t *testing.T, app, host string) {
@@ -512,13 +517,22 @@ func TestImageAppLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// cert-manager's Secret of the certificate (none runs here).
+	if err := k8s.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes-tls"}}); err != nil {
+		t.Fatal(err)
+	}
+	cert := &unstructured.Unstructured{}
+	cert.SetGroupVersionKind(gvkCertificate)
+	cert.SetNamespace(ns)
+	cert.SetName("notes-tls")
 	if err := k8s.Delete(ctx, app); err != nil {
 		t.Fatal(err)
 	}
 	gone(t, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes"}},
 		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes"}},
-		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes"}})
+		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes"}},
+		cert, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "notes-tls"}})
 	cluster, _ = get(ctx, gvkCluster, ns, "db")
 	if cluster.GetAnnotations()[hibernateKey] != "on" {
 		t.Error("database not hibernated")

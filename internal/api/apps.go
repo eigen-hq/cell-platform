@@ -29,6 +29,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/authentik"
+	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
 // oneYAMLDocument returns the single document of a YAML file as JSON. A
@@ -162,11 +163,14 @@ type condition struct {
 
 type appView struct {
 	Name           string          `json:"name"`
+	UID            string          `json:"uid"`
 	Title          string          `json:"title,omitempty"`
 	Version        string          `json:"version"`
 	RunningVersion string          `json:"runningVersion,omitempty"`
 	Phase          string          `json:"phase"`
 	URL            string          `json:"url,omitempty"`
+	Owner          string          `json:"owner,omitempty"`
+	ExpiresAt      *time.Time      `json:"expiresAt,omitempty"`
 	Groups         []string        `json:"groups"`
 	LastBackup     *lastBackup     `json:"lastBackup"`
 	Conditions     []condition     `json:"conditions"`
@@ -179,7 +183,7 @@ type lastBackup struct {
 }
 
 func viewApp(a *cellv1.App) (appView, error) {
-	v := appView{Name: a.Name, Title: a.Spec.Title, Version: a.Spec.Version, RunningVersion: a.Status.Version,
+	v := appView{Name: a.Name, UID: string(a.UID), Title: a.Spec.Title, Version: a.Spec.Version, RunningVersion: a.Status.Version,
 		Phase: string(a.Status.Phase), URL: a.Status.URL, Groups: a.Spec.Access.Groups, Conditions: []condition{}}
 	if v.Groups == nil {
 		v.Groups = []string{}
@@ -189,6 +193,10 @@ func viewApp(a *cellv1.App) (appView, error) {
 	}
 	if b := a.Status.LastBackup; b != nil {
 		v.LastBackup = &lastBackup{Name: b.Name, At: b.At.Time}
+	}
+	v.Owner = a.Spec.Owner
+	if e := a.Status.ExpiresAt; e != nil {
+		v.ExpiresAt = &e.Time
 	}
 	raw, err := json.Marshal(a.Spec)
 	v.Spec = raw
@@ -214,8 +222,14 @@ func (s *Server) app(ctx context.Context, name string) (*cellv1.App, error) {
 // until it is given more.
 func forViewer(c *Caller) bool { return c.Role != RoleAdmin && c.Role != RoleAgent }
 
+// viewAppFor is a as c reads it. What an agent reads reaches the model
+// provider: a secret's value in the spec stays back (E-103), and updateApp
+// puts it back from the app.
 func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 	v, err := viewApp(a)
+	if err == nil && c.Role == RoleAgent {
+		v.Spec = cell.WithholdJSON(v.Spec)
+	}
 	if err != nil || !forViewer(c) {
 		return v, err
 	}
@@ -229,7 +243,7 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 // viewChangeFor is a change as the caller sees it. One the caller may decide
 // now they see whole, as they must to decide; once decided, as a viewer.
 func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, mine bool) changeView {
-	v := viewChange(cr)
+	v := changeForAgent(c, viewChange(cr))
 	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
 	// A rejection's reason is a person's words to the task (E-178): admins
 	// read it here, a model (an agent, a person's assistant) hears it only
@@ -240,7 +254,7 @@ func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, mine bool) changeView {
 	if v.MayDecide || !forViewer(c) {
 		return v
 	}
-	v.Patch, v.Message = json.RawMessage("null"), ""
+	v.Patch, v.Replace, v.Message = json.RawMessage("null"), nil, ""
 	// A check's message names pods and containers; viewers see the verdict.
 	for i := range v.Checks {
 		v.Checks[i].Message = ""
@@ -297,7 +311,8 @@ const maxFailedChanges = 3
 
 // record writes a ChangeRequest for the caller. It never carries a
 // decision: an admin approves or rejects it in a call of its own (A-10).
-func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, spec cellv1.ChangeRequestSpec) error {
+// A change pinned to an app runs on that app as it was read, or not at all.
+func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, spec cellv1.ChangeRequestSpec, pin ...*cellv1.App) error {
 	spec.Requester = cellv1.Requester{Kind: "Human", Name: c.Username}
 	if c.Role == RoleAgent {
 		// An agent proposes changes only for the app its task is about.
@@ -325,10 +340,26 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 		}
 	}
 	spec.Approval = cellv1.Approval{Required: true}
+	if c.Role != RoleAgent && spec.Action != "install" {
+		// A person's own change to their personal app is theirs to decide
+		// (E-190): recorded decided, by policy. The operator checks the
+		// owner again before it runs.
+		var app cellv1.App
+		err := s.Kube.Get(ctx, client.ObjectKey{Name: spec.App}, &app)
+		if err != nil && !apierrors.IsNotFound(err) {
+			return err
+		}
+		if err == nil && app.Spec.Owner != "" && app.Spec.Owner == c.Username {
+			spec.Approval.Decision, spec.Approval.By, spec.Approval.At = "Approved", cellv1.PolicyPersonal, &metav1.Time{Time: s.now()}
+		}
+	}
 	if spec.Risk == "" {
 		spec.Risk = "medium"
 	}
 	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: spec.App + "-" + spec.Action + "-"}, Spec: spec}
+	for _, a := range pin {
+		cr.Annotations = map[string]string{cellv1.AnnotationAppGeneration: strconv.FormatInt(a.Generation, 10), cellv1.AnnotationAppUID: string(a.UID)}
+	}
 	affects(ctx, "app/"+spec.App)
 	if err := s.Kube.Create(ctx, cr); err != nil {
 		if apierrors.IsInvalid(err) {
@@ -337,8 +368,20 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 		return err
 	}
 	affects(ctx, "change/"+cr.Name)
-	writeJSON(w, http.StatusAccepted, viewChange(cr))
+	writeJSON(w, http.StatusAccepted, changeForAgent(c, viewChange(cr)))
 	return nil
+}
+
+// changeForAgent is v as c reads it: what an agent reads reaches the model
+// provider, so a secret's value in the patch stays back (E-103).
+func changeForAgent(c *Caller, v changeView) changeView {
+	if c.Role == RoleAgent {
+		v.Patch = cell.WithholdJSON(v.Patch)
+		if v.Replace != nil {
+			v.Replace = cell.WithholdJSON(v.Replace)
+		}
+	}
+	return v
 }
 
 // appName is what the App resource accepts as name.
@@ -360,6 +403,17 @@ type installRequest struct {
 }
 
 func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	// A deploy's packer hands its manifest to the deploy, which installs it
+	// as its person decided (E-187).
+	if ref := taskOf(r.Context()); ref.Name != "" {
+		t, err := s.task(r.Context(), ref.Name)
+		if err != nil {
+			return err
+		}
+		if d := t.Labels[cellv1.LabelDeploy]; d != "" {
+			return errorf(http.StatusConflict, "task %s packages deploy %s: write the manifest with setDeployManifest, the deploy installs it", t.Name, d)
+		}
+	}
 	var req installRequest
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -413,6 +467,10 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 			req.Reason = "install " + req.Catalog + " from the catalog"
 		}
 	case len(req.Manifest) > 0:
+		// A value withheld from an agent has nothing to come back from.
+		if _, err := cell.RestoreWithheld(req.Manifest, nil); err != nil {
+			return errorf(http.StatusBadRequest, "manifest: %v", err)
+		}
 		dec := json.NewDecoder(bytes.NewReader(req.Manifest))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&spec); err != nil {
@@ -443,6 +501,12 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	}
 	if req.Groups != nil {
 		spec.Access.Groups = req.Groups
+	}
+	if spec.Owner != "" {
+		return errorf(http.StatusBadRequest, "owner: personal apps come from a deploy (POST /v0/deploys)")
+	}
+	if len(spec.Needs.Credentials) > 0 {
+		return errorf(http.StatusBadRequest, "needs.credentials: people enter them on a deploy (POST /v0/deploys)")
 	}
 	if err := s.subdomainFree(r.Context(), spec.Access.Subdomain, name); err != nil {
 		return err
@@ -507,6 +571,21 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
+	// An agent read the spec with its secrets withheld (viewAppFor).
+	cur, err := json.Marshal(app.Spec)
+	if err != nil {
+		return err
+	}
+	sent := req.Patch
+	if req.Patch, err = cell.RestoreWithheld(req.Patch, cur); err != nil {
+		return errorf(http.StatusBadRequest, "patch: %v", err)
+	}
+	// A value restored is the one read now: an admin who changes it
+	// before this change applies must not get the old one back.
+	var pin []*cellv1.App
+	if !bytes.Equal(sent, req.Patch) {
+		pin = append(pin, app)
+	}
 	spec, err := checkPatch(app, req.Patch)
 	if err != nil {
 		return err
@@ -517,7 +596,7 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 		}
 	}
 	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: app.Name, Action: "update", Reason: req.Reason, Risk: patchRisk(req.Patch),
-		Patch: &apiextensionsv1.JSON{Raw: req.Patch}, Checks: req.Checks})
+		Patch: &apiextensionsv1.JSON{Raw: req.Patch}, Checks: req.Checks}, pin...)
 }
 
 // patchRisk rates an update by what it touches, so the requester cannot
@@ -563,6 +642,13 @@ func checkPatch(app *cellv1.App, patch json.RawMessage) (*cellv1.AppSpec, error)
 	if len(spec.Access.Groups) > 0 && spec.Access.Auth.Mode == "none" {
 		return nil, errorf(http.StatusBadRequest, "app %s has no login (auth mode none): access groups need one", app.Name)
 	}
+	// Only a deploy takes a credential's value (E-199): a new name here
+	// would leave the app waiting for one nobody can enter.
+	for _, n := range spec.Needs.Credentials {
+		if !slices.ContainsFunc(app.Spec.Needs.Credentials, func(c cellv1.Credential) bool { return c.Name == n.Name }) {
+			return nil, errorf(http.StatusBadRequest, "needs.credentials: %s is new: people enter new ones on a deploy (POST /v0/deploys)", n.Name)
+		}
+	}
 	return &spec, nil
 }
 
@@ -594,6 +680,9 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	app, err := s.app(r.Context(), r.PathValue("name"))
 	if err != nil {
 		return err
+	}
+	if app.Spec.Owner != "" {
+		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-189)", app.Name)
 	}
 	var req restoreRequest
 	if err := readJSON(r, &req); err != nil {
@@ -748,6 +837,9 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, c *Caller)
 	if err != nil {
 		return err
 	}
+	if app.Spec.Owner != "" {
+		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-189)", app.Name)
+	}
 	b := &cellv1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   app.Name + "-" + s.now().UTC().Format("20060102-150405"),
@@ -769,13 +861,15 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, c *Caller)
 // --- change log ------------------------------------------------------------
 
 type changeView struct {
-	Name       string          `json:"name"`
-	App        string          `json:"app"`
-	Action     string          `json:"action"`
-	Requester  requesterView   `json:"requester"`
-	Reason     string          `json:"reason"`
-	Risk       string          `json:"risk"`
-	Patch      json.RawMessage `json:"patch"`
+	Name      string          `json:"name"`
+	App       string          `json:"app"`
+	Action    string          `json:"action"`
+	Requester requesterView   `json:"requester"`
+	Reason    string          `json:"reason"`
+	Risk      string          `json:"risk"`
+	Patch     json.RawMessage `json:"patch"`
+	// Replace is the whole manifest an update writes in place of Patch.
+	Replace    json.RawMessage `json:"replace,omitempty"`
 	Restores   string          `json:"restores,omitempty"`
 	DeleteData bool            `json:"deleteData,omitempty"`
 	Approval   approvalView    `json:"approval"`
@@ -849,6 +943,9 @@ func viewChange(cr *cellv1.ChangeRequest) changeView {
 	}
 	if cr.Spec.Patch != nil {
 		v.Patch = cr.Spec.Patch.Raw
+	}
+	if cr.Spec.Replace != nil {
+		v.Replace = cr.Spec.Replace.Raw
 	}
 	return v
 }
@@ -989,6 +1086,11 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 		switch cr.Spec.Action {
 		case "", "update", "restart", "restore":
 		default:
+			return false
+		}
+		// A deploy's update brings new software, as an install does; a
+		// replacement is checked by no patch.
+		if cr.Labels[cellv1.LabelDeploy] != "" || cr.Spec.Replace != nil {
 			return false
 		}
 		if a == nil || !within(a.Spec.Access.Groups) {

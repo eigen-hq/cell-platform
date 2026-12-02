@@ -26,6 +26,7 @@ var clusterWide = map[string][]string{
 		"cell.internal/restores:" + crud, "cell.internal/restores/status:" + crud,
 		"cell.internal/changerequests:" + crud, "cell.internal/changerequests/status:" + crud,
 		"cell.internal/tasks:get,list,watch,create,patch", "cell.internal/tasks/status:update",
+		"cell.internal/deploys:get,list,watch", "cell.internal/deploys/status:update",
 		"cell.internal/agents:get,list,watch,patch", "cell.internal/agents/finalizers:update",
 		"apps/deployments:get,list,watch", "batch/jobs:get,list,watch",
 		"postgresql.cnpg.io/clusters:get,list,watch", "helm.toolkit.fluxcd.io/helmreleases:get,list,watch",
@@ -40,6 +41,7 @@ var clusterWide = map[string][]string{
 		"cell.internal/apps:get,list,watch,create", "cell.internal/backups:get,list,watch,create",
 		"cell.internal/restores:get,list,watch",
 		"cell.internal/changerequests:get,list,watch,create,update",
+		"cell.internal/deploys:get,list,watch,create,update",
 		"cell.internal/tasks:get,list,watch,create", "cell.internal/tasks/status:update",
 		"cell.internal/agents:get,list,watch,patch",
 		"cell.internal/remoteagents:get,list,create,update,delete",
@@ -52,8 +54,10 @@ var clusterWide = map[string][]string{
 
 // The namespaces an account holds a Role in.
 var roleNamespaces = map[string][]string{
-	"cell-operator": {"cell-system", "cert-manager", "kube-system"},
-	"cell-api":      {"cell-system", "kube-system", "longhorn-system"},
+	// cell-build: the fetch and build Jobs and their Secrets (E-188).
+	// cell-credentials: what people enter for their apps (E-199).
+	"cell-operator": {"cell-system", "cert-manager", "kube-system", "cell-build", "cell-credentials"},
+	"cell-api":      {"cell-system", "kube-system", "longhorn-system", "cell-credentials"},
 }
 
 // The ClusterRoles the operator binds in app namespaces only.

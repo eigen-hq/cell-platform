@@ -141,7 +141,7 @@ func TestAgentRoster(t *testing.T) {
 }
 
 // A cell's first provider is no switch: an agent's model set before it
-// does not hold it up (E-185).
+// does not hold it up (E-201).
 func TestFirstProviderWithAgentModel(t *testing.T) {
 	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
 		Data: map[string]string{cell.ModelsStatusKey: `{"configured":false,"provider":"anthropic","model":"m1"}`}}
@@ -154,7 +154,7 @@ func TestFirstProviderWithAgentModel(t *testing.T) {
 	}
 }
 
-// Admins change an agent's model, instructions and task limit (E-185); a
+// Admins change an agent's model, instructions and task limit (E-201); a
 // model needs a price while a budget bounds spend.
 func TestUpdateAgent(t *testing.T) {
 	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},

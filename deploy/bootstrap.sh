@@ -47,7 +47,7 @@ source "$here/versions.env"
 export BRIDGE_IMAGE=${BRIDGE_IMAGE:-}
 case $CELL_DOMAIN in *.localhost | localhost) [ -n "$BRIDGE_IMAGE" ] || die "BRIDGE_IMAGE must be set for *.localhost cells" ;; esac
 export CELL_JOIN_SERVER=${CELL_JOIN_SERVER:-}
-export CELL_DOMAIN AUTHENTIK_CHART_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION AUTHENTIK_DIGEST STALWART_VERSION VICTORIAMETRICS_VERSION VALKEY_VERSION SPEECH_VERSION
+export CELL_DOMAIN AUTHENTIK_CHART_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION AUTHENTIK_DIGEST STALWART_VERSION VICTORIAMETRICS_VERSION VALKEY_VERSION SPEECH_VERSION ZOT_VERSION BUILDKIT_VERSION RAILPACK_VERSION
 export CELL_TLS=${CELL_TLS:-selfsigned}
 export CELL_ACME_EMAIL=${CELL_ACME_EMAIL:-}
 export CELL_ACME_SERVER=${CELL_ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
@@ -342,6 +342,19 @@ EOF
 case $dns in *unchanged*) ;; *) kubectl -n kube-system rollout restart deploy/coredns >/dev/null ;; esac
 kubectl -n kube-system rollout status deploy/coredns --timeout=2m >/dev/null
 
+# The registry the cell builds into and the builder's account (E-188). One
+# password: cell-system holds it for the operator and the API, cell-build
+# for the registry, which reads it only at start.
+step "Registry (Zot $ZOT_VERSION)"
+ensure_secret cell-system registry-builder Opaque password="$(rand)"
+apply build.yaml
+registry_pw=$(secret_value cell-system registry-builder password)
+[ -n "$registry_pw" ] || die "secret cell-system/registry-builder holds no password"
+changed=$(data_manifest cell-build registry-builder password="$registry_pw" | apply_secret)
+unset registry_pw
+case $changed in *unchanged*) ;; *) kubectl -n cell-build rollout restart deploy/cell-registry >/dev/null ;; esac
+kubectl -n cell-build rollout status deploy/cell-registry --timeout=5m >/dev/null
+
 step "Operator"
 kubectl apply --server-side -f "$here/crd/" >/dev/null
 apply operator.yaml
@@ -481,7 +494,7 @@ step "Model gateway and ops agent"
 if [ -n "${CELL_LLM_API_KEY:-}" ]; then
   # Replaced as a whole: an OpenAI-compatible provider an admin set in the
   # console must not keep its address for the Anthropic key. An agent's own
-  # model is one of the provider's (E-185), as the API checks it too.
+  # model is one of the provider's (E-201), as the API checks it too.
   # No address is Anthropic's own.
   provider=$(secret_value cell-system cell-agent-llm provider)
   address=$(secret_value cell-system cell-agent-llm baseUrl)

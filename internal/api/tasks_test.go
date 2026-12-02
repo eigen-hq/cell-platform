@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -290,11 +291,16 @@ func TestDiagnosisReads(t *testing.T) {
 			}}}}
 	}
 	event := &corev1.Event{ObjectMeta: metav1.ObjectMeta{Name: "e1", Namespace: "app-notes"},
-		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "notes-new"}, Type: "Warning", Reason: "BackOff",
+		InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "notes-new", UID: "u-new"}, Type: "Warning", Reason: "BackOff",
 		Message: "Back-off restarting failed container", Count: 5, LastTimestamp: old}
 	other := event.DeepCopy()
 	other.Namespace, other.Name = "app-other", "e2"
-	h := newHarness(t, installed("notes", "oidc"), pod("notes-old", old), pod("notes-new", metav1.NewTime(old.Add(time.Hour))), event, other)
+	// A pod gone: its probe output may hold a credential the app dropped.
+	gone := event.DeepCopy()
+	gone.Name, gone.InvolvedObject.Name, gone.InvolvedObject.UID, gone.Message = "e3", "notes-gone", "u-gone", "probe said hunter2"
+	newPod := pod("notes-new", metav1.NewTime(old.Add(time.Hour)))
+	newPod.UID = "u-new"
+	h := newHarness(t, installed("notes", "oidc"), pod("notes-old", old), newPod, event, other, gone)
 
 	if code, _ := h.do("GET", "/v0/apps/notes/pods", "none", nil); code != 403 {
 		t.Errorf("no role reads pods: %d", code)
@@ -309,8 +315,12 @@ func TestDiagnosisReads(t *testing.T) {
 		t.Errorf("container %v", c)
 	}
 	code, body = h.do("GET", "/v0/apps/notes/events", "admin", nil)
-	if code != 200 || len(body.([]any)) != 1 || field(body.([]any)[0], "object") != "Pod/notes-new" {
+	if code != 200 || len(body.([]any)) != 2 || !strings.Contains(fmt.Sprint(body), "probe said hunter2") {
 		t.Errorf("events: %d %v", code, body)
+	}
+	code, body = h.do("GET", "/v0/apps/notes/events", "agent", nil)
+	if code != 200 || strings.Contains(fmt.Sprint(body), "hunter2") || !strings.Contains(fmt.Sprint(body), "Back-off restarting") {
+		t.Errorf("events to an agent: %d %v", code, body)
 	}
 	// The fake clientset answers every log request with "fake logs".
 	if code, body := h.do("GET", "/v0/apps/notes/logs?tail=10&previous=true", "agent", nil); code != 200 || body != "fake logs" {
@@ -452,6 +462,46 @@ func TestInstallFromManifest(t *testing.T) {
 	}
 	if len(created) != 0 {
 		t.Errorf("the API created apps: %v", created)
+	}
+}
+
+// An update that restores a value the agent read withheld runs on the app
+// as read, or not at all: a rotation before it applies stays.
+func TestAgentUpdatePinsRestoredValue(t *testing.T) {
+	notes := installed("notes", "oidc")
+	notes.Spec.Source.Image.Env = []corev1.EnvVar{{Name: "DB_PASSWORD", Value: "hunter2"}, {Name: "PORT", Value: "80"}}
+	h := newHarness(t, notes, pendingTask("notes-diagnose-1"))
+	h.agentTask = "notes-diagnose-1"
+	if code, body := h.do("POST", "/v0/tasks/notes-diagnose-1/claim", "agent", nil); code != 200 {
+		t.Fatalf("claim: %d %v", code, body)
+	}
+	update := func(port string) *cellv1.ChangeRequest {
+		t.Helper()
+		env := []any{map[string]any{"name": "DB_PASSWORD", "value": "<withheld>"}, map[string]any{"name": "PORT", "value": port}}
+		if port == "" {
+			env = env[1:]
+		}
+		code, body := h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"reason": "port",
+			"patch": map[string]any{"source": map[string]any{"image": map[string]any{"repository": "example/notes", "env": env}}}})
+		if code != 202 {
+			t.Fatalf("update: %d %v", code, body)
+		}
+		var cr cellv1.ChangeRequest
+		if err := h.kube.Get(context.Background(), client.ObjectKey{Name: field(body, "name").(string)}, &cr); err != nil {
+			t.Fatal(err)
+		}
+		return &cr
+	}
+	var app cellv1.App
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "notes"}, &app); err != nil {
+		t.Fatal(err)
+	}
+	if cr := update("81"); !strings.Contains(string(cr.Spec.Patch.Raw), "hunter2") ||
+		cr.Annotations[cellv1.AnnotationAppGeneration] != fmt.Sprint(app.Generation) || cr.Annotations[cellv1.AnnotationAppUID] != string(app.UID) {
+		t.Errorf("restored and pinned: %s %v", cr.Spec.Patch.Raw, cr.Annotations)
+	}
+	if cr := update(""); cr.Annotations != nil {
+		t.Errorf("nothing restored, nothing pinned: %v", cr.Annotations)
 	}
 }
 

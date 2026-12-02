@@ -173,6 +173,13 @@ spec:
                   DeleteData (action remove) also deletes the data the app leaves in
                   the cell: volumes, database and secrets. Its backups stay.
                 type: boolean
+              manifest:
+                description: |-
+                  Manifest is the whole app spec a deploy's update puts in place, which
+                  later deploys of the app compare with (E-195); an install's is its
+                  Patch.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
               patch:
                 description: 'Patch is a JSON merge patch on the App spec (install:
                   the spec).'
@@ -180,6 +187,14 @@ spec:
                 x-kubernetes-preserve-unknown-fields: true
               reason:
                 type: string
+              replace:
+                description: |-
+                  Replace is the whole app spec a deploy's update writes instead of
+                  applying Patch, when the update sets a null, which a merge patch
+                  cannot write (E-195). The update pins the app's generation, so no
+                  edit since is lost.
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
               requester:
                 properties:
                   kind:
@@ -214,6 +229,9 @@ spec:
               rule: '!has(oldSelf.patch) || self.patch == oldSelf.patch'
             - message: action is immutable
               rule: self.action == oldSelf.action
+            - message: replace is immutable
+              rule: has(self.replace) == has(oldSelf.replace) && (!has(self.replace)
+                || self.replace == oldSelf.replace)
             - message: backup is immutable
               rule: has(self.backup) == has(oldSelf.backup) && (!has(self.backup)
                 || self.backup == oldSelf.backup)
@@ -315,10 +333,18 @@ spec:
                   FollowedBy is who hears how the change went (E-109): Task, the task
                   that proposed it, woken with each news; Diagnose, diagnose tasks, as
                   for a change no task proposed, because its task could not take the
-                  news. Empty for a change no task follows.
+                  news; Deploy, the person of the deploy that recorded it (E-197).
+                  Empty for a change nobody follows.
                 enum:
                 - Task
+                - Deploy
                 - Diagnose
+                type: string
+              healthFrom:
+                description: |-
+                  HealthFrom is when the health window started: once the operator and
+                  Flux were done with the applied spec.
+                format: date-time
                 type: string
               message:
                 type: string

@@ -25,6 +25,7 @@ import (
 
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/oci"
 )
 
 // Roles, from identity groups. An account in none of the groups logs in
@@ -136,6 +137,8 @@ type Server struct {
 	// Actions records every changing call and what the operator ran; nil
 	// records nothing.
 	Actions Actions
+	// Registry takes uploaded sources (E-188); nil answers 503.
+	Registry *oci.Registry
 	// ContextIndex keeps what people share with people and agents (E-147);
 	// nil answers 503.
 	ContextIndex ContextIndex
@@ -230,6 +233,16 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/apps/{name}/restore", RoleAgent, s.restoreApp},
 		{"POST", "/v0/apps/{name}/restart", RoleAgent, s.restartApp},
 		{"GET", "/v0/apps/{name}/access", RoleViewer, s.getAccess},
+		{"GET", "/v0/deploys", RoleAdmin, s.listDeploys},
+		{"POST", "/v0/deploys", RoleAdmin, s.createDeploy},
+		{"POST", "/v0/deploys/upload", RoleAdmin, s.uploadDeploy},
+		{"GET", "/v0/deploys/{name}", RoleAgent, s.getDeploy},
+		{"GET", "/v0/deploys/{name}/files", RoleAgent, s.listDeployFiles},
+		{"POST", "/v0/deploys/{name}/start", RoleAdmin, s.startDeploy},
+		{"POST", "/v0/deploys/{name}/cancel", RoleAdmin, s.cancelDeploy},
+		{"POST", "/v0/deploys/{name}/again", RoleAdmin, s.againDeploy},
+		{"PUT", "/v0/deploys/{name}/credentials", RoleAdmin, s.setDeployCredentials},
+		{"PUT", "/v0/deploys/{name}/manifest", RoleAgent, s.setDeployManifest},
 		{"PUT", "/v0/apps/{name}/access", RoleAdmin, s.setAccess},
 		{"GET", "/v0/users", RoleAdmin, s.listUsers},
 		{"POST", "/v0/users", RoleAdmin, s.createUser},
@@ -415,6 +428,9 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 				if err == nil && strings.HasPrefix(rt.path, "/v0/apps/{name}") && r.PathValue("name") != task.App {
 					err = errorf(http.StatusForbidden, "task %s is about app %s, not %s", task.Name, task.App, r.PathValue("name"))
+				}
+				if err == nil && strings.HasPrefix(rt.path, "/v0/deploys/{name}") {
+					err = s.deployOfTask(r.Context(), r.PathValue("name"))
 				}
 				if err != nil {
 					s.refuse(rt, w, r, c, err)

@@ -45,7 +45,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			return err
 		}
 	}
-	// Its model of its own, asked for at each call (E-185): a change counts
+	// Its model of its own, asked for at each call (E-201): a change counts
 	// in running tasks too, and no task asks for a model nobody names.
 	writeJSON(w, http.StatusOK, struct {
 		cell.ModelsView
@@ -126,7 +126,7 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		}
 		return u
 	}
-	// An agent's own model is one of the provider's (E-185): another
+	// An agent's own model is one of the provider's (E-201): another
 	// provider, or another server behind the same API, may not know it.
 	if before.Configured && (before.Provider != p.Provider || address(before.BaseURL) != address(p.BaseURL)) {
 		var own []string

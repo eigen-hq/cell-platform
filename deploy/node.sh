@@ -92,7 +92,8 @@ fi
 step "Kubernetes (k3s ${K3S_VERSION%%+*})"
 # The machines talk on their node addresses only, in one network (E-57):
 # pod traffic through WireGuard, images between machines through the embedded mirror, the
-# platform's own under registry.cell.internal (E-42).
+# platform's own under registry.cell.internal (E-42), the apps the cell builds
+# under apps.cell.internal (E-188).
 mkdir -p /etc/rancher/k3s
 config=/etc/rancher/k3s/config.yaml
 if [ "$role" = server ]; then
@@ -129,7 +130,9 @@ name_k3s_runc() {
 if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_unconfined 2>/dev/null)" = 1 ] && [ -f /etc/apparmor.d/runc ]; then
   name_k3s_runc /etc/apparmor.d
 fi
-mirrors=$(printf 'mirrors:\n  registry.cell.internal:\n')
+# Apps the cell builds come from its own registry at a fixed address
+# (deploy/base/build.yaml, A-28), in plain HTTP inside the cell.
+mirrors=$(printf 'mirrors:\n  registry.cell.internal:\n  apps.cell.internal:\n    endpoint:\n      - http://10.43.0.50:5000\n')
 if [ "$(cat /etc/rancher/k3s/registries.yaml 2>/dev/null)" != "$mirrors" ]; then
   printf '%s\n' "$mirrors" >/etc/rancher/k3s/registries.yaml
   changed=1

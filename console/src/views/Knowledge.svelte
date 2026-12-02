@@ -7,7 +7,7 @@
   import { api, must, type Caller } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { newest, STALE } from "../lib/newest";
-  import { asStored, bytes, opens, storedBody, trimSpace, utf8 } from "../lib/text";
+  import { asStored, bytes, opens, plural, storedBody, trimSpace, utf8 } from "../lib/text";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -191,7 +191,7 @@
   </div>
   <div class="sec-head">
     <h2 id="h-knowledge">{q.trim() ? "Best matches" : "Newest"}</h2>
-    <span>{entries ? `${entries.length} ${entries.length === 1 ? "entry" : "entries"}` : ""}</span>
+    <span>{entries ? plural(entries.length, "entry", "entries") : ""}</span>
   </div>
   {#if failed}<p class="fail" role="alert">The knowledge cannot be read: {failed}</p>{/if}
   {#if actFailed && !form && !shown}<p class="fail" role="alert">{actFailed}</p>{/if}

@@ -11,11 +11,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
+
+	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 )
 
 // loadNamed creates the objects of a manifest in base/ with the given names:
@@ -160,5 +163,109 @@ func TestJoinKeyPolicies(t *testing.T) {
 	}
 	if err := operator.Delete(ctx, join); err != nil {
 		t.Errorf("the operator deletes a join key: %v", err)
+	}
+}
+
+// The rules on decisions by policy (E-190, E-192) and on who writes a
+// deploy (E-186): only the API and the operator record a change decided by
+// policy:personal, only the operator one by policy:expiry and only to
+// remove; only the API writes a deploy's spec.
+func TestChangeAndDeployPolicies(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./deploy runs this)")
+	}
+	env := &envtest.Environment{CRDDirectoryPaths: []string{"crd"}, ErrorIfCRDPathMissing: true}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	s := runtime.NewScheme()
+	if err := scheme.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	if err := cellv1.AddToScheme(s); err != nil {
+		t.Fatal(err)
+	}
+	admin, err := client.New(cfg, client.Options{Scheme: s})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cluster admins as each account: RBAC lets them, only the policies decide.
+	as := func(user string) client.Client {
+		c := rest.CopyConfig(cfg)
+		c.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters", "system:authenticated"}}
+		k, err := client.New(c, client.Options{Scheme: s})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	loadNamed(t, admin, "change-approval.yaml", "cell-change-approval", "cell-deploy-spec")
+	api, operator, person := as("system:serviceaccount:cell-system:cell-api"), as("system:serviceaccount:cell-system:cell-operator"), as("ada")
+	ctx := context.Background()
+
+	change := func(action, by string) *cellv1.ChangeRequest {
+		a := cellv1.Approval{Required: true}
+		if by != "" {
+			a.Decision, a.By = "Approved", by
+		}
+		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "c"}, Spec: cellv1.ChangeRequestSpec{
+			App: "notes", Action: action, Requester: cellv1.Requester{Kind: "Human", Name: "ada"}, Approval: a}}
+	}
+	create := func(k client.Client, o client.Object) error { return k.Create(ctx, o, client.DryRunAll) }
+	// The policy takes a moment to apply.
+	deadline := time.Now().Add(30 * time.Second)
+	for create(person, change("remove", "bob")) == nil {
+		if time.Now().After(deadline) {
+			t.Fatal("a change recorded with a person's decision is accepted")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	for _, c := range []struct {
+		name string
+		k    client.Client
+		cr   *cellv1.ChangeRequest
+		deny bool
+	}{
+		{"undecided by a person", person, change("remove", ""), false},
+		{"decided by a person", person, change("remove", "bob"), true},
+		{"personal by the API", api, change("restart", cellv1.PolicyPersonal), false},
+		{"personal by the operator", operator, change("remove", cellv1.PolicyPersonal), false},
+		{"personal by a person", person, change("remove", cellv1.PolicyPersonal), true},
+		{"another decider by the operator", operator, change("remove", "bob"), true},
+		{"expiry removes", operator, change("remove", cellv1.PolicyExpiry), false},
+		{"expiry restarts", operator, change("restart", cellv1.PolicyExpiry), true},
+		{"expiry by the API", api, change("remove", cellv1.PolicyExpiry), true},
+	} {
+		err := create(c.k, c.cr)
+		if c.deny != (err != nil) || err != nil && !strings.Contains(err.Error(), "cell-change-approval") {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "d"}, Spec: cellv1.DeploySpec{
+		Input: cellv1.DeployInput{Kind: "image", URL: "ghcr.io/o/notes:1"}, Requester: cellv1.Requester{Kind: "Human", Name: "ada"}}}
+	for _, k := range []client.Client{operator, person} {
+		if err := create(k, d.DeepCopy()); err == nil || !strings.Contains(err.Error(), "cell-deploy-spec") {
+			t.Errorf("a deploy written past the API: %v", err)
+		}
+	}
+	if err := api.Create(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	started := d.DeepCopy()
+	started.Spec.Start = &cellv1.DeployStart{By: "ada", At: metav1.Now(), Name: "notes", Mode: "personal", Owner: "ada"}
+	if err := operator.Update(ctx, started, client.DryRunAll); err == nil || !strings.Contains(err.Error(), "cell-deploy-spec") {
+		t.Errorf("the operator starts a deploy: %v", err)
+	}
+	labelled := d.DeepCopy()
+	labelled.Labels = map[string]string{"x": "y"}
+	if err := operator.Update(ctx, labelled, client.DryRunAll); err != nil {
+		t.Errorf("the operator labels a deploy: %v", err)
+	}
+	d.Status.Stage = cellv1.DeployReading
+	if err := operator.Status().Update(ctx, d); err != nil {
+		t.Errorf("the operator writes a deploy's status: %v", err)
 	}
 }

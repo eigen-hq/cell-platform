@@ -74,6 +74,7 @@ spec:
 | `needs.database` | `engine: postgres`, `size`. One CloudNativePG database per app |
 | `needs.volumes` | `name`, `size`, `mountPath` (image apps), at most 16. Charts create their volumes themselves. As with the database, the size cannot be changed yet, because a rollback cannot shrink a volume |
 | `needs.secrets` | Names of generated secrets (key `password`), created once, kept across reinstalls |
+| `needs.credentials` | Values only a person knows, such as another service's API key, at most 16: `name` (an env variable name) and `description` (what to enter). The deploy that installs the app waits until the person entered each (E-199); the values are written once and never shown again, to people or agents. Every container of an image app gets each as an env variable of its name, after the manifest's own env, which can refer to it as `$(NAME)` |
 | `needs.models` | `true`: the app reaches the cell's model gateway with a key of its own (E-81), never the provider's. Its tokens count for the account `app-<name>` and stop at the cell's limit per hour |
 | `needs.cache` | `memory` (default `256Mi`): a Valkey (Redis protocol) of the app's own (E-111). Memory only: empty after every restart, never backed up. Beyond `memory`, writes fail |
 | `metadata.name` | Name of the app, at most 40 characters; names starting with `cell-` belong to the platform (its own clients in the identity service) |
@@ -110,6 +111,8 @@ Strings in `source` and `access.service` are Go templates. A placeholder that do
 | `.auth.issuer`, `.auth.discoveryUrl`, `.auth.clientId`, `.auth.secretName` | OIDC values; the secret has the keys from `secretKeys` |
 | `.volumes.<name>.claim` | Name of the PersistentVolumeClaim |
 | `.secrets.<name>` | Name of the generated secret |
+| `.credentials.secretName` | The secret with the entered credentials, one key per name |
+| `.credentials.version` | Changes when a person enters a credential anew; the operator puts it on the pods of the app (image or chart), so they restart with the new value |
 | `.models.url`, `.models.openaiUrl`, `.models.model`, `.models.secretName` | Model gateway: the Anthropic Messages address, the OpenAI-compatible one (with `/v1`), the model name to ask for (`default`), the secret with the key in `apiKey`, sent as `Authorization: Bearer` |
 | `.cache.host`, `.port`, `.secretName` | Cache; the secret has `password`. A URL is built in `env` from a variable that reads it: `redis://:$(CACHE_PASSWORD)@{{ .cache.host }}:{{ .cache.port }}` |
 
@@ -147,6 +150,10 @@ Besides `App` there are three resources (`api/v1alpha1/operations_types.go`):
   - `restore`: restores the backup `backup` (always by name) and waits for the health check. If the app does not become healthy within `health.timeoutSeconds`, the change fails and releases the app; the backup taken before the change holds the earlier state.
 
   The name is at most 244 characters long, because backup and rollback are named `<name>-pre`, `<name>-rollback` and `<name>-restore`.
+
+## A manifest in a repository
+
+A repository or upload that holds `cell.yaml` in the app's folder is deployed by it: a deploy reads the file as the app's manifest instead of detecting Compose, a Dockerfile or a language (E-187). It is an `App` as above that names published images; nothing is built. The deploy pins every image by digest before anyone starts it, and the name a person starts it under replaces `metadata.name` (images named by the app's name are pinned again). A personal start still applies the personal profile (E-189) whatever the file asks for.
 
 ## Tasks for agents
 

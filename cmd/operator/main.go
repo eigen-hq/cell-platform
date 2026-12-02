@@ -20,6 +20,7 @@ import (
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
 	"github.com/eigen-hq/cell-platform/internal/controller"
+	"github.com/eigen-hq/cell-platform/internal/oci"
 )
 
 func main() {
@@ -112,6 +113,14 @@ func run() error {
 	if err := (&controller.ChangeReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
 		return err
 	}
+	builder := &controller.Builder{BuildKit: os.Getenv("BUILDKIT_IMAGE"), Railpack: os.Getenv("RAILPACK_IMAGE"), Source: os.Getenv("SOURCE_IMAGE"),
+		Registry: &oci.Registry{Password: os.Getenv("REGISTRY_PASSWORD")}}
+	if builder.BuildKit == "" || builder.Railpack == "" || builder.Source == "" || builder.Registry.Password == "" {
+		return fmt.Errorf("BUILDKIT_IMAGE, RAILPACK_IMAGE, SOURCE_IMAGE and REGISTRY_PASSWORD must be set")
+	}
+	if err := (&controller.DeployReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Builder: builder}).SetupWithManager(mgr); err != nil {
+		return err
+	}
 	if err := (&controller.GatewayReconciler{Client: mgr.GetClient(), SystemCAs: systemCAs}).SetupWithManager(mgr); err != nil {
 		return err
 	}
@@ -129,6 +138,18 @@ func run() error {
 		return err
 	}
 	if err := (&controller.WarningReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recipients: admins}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	email := func(ctx context.Context, username string) (string, error) {
+		users, err := identity.ListUsers(ctx)
+		for _, u := range users {
+			if u.Username == username {
+				return u.Email, nil
+			}
+		}
+		return "", err
+	}
+	if err := (&controller.ExpiryReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), LastUse: identity.LastUse, Email: email}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.ModelsReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {

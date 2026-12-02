@@ -151,7 +151,7 @@ type modelsKey struct {
 
 // modelsConfig renders the gateway's configuration: the alias and every
 // name an app asks for go to the configured model, an agent's model of its
-// own (E-185) goes by its name to the same provider; only a known key gets
+// own (E-201) goes by its name to the same provider; only a known key gets
 // through, and its tokens count for its account. Without a provider the
 // gateway serves no model.
 func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) ([]byte, error) {

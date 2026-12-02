@@ -513,7 +513,7 @@
   let editingBudget = $state(false);
   let budgetAgents = $state<string[]>([]);
   let budgetForm = $state({ currency: "USD", monthly: null as number | null, agents: {} as Record<string, number | null>, prices: {} as Record<string, PriceField> });
-  // Each agent's own model, empty for the cell's (E-185): an agent of the
+  // Each agent's own model, empty for the cell's (E-201): an agent of the
   // roster the form bounds needs a price for the model it calls, as the API
   // checks it; a kept cap of a deleted agent needs none.
   let agentModels = $state<Record<string, string>>({});

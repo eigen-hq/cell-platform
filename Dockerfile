@@ -19,7 +19,7 @@ COPY catalog catalog
 COPY cmd cmd
 COPY deploy/deploy.go deploy/node.sh deploy/ui.sh deploy/versions.env deploy/
 COPY internal internal
-RUN CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /out/ ./cmd/operator ./cmd/bridge ./cmd/api ./cmd/agent ./cmd/names
+RUN CGO_ENABLED=0 go build -trimpath -ldflags=-s -o /out/ ./cmd/operator ./cmd/bridge ./cmd/api ./cmd/agent ./cmd/names ./cmd/source
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS bridge
 COPY --from=build /out/bridge /bridge
@@ -30,5 +30,6 @@ COPY --from=build /out/operator /operator
 COPY --from=build /out/api /api
 COPY --from=build /out/agent /agent
 COPY --from=build /out/names /names
+COPY --from=build /out/source /source
 COPY --from=console /src/console/dist /console
 ENTRYPOINT ["/operator"]

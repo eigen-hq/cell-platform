@@ -28,6 +28,7 @@ import (
 	cellapi "github.com/eigen-hq/cell-platform/internal/api"
 	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/cell-platform/internal/oci"
 	"github.com/eigen-hq/cell-platform/internal/stalwart"
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
@@ -119,7 +120,7 @@ func run(log *slog.Logger) error {
 		// Every account signs in to the console: the people who run the cell
 		// see it by their role, everyone else shares knowledge there (E-147).
 		// The API stays the gate.
-		if err := identity.EnsureAccess(ctx, consoleClient, nil); err != nil {
+		if err := identity.EnsureAccess(ctx, consoleClient, nil, ""); err != nil {
 			return err
 		}
 		// The mesh (E-56): members of cell-mesh and the admins join it with
@@ -133,7 +134,7 @@ func run(log *slog.Logger) error {
 			if err := identity.EnsureGroup(ctx, meshGroup); err != nil {
 				return err
 			}
-			return identity.EnsureAccess(ctx, meshClient, []string{cellapi.GroupAdmins, meshGroup})
+			return identity.EnsureAccess(ctx, meshClient, []string{cellapi.GroupAdmins, meshGroup}, "")
 		}
 		return nil
 	}); err != nil {
@@ -184,7 +185,11 @@ func run(log *slog.Logger) error {
 		Actions:      db,
 		ContextIndex: db,
 	}
+	if pw := os.Getenv("REGISTRY_PASSWORD"); pw != "" {
+		platform.Registry = &oci.Registry{Password: pw}
+	}
 	go platform.RecordRuns(ctx, 30*time.Second)
+	go platform.WatchCommits(ctx, 5*time.Minute)
 	// The own mail server (E-120): the API sets it up and keeps it so; its
 	// certificate comes later and renews in place.
 	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {

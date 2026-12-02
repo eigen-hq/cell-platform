@@ -22,3 +22,18 @@ export function lineOf(line: string): { time: string; text: string; warn: boolea
   const text = m ? line.slice(m[0].length) : line;
   return { time: m ? (m[1] ?? "").slice(11, 19) : "", text, warn: loud.test(text) };
 }
+
+/** True as the API reads a flag (Go's strconv.ParseBool). */
+export const yes = (v?: string) => ["1", "t", "T", "TRUE", "true", "True"].includes(v ?? "");
+
+/** The query that reads a log again as a step read it, from the step's query values. */
+export function logQuery(p: Record<string, string>) {
+  return {
+    ...(p.pod ? { pod: p.pod } : {}),
+    ...(p.container ? { container: p.container } : {}),
+    ...(Number(p.tail) > 0 ? { tail: Number(p.tail) } : {}),
+    ...(p.since ? { since: p.since } : {}),
+    ...(p.contains ? { contains: p.contains } : {}),
+    ...(yes(p.previous) ? { previous: true } : {}),
+  };
+}

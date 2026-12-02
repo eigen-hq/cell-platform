@@ -15,6 +15,7 @@
   import Agents from "./views/Agents.svelte";
   import Audit from "./views/Audit.svelte";
   import Apps from "./views/Apps.svelte";
+  import DeployPage from "./views/DeployPage.svelte";
   import Assistants from "./views/Assistants.svelte";
   import RemoteAgents from "./views/RemoteAgents.svelte";
   import MCPServers from "./views/MCPServers.svelte";
@@ -141,7 +142,8 @@
     })();
   });
 
-  const current = (href: string) => !runs || (href === "/" ? section === "/" : section === href);
+  // A deploy belongs to the apps.
+  const current = (href: string) => !runs || (href === "/" ? section === "/" : section === href || (href === "/apps" && section === "/deploys"));
 
   // On a phone the tabs scroll: the one you are on stays in sight.
   let track = $state<HTMLElement>();
@@ -201,7 +203,9 @@
     {#if !runs || section === "/knowledge"}
       <Knowledge {me} seesApps={runs} />
     {:else if section === "/apps"}
-      <Apps open={rest} {admin} />
+      <Apps open={rest} {admin} onnavigate={navigate} />
+    {:else if section === "/deploys" && admin && rest}
+      {#key rest}<DeployPage name={rest} onnavigate={navigate} />{/key}
     {:else if section === "/changes"}
       <Changes open={rest} {admin} />
     {:else if section === "/organization" && (admin || role === "auditor")}

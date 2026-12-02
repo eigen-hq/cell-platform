@@ -236,7 +236,7 @@ import Composer from "./Composer.svelte";
       : crew.map((c) => ({ ...c, id: c.name, paused: false, most: undefined, model: undefined })),
   );
   let pausing = $state("");
-  // The agent an admin edits (E-185).
+  // The agent an admin edits (E-201).
   let editing = $state("");
   const edited = $derived(roster?.find((a) => a.name === editing));
   async function pause(name: string, paused: boolean) {
@@ -250,7 +250,6 @@ import Composer from "./Composer.svelte";
       pausing = "";
     }
   }
-  // A task addressed to an agent counts for it, another for the agent of its kind.
   // A task named for or taken by an agent counts for it, another for each agent of its kind.
   const count = (c: { id: string; kinds: string[] }, live: boolean) =>
     (tasks ?? []).filter((x) => {

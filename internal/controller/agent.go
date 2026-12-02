@@ -339,7 +339,7 @@ func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activ
 		// change's (E-109); one that failed only later is a new incident.
 		warned := ""
 		if cr := act.failedTask; cr != nil && !since.After(cr.Status.FinishedAt.Time) {
-			if cr.Status.FollowedBy == followTask {
+			if followed(cr) {
 				return nil
 			}
 			warned = warnedFor(cr)
