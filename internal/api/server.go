@@ -54,6 +54,8 @@ var rank = map[string]int{RoleNone: 0, RoleViewer: 1, RoleManager: 1, RoleAudito
 var granted = map[string]map[string]bool{
 	RoleAuditor: {"GET /v0/users": true, "GET /v0/groups": true, "GET /v0/security": true, "GET /v0/login-policy": true, "GET /v0/actions": true},
 	RoleManager: {"POST /v0/changes/{name}/approve": true, "POST /v0/changes/{name}/reject": true},
+	// An agent's call to a setting is only a proposal (E-202).
+	RoleAgent: {"PUT /v0/backup-target": true, "PUT /v0/mail": true, "PUT /v0/models": true},
 }
 
 // Caller is the authenticated user of a request.
@@ -292,6 +294,7 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/tasks/{name}/finish", RoleAgent, s.finishTask},
 		{"POST", "/v0/tasks/{name}/reply", RoleAdmin, s.replyTask},
 		{"POST", "/v0/tasks/{name}/stop", RoleAdmin, s.stopTask},
+		{"POST", "/v0/tasks/{name}/proposal/approve", RoleAdmin, s.approveProposal},
 		{"GET", "/v0/tasks/{name}/items", RoleAgent, s.listItems},
 		{"POST", "/v0/tasks/{name}/items", RoleAgent, s.appendItems},
 		{"GET", "/v0/notes", RoleAdmin, s.listNotes},
@@ -396,7 +399,7 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 				r = r.WithContext(ctx)
 			}
-			if c.Role == RoleAgent && !taskFree[rt.method+" "+rt.path] {
+			if c.Role == RoleAgent && !freeOfTask(r, rt.method+" "+rt.path) {
 				ctx, err := s.inTask(r, c)
 				if err != nil {
 					s.refuse(rt, w, r, c, err)
@@ -438,11 +441,15 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 			}
 		}
+		run := rt
+		if sp, ok := proposable[rt.method+" "+rt.path]; ok && c != nil && c.Role == RoleAgent {
+			run.handle = s.propose(sp)
+		}
 		if rt.method != http.MethodGet && s.Actions != nil && !unrecorded[rt.method+" "+rt.path] {
-			s.act(rt, w, r, c)
+			s.act(run, w, r, c)
 			return
 		}
-		if err := rt.handle(w, r, c); err != nil {
+		if err := run.handle(w, r, c); err != nil {
 			s.fail(w, r, err)
 		}
 	}

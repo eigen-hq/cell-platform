@@ -29,6 +29,9 @@ const (
 	CheckRunning = "checking"
 	CheckPassed  = "passed"
 	CheckFailed  = "failed"
+	// CheckSwitching starts the message of a running check whose target
+	// passed and waits to switch: it fails no more.
+	CheckSwitching = "the check passed; "
 
 	// DefaultRegion is what bootstrap sets when none is given; S3 clients
 	// want one, most providers take any.

@@ -214,6 +214,7 @@ export function cell(now: number, domain: string): Cell {
     result: "",
     answer: null,
     reply: null,
+    proposal: null,
     stopped: null,
     steps: [],
     attempt: 0,
@@ -237,6 +238,22 @@ export function cell(now: number, domain: string): Cell {
       agent: "backups",
       parent: "ask-m3-disk-p9wn",
       result: "Keep the last 7 nights or the last 14?",
+    }),
+    // Ops proposes a setting only a person applies, with its password (E-202).
+    task("ask-mail-setup-k7vb", "ask", "", "WaitingForInput", 6 * MIN, {
+      input: "Set up mail so the apps can send invites. Our server is smtp.mailbox.org.",
+      result: "I propose mailbox.org as the cell's mail server. Approve it and enter the password of cell@example.com.",
+      steps: [
+        { at: at(5 * MIN), call: "GET /v0/mail" },
+        { at: at(4 * MIN), call: "PUT /v0/mail" },
+      ],
+      proposal: {
+        operation: "setMail",
+        values: { host: "smtp.mailbox.org", port: 465, username: "cell@example.com", from: "cell@example.com", tls: true },
+        credentials: ["password"],
+        step: 2,
+        at: at(4 * MIN),
+      },
     }),
     task("package-plane-h3tz", "package", "plane", "WaitingForInput", 40 * MIN, {
       input: "services:\n  web:\n    image: makeplane/plane-frontend:v1.2.0\n  api:\n    image: makeplane/plane-backend:v1.2.0\n  redis:\n    image: valkey/valkey:8\n",
