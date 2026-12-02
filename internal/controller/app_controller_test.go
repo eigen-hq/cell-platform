@@ -32,8 +32,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/authentik"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
 )
 
 // Controller tests against a real API server (envtest). Nothing runs pods:

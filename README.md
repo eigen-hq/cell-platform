@@ -77,4 +77,4 @@ The office suite and the central UI live in other repos. This repo delivers the 
 
 ## License
 
-AGPL-3.0-only ([LICENSE](LICENSE)). What this means for companies, the commercial license and the path for contributions: [LICENSING.md](LICENSING.md), [CLA.md](CLA.md), [CONTRIBUTING.md](CONTRIBUTING.md).
+AGPL-3.0-only ([LICENSE](LICENSE)). What this means for companies and the path for contributions: [LICENSING.md](LICENSING.md), [CLA.md](CLA.md), [CONTRIBUTING.md](CONTRIBUTING.md).

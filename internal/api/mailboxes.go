@@ -7,8 +7,8 @@ import (
 	"regexp"
 	"slices"
 
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/stalwart"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
 // People's mailboxes on the cell's own mail server (E-120). A mailbox is

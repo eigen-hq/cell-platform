@@ -15,7 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // The cell's metrics store (E-87): the collector on every machine sends the

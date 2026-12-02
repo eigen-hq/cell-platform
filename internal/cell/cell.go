@@ -16,7 +16,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
 
 const (

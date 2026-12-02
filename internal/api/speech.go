@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // speechClient calls the speech model in the cell. A long recording takes a

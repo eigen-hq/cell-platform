@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // Tokens checks bearer tokens with the identity. authentik's userinfo
