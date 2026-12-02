@@ -164,6 +164,14 @@ func TestReferenceApps(t *testing.T) {
 
 			admin.installed(t, ra.name, ra.timeout)
 			b = tc.browser(t)
+			// The router loads the new certificate a moment after it is issued.
+			waitFor(t, time.Minute, func() error {
+				resp, err := b.Get(base + "/")
+				if err == nil {
+					resp.Body.Close()
+				}
+				return err
+			})
 			readBody(t, tc.login(t, b, base+ra.loginPath, user, password))
 			if got := ra.whoAmI(t, b, base); got != user {
 				t.Fatalf("after reinstall: logged in as %q", got)
