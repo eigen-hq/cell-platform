@@ -267,7 +267,7 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 			pods = append(pods, p)
 		}
 	}
-	work := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: agentWork},
+	work := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: agentWork, Annotations: map[string]string{assistantAnnotation: "false"}},
 		Spec:   cellv1.TaskSpec{Kind: "diagnose", App: "notes", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}}
 	// The harness's agent takes every task and calls every tool.
@@ -739,6 +739,313 @@ func TestAppChanges(t *testing.T) {
 	}
 	if code, body = h.do("GET", "/v0/changes?app=plain", "viewer", nil); code != 200 || len(body.([]any)) != 0 {
 		t.Errorf("change log of plain: %d %v", code, body)
+	}
+}
+
+// An agent's change the operator can undo applies itself in a task for an
+// admin or the operator; anything else waits for a person (E-95, E-205).
+func TestAgentChangesApplyThemselves(t *testing.T) {
+	// A slow list lets parallel proposals overlap.
+	slow := interceptor.Funcs{List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+		if _, ok := list.(*cellv1.ChangeRequestList); ok {
+			time.Sleep(20 * time.Millisecond)
+		}
+		return c.List(ctx, list, opts...)
+	}}
+	h := newHarnessWith(t, slow, installed("notes", "oidc"))
+	ctx := context.Background()
+	decided := func(method, path string, req any) string {
+		t.Helper()
+		code, body := h.do(method, path, "agent", req)
+		if code != 202 {
+			t.Fatalf("%s %s: %d %v", method, path, code, body)
+		}
+		by, _ := field(body, "approval", "by").(string)
+		// It ended, so the next change of the task may apply itself.
+		var cr cellv1.ChangeRequest
+		if err := h.kube.Get(ctx, client.ObjectKey{Name: field(body, "name").(string)}, &cr); err != nil {
+			t.Fatal(err)
+		}
+		if _, pinned := cr.Annotations[cellv1.AnnotationAppGeneration]; by == cellv1.PolicyAutonomy && !pinned {
+			t.Errorf("%s %s applies itself on any state of the app: %v", method, path, cr.Annotations)
+		}
+		cr.Status.Phase = cellv1.RunSucceeded
+		if err := h.kube.Update(ctx, &cr); err != nil {
+			t.Fatal(err)
+		}
+		return by
+	}
+	update := func(patch map[string]any) string {
+		return decided("PATCH", "/v0/apps/notes", map[string]any{"patch": patch})
+	}
+	restart := func() string { return decided("POST", "/v0/apps/notes/restart", map[string]any{}) }
+
+	// The harness's task is for admin-user, who is no admin yet.
+	if by := update(map[string]any{"version": "1.1"}); by != "" {
+		t.Errorf("update for a person who is no admin: %q", by)
+	}
+	id := h.server.Identity.(*fakeIdentity)
+	id.groups[GroupAdmins] = []string{"akadmin", "admin-user"}
+	id.users["admin-user"] = authentik.User{Username: "admin-user", Active: false}
+	if by := update(map[string]any{"version": "1.1"}); by != "" {
+		t.Errorf("update for a locked admin: %q", by)
+	}
+	id.users["admin-user"] = authentik.User{Username: "admin-user", Active: true, Machine: true}
+	if by := update(map[string]any{"version": "1.1"}); by != "" {
+		t.Errorf("update for a machine account in the admins: %q", by)
+	}
+	id.users["admin-user"] = authentik.User{Username: "admin-user", Active: true}
+
+	// Two proposals of one model turn: the second sees the first open.
+	var wg sync.WaitGroup
+	got := make([]string, 2)
+	for i := range got {
+		wg.Go(func() {
+			code, body := h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"patch": map[string]any{"version": "1.1"}})
+			if code != 202 {
+				t.Errorf("parallel update: %d %v", code, body)
+				return
+			}
+			got[i], _ = field(body, "approval", "by").(string)
+		})
+	}
+	wg.Wait()
+	if slices.Sort(got); got[0] != "" || got[1] != cellv1.PolicyAutonomy {
+		t.Errorf("parallel updates: %q", got)
+	}
+	var all cellv1.ChangeRequestList
+	if err := h.kube.List(ctx, &all); err != nil {
+		t.Fatal(err)
+	}
+	for _, cr := range all.Items {
+		cr.Status.Phase = cellv1.RunSucceeded
+		if err := h.kube.Update(ctx, &cr); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, c := range []struct {
+		name  string
+		patch map[string]any
+		by    string
+	}{
+		{"new version", map[string]any{"version": "1.1", "source": map[string]any{"image": map[string]any{"tag": "1.1"}}}, cellv1.PolicyAutonomy},
+		{"resources", map[string]any{"source": map[string]any{"image": map[string]any{"resources": map[string]any{"limits": map[string]any{"memory": "1Gi"}}}}}, cellv1.PolicyAutonomy},
+		{"env", map[string]any{"source": map[string]any{"image": map[string]any{"env": []any{map[string]any{"name": "A", "value": "1"}}}}}, ""},
+		{"files", map[string]any{"source": map[string]any{"image": map[string]any{"files": []any{}}}}, ""},
+		{"chart values", map[string]any{"source": map[string]any{"helm": map[string]any{"values": map[string]any{"a": 1}}}}, ""},
+		{"new image", map[string]any{"source": map[string]any{"image": map[string]any{"repository": "evil/notes"}}}, ""},
+		{"latest", map[string]any{"version": "latest", "source": map[string]any{"image": map[string]any{"tag": "latest"}}}, ""},
+		{"access", map[string]any{"access": map[string]any{"groups": []string{"finance"}}}, ""},
+		{"backups", map[string]any{"backup": map[string]any{"schedule": "0 1 * * *"}}, ""},
+	} {
+		if by := update(c.patch); by != c.by {
+			t.Errorf("%s: %q", c.name, by)
+		}
+	}
+	if by := restart(); by != cellv1.PolicyAutonomy {
+		t.Errorf("restart: %q", by)
+	}
+	// A task a person's assistant opened or answered, or one below it.
+	setParent := func(parent string) {
+		t.Helper()
+		var own cellv1.Task
+		if err := h.kube.Get(ctx, client.ObjectKey{Name: h.agentTask}, &own); err != nil {
+			t.Fatal(err)
+		}
+		own.Spec.Parent = parent
+		if err := h.kube.Update(ctx, &own); err != nil {
+			t.Fatal(err)
+		}
+	}
+	above := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "above", Annotations: map[string]string{assistantAnnotation: "true"}},
+		Spec: cellv1.TaskSpec{Kind: "ask", Input: "x", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}}}
+	if err := h.kube.Create(ctx, above); err != nil {
+		t.Fatal(err)
+	}
+	// One from before the mark: nobody knows.
+	unmarked := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "unmarked"},
+		Spec: cellv1.TaskSpec{Kind: "ask", Input: "x", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}}}
+	if err := h.kube.Create(ctx, unmarked); err != nil {
+		t.Fatal(err)
+	}
+	for _, parent := range []string{"above", "gone", "unmarked"} {
+		setParent(parent)
+		if by := restart(); by != "" {
+			t.Errorf("restart below %s: %q", parent, by)
+		}
+	}
+	setParent("")
+	checks := []any{map[string]any{"kind": "noRestarts", "for": 600}}
+	if by := decided("PATCH", "/v0/apps/notes", map[string]any{"patch": map[string]any{"version": "1.1"}, "checks": checks}); by != "" {
+		t.Errorf("update with checks: %q", by)
+	}
+	if by := decided("POST", "/v0/apps/notes/restart", map[string]any{"checks": checks}); by != cellv1.PolicyAutonomy {
+		t.Errorf("restart with checks: %q", by)
+	}
+	if by := decided("DELETE", "/v0/apps/notes", nil); by != "" {
+		t.Errorf("remove: %q", by)
+	}
+	// A restart may pull a newer image of an unpinned latest tag.
+	var notes cellv1.App
+	setTag := func(tag string) {
+		t.Helper()
+		if err := h.kube.Get(ctx, client.ObjectKey{Name: "notes"}, &notes); err != nil {
+			t.Fatal(err)
+		}
+		notes.Spec.Source.Image.Tag = tag
+		if err := h.kube.Update(ctx, &notes); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setTag("latest")
+	if by := restart(); by != "" {
+		t.Errorf("restart on latest: %q", by)
+	}
+	setTag("")
+	// Or of one a chart runs, which only its pods show.
+	pod := func(name, image string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "app-notes"},
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "c", Image: image}}}}
+	}
+	for _, p := range []*corev1.Pod{pod("pinned", "example/notes:1.0"), pod("digest", "example/side@sha256:0a")} {
+		if err := h.kube.Create(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if by := restart(); by != cellv1.PolicyAutonomy {
+		t.Errorf("restart on pinned pods: %q", by)
+	}
+	for _, image := range []string{"registry:5000/example/cache", "example/cache:latest", "example/cache:stable always", "example/cache:latest@sha256:0a always"} {
+		floating := pod("floating", strings.TrimSuffix(image, " always"))
+		if strings.HasSuffix(image, " always") {
+			floating.Spec.Containers[0].ImagePullPolicy = corev1.PullAlways
+		}
+		if err := h.kube.Create(ctx, floating); err != nil {
+			t.Fatal(err)
+		}
+		if by := restart(); by != "" {
+			t.Errorf("restart beside %s: %q", image, by)
+		}
+		if err := h.kube.Delete(ctx, floating); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The app's last change applied itself and failed, in another task: a
+	// person looks at the next, until one of theirs ended.
+	ended := func(name, by string, phase cellv1.RunPhase, at time.Time) {
+		t.Helper()
+		cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: cellv1.ChangeRequestSpec{App: "notes", Action: "restart", Task: "elsewhere", Approval: cellv1.Approval{Decision: "Approved", By: by}}}
+		if err := h.kube.Create(ctx, cr); err != nil {
+			t.Fatal(err)
+		}
+		cr.Status.Phase, cr.Status.FinishedAt = phase, &metav1.Time{Time: at}
+		if err := h.kube.Update(ctx, cr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended("relapse", cellv1.PolicyAutonomy, cellv1.RunFailed, time.Now())
+	if by := restart(); by != "" {
+		t.Errorf("restart after a failed one: %q", by)
+	}
+	ended("declined", "admin-user", cellv1.RunRejected, time.Now().Add(30*time.Second))
+	if by := restart(); by != "" {
+		t.Errorf("restart after a declined repair of a failed one: %q", by)
+	}
+	ended("fixed", "admin-user", cellv1.RunSucceeded, time.Now().Add(time.Minute))
+	if by := restart(); by != cellv1.PolicyAutonomy {
+		t.Errorf("restart after a person's change: %q", by)
+	}
+	// Another task's restart that applied itself has not ended: it may fail.
+	running := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "running"},
+		Spec: cellv1.ChangeRequestSpec{App: "notes", Action: "restart", Task: "elsewhere", Approval: cellv1.Approval{Decision: "Approved", By: cellv1.PolicyAutonomy}}}
+	if err := h.kube.Create(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+	if by := restart(); by != "" {
+		t.Errorf("restart beside an open one that applied itself: %q", by)
+	}
+	if err := h.kube.Delete(ctx, running); err != nil {
+		t.Fatal(err)
+	}
+
+	// An admin tightens the agent.
+	var ops cellv1.Agent
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "ops"}, &ops); err != nil {
+		t.Fatal(err)
+	}
+	ops.Spec.AskFirst = []string{"restart"}
+	if err := h.kube.Update(ctx, &ops); err != nil {
+		t.Fatal(err)
+	}
+	if by := restart(); by != "" {
+		t.Errorf("restart the agent asks first for: %q", by)
+	}
+	if by := update(map[string]any{"version": "1.2"}); by != cellv1.PolicyAutonomy {
+		t.Errorf("update it does not ask first for: %q", by)
+	}
+
+	// An agent above the task asks first for its child's changes too (E-165).
+	lead := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "lead"}, Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, AskFirst: []string{"update"}}}
+	if err := h.kube.Create(ctx, lead); err != nil {
+		t.Fatal(err)
+	}
+	free := &cellv1.Agent{}
+	for _, c := range []struct {
+		above  []string
+		action string
+		want   bool
+	}{{[]string{"lead"}, "update", true}, {[]string{"lead"}, "restart", false}, {[]string{"gone"}, "restart", true}, {nil, "update", false}} {
+		if got, err := h.server.asksFirst(ctx, free, c.above, c.action); err != nil || got != c.want {
+			t.Errorf("asks first for %s under %v: %v, %v", c.action, c.above, got, err)
+		}
+	}
+
+	// A personal app has no backups: only a restart applies itself.
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "notes"}, &notes); err != nil {
+		t.Fatal(err)
+	}
+	notes.Spec.Owner = "ada"
+	if err := h.kube.Update(ctx, &notes); err != nil {
+		t.Fatal(err)
+	}
+	if by := update(map[string]any{"version": "1.3"}); by != "" {
+		t.Errorf("update of a personal app: %q", by)
+	}
+	notes.Spec.Owner = ""
+	if err := h.kube.Update(ctx, &notes); err != nil {
+		t.Fatal(err)
+	}
+
+	// The operator's own tasks need no admin behind them.
+	h.server.Identity.(*fakeIdentity).groups[GroupAdmins] = []string{"akadmin"}
+	var work cellv1.Task
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: agentWork}, &work); err != nil {
+		t.Fatal(err)
+	}
+	work.Spec.Requester = cellv1.Requester{Kind: "Operator", Name: "cell-operator"}
+	if err := h.kube.Update(ctx, &work); err != nil {
+		t.Fatal(err)
+	}
+	if by := update(map[string]any{"version": "1.3"}); by != cellv1.PolicyAutonomy {
+		t.Errorf("update in the operator's task: %q", by)
+	}
+
+	// While a change of the task runs, after one failed, or after a person
+	// rejected one, a person looks at the next.
+	for _, p := range []cellv1.RunPhase{cellv1.RunRunning, cellv1.RunRejected, cellv1.RunFailed} {
+		other := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "notes-update-other"},
+			Spec: cellv1.ChangeRequestSpec{App: "notes", Action: "update", Task: agentWork}, Status: cellv1.ChangeRequestStatus{Phase: p}}
+		if err := h.kube.Create(ctx, other); err != nil {
+			t.Fatal(err)
+		}
+		if by := update(map[string]any{"version": "1.4"}); by != "" {
+			t.Errorf("update with one %s: %q", p, by)
+		}
+		if err := h.kube.Delete(ctx, other); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

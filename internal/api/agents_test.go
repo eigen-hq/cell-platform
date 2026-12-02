@@ -166,12 +166,12 @@ func TestUpdateAgent(t *testing.T) {
 	if code, _ := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{}); code != 400 {
 		t.Errorf("nothing to change: %d", code)
 	}
-	code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "m2", "instructions": "Be brief.", "maxTasks": 5})
-	if code != 200 || field(body, "model") != "m2" || field(body, "instructions") != "Be brief." || field(body, "maxTasks") != 5.0 {
+	code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "m2", "instructions": "Be brief.", "maxTasks": 5, "askFirst": []string{"restart"}})
+	if code != 200 || field(body, "model") != "m2" || field(body, "instructions") != "Be brief." || field(body, "maxTasks") != 5.0 || nth(field(body, "askFirst"), 0) != "restart" {
 		t.Fatalf("update: %d %v", code, body)
 	}
 	var a cellv1.Agent
-	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "ops"}, &a); err != nil || a.Spec.Model != "m2" || a.Spec.MaxTasks != 5 || len(a.Spec.Kinds) == 0 {
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "ops"}, &a); err != nil || a.Spec.Model != "m2" || a.Spec.MaxTasks != 5 || len(a.Spec.Kinds) == 0 || len(a.Spec.AskFirst) != 1 {
 		t.Errorf("updated agent: %v %+v", err, a.Spec)
 	}
 	if code, body := h.do("GET", "/v0/whoami", "agent", nil); code != 200 || field(body, "agent", "model") != "m2" {

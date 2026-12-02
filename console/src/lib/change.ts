@@ -170,6 +170,7 @@ export function ended(c: Change): { label: string; tone: "ok" | "wait" | "bad" |
 export function people(c: Change): string {
   const asked = c.requester.kind === "Agent" ? `proposed by ${c.requester.name}` : `asked for by ${c.requester.name}`;
   const d = c.approval.decision;
+  if (d === "Approved" && c.approval.by === "policy:autonomy") return `${asked}, approved automatically (undoable)`;
   return d && c.approval.by ? `${asked}, ${d === "Approved" ? "approved" : "declined"} by ${c.approval.by}` : asked;
 }
 

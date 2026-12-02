@@ -57,6 +57,11 @@ type AgentSpec struct {
 	// +kubebuilder:validation:MaxLength=128
 	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._:/@-]+$`
 	Model string `json:"model,omitempty"`
+	// AskFirst lists the kinds of change of this agent that wait for a
+	// person even where they would apply themselves (E-95, E-205).
+	// +kubebuilder:validation:items:Enum=update;restart
+	// +listType=set
+	AskFirst []string `json:"askFirst,omitempty"`
 }
 
 // Takes tells whether the agent takes a task of this kind about app (""

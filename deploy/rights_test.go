@@ -42,7 +42,7 @@ var clusterWide = map[string][]string{
 		"cell.internal/restores:get,list,watch",
 		"cell.internal/changerequests:get,list,watch,create,update",
 		"cell.internal/deploys:get,list,watch,create,update",
-		"cell.internal/tasks:get,list,watch,create", "cell.internal/tasks/status:update",
+		"cell.internal/tasks:get,list,watch,create,patch", "cell.internal/tasks/status:update",
 		"cell.internal/agents:get,list,watch,patch",
 		"cell.internal/remoteagents:get,list,create,update,delete",
 		"cell.internal/mcpservers:get,list,create,update,delete",

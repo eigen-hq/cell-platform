@@ -282,8 +282,9 @@ import Composer from "./Composer.svelte";
           paused: !!a.paused,
           most: a.maxTasks,
           model: a.model,
+          asks: a.askFirst ?? [],
         }))
-      : crew.map((c) => ({ ...c, id: c.name, paused: false, most: undefined, model: undefined })),
+      : crew.map((c) => ({ ...c, id: c.name, paused: false, most: undefined, model: undefined, asks: [] as string[] })),
   );
   let pausing = $state("");
   // The agent an admin edits (E-201).
@@ -310,7 +311,7 @@ import Composer from "./Composer.svelte";
 
   let lede = $derived(
     tasks
-      ? `${working.length ? `${working.length === 1 ? "One task runs" : `${working.length} tasks run`} now` : "No agent is at work"}, ${plural(finished.length, "task")} finished.${questions ? ` ${questions === 1 ? "One question waits" : `${questions} questions wait`} for your reply.` : ""} Agents only propose: every change they want waits for your approval.`
+      ? `${working.length ? `${working.length === 1 ? "One task runs" : `${working.length} tasks run`} now` : "No agent is at work"}, ${plural(finished.length, "task")} finished.${questions ? ` ${questions === 1 ? "One question waits" : `${questions} questions wait`} for your reply.` : ""} Restarts and updates of only version, tag, digest, title or resources can apply themselves when an admin asked; every other change waits for approval.`
       : "",
   );
 
@@ -690,7 +691,7 @@ import Composer from "./Composer.svelte";
           {@const now = count(c, true)}
           <li class:paused={c.paused}>
             <Tile icon={agentIcon(c.name)} tone="agent" size={36} pulse={now > 0 && !c.paused} />
-            <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}{#if c.most && !c.paused}, up to {c.most} at once{/if}{#if c.model}, on <span class="mono">{c.model}</span>{/if}</small></span>
+            <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}{#if c.most && !c.paused}, up to {c.most} at once{/if}{#if c.model}, on <span class="mono">{c.model}</span>{/if}{#if c.asks.length && !c.paused}, asks before {c.asks.map((k) => `${k}s`).join(" and ")}{/if}</small></span>
             <span class="nums">
               <span><span class="big">{now}</span>running</span>
               <span><span class="big">{count(c, false)}</span>done</span>

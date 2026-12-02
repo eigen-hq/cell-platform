@@ -33,6 +33,7 @@ import (
 	"github.com/eigen-hq/cell-platform/catalog"
 	"github.com/eigen-hq/cell-platform/internal/agent/agenttest"
 	cellapi "github.com/eigen-hq/cell-platform/internal/api"
+	"github.com/eigen-hq/cell-platform/internal/authentik"
 	"github.com/eigen-hq/cell-platform/internal/store"
 )
 
@@ -46,6 +47,12 @@ type cell struct {
 
 // opsAccount is the account of the cell's agent, Agent ops (E-97).
 const opsAccount = "cell-agent-ops.ops-1"
+
+// noAdmins is an identity without admins: a person's task waits for
+// approval, the operator's applies itself where it may (E-205).
+type noAdmins struct{ cellapi.Identity }
+
+func (noAdmins) ListGroups(context.Context) ([]authentik.Group, error) { return nil, nil }
 
 func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell {
 	t.Helper()
@@ -76,6 +83,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 	items := &store.Memory{}
 	api := httptest.NewServer((&cellapi.Server{
 		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: catalog.FS, OpenAPI: apidoc.OpenAPI, Transcripts: items, Notes: items, Usage: items,
+		Identity: noAdmins{},
 		Authenticate: func(_ context.Context, token string) (*cellapi.Caller, error) {
 			if token == "admin-token" {
 				return &cellapi.Caller{Username: "alice", Role: cellapi.RoleAdmin}, nil

@@ -360,8 +360,9 @@ func openDiagnose(ctx context.Context, c client.Client, app, cause, detail, warn
 		Spec: cellv1.TaskSpec{Kind: "diagnose", App: app, Input: "Cause: " + cause + "\n\n" + detail,
 			Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
 	}
+	metav1.SetMetaDataAnnotation(&task.ObjectMeta, cellv1.AnnotationAssistant, "false")
 	if warned != "" {
-		task.Annotations = map[string]string{WarnedAnnotation: warned}
+		task.Annotations[WarnedAnnotation] = warned
 	}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(task), &cellv1.Task{}); !apierrors.IsNotFound(err) {
 		return err

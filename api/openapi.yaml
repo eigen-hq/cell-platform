@@ -1676,7 +1676,8 @@ paths:
       operationId: updateAgent
       description: >-
         Changes what admins may change of an agent: pauses it or lets it work again
-        (E-160), and sets its model, instructions and task limit (E-201). A paused agent
+        (E-160), and sets its model, instructions and task limit (E-201) and the kinds of
+        change it asks a person for first (E-205). A paused agent
         runs no pod; its tasks wait for another agent that takes them. A change counts
         from the agent's next task.
       requestBody:
@@ -1696,6 +1697,7 @@ paths:
                   description: "A model of the cell's provider, such as claude-sonnet-5-5; empty for the cell's model. Under a budget it needs a price."
                 instructions: {type: string, maxLength: 8192, description: "Added to the agent's system prompt."}
                 maxTasks: {type: integer, minimum: 1, maximum: 20}
+                askFirst: {type: array, uniqueItems: true, items: {type: string, enum: [update, restart]}, description: "Kinds of its change that wait for a person even where they would apply themselves; empty for none."}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -3365,6 +3367,7 @@ components:
         paused: {type: boolean, description: "It runs no pod; its tasks wait for another agent."}
         maxTasks: {type: integer, description: "How many tasks it works on at once (E-164)."}
         model: {type: string, description: "Its own model of the cell's provider; none for the cell's model (E-201)."}
+        askFirst: {type: array, items: {type: string}, description: "Kinds of its change (update, restart) that wait for a person even where they would apply themselves (E-205)."}
         card: {type: string, description: "Its A2A card, when it answers over A2A."}
     RemoteAgent:
       type: object

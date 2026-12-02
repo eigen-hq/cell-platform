@@ -142,6 +142,11 @@ export function cell(now: number, domain: string): Cell {
       backup: "nextcloud-pre-update-3f8a",
     }),
     change("paperless-restart-b7aa", "paperless", "restart", "Succeeded", 2 * DAY, { requester: { kind: "Operator", name: "operator" }, reason: "The consumer stopped taking files; a restart clears it." }),
+    change("memos-restart-9d2e", "memos", "restart", "Succeeded", DAY, {
+      requester: { kind: "Agent", name: "ops" },
+      reason: "Memos stopped answering; a restart clears it.",
+      approval: { required: true, decision: "Approved", by: "policy:autonomy", at: at(DAY - 10_000) },
+    }),
     change("memos-access-51ce", "memos", "update", "Rejected", 3 * DAY, {
       requester: { kind: "Agent", name: "ops" },
       risk: "medium",
@@ -539,7 +544,7 @@ export function cell(now: number, domain: string): Cell {
     agents: [
       { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
       { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "", maxTasks: 3, model: "claude-sonnet-5-5" },
-      { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "" },
+      { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "", askFirst: ["restart"] },
     ],
     mcpServers: [
       { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1" },
