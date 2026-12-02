@@ -28,6 +28,7 @@ Read a doc when the task needs it, and only the part you need. Never read all of
 | `docs/backlog.md` | Features to build, platform vs. office UI |
 | `docs/decisions.md` | Decisions (E-xx), assumptions (A-xx), open points (O-xx). Large: grep for the entry you need |
 | `docs/agents.md`, `docs/installation.md` | Agents; installing a cell |
+| `docs/legal/` | Drafts of the managed hosting terms and the data processing agreement |
 
 ## How we work
 
