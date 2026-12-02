@@ -93,9 +93,9 @@ func namespaceObj(app *cellv1.App, retained bool) *corev1.Namespace {
 // (kube-system), the platform (cell-system: MCP gateway, operator) and the
 // database operator. Other apps cannot reach it, so the login proxy's
 // headers only ever come through the ingress or the gateway. A personal
-// app's own pods reach out only to its namespace, DNS, the ingress (the
-// cell's hosts resolve to it) and public addresses on 80 and 443: nothing
-// else of the cell (E-191, A-24).
+// app's pods (all but its database's) reach out only to its namespace,
+// DNS, the ingress (the cell's hosts resolve to it) and public addresses on
+// 80 and 443: nothing else of the cell (E-191, A-24).
 func network(app *cellv1.App) []client.Object {
 	objs := []client.Object{ingressPolicy(app)}
 	if app.Spec.Owner == "" {
@@ -112,7 +112,12 @@ func network(app *cellv1.App) []client.Object {
 	return append(objs, &networkingv1.NetworkPolicy{
 		ObjectMeta: meta(app, appEgress),
 		Spec: networkingv1.NetworkPolicySpec{
-			PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{cellv1.LabelApp: app.Name}},
+			// Every pod of the namespace, also the cache's, which carry no app
+			// label. Only the database's are left out: its operator's instance
+			// manager talks to the Kubernetes API, and the app's own user is
+			// no superuser, so it cannot make Postgres connect out.
+			PodSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
+				{Key: "cnpg.io/cluster", Operator: metav1.LabelSelectorOpDoesNotExist}}},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
 			Egress: []networkingv1.NetworkPolicyEgressRule{
 				{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}, kube("k8s-app", "kube-dns"), kube("app.kubernetes.io/name", "traefik")}},

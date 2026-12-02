@@ -310,7 +310,7 @@ func TestPersonalEgress(t *testing.T) {
 		t.Fatalf("personal app: %d policies", len(objs))
 	}
 	np := objs[1].(*networkingv1.NetworkPolicy)
-	if np.Spec.PodSelector.MatchLabels[cellv1.LabelApp] != "x" || len(np.Spec.Egress) != 2 ||
+	if len(np.Spec.PodSelector.MatchLabels) != 0 || len(np.Spec.PodSelector.MatchExpressions) != 1 || len(np.Spec.Egress) != 2 ||
 		!slices.Contains(np.Spec.Egress[1].To[0].IPBlock.Except, "10.0.0.0/8") || len(np.Spec.Egress[1].Ports) != 2 {
 		t.Errorf("egress %+v", np.Spec)
 	}

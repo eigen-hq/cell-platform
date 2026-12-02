@@ -501,7 +501,7 @@ func TestListDeployFiles(t *testing.T) {
 		{"big/notes.txt", strings.Repeat("a", maxFileText-1) + "\u00e9 and more", ""},
 		// Secrets stay back: an env file gives its names only.
 		{"app/.env", "# db\nexport DB_URL=postgres://u:pw@db/app\nKEY=\"-----BEGIN\nAAAA==\n-----END\"\nPORT = 80\n", ""},
-		{"app/tls.key", "-----BEGIN PRIVATE KEY-----", ""},
+		{"app/tls.KEY", "-----BEGIN PRIVATE KEY-----", ""},
 		{"app/conf/secrets/db.yaml", "password: pw", ""},
 		{"app/kube/db.yaml", "apiVersion: v1\nkind: Secret\ndata:\n  DATABASE_URL: cG9zdGdyZXM6Ly9h\n", ""},
 		{"app/conf/datasources.yaml", "datasources:\n  - url: postgres://grafana:hunter2@db:5432/g\n    basicAuthPassword: hunter2\n    secureJsonData:\n      \"api_key\": \"hunter2\"\n    user: grafana\n    json: {\"user\":\"a\",\"clientSecret\":\"hun\\\"ter2\",\"port\":5}\n    conn: Server=db;User Id=sa;Password=hunter2;\n    clientSecret: |\n      hunter2\n\n      hunter3\n    port: 5\n    conn2: Server=db;Password=\"hun;ter 2\";\n", ""},
@@ -556,7 +556,7 @@ func TestListDeployFiles(t *testing.T) {
 		got = append(got, fmt.Sprint(m["name"], " ", m["kind"], " ", m["target"]))
 	}
 	if code != 200 || field(body, "path") != "app" || strings.Join(got, ", ") !=
-		".env file <nil>, compose.yaml file <nil>, conf folder <nil>, empty folder <nil>, kube folder <nil>, latest link compose.yaml, logo.png file <nil>, tls.key file <nil>" {
+		".env file <nil>, compose.yaml file <nil>, conf folder <nil>, empty folder <nil>, kube folder <nil>, latest link compose.yaml, logo.png file <nil>, tls.KEY file <nil>" {
 		t.Errorf("folder: %d %v", code, body)
 	}
 	if code, body := h.do("GET", "/v0/deploys/dep-src/files", "admin", nil); code != 200 || len(field(body, "files").([]any)) != 5 {
@@ -596,7 +596,7 @@ func TestListDeployFiles(t *testing.T) {
 	if code, body := h.do("GET", "/v0/deploys/dep-src/files?path=app/conf/web.conf", "admin", nil); code != 200 || field(body, "text") != "A=" {
 		t.Errorf("compose env file: %d %v", code, body)
 	}
-	for _, p := range []string{"app/tls.key", "app/conf/secrets/db.yaml", "app/conf/db.txt", "app/conf/real.txt", "x/real/key.txt", "app/conf/plain.txt", "x/vault/db.yaml", "app/kube/db.yaml"} {
+	for _, p := range []string{"app/tls.KEY", "app/conf/secrets/db.yaml", "app/conf/db.txt", "app/conf/real.txt", "x/real/key.txt", "app/conf/plain.txt", "x/vault/db.yaml", "app/kube/db.yaml"} {
 		if code, body := h.do("GET", "/v0/deploys/dep-src/files?path="+p, "admin", nil); code != 200 || field(body, "text") != nil || field(body, "withheld") == nil {
 			t.Errorf("%s: %d %v", p, code, body)
 		}

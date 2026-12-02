@@ -506,11 +506,11 @@ type deployFiles struct {
 // holds credentials by its kind or names them stays back, an env file gives
 // only its names, and other files lose the values of names of secrets.
 var (
-	credentialFile = regexp.MustCompile(`^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.pgpass|\.htpasswd)$|\.(pem|key|p12|pfx|jks|keystore)$`)
+	credentialFile = regexp.MustCompile(`(?i)^(id_(rsa|dsa|ecdsa|ed25519)(_sk)?|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.pgpass|\.htpasswd)$|\.(pem|key|p12|pfx|jks|keystore)$`)
 	// secretPath is a file whose path names secrets, as Compose's secret
 	// files mostly do.
 	secretPath = regexp.MustCompile(`(?i)secret|credential|passw|token|api[-_]?key|(^|/)\.ssh/|(^|/)\.docker/config\.json$`)
-	envFile    = regexp.MustCompile(`^\.env(\..*)?$|\.env$`)
+	envFile    = regexp.MustCompile(`(?i)^\.env(\..*)?$|\.env$`)
 	envName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.]*$`)
 	// kubeSecret is a Kubernetes Secret, in YAML or JSON: its data holds
 	// values under any name, so the whole file is withheld.
@@ -1159,6 +1159,11 @@ func (s *Server) setDeployManifest(w http.ResponseWriter, r *http.Request, c *Ca
 		// An agent read the manifest with its secrets withheld
 		// (viewDeployFor): what it sends back withheld comes from it.
 		// A run again or an update has none yet: its packer read the app.
+		// Concern (open): the agent never sees a restored value, but it may
+		// change the command or image next to it, so the app could send it
+		// out. A company app's change goes through its approval; a personal
+		// app's runs at once. Asking a person when a container with a
+		// restored value changes its command or image would close it.
 		var installed []byte
 		if d.Status.Manifest != nil {
 			installed = d.Status.Manifest.Raw
