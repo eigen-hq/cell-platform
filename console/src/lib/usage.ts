@@ -14,3 +14,6 @@ export const spanMs = (s: Span) => spans.find((x) => x[0] === s)![2];
 
 /** One figure of the history, the points that have it. */
 export const series = (u: Usage, key: "cpu" | "memory") => u.points.flatMap((p) => (p[key] === undefined ? [] : [{ at: p.at, v: p[key] }]));
+
+/** The top of a chart: 15% above the highest point, 1 when all points are 0. */
+export const roof = (pts: { v: number }[]): number => 1.15 * pts.reduce((m, p) => Math.max(m, p.v), 0) || 1;
