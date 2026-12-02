@@ -26,6 +26,7 @@ export type Cell = {
   modelsBudget: S["ModelsBudgetView"];
   modelPrices: S["ModelPriceList"];
   backupTarget: S["BackupTarget"];
+  backupSettings: S["BackupSettings"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
   actions: S["Action"][];
@@ -141,6 +142,11 @@ export function cell(now: number, domain: string): Cell {
       backup: "nextcloud-pre-update-3f8a",
     }),
     change("paperless-restart-b7aa", "paperless", "restart", "Succeeded", 2 * DAY, { requester: { kind: "Operator", name: "operator" }, reason: "The consumer stopped taking files; a restart clears it." }),
+    change("memos-restart-9d2e", "memos", "restart", "Succeeded", DAY, {
+      requester: { kind: "Agent", name: "ops" },
+      reason: "Memos stopped answering; a restart clears it.",
+      approval: { required: true, decision: "Approved", by: "policy:autonomy", at: at(DAY - 10_000) },
+    }),
     change("memos-access-51ce", "memos", "update", "Rejected", 3 * DAY, {
       requester: { kind: "Agent", name: "ops" },
       risk: "medium",
@@ -214,6 +220,7 @@ export function cell(now: number, domain: string): Cell {
     result: "",
     answer: null,
     reply: null,
+    proposal: null,
     stopped: null,
     steps: [],
     attempt: 0,
@@ -237,6 +244,38 @@ export function cell(now: number, domain: string): Cell {
       agent: "backups",
       parent: "ask-m3-disk-p9wn",
       result: "Keep the last 7 nights or the last 14?",
+    }),
+    // Ops proposes a setting only a person applies, with its password (E-202).
+    task("ask-mail-setup-k7vb", "ask", "", "WaitingForInput", 6 * MIN, {
+      input: "Set up mail so the apps can send invites. Our server is smtp.mailbox.org.",
+      result: "I propose mailbox.org as the cell's mail server. Approve it and enter the password of cell@example.com.",
+      steps: [
+        { at: at(5 * MIN), call: "GET /v0/mail" },
+        { at: at(4 * MIN), call: "PUT /v0/mail" },
+      ],
+      proposal: {
+        operation: "setMail",
+        values: { host: "smtp.mailbox.org", port: 465, username: "cell@example.com", from: "cell@example.com", tls: true },
+        credentials: ["password"],
+        step: 2,
+        at: at(4 * MIN),
+      },
+    }),
+    // Ops proposes a call of a tool not marked read-only; it goes once (E-203).
+    task("ask-wiki-edit-r2dn", "ask", "", "WaitingForInput", 9 * MIN, {
+      input: "Put the new on-call rota on the wiki page On call.",
+      result: "I propose to replace the rota on the wiki page On call. Approve it and I check the page.",
+      steps: [
+        { at: at(8 * MIN), call: "POST /v0/mcp-servers/wiki/tools/read_page" },
+        { at: at(7 * MIN), call: "POST /v0/mcp-servers/wiki/tools/edit_page" },
+      ],
+      proposal: {
+        operation: "callMCPTool",
+        values: { server: "wiki", tool: "edit_page", arguments: '{"page":"On call","text":"Week 49: Dana. Week 50: Sam."}', endpoint: "k3v9q2" },
+        credentials: [],
+        step: 2,
+        at: at(7 * MIN),
+      },
     }),
     task("package-plane-h3tz", "package", "plane", "WaitingForInput", 40 * MIN, {
       input: "services:\n  web:\n    image: makeplane/plane-frontend:v1.2.0\n  api:\n    image: makeplane/plane-backend:v1.2.0\n  redis:\n    image: valkey/valkey:8\n",
@@ -505,7 +544,7 @@ export function cell(now: number, domain: string): Cell {
     agents: [
       { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
       { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "", maxTasks: 3, model: "claude-sonnet-5-5" },
-      { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "" },
+      { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "", askFirst: ["restart"] },
     ],
     mcpServers: [
       { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1" },
@@ -589,6 +628,7 @@ export function cell(now: number, domain: string): Cell {
       prices: { "claude-opus-5-5": { input: 5, output: 25 } },
       spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [], nearly: false, agentsNearly: ["packer"] },
     },
+    backupSettings: { retentionDays: 30 },
     backupTarget: {
       configured: true,
       kind: "s3",

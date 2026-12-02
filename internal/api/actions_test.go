@@ -266,16 +266,36 @@ func TestCreateUserOwnerName(t *testing.T) {
 // A person's assistant calls only what the contract opens to assistants,
 // as the person; the record says it came through the assistant (E-141).
 func TestAssistantCalls(t *testing.T) {
-	h := newHarness(t, installed("notes", "oidc"))
+	done := pendingTask("done")
+	done.UID = "u-done"
+	done.Status = cellv1.TaskStatus{Phase: cellv1.RunSucceeded, Assignee: opsAccount}
+	h := newHarness(t, installed("notes", "oidc"), done)
 	mem := &store.Memory{}
 	h.server.Actions = mem
+	ts := &store.Memory{}
+	h.server.Transcripts = ts
+	if err := ts.Append(context.Background(), "u-done", 0, []json.RawMessage{json.RawMessage(`{"type":"message","role":"user","parts":[{"mediaType":"text/plain","text":"brief"}]}`)}); err != nil {
+		t.Fatal(err)
+	}
+	// A task the assistant opened or answered is marked (E-205).
+	marked := func(name string) bool {
+		t.Helper()
+		var task cellv1.Task
+		if err := h.kube.Get(context.Background(), client.ObjectKey{Name: name}, &task); err != nil {
+			t.Fatal(err)
+		}
+		return task.Annotations[assistantAnnotation] == "true"
+	}
+	if code, body := h.do("POST", "/v0/tasks/done/reply", "assistant", map[string]any{"text": "And?"}); code != 200 || !marked("done") {
+		t.Errorf("assistant reply: %d %v", code, body)
+	}
 	if code, body := h.do("GET", "/v0/whoami", "assistant", nil); code != 200 || body.(map[string]any)["via"] != "assistant" {
 		t.Errorf("assistant whoami: %d %v", code, body)
 	}
 	if code, body := h.do("GET", "/v0/apps", "assistant", nil); code != 200 {
 		t.Errorf("list apps: %d %v", code, body)
 	}
-	if code, body := h.do("POST", "/v0/tasks", "assistant", map[string]any{"kind": "ask", "app": "notes", "input": "why is notes slow?"}); code != 201 {
+	if code, body := h.do("POST", "/v0/tasks", "assistant", map[string]any{"kind": "ask", "app": "notes", "input": "why is notes slow?"}); code != 201 || !marked(field(body, "name").(string)) {
 		t.Errorf("ask: %d %v", code, body)
 	}
 	for _, call := range [][2]string{{"GET", "/v0/users"}, {"POST", "/v0/apps/notes/restart"}, {"POST", "/v0/changes/x/approve"}} {
@@ -285,7 +305,7 @@ func TestAssistantCalls(t *testing.T) {
 	}
 	all, _ := mem.Actions(context.Background(), store.ActionFilter{Limit: 10})
 	slices.SortFunc(all, func(a, b store.Action) int { return strings.Compare(a.Action, b.Action) })
-	if len(all) != 3 || all[0].Action != "approveChange" || all[1].Action != "createTask" || all[2].Action != "restartApp" {
+	if len(all) != 4 || all[0].Action != "approveChange" || all[1].Action != "createTask" || all[2].Action != "replyTask" || all[3].Action != "restartApp" {
 		t.Fatalf("recorded %+v", all)
 	}
 	for _, a := range all {

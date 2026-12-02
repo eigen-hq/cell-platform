@@ -420,6 +420,45 @@ func TestChangeRequests(t *testing.T) {
 	diagnosed(t, "ledger", "update-bad")
 }
 
+// An update that applied itself and fails puts the previous spec back but
+// keeps the data; when that spec does not come up either, the change fails
+// and leaves the restore to a person (E-205).
+func TestSelfAppliedRollbackKeepsData(t *testing.T) {
+	ctx := context.Background()
+	app := readyDataApp(t, "quill")
+	defer removeApp(t, app)
+	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "quill-auto"},
+		Spec: cellv1.ChangeRequestSpec{
+			App: "quill", Action: "update", Requester: cellv1.Requester{Kind: "Agent", Name: "ops"}, Reason: "update",
+			Patch:    &apiextensionsv1.JSON{Raw: []byte(`{"source":{"image":{"resources":{"limits":{"memory":"64Mi"}}}}}`)},
+			Approval: cellv1.Approval{Required: true, Decision: "Approved", By: cellv1.PolicyAutonomy},
+		}}
+	if err := k8s.Create(ctx, cr); err != nil {
+		t.Fatal(err)
+	}
+	completeBackup(t, "app-quill", "quill-auto-pre", "pre-q", "snap-q")
+	healthStarted(t, "quill-auto")
+	skew.Store(int64(2 * time.Minute)) // past the app's health timeout
+	defer skew.Store(0)
+	eventually(t, func() error {
+		var a cellv1.App
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "quill"}, &a)
+		_ = k8s.Get(ctx, client.ObjectKey{Name: "quill-auto"}, cr)
+		if a.Spec.Source.Image.Resources.Limits != nil || cr.Status.Restore != "none" || !strings.Contains(cr.Status.Message, "the data stays, backup quill-auto-pre") {
+			return fmt.Errorf("app limits %v, restore %q, %s", a.Spec.Source.Image.Resources.Limits, cr.Status.Restore, cr.Status.Message)
+		}
+		return nil
+	})
+	skew.Store(int64(2*time.Minute + fluxGrace + 2*time.Minute)) // past Flux's grace and the previous spec's window
+	failed := changePhase(t, "quill-auto", cellv1.RunFailed)
+	if !strings.Contains(failed.Status.Message, "not healthy either") {
+		t.Errorf("message %q", failed.Status.Message)
+	}
+	if err := k8s.Get(ctx, client.ObjectKey{Name: "quill-auto-rollback"}, &cellv1.Restore{}); !apierrors.IsNotFound(err) {
+		t.Errorf("data restored: %v", err)
+	}
+}
+
 // diagnosed waits for the operator's diagnose task for app whose input
 // names cause.
 func diagnosed(t *testing.T, app, cause string) {
@@ -546,6 +585,7 @@ func TestRestoresTakeTurnsAndFailSafe(t *testing.T) {
 	}
 	completeJob(t, "app-vault", jobName("lookup", "vault-r1"),
 		`[{"id":"snap-9","tags":["backup=b9","db-server=db-x","db-backup=id-9"]}]`)
+	checked(t, "app-vault", "vault-r1")
 	eventually(t, func() error {
 		if n := replicasOf(t, "app-vault", "vault"); n != 0 {
 			return fmt.Errorf("replicas %d", n)
@@ -755,6 +795,7 @@ func TestRollbackNotBlockedByQueuedRestore(t *testing.T) {
 	restorePhase(t, "atlas-manual", cellv1.RunRunning)
 	completeJob(t, "app-atlas", jobName("lookup", "atlas-manual"),
 		`[{"id":"snap-m","tags":["backup=m","db-server=db-m","db-backup=id-m","claims=recorded","claim=files"]}]`)
+	checked(t, "app-atlas", "atlas-manual")
 	failJob(t, "app-atlas", jobName("restore", "atlas-manual"), "restic: repository unreachable")
 	restorePhase(t, "atlas-manual", cellv1.RunFailed)
 	phase(t, "atlas", cellv1.PhaseNeedsAttention)
@@ -1038,6 +1079,7 @@ func TestDeletingRunningRestoreWaits(t *testing.T) {
 	}
 	completeJob(t, "app-ledgerx", jobName("lookup", "ledgerx-r"),
 		`[{"id":"snap-l","tags":["backup=l","db-server=db-l","db-backup=id-l","claims=recorded","claim=files"]}]`)
+	checked(t, "app-ledgerx", "ledgerx-r")
 	eventually(t, func() error {
 		var rs cellv1.Restore
 		_ = k8s.Get(ctx, client.ObjectKey{Name: "ledgerx-r"}, &rs)
@@ -1201,6 +1243,7 @@ func TestReusedRunNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		completeJob(t, "app-relic", jobName("lookup", "relic-again"), lookup)
+		checked(t, "app-relic", "relic-again")
 		completeJob(t, "app-relic", jobName("restore", "relic-again"), "[]")
 		recovered(t, "app-relic", "relic-again")
 		restorePhase(t, "relic-again", cellv1.RunCompleted)
@@ -1305,6 +1348,7 @@ func TestRemovalWaitsForRestore(t *testing.T) {
 	}
 	completeJob(t, "app-plume", jobName("lookup", "plume-r"),
 		`[{"id":"snap-q","tags":["backup=q","db-server=db-q","db-backup=id-q","claims=recorded","claim=files"]}]`)
+	checked(t, "app-plume", "plume-r")
 	eventually(t, func() error {
 		return k8s.Get(ctx, client.ObjectKey{Namespace: "app-plume", Name: jobName("restore", "plume-r")}, &batchv1.Job{})
 	})
@@ -2451,6 +2495,7 @@ func TestStoppedAppGetsNewBackupResources(t *testing.T) {
 	restorePhase(t, "cairn-r1", cellv1.RunRunning)
 	completeJob(t, "app-cairn", jobName("lookup", "cairn-r1"),
 		`[{"id":"snap-9","tags":["backup=b9","db-server=db-x","db-backup=id-9"]}]`)
+	checked(t, "app-cairn", "cairn-r1")
 	failJob(t, "app-cairn", jobName("restore", "cairn-r1"), "restic: repository unreachable")
 	restorePhase(t, "cairn-r1", cellv1.RunFailed)
 	phase(t, "cairn", cellv1.PhaseNeedsAttention)

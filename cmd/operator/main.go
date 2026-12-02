@@ -104,10 +104,14 @@ func run() error {
 	if restic == "" {
 		return fmt.Errorf("RESTIC_IMAGE is not set")
 	}
+	barman := os.Getenv("BARMAN_IMAGE")
+	if barman == "" {
+		return fmt.Errorf("BARMAN_IMAGE is not set")
+	}
 	if err := (&controller.BackupReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), ResticImage: restic}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.RestoreReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), ResticImage: restic, Restored: r.ForgetLogin}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.RestoreReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), ResticImage: restic, BarmanImage: barman, Restored: r.ForgetLogin}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.ChangeReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {

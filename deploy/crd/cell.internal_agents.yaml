@@ -62,6 +62,17 @@ spec:
                   type: string
                 minItems: 1
                 type: array
+              askFirst:
+                description: |-
+                  AskFirst lists the kinds of change of this agent that wait for a
+                  person even where they would apply themselves (E-95, E-205).
+                items:
+                  enum:
+                  - update
+                  - restart
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               instructions:
                 description: Instructions are added to the agent's system prompt.
                 maxLength: 8192

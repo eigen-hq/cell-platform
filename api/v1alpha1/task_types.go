@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"time"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
@@ -99,6 +101,10 @@ type TaskStatus struct {
 	// (E-109). The agent adds it to the task's transcript, which keeps
 	// every reply, and goes on (E-99).
 	Reply *TaskReply `json:"reply,omitempty"`
+	// Proposal is a setting of the cell the agent proposed in the task
+	// (E-202): a person approves it there and enters its credentials. A
+	// later proposal replaces it, a reply drops it.
+	Proposal *TaskProposal `json:"proposal,omitempty"`
 	// Stopped tells who stopped the task and when (E-101); a reply clears
 	// it.
 	Stopped *TaskStop `json:"stopped,omitempty"`
@@ -134,6 +140,12 @@ func (s *TaskStatus) Run() int32 {
 		return 1
 	}
 	return s.Runs[len(s.Runs)-1].Number + 1
+}
+
+// Approving tells whether a person approves the task's proposal at now.
+func (s *TaskStatus) Approving(now time.Time) bool {
+	p := s.Proposal
+	return p != nil && p.ApprovingUntil != nil && now.Before(p.ApprovingUntil.Time)
 }
 
 // EndRun keeps how the current run ended before a reply starts the next:
@@ -281,6 +293,33 @@ type TaskReply struct {
 	// (E-109): the answer to it carries a receipt for it.
 	// +kubebuilder:validation:MaxLength=253
 	Change string `json:"change,omitempty"`
+}
+
+// TaskProposal is a setting or an outside call an agent proposed instead
+// of doing it (E-202, E-203). It never holds a credential.
+type TaskProposal struct {
+	// Operation is the setting's operationId, such as setBackupTarget.
+	// +kubebuilder:validation:Enum=setBackupTarget;setMail;setModels;callMCPTool
+	Operation string `json:"operation"`
+	// Values are the request's fields as the agent gave them, as JSON.
+	// +kubebuilder:validation:MaxLength=16384
+	Values string `json:"values"`
+	// Credentials are the fields a person enters as they approve.
+	// +kubebuilder:validation:MaxItems=8
+	Credentials []string `json:"credentials,omitempty"`
+	// Step is the agent's call that proposed it; an approval names it.
+	// +kubebuilder:validation:Minimum=1
+	Step int32       `json:"step"`
+	At   metav1.Time `json:"at"`
+	// ApprovingUntil bounds a person's approval that runs now: the platform
+	// tells the task no news before it ends.
+	ApprovingUntil *metav1.Time `json:"approvingUntil,omitempty"`
+	// Sent is when the approved request went out of the cell (E-203): it
+	// does not go again, and a reply ends the proposal.
+	Sent *metav1.Time `json:"sent,omitempty"`
+	// Outcome is what the sent call answered, or how it failed, when the
+	// agent did not hear of it: a person passes it on in a reply.
+	Outcome string `json:"outcome,omitempty"`
 }
 
 type TaskStep struct {

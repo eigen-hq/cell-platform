@@ -163,21 +163,23 @@ func (s *Server) getMail(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 	return nil
 }
 
-func (s *Server) setMail(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	var req struct {
-		Host     string `json:"host"`
-		Port     int    `json:"port"`
-		Username string `json:"username"`
-		Password string `json:"password"`
-		From     string `json:"from"`
-		TLS      bool   `json:"tls"`
-		Own      bool   `json:"own"`
-	}
-	if err := readJSON(r, &req); err != nil {
-		return err
-	}
+type mailRequest struct {
+	Host     string `json:"host"`
+	Port     int    `json:"port"`
+	Username string `json:"username"`
+	Password string `json:"password"`
+	From     string `json:"from"`
+	TLS      bool   `json:"tls"`
+	Own      bool   `json:"own"`
+}
+
+// check checks what it can without the cell, and fills in the port.
+func (req *mailRequest) check() error {
 	if req.Own {
-		return s.setOwnMail(w, r, req.Host != "" || req.Port != 0 || req.Username != "" || req.Password != "" || req.From != "" || req.TLS)
+		if req.Host != "" || req.Port != 0 || req.Username != "" || req.Password != "" || req.From != "" || req.TLS {
+			return errorf(http.StatusBadRequest, "own: the cell's own mail server takes no host, port, login, sender or tls")
+		}
+		return nil
 	}
 	if req.Host == cell.OwnMailHost {
 		return errorf(http.StatusBadRequest, "host: the cell's own mail server is set with own")
@@ -196,6 +198,20 @@ func (s *Server) setMail(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 	}
 	if a, err := mail.ParseAddress(req.From); err != nil || a.Address != req.From {
 		return errorf(http.StatusBadRequest, "from: a plain address such as cell@example.com")
+	}
+	return nil
+}
+
+func (s *Server) setMail(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req mailRequest
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if err := req.check(); err != nil {
+		return err
+	}
+	if req.Own {
+		return s.setOwnMail(w, r)
 	}
 	// Secret cell-mail is the one truth (E-82): the operator sets the
 	// identity's mail stage from it, which sends invites, and mails warnings
@@ -228,10 +244,7 @@ func (s *Server) setMail(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 // setOwnMail sends through the cell's own mail server (E-84), once it
 // takes the sender and the cell reaches the mail servers of its people on
 // port 25: without that its mail would only wait in its queue.
-func (s *Server) setOwnMail(w http.ResponseWriter, r *http.Request, more bool) error {
-	if more {
-		return errorf(http.StatusBadRequest, "own: the cell's own mail server takes no host, port, login, sender or tls")
-	}
+func (s *Server) setOwnMail(w http.ResponseWriter, r *http.Request) error {
 	o, err := s.ownMail(r.Context())
 	if err != nil {
 		return err

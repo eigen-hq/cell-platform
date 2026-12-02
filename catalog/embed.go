@@ -1,6 +1,6 @@
 // Package catalog holds the apps that can be installed, one manifest per
 // directory: <app>/manifest.yaml. It stays empty until the apps are curated
-// (E-202); the tests install the reference apps in test/apps instead.
+// (E-206); the tests install the reference apps in test/apps instead.
 package catalog
 
 import "embed"

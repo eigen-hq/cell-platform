@@ -8,10 +8,12 @@ import (
 // Deploy is one way an app arrives, from what a person dropped in the box to
 // a running app (E-186): the API writes its spec, the operator its status.
 // It never writes an App: every install and update is a ChangeRequest.
+// Its singular is appdeploy: as deploy, kubectl would read deploy/<name>
+// as this resource, not as a Deployment.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
-// +kubebuilder:resource:scope=Cluster
+// +kubebuilder:resource:scope=Cluster,singular=appdeploy
 // +kubebuilder:printcolumn:name="Input",type=string,JSONPath=`.spec.input.kind`
 // +kubebuilder:printcolumn:name="Stage",type=string,JSONPath=`.status.stage`
 // +kubebuilder:printcolumn:name="App",type=string,JSONPath=`.status.app`
@@ -112,15 +114,18 @@ type DeployStart struct {
 	AppUID string `json:"appUID,omitempty"`
 }
 
-// Deciders by rule (E-190, E-192): a change recorded already decided by
-// one of them names it as Approval.By. Only the API and the operator may
-// record one (policy cell-change-approval), and the operator runs it only
-// on a personal app.
+// Deciders by rule (E-190, E-192, E-205): a change recorded already
+// decided by one of them names it as Approval.By. Only the API and the
+// operator may record one (policy cell-change-approval), and the operator
+// checks the change again before it runs.
 const (
 	// PolicyPersonal decides a person's own change to their personal app.
 	PolicyPersonal = "policy:personal"
 	// PolicyExpiry removes a personal app nobody used for 14 days.
 	PolicyExpiry = "policy:expiry"
+	// PolicyAutonomy decides an agent's change the operator can undo
+	// (ChangeRequestSpec.AppliesItself).
+	PolicyAutonomy = "policy:autonomy"
 )
 
 // Stages of a deploy.

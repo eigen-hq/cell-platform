@@ -150,8 +150,9 @@ func TestRemoteAgents(t *testing.T) {
 		t.Fatalf("long answer: %d, ends %q", resp.StatusCode, tail)
 	}
 	calls = nil
-	// A run still working when the wait ends comes back with its id.
-	remoteWait = 50 * time.Millisecond
+	// A run still working when the wait ends comes back with its id. The
+	// wait also covers the call itself, so it leaves room for a busy machine.
+	remoteWait = 500 * time.Millisecond
 	code, body = h.do("POST", "/v0/remote-agents/peer/messages", "agent", map[string]any{"text": "slow"})
 	if code != 200 || field(body, "id") != "slow" || field(body, "state") != "TASK_STATE_WORKING" {
 		t.Fatalf("slow send: %d %v", code, body)

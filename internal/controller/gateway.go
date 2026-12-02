@@ -182,21 +182,13 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 				"targets":    targets,
 			}}},
 			"policies": map[string]any{
-				// Reads the token's claims for the username header, which
-				// runs before the MCP login check. It refuses nothing, so a
-				// missing or expired token reaches that check, whose answer
-				// tells the client where to log in.
-				"jwtAuth": map[string]any{
-					"mode":          "permissive",
-					"preserveToken": true,
-					"issuer":        issuer,
-					"audiences":     []string{GatewayClient},
-					"jwks":          jwks,
-				},
 				// The login check: every request needs a valid token from
-				// the identity for the gateway's client. Clients register as
-				// that one public client (authentik has no dynamic
-				// registration).
+				// the identity for the gateway's client, whose answer tells
+				// the client where to log in. Clients register as that one
+				// public client (authentik has no dynamic registration). The
+				// gateway turns it into the route's jwtAuth, so its claims
+				// fill the username header; a jwtAuth of the route's own
+				// would replace it and let requests without a token through.
 				"mcpAuthentication": map[string]any{
 					"mode":      "strict",
 					"issuer":    issuer,

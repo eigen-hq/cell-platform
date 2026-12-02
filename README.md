@@ -66,7 +66,7 @@ cmd/         Entry points: operator, api, agent, cellctl, bridge
 api/         CRD types (Go) and the API contract (openapi.yaml)
 internal/    Controllers, API server, ops agent, clients for platform services
 console/     Console of the cell (Svelte), served by the API
-catalog/     App manifests, one folder per app; empty until curated (E-202)
+catalog/     App manifests, one folder per app; empty until curated (E-206)
 deploy/      Cell bootstrap: k3s and base services
 test/e2e/    End-to-end tests against a local cell
 test/apps/   Reference apps the tests install

@@ -777,9 +777,25 @@ func startRestoreChange(t *testing.T, name string) *cellv1.App {
 }
 
 // lookedUp plays a restore's lookup job finding the snapshot of the
+// backup record it restores and, for a database part, the check job
+// finding its base backup in the archive.
+func lookedUp(t *testing.T, ns, restore string) {
+	t.Helper()
+	if b := snapshotFound(t, ns, restore); b.Status.Database != nil {
+		checked(t, ns, restore)
+	}
+}
+
+// checked plays a restore's check job finding the base backup.
+func checked(t *testing.T, ns, restore string) {
+	t.Helper()
+	completeJob(t, ns, jobName("check", restore), "")
+}
+
+// snapshotFound plays a restore's lookup job finding the snapshot of the
 // backup record it restores. The job asks for that snapshot by its ID: a
 // backup name can repeat.
-func lookedUp(t *testing.T, ns, restore string) {
+func snapshotFound(t *testing.T, ns, restore string) *cellv1.Backup {
 	t.Helper()
 	ctx := context.Background()
 	var rs cellv1.Restore
@@ -793,6 +809,7 @@ func lookedUp(t *testing.T, ns, restore string) {
 	if env := job.Spec.Template.Spec.Containers[0].Env; !slices.Contains(env, corev1.EnvVar{Name: "SNAPSHOT", Value: b.Status.VolumesSnapshot}) {
 		t.Errorf("lookup of %s asks %v, want snapshot %s", restore, env, b.Status.VolumesSnapshot)
 	}
+	return &b
 }
 
 // recoveredBy waits for the database cluster that a restore recreates.
