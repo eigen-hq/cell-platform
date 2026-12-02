@@ -8,6 +8,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/agent/agenttest"
@@ -62,6 +64,37 @@ func TestEffort(t *testing.T) {
 	}
 	if got, _ := c.task(t, "board-diagnose-1"); turns != 15 || got.Status.Result != "stopped before an answer (15 model calls at low effort)" {
 		t.Errorf("%d turns: task %+v", turns, got.Status)
+	}
+}
+
+// An agent with a model of its own asks the gateway for it (E-185).
+func TestAgentModel(t *testing.T) {
+	pending := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
+		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
+	ops := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: "claude-sonnet-5-5"}}
+	// An admin changes the model mid-task: the next call asks for the new one.
+	var c *cell
+	models := []string{}
+	c = newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		models = append(models, conv.Model)
+		if len(models) == 1 {
+			patch := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"model":"claude-haiku-5-5"}}`))
+			if err := c.kube.Patch(context.Background(), &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops"}}, patch); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
+		}
+		return agenttest.Turn{Text: "Nothing wrong."}, nil
+	}, pending, ops)
+	if err := c.agent.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Result != "Nothing wrong." {
+		t.Errorf("task %+v", got.Status)
+	}
+	if !slices.Equal(models, []string{"claude-sonnet-5-5", "claude-haiku-5-5"}) {
+		t.Errorf("models asked for: %v", models)
 	}
 }
 

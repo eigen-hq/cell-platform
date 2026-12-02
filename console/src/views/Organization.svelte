@@ -513,7 +513,11 @@
   let editingBudget = $state(false);
   let budgetAgents = $state<string[]>([]);
   let budgetForm = $state({ currency: "USD", monthly: null as number | null, agents: {} as Record<string, number | null>, prices: {} as Record<string, PriceField> });
-  let bindsBudget = $derived(!!budgetForm.monthly || Object.values(budgetForm.agents).some(Boolean));
+  // Each agent's own model, empty for the cell's (E-185): an agent of the
+  // roster the form bounds needs a price for the model it calls, as the API
+  // checks it; a kept cap of a deleted agent needs none.
+  let agentModels = $state<Record<string, string>>({});
+  let boundModels = $derived(new Set(budgetAgents.filter((n) => n in agentModels && (budgetForm.monthly || budgetForm.agents[n])).map((n) => agentModels[n] || (models?.model ?? ""))));
   let budgetNote = $state<{ text: string; bad?: boolean } | null>(null);
   let savingBudget = $state(false);
   let newModel = $state("");
@@ -554,8 +558,11 @@
       budgetNote = { text: msg(err), bad: true };
     }
     try {
-      const names = must(await api.GET("/v0/agents")).map((a) => a.name);
-      budgetAgents = [...new Set([...budgetAgents, ...names])].sort();
+      const list = must(await api.GET("/v0/agents"));
+      agentModels = Object.fromEntries(list.map((a) => [a.name, a.model && a.model !== "default" ? a.model : ""]));
+      for (const m of Object.values(agentModels)) if (m && !budgetForm.prices[m] && !basePriced(m)) budgetForm.prices[m] = { input: null, output: null };
+      prefilled = [...prefilled, ...prefill(budgetForm.prices, budgetForm.currency, priceList, models?.provider)];
+      budgetAgents = [...new Set([...budgetAgents, ...list.map((a) => a.name)])].sort();
     } catch (err) {
       budgetNote = { text: msg(err), bad: true };
     }
@@ -1188,7 +1195,7 @@
         {/each}
         {#each Object.entries(budgetForm.prices) as [m, p] (m)}
           <!-- Used tokens without a price stop all agents only under the budget of all. -->
-          {@const needed = bindsBudget && !basePriced(m) && (m === models?.model || (!!budgetForm.monthly && !!budget?.spent.unpriced.includes(m)))}
+          {@const needed = !basePriced(m) && (boundModels.has(m) || (!!budgetForm.monthly && !!budget?.spent.unpriced.includes(m)))}
           <fieldset class="prices">
             <legend>Price of {m}, per million tokens{m === models?.model ? " (in use)" : ""}</legend>
             <label class="field">Input<input type="number" min="0" step="0.001" bind:value={p.input} required={needed || p.output != null} /></label>

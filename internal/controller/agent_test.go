@@ -446,3 +446,20 @@ func TestAgentTasksAfterListFailure(t *testing.T) {
 		t.Errorf("task %+v: %v", got.Status, err)
 	}
 }
+
+// An agent's model is any of the provider's IDs, a local server's relative
+// file path too, but no text with spaces (E-185).
+func TestAgentModelName(t *testing.T) {
+	ctx := context.Background()
+	for model, ok := range map[string]bool{"../models/llama-3.1-8b-q4.gguf": true, "org/model:tag": true, "model with spaces": false} {
+		a := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{GenerateName: "named-"},
+			Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: model}}
+		err := k8s.Create(ctx, a)
+		if err == nil {
+			_ = k8s.Delete(ctx, a)
+		}
+		if (err == nil) != ok {
+			t.Errorf("model %q: %v", model, err)
+		}
+	}
+}

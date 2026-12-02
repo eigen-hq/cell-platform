@@ -45,6 +45,7 @@
   import Segmented from "../lib/ui/Segmented.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
+  import AgentDrawer from "./AgentDrawer.svelte";
   import AnswerBlocks from "./AnswerBlocks.svelte";
 import Composer from "./Composer.svelte";
   import Memory from "./Memory.svelte";
@@ -230,10 +231,14 @@ import Composer from "./Composer.svelte";
           kinds: a.kinds,
           paused: !!a.paused,
           most: a.maxTasks,
+          model: a.model,
         }))
-      : crew.map((c) => ({ ...c, id: c.name, paused: false, most: undefined })),
+      : crew.map((c) => ({ ...c, id: c.name, paused: false, most: undefined, model: undefined })),
   );
   let pausing = $state("");
+  // The agent an admin edits (E-185).
+  let editing = $state("");
+  const edited = $derived(roster?.find((a) => a.name === editing));
   async function pause(name: string, paused: boolean) {
     pausing = name;
     try {
@@ -586,20 +591,36 @@ import Composer from "./Composer.svelte";
           {@const now = count(c, true)}
           <li class:paused={c.paused}>
             <Tile icon={agentIcon(c.name)} tone="agent" size={36} pulse={now > 0 && !c.paused} />
-            <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}{#if c.most && !c.paused}, up to {c.most} at once{/if}</small></span>
+            <span class="cn"><strong>{c.name}{#if c.paused}<Tag>Paused</Tag>{/if}</strong><small>{c.paused ? "Its tasks wait until it works again" : c.does}{#if c.most && !c.paused}, up to {c.most} at once{/if}{#if c.model}, on <span class="mono">{c.model}</span>{/if}</small></span>
             <span class="nums">
               <span><span class="big">{now}</span>running</span>
               <span><span class="big">{count(c, false)}</span>done</span>
             </span>
             {#if roster}
-              <Button kind="outline" size="sm" disabled={pausing === c.id} aria-label="{c.paused ? 'Resume' : 'Pause'} {c.name}" onclick={() => pause(c.id, !c.paused)}
-                >{c.paused ? "Resume" : "Pause"}</Button
-              >
+              <span class="acts">
+                <Button kind="plain" size="sm" aria-label="Edit {c.name}" onclick={() => (editing = c.id)}>Edit</Button>
+                <Button kind="outline" size="sm" disabled={pausing === c.id} aria-label="{c.paused ? 'Resume' : 'Pause'} {c.name}" onclick={() => pause(c.id, !c.paused)}
+                  >{c.paused ? "Resume" : "Pause"}</Button
+                >
+              </span>
             {/if}
           </li>
         {/each}
       </ul>
     </section>
+
+    {#if edited}
+      <AgentDrawer
+        agent={edited}
+        title={edited.name.charAt(0).toUpperCase() + edited.name.slice(1)}
+        onclose={() => (editing = "")}
+        onsaved={(a) => {
+          roster = roster?.map((x) => (x.name === a.name ? a : x)) ?? null;
+          // A load that read the roster before the save turns stale.
+          void loadList();
+        }}
+      />
+    {/if}
 
     <section class="sec" aria-labelledby="h-board">
       <div class="sec-head">
@@ -672,6 +693,7 @@ import Composer from "./Composer.svelte";
   }
   .crew li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 14px;
     padding: 18px 20px;
@@ -680,8 +702,13 @@ import Composer from "./Composer.svelte";
     border: 1px solid var(--color-line);
   }
   .cn {
-    flex: 1;
+    flex: 1 1 150px;
     min-width: 0;
+  }
+  .acts {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
   }
   .cn strong :global(.tag) {
     margin-left: 8px;

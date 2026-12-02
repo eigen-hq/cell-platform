@@ -51,6 +51,7 @@ func TestModelsConfig(t *testing.T) {
 				Name, Provider string
 				Params         map[string]string
 				PromptCaching  *struct{}
+				Authorization  struct{ Rules []struct{ Allow string } }
 			}
 			Policies struct {
 				APIKey struct {
@@ -73,9 +74,19 @@ func TestModelsConfig(t *testing.T) {
 	if strings.Contains(string(s.Data["config.yaml"]), agentKey) {
 		t.Error("the agent's key is in the gateway's configuration")
 	}
+	// The alias and an app's names go to the cell's model; an agent's own
+	// model goes by its name, on an agent's key only (E-185).
 	m := conf.LLM.Models
-	if len(m) != 1 || m[0].Name != "*" || m[0].Provider != "anthropic" || m[0].Params["model"] != cell.DefaultModel || m[0].Params["apiKey"] != providerKey || m[0].PromptCaching == nil {
-		t.Errorf("models %+v", m)
+	if len(m) != 3 || m[0].Name != cell.ModelAlias || m[1].Name != "*" || m[2].Name != "*" {
+		t.Fatalf("models %+v", m)
+	}
+	for i, want := range []string{cell.DefaultModel, "", cell.DefaultModel} {
+		if m[i].Provider != "anthropic" || m[i].Params["model"] != want || m[i].Params["apiKey"] != providerKey || m[i].PromptCaching == nil {
+			t.Errorf("model %d: %+v", i, m[i])
+		}
+	}
+	if r := m[1].Authorization.Rules; len(r) != 1 || r[0].Allow != `apiKey.account.startsWith("cell-agent-")` || len(m[0].Authorization.Rules)+len(m[2].Authorization.Rules) != 0 {
+		t.Errorf("authorization %+v", m)
 	}
 	var cm corev1.ConfigMap
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-models-status"}, &cm); err != nil {
@@ -107,7 +118,7 @@ func TestModelsConfig(t *testing.T) {
 		if err := yaml.Unmarshal(s.Data["config.yaml"], &conf); err != nil {
 			t.Fatal(err)
 		}
-		if len(conf.LLM.Models) != 1 {
+		if len(conf.LLM.Models) != 3 {
 			t.Fatalf("models %+v", conf.LLM.Models)
 		}
 		return conf.LLM.Models[0].Params

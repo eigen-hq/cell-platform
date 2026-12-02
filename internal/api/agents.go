@@ -121,6 +121,8 @@ type agentView struct {
 	Instructions string   `json:"instructions"`
 	Paused       bool     `json:"paused,omitempty"`
 	MaxTasks     int32    `json:"maxTasks,omitempty"`
+	// Model is the agent's own model; empty for the cell's (E-185).
+	Model string `json:"model,omitempty"`
 	// Card is the agent's A2A card, for one that answers over A2A (E-145).
 	Card string `json:"card,omitempty"`
 }
@@ -143,24 +145,49 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request, _ *Caller) e
 }
 
 func (s *Server) rosterView(a *cellv1.Agent) agentView {
-	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused, MaxTasks: a.Spec.MaxTasks}
+	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model}
 	if s.A2A != nil && a.Spec.Takes("ask", "") {
 		v.Card = s.A2A.URL + "/v0/agents/" + a.Name + "/a2a/.well-known/agent-card.json"
 	}
 	return v
 }
 
-// pauseAgent pauses an agent or lets it work again (E-160): a paused agent
-// runs no pod, and its tasks wait for another agent that takes them.
-func (s *Server) pauseAgent(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+// updateAgent changes what admins may change of an agent: whether it is
+// paused (E-160), its model, instructions and task limit (E-185). Kinds,
+// apps and tools of the built-in agents come with each release.
+func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	var req struct {
-		Paused *bool `json:"paused"`
+		Paused       *bool   `json:"paused"`
+		Model        *string `json:"model"`
+		Instructions *string `json:"instructions"`
+		MaxTasks     *int32  `json:"maxTasks"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	if req.Paused == nil {
-		return errorf(http.StatusBadRequest, "paused: true or false")
+	spec := map[string]any{}
+	if req.Paused != nil {
+		spec["paused"] = *req.Paused
+	}
+	if req.Instructions != nil {
+		spec["instructions"] = *req.Instructions
+	}
+	if req.MaxTasks != nil {
+		spec["maxTasks"] = *req.MaxTasks
+	}
+	if req.Model != nil {
+		// The alias names the cell's model to the gateway, not one of the
+		// provider's.
+		if *req.Model == cell.ModelAlias {
+			return errorf(http.StatusBadRequest, "model: %s is reserved; leave it empty for the cell's model", cell.ModelAlias)
+		}
+		spec["model"] = nil
+		if *req.Model != "" {
+			spec["model"] = *req.Model
+		}
+	}
+	if len(spec) == 0 {
+		return errorf(http.StatusBadRequest, "send paused, model, instructions or maxTasks")
 	}
 	var a cellv1.Agent
 	if err := s.Kube.Get(r.Context(), client.ObjectKey{Name: r.PathValue("name")}, &a); apierrors.IsNotFound(err) || err == nil && !a.DeletionTimestamp.IsZero() {
@@ -168,12 +195,43 @@ func (s *Server) pauseAgent(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	} else if err != nil {
 		return err
 	}
-	patch := fmt.Appendf(nil, `{"spec":{"paused":%t}}`, *req.Paused)
+	if req.Model != nil {
+		// Spend under a budget is known only for a priced model, the cell's
+		// too when the agent goes back to it.
+		b, err := s.budget(r.Context())
+		if err != nil {
+			return err
+		}
+		v, _, err := s.models(r.Context())
+		if err != nil {
+			return err
+		}
+		next := a.DeepCopy()
+		next.Spec.Model = *req.Model
+		if err := b.checkFor([]cellv1.Agent{*next}, v.Model); err != nil {
+			return errorf(http.StatusBadRequest, "%v", err)
+		}
+	}
+	patch, err := json.Marshal(map[string]any{"spec": spec})
+	if err != nil {
+		return err
+	}
 	if err := s.Kube.Patch(r.Context(), &a, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		if apierrors.IsInvalid(err) {
+			return errorf(http.StatusBadRequest, "%v", err)
+		}
 		return err
 	}
 	writeJSON(w, http.StatusOK, s.rosterView(&a))
 	return nil
+}
+
+// modelOf is the model agent a calls: its own, or the cell's.
+func modelOf(a *cellv1.Agent, cellModel string) string {
+	if m := a.Spec.Model; m != "" && m != cell.ModelAlias {
+		return m
+	}
+	return cellModel
 }
 
 // AssistantClient is the identity's client a person's own assistant signs
@@ -207,7 +265,7 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request, c *Caller) error
 		Agent *agentView `json:"agent,omitempty"`
 	}{Caller: c}
 	if a := agentOf(r.Context()); a != nil {
-		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, MaxTasks: a.Spec.MaxTasks}
+		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model}
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil

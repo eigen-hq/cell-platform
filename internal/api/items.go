@@ -205,7 +205,7 @@ func (s *Server) recordUsage(ctx context.Context, task string, req appendItemsRe
 		if err != nil {
 			return err
 		}
-		model = v.Model
+		model = modelOf(a, v.Model)
 	}
 	return s.Usage.RecordUsage(ctx, store.Usage{Task: task, Seq: req.From, Call: req.Usage.Call, Agent: a.Name, Model: model,
 		Input: req.Usage.Input, Output: req.Usage.Output})

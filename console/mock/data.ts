@@ -428,7 +428,7 @@ export function cell(now: number, domain: string): Cell {
   return {
     agents: [
       { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
-      { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "" },
+      { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "", maxTasks: 3, model: "claude-sonnet-5-5" },
       { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "" },
     ],
     mcpServers: [

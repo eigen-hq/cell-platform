@@ -6,6 +6,7 @@ package agenttest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -46,10 +47,15 @@ type Conversation struct {
 	Notes []string
 	// Turn counts the model's earlier answers.
 	Turn int
+	// Reasoned counts the earlier answers sent back with their reasoning;
+	// the others came back without it.
+	Reasoned int
 	// Tools are the names of the tools the agent offers.
 	Tools []string
 	// Effort is the reasoning effort the agent asked for.
 	Effort string
+	// Model is the model the agent asked for.
+	Model string
 }
 
 // stepped is the step number before a tool result, after "ERROR " for an
@@ -76,7 +82,12 @@ type request struct {
 		} `json:"function"`
 	} `json:"tools"`
 	Effort string `json:"reasoning_effort"`
+	Model  string `json:"model"`
 }
+
+// ErrRefused, wrapped in a script's error, answers HTTP 400 as a provider
+// refusing the request, and is not kept for Errors.
+var ErrRefused = errors.New("refused")
 
 // Serve starts the model. Failures of the script, a turn whose reasoning
 // the agent did not hand back unchanged, and a tool call without its result
@@ -90,6 +101,11 @@ func Serve(script Script) *Model {
 		}
 		turn, err := m.answer(r, script)
 		w.Header().Set("Content-Type", "application/json")
+		if errors.Is(err, ErrRefused) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": err.Error()}})
+			return
+		}
 		if err != nil {
 			m.mu.Lock()
 			m.errs = append(m.errs, err)
@@ -129,7 +145,7 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return nil, err
 	}
-	c := Conversation{Effort: req.Effort}
+	c := Conversation{Effort: req.Effort, Model: req.Model}
 	for _, t := range req.Tools {
 		c.Tools = append(c.Tools, t.Function.Name)
 	}
@@ -148,8 +164,11 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 		case "system":
 			c.System = text
 		case "assistant":
-			if want, sig := reasoning(c.Turn); msg.ReasoningContent != want || msg.ReasoningSignature != sig {
-				return nil, fmt.Errorf("turn %d came back with reasoning %q, signature %q", c.Turn, msg.ReasoningContent, msg.ReasoningSignature)
+			if msg.ReasoningContent != "" || msg.ReasoningSignature != "" {
+				if want, sig := reasoning(c.Turn); msg.ReasoningContent != want || msg.ReasoningSignature != sig {
+					return nil, fmt.Errorf("turn %d came back with reasoning %q, signature %q", c.Turn, msg.ReasoningContent, msg.ReasoningSignature)
+				}
+				c.Reasoned++
 			}
 			c.Turn++
 			c.Results, c.Steps, c.Notes = nil, nil, nil

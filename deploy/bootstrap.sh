@@ -480,7 +480,17 @@ fi
 step "Model gateway and ops agent"
 if [ -n "${CELL_LLM_API_KEY:-}" ]; then
   # Replaced as a whole: an OpenAI-compatible provider an admin set in the
-  # console must not keep its address for the Anthropic key.
+  # console must not keep its address for the Anthropic key. An agent's own
+  # model is one of the provider's (E-185), as the API checks it too.
+  # No address is Anthropic's own.
+  provider=$(secret_value cell-system cell-agent-llm provider)
+  address=$(secret_value cell-system cell-agent-llm baseUrl)
+  [ "${provider:-anthropic}" = anthropic ] && [ "$address" = https://api.anthropic.com ] && address=
+  if [ "${provider:-anthropic}/$address" != "anthropic/" ]; then
+    own=$(kubectl get agents.cell.internal -o jsonpath='{range .items[*]}{.metadata.name}={.spec.model}{"\n"}{end}' |
+      awk -F= '$2 != "" && $2 != "default" { printf "%s ", $1 }')
+    [ -z "$own" ] || die "agents ${own% } use models of the provider set in the console; give them the cell's model under Agents, or install without CELL_LLM_API_KEY"
+  fi
   llm_args=(provider=anthropic apiKey="$CELL_LLM_API_KEY")
   [ -n "${CELL_AGENT_MODEL:-}" ] && llm_args+=(model="$CELL_AGENT_MODEL")
   llm=$(secret_manifest cell-system cell-agent-llm Opaque "${llm_args[@]}")
