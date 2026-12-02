@@ -175,6 +175,14 @@ export function cell(now: number, domain: string): Cell {
     change("paperless-access-2d19", "paperless", "update", "Succeeded", 12 * DAY, { patch: { access: { groups: ["finance"] } }, reason: "Only finance reads the invoices." }),
     change("nextcloud-restore-c0de", "nextcloud", "restore", "Succeeded", 17 * DAY, { restores: "nextcloud-nightly-3", reason: "A folder was removed by mistake.", approval: { required: true, decision: "Approved", by: "anna", at: at(17 * DAY - 2 * MIN) } }),
     change("memos-install-a1f3", "memos", "install", "Succeeded", 24 * DAY),
+    // A busy day: the agents tuned every app at once, so the chart must scale.
+    ...Array.from({ length: 48 }, (_, i) =>
+      change(`tune-${i}`, apps[i % apps.length]!.name, "update", i % 9 === 4 ? "RolledBack" : i % 13 === 7 ? "Rejected" : "Succeeded", 6 * DAY + i * 7 * MIN, {
+        requester: { kind: "Agent", name: "ops" },
+        reason: "Resource limits follow the last week of use.",
+      }),
+    ),
+    ...Array.from({ length: 14 }, (_, i) => change(`restart-${i}`, apps[i % apps.length]!.name, "restart", i === 5 ? "Failed" : "Succeeded", 2 * DAY + 3 * HOUR + i * 11 * MIN, { requester: { kind: "Operator", name: "operator" } })),
   ];
 
   const backups = apps.flatMap((a) =>

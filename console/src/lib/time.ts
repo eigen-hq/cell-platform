@@ -45,8 +45,8 @@ export function byDay<T>(items: T[], at: (x: T) => string, now = Date.now()): { 
   return Array.from(days.values());
 }
 
-/** The last n days up to today, oldest first, each with the items of that day. */
-export function lastDays<T>(items: T[], at: (x: T) => string, n: number, now = Date.now()): { day: string; items: T[] }[] {
+/** The last n days up to today, oldest first, each with the items of that day (key: the local date, as in byDay). */
+export function lastDays<T>(items: T[], at: (x: T) => string, n: number, now = Date.now()): { key: string; day: string; items: T[] }[] {
   const days = new Map<string, T[]>();
   for (const x of items) {
     const key = new Date(at(x)).toDateString();
@@ -55,7 +55,7 @@ export function lastDays<T>(items: T[], at: (x: T) => string, n: number, now = D
   return Array.from({ length: n }, (_, i) => {
     const d = new Date(now);
     d.setDate(d.getDate() - (n - 1 - i));
-    return { day: day(d.toISOString(), now), items: days.get(d.toDateString()) ?? [] };
+    return { key: d.toDateString(), day: day(d.toISOString(), now), items: days.get(d.toDateString()) ?? [] };
   });
 }
 
