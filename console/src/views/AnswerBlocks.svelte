@@ -9,7 +9,7 @@
   import { checkLine, checkState, ended, headline, reading, type Change } from "../lib/change";
   import { cores, mb, type Pod } from "../lib/container";
   import { appState } from "../lib/home";
-  import { lineOf } from "../lib/logtail";
+  import { lineOf, logQuery, yes } from "../lib/logtail";
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import { machineName, textOf } from "../lib/text";
@@ -43,8 +43,6 @@
     onask,
   }: { task: string; blocks: Block[]; title: (app: string) => string; byName: Map<string, App>; onstep: (n: number) => void; onask?: (about: string) => void } = $props();
 
-  // True as the API reads a flag (Go's strconv.ParseBool).
-  const yes = (v?: string) => ["1", "t", "T", "TRUE", "true", "True"].includes(v ?? "");
   // A reading again of what the step read; now drops a chart's end.
   async function read(b: Block, now: boolean): Promise<Got> {
     const r = b.read;
@@ -77,13 +75,7 @@
       case "listPods":
         return { kind: "pods", pods: must(await api.GET("/v0/apps/{name}/pods", path)) };
       case "appLogs": {
-        const query = {
-          ...(p.pod ? { pod: p.pod } : {}),
-          ...(p.container ? { container: p.container } : {}),
-          ...(Number(p.tail) > 0 ? { tail: Number(p.tail) } : {}),
-          ...(yes(p.previous) ? { previous: true } : {}),
-        };
-        const text = textOf(await api.GET("/v0/apps/{name}/logs", { params: { path: { name }, query }, parseAs: "text" }));
+        const text = textOf(await api.GET("/v0/apps/{name}/logs", { params: { path: { name }, query: logQuery(p) }, parseAs: "text" }));
         return { kind: "log", lines: text.split("\n").filter((l, i, all) => l || i < all.length - 1) };
       }
       case "appEvents":
