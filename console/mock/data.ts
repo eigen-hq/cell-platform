@@ -23,6 +23,7 @@ export type Cell = {
   models: S["Models"];
   modelsUsage: S["ModelsUsage"];
   modelsBudget: S["ModelsBudgetView"];
+  modelPrices: S["ModelPriceList"];
   backupTarget: S["BackupTarget"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
@@ -492,6 +493,14 @@ export function cell(now: number, domain: string): Cell {
     },
     models: { configured: true, provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", tokensPerHour: 2_000_000 },
     modelsUsage: { accounts: [{ account: "ops", inputTokens: 412_300, outputTokens: 38_900 }, { account: "packer", inputTokens: 96_100, outputTokens: 21_400 }] },
+    modelPrices: {
+      source: "https://github.com/BerriAI/litellm",
+      commit: "07cea9e2d4a1ef5b7bd9c981be824a7133718280",
+      prices: {
+        anthropic: { "claude-opus-5-5": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 }, "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 } },
+        openai: { "gpt-4o": { input: 2.5, output: 10, cacheRead: 1.25 } },
+      },
+    },
     modelsBudget: {
       currency: "USD",
       monthly: 200,

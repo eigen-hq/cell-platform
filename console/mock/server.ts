@@ -287,6 +287,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.models;
     case "GET models/usage":
       return c.modelsUsage;
+    case "GET models/prices":
+      return c.modelPrices;
     case "GET models/budget":
       return c.modelsBudget;
     case "PUT models/budget": {

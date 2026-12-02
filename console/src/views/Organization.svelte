@@ -21,6 +21,7 @@
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import { resultRow } from "../lib/row";
+  import { prefill } from "../lib/prices";
   import Segmented from "../lib/ui/Segmented.svelte";
   import GroupDrawer, { KINDS, kindHint } from "./GroupDrawer.svelte";
 
@@ -516,6 +517,10 @@
   let budgetNote = $state<{ text: string; bad?: boolean } | null>(null);
   let savingBudget = $state(false);
   let newModel = $state("");
+  // The price list of the release (E-177) fills a price that is empty, never one set.
+  type PriceList = components["schemas"]["ModelPriceList"]["prices"];
+  let priceList = $state<PriceList>();
+  let prefilled = $state<string[]>([]);
   // A dated model name has the price of its base unless it has its own, as the API counts it.
   function basePriced(m: string) {
     const base = /^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$/.exec(m)?.[1];
@@ -524,7 +529,10 @@
   }
   function addPrice() {
     const m = newModel.trim();
-    if (m && !budgetForm.prices[m]) budgetForm.prices[m] = { input: null, output: null };
+    if (m && !budgetForm.prices[m]) {
+      budgetForm.prices[m] = { input: null, output: null };
+      prefilled = [...prefilled, ...prefill({ [m]: budgetForm.prices[m] }, budgetForm.currency, priceList, models?.provider)];
+    }
     newModel = "";
   }
   async function editBudget() {
@@ -537,7 +545,14 @@
     budgetAgents = Object.keys(budgetForm.agents).sort();
     budgetNote = null;
     newModel = "";
+    prefilled = [];
     editingBudget = true;
+    try {
+      priceList = must(await api.GET("/v0/models/prices")).prices;
+      prefilled = prefill(budgetForm.prices, budgetForm.currency, priceList, models?.provider);
+    } catch (err) {
+      budgetNote = { text: msg(err), bad: true };
+    }
     try {
       const names = must(await api.GET("/v0/agents")).map((a) => a.name);
       budgetAgents = [...new Set([...budgetAgents, ...names])].sort();
@@ -1178,7 +1193,8 @@
             <legend>Price of {m}, per million tokens{m === models?.model ? " (in use)" : ""}</legend>
             <label class="field">Input<input type="number" min="0" step="0.001" bind:value={p.input} required={needed || p.output != null} /></label>
             <label class="field">Output<input type="number" min="0" step="0.001" bind:value={p.output} required={needed || p.input != null} /></label>
-            {#if m === models?.model}<small>from the provider's price list; cache reads count at the full input price</small>{/if}
+            {#if prefilled.includes(m)}<small>filled from the price list of this release; check it against your provider</small>
+            {:else if m === models?.model}<small>from the provider's price list; cache reads count at the full input price</small>{/if}
           </fieldset>
         {/each}
         <div class="add-price">

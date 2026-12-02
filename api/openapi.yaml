@@ -661,6 +661,18 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/models/prices:
+    get:
+      operationId: getModelPrices
+      description: |
+        The list price per million tokens of the models of each provider, as
+        of this release (E-177; data from LiteLLM, MIT). The console offers
+        it for a model the admin has not priced; a price set always wins.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The price list., content: {application/json: {schema: {$ref: "#/components/schemas/ModelPriceList"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/models/budget:
     get:
       operationId: getModelsBudget
@@ -2702,6 +2714,27 @@ components:
         properties:
           input: {type: number, minimum: 0}
           output: {type: number, minimum: 0}
+    ModelPriceList:
+      type: object
+      additionalProperties: false
+      required: [source, commit, prices]
+      properties:
+        source: {type: string, description: Where the list comes from.}
+        commit: {type: string, description: The commit of the source the list was taken at.}
+        prices:
+          type: object
+          description: Price per million tokens, by provider, then model name.
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: object
+              additionalProperties: false
+              required: [input, output]
+              properties:
+                input: {type: number, minimum: 0}
+                output: {type: number, minimum: 0}
+                cacheRead: {type: number, minimum: 0}
+                cacheWrite: {type: number, minimum: 0}
     ModelsBudgetView:
       type: object
       additionalProperties: false
