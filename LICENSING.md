@@ -7,9 +7,9 @@ version 3 only** (`AGPL-3.0-only`, full text in [LICENSE](LICENSE)).
 
 "We" in this file and in the [CLA](CLA.md) is the owner of this repository:
 
-> `<legal entity, address and contact for licensing, added before the first publication>`
+> Marcel Heidebrecht. Contact: the [issues of this repository](https://github.com/eigen-hq/eigen-platform/issues).
 
-Copyright (C) 2026 the owner named above.
+Copyright (C) 2026 Marcel Heidebrecht.
 
 ## What the license means for you
 
@@ -37,23 +37,17 @@ Then those people may get the changed source under the AGPL.
 
 **Can we host the platform for others?**
 Yes. Unchanged, point your users to this repository. Changed, offer them
-your changed source as the AGPL describes, or take a commercial license.
+your changed source as the AGPL describes.
 
-**We want none of these obligations.**
-Take a commercial license, see below.
-
-## Commercial license
-
-For companies that cannot use AGPL software, or that want to offer a
-changed platform to others without publishing their changes, we offer the
-platform under a commercial license. The terms are agreed per customer.
-Contact us at the address under "Who we are".
+**Is there a commercial license?**
+No. The platform is offered only under the AGPL.
 
 ## Contributions
 
 We accept contributions under our [Contributor License Agreement](CLA.md).
-It lets us offer the platform under the AGPL and under commercial licenses;
-you keep the copyright in your work. How to agree to it:
+We offer the platform only under the AGPL. The CLA also allows other terms,
+so the platform as a whole stays licensable by one owner if that ever
+changes; you keep the copyright in your work. How to agree to it:
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Third-party components
