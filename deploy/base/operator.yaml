@@ -164,6 +164,11 @@ rules:
     resources: [deployments]
     resourceNames: [backup-gateway]
     verbs: [patch]
+  # The open model in the cell (E-211), removed when another provider is set.
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [cell-llm]
+    verbs: [delete]
   # cell-agent-<name>, applied server-side: RBAC cannot match a name
   # prefix. It opens nothing new: the Jobs above can already run any
   # service account of the namespace.
@@ -430,6 +435,9 @@ spec:
             # The cache of every app that declares needs.cache.
             - name: VALKEY_IMAGE
               value: valkey/valkey:${VALKEY_VERSION}
+            # The open model in the cell (E-211), while it is the provider.
+            - name: LLM_IMAGE
+              value: ghcr.io/ggml-org/llama.cpp:server-${LLAMA_CPP_VERSION}
             # Fetch and build Jobs (E-188): git and BuildKit, Railpack's
             # planner and frontend, the platform image for moving sources
             # and images, and the builder's account in the cell's registry.

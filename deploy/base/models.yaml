@@ -91,3 +91,49 @@ spec:
               app.kubernetes.io/name: cell-api
       ports:
         - port: 15020
+---
+# The open model in the cell (E-211): the operator runs Deployment cell-llm
+# while it is the provider. Its cache holds the model's file (2.5 GB), kept
+# when another provider is set; it takes space only once the model ran.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cell-llm
+  namespace: cell-system
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 4Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cell-llm
+  namespace: cell-system
+spec:
+  selector:
+    app.kubernetes.io/name: cell-llm
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# Only the model gateway reaches it, which checks each key.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cell-llm
+  namespace: cell-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cell-llm
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-models
+      ports:
+        - port: 8080

@@ -159,8 +159,9 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if p.APIKey == "" && p.Provider == cell.ProviderAnthropic && (!keep || !before.Configured) {
 		return errorf(http.StatusBadRequest, "apiKey: the provider's key")
 	}
-	// A kept key was checked when it was set; a new one is checked now.
-	if !keep {
+	// A kept key was checked when it was set; a new one is checked now. The
+	// open model in the cell has none and starts once it is set.
+	if !keep && p.Provider != cell.ProviderCell {
 		check := s.CheckModels
 		if check == nil {
 			check = checkModels

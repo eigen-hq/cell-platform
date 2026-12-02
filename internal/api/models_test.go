@@ -97,6 +97,32 @@ func TestSetModels(t *testing.T) {
 	if d := settings(); d["apiKey"] != nil || string(d["baseUrl"]) != "http://llm.app-models.svc/v1" {
 		t.Errorf("another provider's key stays: %v", d)
 	}
+
+	// The open model in the cell (E-211) takes no address, key or other
+	// model, and nothing to check.
+	for _, req := range []map[string]any{{"provider": "cell", "apiKey": "k"}, {"provider": "cell", "baseUrl": "http://x/v1"}, {"provider": "cell", "model": "qwen3"}} {
+		if code, _ := h.do("PUT", "/v0/models", "admin", req); code != 400 {
+			t.Errorf("%v: %d", req, code)
+		}
+	}
+	checks = 0
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 200 || checks != 0 || field(body, "model") != cell.OpenModel {
+		t.Errorf("cell: %d %v, %d checks", code, body, checks)
+	}
+	if d := settings(); string(d["provider"]) != "cell" || d["apiKey"] != nil || d["baseUrl"] != nil {
+		t.Errorf("cell settings %v", d)
+	}
+	// Its agents take no model of their own.
+	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"cell","model":"qwen3-4b-instruct-2507"}`, cell.ModelsVersionKey: secret().ResourceVersion}
+	if err := h.kube.Update(ctx, status); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "qwen3"}); code != 400 || !strings.Contains(field(body, "error").(string), "open model") {
+		t.Errorf("own model under cell: %d %v", code, body)
+	}
+	if _, ok := (Budget{}).price(cell.OpenModel); !ok {
+		t.Error("the open model has no price")
+	}
 }
 
 // The check lists models where the gateway sends: the Anthropic API under
