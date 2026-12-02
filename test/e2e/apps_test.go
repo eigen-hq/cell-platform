@@ -94,7 +94,7 @@ var referenceApps = []referenceApp{
 }
 
 // Through the API: every reference app passes the same test.
-// Installing it from the catalog makes it reachable under its subdomain
+// Installing it from its manifest makes it reachable under its subdomain
 // with single sign-on, deleting its pods heals by itself, and removing it
 // keeps the data so a reinstall picks it up.
 func TestReferenceApps(t *testing.T) {
@@ -262,14 +262,27 @@ func wantData(app *cellv1.App) bool {
 	return app.Spec.Needs.Database != nil || len(app.Spec.Needs.Volumes) > 0 || app.Spec.Source.Helm != nil
 }
 
-func loadManifest(t *testing.T, name string) *cellv1.App {
+// refManifest is the manifest of the reference app name (test/apps).
+func refManifest(t *testing.T, name string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(repoRoot(), "catalog", name, "manifest.yaml"))
+	data, err := os.ReadFile(filepath.Join(repoRoot(), "test", "apps", name, "manifest.yaml"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return data
+}
+
+// refApp is the install request for the reference app ref, with the other
+// fields of the request.
+func refApp(t *testing.T, ref string, req map[string]any) map[string]any {
+	req["manifestYaml"] = string(refManifest(t, ref))
+	return req
+}
+
+func loadManifest(t *testing.T, name string) *cellv1.App {
+	t.Helper()
 	var app cellv1.App
-	if err := yaml.UnmarshalStrict(data, &app); err != nil {
+	if err := yaml.UnmarshalStrict(refManifest(t, name), &app); err != nil {
 		t.Fatal(err)
 	}
 	return &app

@@ -36,7 +36,8 @@ You call the API with a token from the identity service. An admin (group `cell-a
 curl -d grant_type=client_credentials -d client_id=cell-api -d username=akadmin \
      -d password=<app password> -d 'scope=openid profile' https://auth.cell.localhost/application/o/token/
 curl -H 'Authorization: Bearer <access_token>' https://api.cell.localhost/v0/apps
-curl -H 'Authorization: Bearer <access_token>' -d '{"catalog":"forgejo"}' https://api.cell.localhost/v0/apps
+jq -n --rawfile m test/apps/forgejo/manifest.yaml '{manifestYaml: $m}' |
+  curl -H 'Authorization: Bearer <access_token>' -d @- https://api.cell.localhost/v0/apps
 curl -H 'Authorization: Bearer <access_token>' -X POST https://api.cell.localhost/v0/changes/<name>/approve
 ```
 
@@ -65,9 +66,10 @@ cmd/         Entry points: operator, api, agent, cellctl, bridge
 api/         CRD types (Go) and the API contract (openapi.yaml)
 internal/    Controllers, API server, ops agent, clients for platform services
 console/     Console of the cell (Svelte), served by the API
-catalog/     App manifests, one folder per app
+catalog/     App manifests, one folder per app; empty until curated (E-202)
 deploy/      Cell bootstrap: k3s and base services
 test/e2e/    End-to-end tests against a local cell
+test/apps/   Reference apps the tests install
 docs/        These documents
 ```
 

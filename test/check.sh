@@ -15,7 +15,7 @@ step() { printf '== %s\n' "$*"; }
 
 if [ -z "$CODE" ]; then echo "check: nothing but docs changed, nothing to run"; exit 0; fi
 
-if has '\.go$|^go\.(mod|sum)$|^(api|catalog|cmd|deploy|internal|test/e2e)/'; then
+if has '\.go$|^go\.(mod|sum)$|^(api|catalog|cmd|deploy|internal|test/e2e|test/apps)/'; then
   GOFILES=$(grep -E '\.go$' <<<"$CODE" | while read -r f; do [ -f "$f" ] && echo "$f"; done || true)
   if [ -n "$GOFILES" ]; then
     step gofmt
