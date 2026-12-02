@@ -4,7 +4,7 @@ What the platform can do today and how it is verified. One line per capability: 
 
 ## Overview
 
-- Last updated: 2026-12-01
+- Last updated: 2026-12-02
 - `make demo` runs the target demo against the local cell (steps 2 to 6, each an end-to-end test with a log); step 1 on a fresh VM is `make vm-test`
 - Open questions are in `decisions.md`
 
@@ -64,7 +64,7 @@ Status 2026-11-24:
 | Server installation | `make vm-test`, first machine | 47 s VM start, 438 s to the login page; second run changes nothing |
 | Resources | `kubectl top` after 60 s idle | server 3.6 GiB, agent 0.8 GiB |
 | API and key | `make test`, `TestNodes`, `TestJoin` against `api/openapi.yaml`, policy `cell-api-join-keys` | passed |
-| Full `make e2e` on two machines (2026-11-27) | test cell (Hetzner 4 vCPU/8 GiB server, ARM agent, ACME certificates), three runs | passed; `TestCellCAConstraints` skips with public certificates |
+| Full `make e2e` on two machines (2026-11-27, again 2026-12-02 on main 755ecc9) | test cell (Hetzner 4 vCPU/8 GiB server, ARM agent, ACME certificates, a live Ops agent) | passed; `TestCellCAConstraints` skips with public certificates; on 2026-12-02 `TestMCPGateway` lost its task to the live Ops agent and passed once it paused Ops like the other agent tests |
 | Own address for 80/443 (E-53) | Ubuntu VM (Lima), `install.sh`, `node.sh` | passed (2026-11-25); not yet: full `make vm-test` (daily run) |
 
 ### App manifest and operator
@@ -191,8 +191,8 @@ Status 2026-11-20: agentgateway as MCP gateway (E-36), field `mcp`, Memos first.
 | Access rules | `make test`, `TestGatewayConfig` | passed |
 | Memory | gateway idle, local cell | 11 MiB |
 | Short-lived tokens (E-74) | `go test ./internal/authentik` `TestEnsureAPIClientTokenValidity`; `TestMCPGateway` | unit test passed; not yet: token lifetime and the installer rerun on an existing provider (daily run) |
-| Tools per agent: app tools through the API (E-143, E-144) | `go test ./internal/api -run AppTools`; `make e2e`, `TestMCPGateway` | passed locally, e2e not yet: daily run |
-| Your own assistant over MCP (E-140 to E-142) | `go test ./internal/controller -run 'GatewayConfig|AssistantContract'`; `go test ./internal/api -run Assistant`; `make e2e`, `TestMCPGateway` | passed locally, e2e not yet: daily run |
+| Tools per agent: app tools through the API (E-143, E-144) | `go test ./internal/api -run AppTools`; `make e2e`, `TestMCPGateway` | passed locally and on the test cell (2026-12-02) |
+| Your own assistant over MCP (E-140 to E-142) | `go test ./internal/controller -run 'GatewayConfig|AssistantContract'`; `go test ./internal/api -run Assistant`; `make e2e`, `TestMCPGateway`; on the test cell (2026-12-02) a call without a token or with a bad one gets 401 naming the resource metadata, which answers 200 | passed locally and on the test cell (2026-12-02) |
 
 ### Console
 
