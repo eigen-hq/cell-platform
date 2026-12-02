@@ -14,7 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // An admin sets the provider; a kept key stays, another provider's goes.

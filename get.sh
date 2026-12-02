@@ -22,7 +22,7 @@ set -euo pipefail
 # Read as a whole before running: a download cut short runs nothing.
 {
 cell_get() {
-repo=${CELL_REPO:-eigen-hq/cell-platform}
+repo=${CELL_REPO:-eigen-hq/eigen-platform}
 dir=/opt/cell
 log=/var/log/cell-install.log
 settings=/etc/cell/install.env

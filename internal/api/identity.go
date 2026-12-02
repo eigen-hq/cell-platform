@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/authentik"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
 )
 
 // Users and groups live in the identity; the API passes them through. An

@@ -11,8 +11,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // Mail is taken only after its check passes; an invite mails the link once

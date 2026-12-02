@@ -18,7 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/yaml"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
 
 // loadNamed creates the objects of a manifest in base/ with the given names:

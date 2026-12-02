@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/eigen-hq/cell-platform/internal/store"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // Notes keeps what agents and admins want later tasks to know (E-105), in

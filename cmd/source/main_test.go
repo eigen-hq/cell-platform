@@ -19,7 +19,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/eigen-hq/cell-platform/internal/oci"
+	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
 // fake is the part of the distribution API the commands use.

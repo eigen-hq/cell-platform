@@ -21,9 +21,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/agent"
-	"github.com/eigen-hq/cell-platform/internal/agent/agenttest"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/agent"
+	"github.com/eigen-hq/eigen-platform/internal/agent/agenttest"
 )
 
 // cellAgent is agent name of the cell with its account and a scripted

@@ -32,7 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
 
 // The tests below play CloudNativePG (database backups, recovery) and the

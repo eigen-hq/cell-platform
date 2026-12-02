@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/eigen-hq/cell-platform/internal/agent"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/agent"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 func main() {

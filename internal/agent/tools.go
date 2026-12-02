@@ -17,7 +17,7 @@ import (
 
 	"sigs.k8s.io/yaml"
 
-	apidoc "github.com/eigen-hq/cell-platform/api"
+	apidoc "github.com/eigen-hq/eigen-platform/api"
 )
 
 // maxResult caps what one tool call hands the model.

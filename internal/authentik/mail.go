@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // System mail and invites (E-79). The cell sends mail through an SMTP
