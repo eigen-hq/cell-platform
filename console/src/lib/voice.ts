@@ -4,8 +4,8 @@
 // the person speaks (E-168): the recording is written down again and again
 // while it grows, and a sentence written the same twice is done. The level
 // of the same microphone feeds the fog around the box.
-import { api, must } from "./api/client";
-import { Agreement, RATE, wav } from "./dictation";
+import { api, must } from "./api/client.ts";
+import { Agreement, RATE, wav } from "./dictation.ts";
 
 /** The browser can hear the microphone. */
 export const canSpeak = "mediaDevices" in navigator && "MediaRecorder" in globalThis;
@@ -135,8 +135,8 @@ export async function listen(
       return finish(upload.signal.aborted ? undefined : `Speech input failed: ${err instanceof Error ? err.message : err}`);
     } finally {
       busy = false;
+      void pump(); // a stop during this pass found it busy
     }
-    void pump();
   };
   const stop = () => {
     if (stopped || ended) return;
