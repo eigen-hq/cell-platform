@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,13 +74,16 @@ type task struct {
 	Assignee  string    `json:"assignee"`
 	CreatedAt time.Time `json:"createdAt"`
 	Effort    string    `json:"effort"`
+	// Attachments are the files the person sent with the task (E-209).
+	Attachments []file `json:"attachments"`
 	// Parent is the task whose agent asked for this one (E-165).
 	Parent string `json:"parent"`
 	// Reply is a person's reply to the agent's answer or question: the
 	// agent goes on from the task's transcript (E-99).
 	Reply *struct {
-		By   string `json:"by"`
-		Text string `json:"text"`
+		By          string `json:"by"`
+		Text        string `json:"text"`
+		Attachments []file `json:"attachments"`
 	} `json:"reply"`
 	// Notes are what agents and people kept from earlier tasks (E-105);
 	// only the claim's answer has them.
@@ -545,6 +549,9 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		return failed(err.Error())
 	}
 	msgs := append([]message{{Role: "system", Text: prompt}}, said...)
+	if err := a.load(ctx, t.Name, msgs); err != nil {
+		return failed("files: " + err.Error())
+	}
 	// A run taken up again after a restart (E-184) goes on where it
 	// stopped: with the calls of its last turn that have no output yet,
 	// or with the end that turn's outputs make.
@@ -735,7 +742,7 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 		return messagesOf(said), turns(messagesOf(said[from:])), nil
 	}
 	if t.Reply == nil {
-		first := message{Role: "user", Text: brief(t)}
+		first := message{Role: "user", Text: brief(t), Files: t.Attachments}
 		return []message{first}, 0, tr.add(ctx, first)
 	}
 	if len(said) == 0 {
@@ -764,8 +771,38 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 	if t.Parent != "" && strings.HasPrefix(t.Reply.By, "cell-agent-") {
 		text = fmt.Sprintf("The agent of task %s answers, not a person:\n\n%s", t.Parent, text)
 	}
-	more = append(more, message{Role: "user", Name: t.Reply.By, Text: text})
+	more = append(more, message{Role: "user", Name: t.Reply.By, Text: text, Files: t.Reply.Attachments})
 	return append(msgs, more...), 0, tr.add(ctx, more...)
+}
+
+// load reads the files of msgs from the API, each once (E-209); a file no
+// longer kept stays empty.
+// ponytail: every file of a task stays in memory while it runs, at most
+// 10 MiB, 13 as data URLs; the agent's memory limit allows for a few.
+func (a *Agent) load(ctx context.Context, task string, msgs []message) error {
+	read := map[string]string{}
+	for _, m := range msgs {
+		for i := range m.Files {
+			f := &m.Files[i]
+			if d, ok := read[f.ID]; ok {
+				f.data = d
+				continue
+			}
+			code, body, err := a.API.Do(ctx, http.MethodGet, "/v0/tasks/"+url.PathEscape(task)+"/attachments/"+url.PathEscape(f.ID), "", nil)
+			switch {
+			case err != nil:
+				return fmt.Errorf("%s: %w", f.Name, err)
+			case code == http.StatusOK && f.MediaType == "text/plain":
+				f.data = string(body)
+			case code == http.StatusOK:
+				f.data = "data:" + f.MediaType + ";base64," + base64.StdEncoding.EncodeToString(body)
+			case code != http.StatusNotFound:
+				return fmt.Errorf("%s: HTTP %d: %s", f.Name, code, body)
+			}
+			read[f.ID] = f.data
+		}
+	}
+	return nil
 }
 
 // unreason leaves the reasoning out of msgs and tells whether there was any.

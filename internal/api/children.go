@@ -51,7 +51,7 @@ func (s *Server) askAgent(w http.ResponseWriter, r *http.Request, c *Caller) err
 	if body.TaskID != "" {
 		// Only a question: a follow-up would restart a child a person
 		// stopped, past maxChildren.
-		t, err := s.reply(ctx, c, body.TaskID, body.Text, func(t *cellv1.Task) error {
+		t, err := s.reply(ctx, c, body.TaskID, body.Text, nil, func(t *cellv1.Task) error {
 			if t.Spec.Parent != parent.Name || t.Spec.Agent != r.PathValue("name") {
 				return errorf(http.StatusNotFound, "no task %q of agent %s asked for in this task", t.Name, r.PathValue("name"))
 			}

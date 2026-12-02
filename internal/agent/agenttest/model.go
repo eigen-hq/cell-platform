@@ -56,6 +56,9 @@ type Conversation struct {
 	Effort string
 	// Model is the model the agent asked for.
 	Model string
+	// Files are the images and documents of the user messages, in order:
+	// an image's URL, a document's "name: data URL" (E-209).
+	Files []string
 }
 
 // stepped is the step number before a tool result, after "ERROR " for an
@@ -153,7 +156,7 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 	// after it.
 	open := map[string]bool{}
 	for i, msg := range req.Messages {
-		text, err := content(msg.Content)
+		text, files, err := content(msg.Content)
 		if err != nil {
 			return nil, fmt.Errorf("message %d: %w", i, err)
 		}
@@ -176,6 +179,7 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 				open[call.ID] = true
 			}
 		case "user":
+			c.Files = append(c.Files, files...)
 			if c.Task == "" {
 				c.Task = text
 			} else {
@@ -237,23 +241,42 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 	}, nil
 }
 
-// content is a message's text: a string, or the text of its parts.
-func content(raw json.RawMessage) (string, error) {
+// content is a message's text: a string, or the text of its parts; and
+// its images and documents, as Conversation.Files has them.
+func content(raw json.RawMessage) (string, []string, error) {
 	if len(raw) == 0 || string(raw) == "null" {
-		return "", nil
+		return "", nil, nil
 	}
 	var s string
 	if json.Unmarshal(raw, &s) == nil {
-		return s, nil
+		return s, nil, nil
 	}
 	var parts []struct {
-		Text string `json:"text"`
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		ImageURL struct {
+			URL string `json:"url"`
+		} `json:"image_url"`
+		File struct {
+			Filename string `json:"filename"`
+			FileData string `json:"file_data"`
+		} `json:"file"`
 	}
 	if err := json.Unmarshal(raw, &parts); err != nil {
-		return "", err
+		return "", nil, err
 	}
+	var files []string
 	for _, p := range parts {
-		s += p.Text
+		switch p.Type {
+		case "text":
+			s += p.Text
+		case "image_url":
+			files = append(files, p.ImageURL.URL)
+		case "file":
+			files = append(files, p.File.Filename+": "+p.File.FileData)
+		default:
+			return "", nil, fmt.Errorf("a part of type %q", p.Type)
+		}
 	}
-	return s, nil
+	return s, files, nil
 }
