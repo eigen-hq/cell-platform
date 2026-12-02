@@ -408,6 +408,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
         reply: null,
         stopped: null,
         steps: [{ at: now, call: "GET /v0/apps" }],
+        attempt: 0,
       };
       c.tasks.unshift(task);
       tell({ type: "ADDED", kind: "Task", name: task.name, phase: task.phase });

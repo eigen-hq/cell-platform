@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,30 @@ const TaskHeader = "X-Cell-Task"
 // StepHeader is the number of the step the API recorded a call as
 // (internal/api.StepHeader).
 const StepHeader = "X-Cell-Step"
+
+// CallHeader names a tool call by its place in the task's transcript, so
+// the API runs a change once though the agent restarts (internal/api.
+// CallHeader, E-184).
+const CallHeader = "X-Cell-Call"
+
+// AttemptHeader carries the claim the agent runs a task under
+// (internal/api.AttemptHeader, E-184).
+const AttemptHeader = "X-Cell-Attempt"
+
+type callKey struct{}
+
+type attemptKey struct{}
+
+// withAttempt sends the claim attempt with the API calls made with ctx.
+func withAttempt(ctx context.Context, attempt int) context.Context {
+	return context.WithValue(ctx, attemptKey{}, strconv.Itoa(attempt))
+}
+
+// withCall names the API calls made with ctx as the tool call at position
+// at of the task's transcript.
+func withCall(ctx context.Context, at int) context.Context {
+	return context.WithValue(ctx, callKey{}, strconv.Itoa(at))
+}
 
 // API is the platform API as the agent's account sees it. The account logs
 // in with username and app password (client credentials grant).
@@ -153,8 +178,14 @@ func (c *API) do(ctx context.Context, method, path, task string, in any) (int, [
 		if in != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
+		if a, ok := ctx.Value(attemptKey{}).(string); ok {
+			req.Header.Set(AttemptHeader, a)
+		}
 		if task != "" {
 			req.Header.Set(TaskHeader, task)
+			if k, ok := ctx.Value(callKey{}).(string); ok {
+				req.Header.Set(CallHeader, k)
+			}
 		}
 		resp, err := c.HTTP.Do(req)
 		if err != nil {

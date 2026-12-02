@@ -239,6 +239,10 @@ func TestDiagnose(t *testing.T) {
 		"reasoning:sig-3", "message:assistant"}; !slices.Equal(got, want) {
 		t.Errorf("transcript %q, want %q", got, want)
 	}
+	// The change call is keyed by the place of its item (E-184); reads are not.
+	if i := len(got.Status.Steps) - 1; i != 3 || got.Status.Steps[i].Key != "10" || got.Status.Steps[0].Key != "" {
+		t.Errorf("step keys %+v", got.Status.Steps)
+	}
 }
 
 // Scenario B: the agent packages a Compose file; the API refuses its
@@ -398,7 +402,9 @@ func TestTranscriptPosts(t *testing.T) {
 }
 
 // A task the model cannot finish fails with the reason, and a restarted
-// agent ends the tasks it left running.
+// agent ends the tasks it left running that it cannot take up again: one
+// claimed before the API kept where its run starts, one taken up again
+// too often (E-184).
 func TestFailures(t *testing.T) {
 	stuck := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
 		Spec:   cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
@@ -407,14 +413,18 @@ func TestFailures(t *testing.T) {
 	others.Name, others.Status.Assignee = "board-diagnose-2", "other-agent"
 	pending := stuck.DeepCopy()
 	pending.Name, pending.Status = "board-diagnose-3", cellv1.TaskStatus{}
+	looped := stuck.DeepCopy()
+	looped.Name, looped.Status.From, looped.Status.Attempts = "board-diagnose-4", new(int32), 3
 	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
 		return agenttest.Turn{}, nil // empty answer: stops without text
-	}, stuck, others, pending)
-	if err := c.agent.abandon(context.Background()); err != nil {
+	}, stuck, others, pending, looped)
+	if err := c.agent.resume(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Phase != cellv1.RunFailed || !strings.Contains(got.Status.Result, "interrupted") {
-		t.Errorf("own running task %+v", got.Status)
+	for _, name := range []string{"board-diagnose-1", "board-diagnose-4"} {
+		if got, _ := c.task(t, name); got.Status.Phase != cellv1.RunFailed || !strings.Contains(got.Status.Result, "interrupted") {
+			t.Errorf("own running task %s %+v", name, got.Status)
+		}
 	}
 	if got, _ := c.task(t, "board-diagnose-2"); got.Status.Phase != cellv1.RunRunning {
 		t.Errorf("another agent's task %+v", got.Status)
@@ -500,12 +510,13 @@ func TestTasksAtOnce(t *testing.T) {
 }
 
 // The API claims a task for the agent, but the answer gets lost: the
-// agent ends the task on its next poll instead of leaving it running.
+// agent takes the task up again on its next poll (E-184) instead of
+// leaving it running.
 func TestLostClaim(t *testing.T) {
 	pending := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
 		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
 	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
-		return agenttest.Turn{}, errors.New("the model must not run")
+		return agenttest.Turn{Text: "Done."}, nil
 	}, pending)
 	target, err := url.Parse(c.agent.API.URL)
 	if err != nil {
@@ -537,7 +548,7 @@ func TestLostClaim(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		got, _ := c.task(t, "board-diagnose-1")
-		if got.Status.Phase == cellv1.RunFailed && strings.Contains(got.Status.Result, "interrupted") {
+		if got.Status.Phase == cellv1.RunSucceeded && got.Status.Result == "Done." && got.Status.Attempts == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -920,6 +931,369 @@ func TestReplyAfterRestart(t *testing.T) {
 	}
 	if got, _ := c.task(t, "board-ask-2"); got.Status.Phase != cellv1.RunPending {
 		t.Errorf("another agent's task %+v", got.Status)
+	}
+}
+
+// An agent that restarts takes its run up again where it stopped (E-184):
+// a change call whose output it did not record runs again under its place
+// in the transcript, and the API, which ran it before the restart, refuses
+// it; a turn that asked twice, with one output recorded, asks the second
+// question again and ends the task waiting, with no model call.
+func TestResume(t *testing.T) {
+	update := askTask("Update board.")
+	update.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
+	asked := askTask("Update board.")
+	asked.Name, asked.Status = "board-ask-2", *update.Status.DeepCopy()
+	var calls atomic.Int32
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		if conv.Task != "Task board-ask-1: update board." {
+			return agenttest.Turn{}, fmt.Errorf("the model runs for %q", conv.Task)
+		}
+		if calls.Add(1) > 1 {
+			return agenttest.Turn{}, errors.New("a second model call")
+		}
+		if err := want(conv.Turn == 1 && len(conv.Results) == 1 && strings.HasPrefix(conv.Results[0], "ERROR HTTP 409: ") &&
+			strings.Contains(conv.Results[0], "already ran as step 1 (HTTP 202)"), "turn %d, results %q", conv.Turn, conv.Results); err != nil {
+			return agenttest.Turn{}, err
+		}
+		return agenttest.Turn{Text: "Done."}, nil
+	}, board.DeepCopy(), update, &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}, MaxTasks: 2}})
+	// What each run recorded before the agent stopped: the brief and a turn
+	// with calls.
+	record := func(task string, turn ...item) {
+		t.Helper()
+		var raw []json.RawMessage
+		its := append([]item{{Type: "message", Role: "user", Parts: []part{{MediaType: "text/plain", Text: "Task " + task + ": update board."}}},
+			{Type: "reasoning", Text: "thinking on turn 0", Signature: "sig-0"}}, turn...)
+		for _, it := range its {
+			b, err := json.Marshal(it)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw = append(raw, b)
+		}
+		if err := c.items.Append(context.Background(), "uid-"+task, 0, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	record("board-ask-1", item{Type: "function_call", CallID: "call_x", Name: "updateApp", Arguments: `{"name":"board","patch":{"version":"2.0"},"reason":"news"}`})
+	// The agent dies as it records the change's output.
+	target, err := url.Parse(c.agent.API.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v0/tasks/board-ask-1/items" {
+			cancel()
+			return
+		}
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	c.agent.API.URL = proxy.URL
+	if err := c.agent.resume(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	if got, steps := c.task(t, "board-ask-1"); got.Status.Phase != cellv1.RunRunning || len(c.changes(t)) != 1 || len(steps) != 1 || got.Status.Steps[0].Key != "2" {
+		t.Fatalf("after the first run: task %+v, %d changes", got.Status, len(c.changes(t)))
+	}
+	// The agent starts again, with another task it ran: its outputs went
+	// in two posts, and it stopped between them.
+	if err := c.kube.Create(context.Background(), asked); err != nil {
+		t.Fatal(err)
+	}
+	asked.Status = *update.Status.DeepCopy()
+	if err := c.kube.Status().Update(context.Background(), asked); err != nil {
+		t.Fatal(err)
+	}
+	record("board-ask-2", item{Type: "function_call", CallID: "call_a", Name: "ask", Arguments: `{"question":"Which version?"}`},
+		item{Type: "function_call", CallID: "call_b", Name: "ask", Arguments: `{"question":"When?"}`},
+		item{Type: "function_call_output", CallID: "call_a", Output: "Asked; the reply comes as the next message."})
+	c.agent.API.URL = target.String()
+	c.agent.mine = nil // a new process
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	got, steps := c.task(t, "board-ask-1")
+	if got.Status.Phase != cellv1.RunSucceeded || got.Status.Result != "Done." || got.Status.Attempts != 2 || len(steps) != 1 || len(c.changes(t)) != 1 {
+		t.Errorf("task %+v, steps %q, %d changes", got.Status, steps, len(c.changes(t)))
+	}
+	if got := c.transcript(t, "board-ask-1"); !slices.Equal(got[3:], []string{"function_call_output:call_x", "reasoning:sig-1", "message:assistant"}) {
+		t.Errorf("transcript %q", got)
+	}
+	if got, _ := c.task(t, "board-ask-2"); got.Status.Phase != cellv1.RunWaitingForInput || got.Status.Result != "Which version?\n\nWhen?" {
+		t.Errorf("task that asked %+v", got.Status)
+	}
+	if got := c.transcript(t, "board-ask-2"); !slices.Equal(got[4:], []string{"function_call_output:call_a", "function_call_output:call_b"}) {
+		t.Errorf("transcript of the task that asked %q", got)
+	}
+}
+
+// A restarted agent takes up only as many runs as its Agent's limit
+// allows; the others wait for a free slot (E-184).
+func TestResumeUpToTheLimit(t *testing.T) {
+	var objs []client.Object
+	for _, name := range []string{"board-ask-1", "board-ask-2"} {
+		tk := askTask("Update board.")
+		tk.Name, tk.Status = name, cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
+		objs = append(objs, tk)
+	}
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		return agenttest.Turn{Text: "Done."}, nil
+	}, objs...)
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	one, _ := c.task(t, "board-ask-1")
+	two, _ := c.task(t, "board-ask-2")
+	if one.Status.Attempts+two.Status.Attempts != 1 || one.Status.Phase == two.Status.Phase {
+		t.Errorf("tasks %+v and %+v", one.Status, two.Status)
+	}
+	// The next look takes up the one that waited.
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	one, _ = c.task(t, "board-ask-1")
+	two, _ = c.task(t, "board-ask-2")
+	if one.Status.Phase != cellv1.RunSucceeded || two.Status.Phase != cellv1.RunSucceeded {
+		t.Errorf("after the next look: tasks %+v and %+v", one.Status, two.Status)
+	}
+}
+
+// A run taken up again keeps the model calls it made before the restart,
+// cut turns too: it gets no more than its effort allows (E-184).
+func TestResumeKeepsItsModelCalls(t *testing.T) {
+	tk := askTask("Which version runs?")
+	tk.Spec.Effort = "low"
+	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
+	called := false
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		called = true
+		return agenttest.Turn{Text: "Done."}, nil
+	}, board.DeepCopy(), tk)
+	its := []item{{Type: "message", Role: "user", Parts: []part{{MediaType: "text/plain", Text: "Which version runs?"}}}}
+	for i := range 14 {
+		id := fmt.Sprintf("call_%d", i)
+		its = append(its, item{Type: "function_call", CallID: id, Name: "getApp", Arguments: `{"name":"board"}`}, item{Type: "function_call_output", CallID: id, Output: "{}"})
+		if i == 6 {
+			its = append(its, item{Type: "message", Role: "user", Parts: []part{{MediaType: "text/plain", Text: fmt.Sprintf(cutNote, "length")}}})
+		}
+	}
+	var raw []json.RawMessage
+	for _, it := range its {
+		b, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b)
+	}
+	if err := c.items.Append(context.Background(), "uid-"+tk.Name, 0, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	got, _ := c.task(t, tk.Name)
+	if called || got.Status.Phase != cellv1.RunFailed || !strings.Contains(got.Status.Result, "stopped before an answer (15 model calls at low effort)") {
+		t.Errorf("model called: %v, task %+v", called, got.Status)
+	}
+}
+
+// A run taken up again right after a cut turn ends at the next cut, as it
+// would have without the restart (E-184).
+func TestResumeAfterACut(t *testing.T) {
+	tk := askTask("Which version runs?")
+	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
+	calls := 0
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		calls++
+		return agenttest.Turn{Text: "half", Finish: "length"}, nil
+	}, tk)
+	var raw []json.RawMessage
+	for _, text := range []string{"Which version runs?", fmt.Sprintf(cutNote, "length")} {
+		b, err := json.Marshal(item{Type: "message", Role: "user", Parts: []part{{MediaType: "text/plain", Text: text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b)
+	}
+	if err := c.items.Append(context.Background(), "uid-"+tk.Name, 0, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	got, _ := c.task(t, tk.Name)
+	if calls != 1 || got.Status.Phase != cellv1.RunFailed || !strings.Contains(got.Status.Result, "twice in a row") {
+		t.Errorf("%d model calls, task %+v", calls, got.Status)
+	}
+}
+
+// Past its first look, a process takes up again only the runs it knows
+// are its own (E-184): not one a newer process took up, nor one another
+// process claimed, but one whose claim answer it lost.
+func TestResumeOnlyItsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		mine  map[string][2]int
+		calls int
+	}{{map[string][2]int{"board-ask-1": {0, 0}}, 0}, {map[string][2]int{}, 0}, {map[string][2]int{"board-ask-1": {0, 1}}, 1}} {
+		tk := askTask("Which version runs?")
+		tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32), Attempts: 1}
+		calls := 0
+		c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+			calls++
+			return agenttest.Turn{Text: "1.0"}, nil
+		}, tk)
+		c.agent.mine = tc.mine
+		if err := c.agent.resume(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+		c.agent.wg.Wait()
+		if calls != tc.calls {
+			t.Errorf("known %v: %d model calls, want %d", tc.mine, calls, tc.calls)
+		}
+	}
+}
+
+// A task another process claimed after this one's first look, which found
+// none running, is not this one's to take up (E-184).
+func TestResumeAfterAnEmptyLook(t *testing.T) {
+	tk := askTask("Which version runs?")
+	calls := 0
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		calls++
+		return agenttest.Turn{Text: "1.0"}, nil
+	}, tk)
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.task(t, tk.Name)
+	got.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
+	if err := c.kube.Status().Update(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	if calls != 0 {
+		t.Errorf("%d model calls on a task another process claimed", calls)
+	}
+}
+
+// A claim to take a run up again that the API answers with 503 is tried
+// again at the same attempt, and not at all once another process took the
+// run up (E-184).
+func TestResumeAfterBusyClaim(t *testing.T) {
+	tk := askTask("Which version runs?")
+	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		return agenttest.Turn{Text: "1.0"}, nil
+	}, tk)
+	target, err := url.Parse(c.agent.API.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/claim") {
+			claims.Add(1)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	c.agent.API.URL = proxy.URL
+	if err := c.agent.resume(context.Background(), nil); err == nil || c.agent.mine[tk.Name] != [2]int{0, 0} {
+		t.Fatalf("busy claim: %v, known %v", err, c.agent.mine)
+	}
+	got, _ := c.task(t, tk.Name)
+	got.Status.Attempts = 1
+	if err := c.kube.Status().Update(context.Background(), got); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.agent.resume(context.Background(), nil); err != nil || claims.Load() != 1 {
+		t.Errorf("after another process took the run up: %v, %d claims", err, claims.Load())
+	}
+}
+
+// A claim to take a run up again that is lost before the API took it is
+// tried again at the attempt the agent read (E-184).
+func TestResumeAfterDroppedClaim(t *testing.T) {
+	tk := askTask("Which version runs?")
+	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		return agenttest.Turn{Text: "1.0"}, nil
+	}, tk)
+	target, err := url.Parse(c.agent.API.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claims atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/claim") && claims.Add(1) == 1 {
+			conn, _, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_ = conn.Close()
+			return
+		}
+		httputil.NewSingleHostReverseProxy(target).ServeHTTP(w, r)
+	}))
+	t.Cleanup(proxy.Close)
+	c.agent.API.URL = proxy.URL
+	if err := c.agent.resume(context.Background(), nil); err == nil {
+		t.Fatal("dropped claim: no error")
+	}
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	if got, _ := c.task(t, tk.Name); got.Status.Phase != cellv1.RunSucceeded || got.Status.Attempts != 1 {
+		t.Errorf("task %+v", got.Status)
+	}
+}
+
+// A restart after the second cut in a row ends the task without a model
+// call: it does not get a third try.
+func TestResumeAfterTwoCuts(t *testing.T) {
+	tk := askTask("Which version runs?")
+	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
+	calls := 0
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		calls++
+		return agenttest.Turn{Text: "half", Finish: "length"}, nil
+	}, tk)
+	var raw []json.RawMessage
+	for _, text := range []string{"Which version runs?", fmt.Sprintf(cutNote, "length"), fmt.Sprintf(cutNote, "length")} {
+		b, err := json.Marshal(item{Type: "message", Role: "user", Parts: []part{{MediaType: "text/plain", Text: text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b)
+	}
+	if err := c.items.Append(context.Background(), "uid-"+tk.Name, 0, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	got, _ := c.task(t, tk.Name)
+	if calls != 0 || got.Status.Phase != cellv1.RunFailed || !strings.Contains(got.Status.Result, "twice in a row") {
+		t.Errorf("%d model calls, task %+v", calls, got.Status)
 	}
 }
 

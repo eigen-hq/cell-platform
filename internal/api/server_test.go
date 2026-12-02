@@ -239,6 +239,9 @@ type harness struct {
 	server *Server
 	// agentTask is the task the agent's calls name ("" for none).
 	agentTask string
+	// call is the key an agent sends with its calls (E-184), attempt the
+	// claim it runs under.
+	call, attempt string
 }
 
 // agentWork is the running task the harness's agent works in.
@@ -343,8 +346,14 @@ func (h *harness) do(method, path, token string, body any) (int, any) {
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
+	if strings.HasPrefix(token, "agent") && h.attempt != "" {
+		req.Header.Set(AttemptHeader, h.attempt)
+	}
 	if strings.HasPrefix(token, "agent") && h.agentTask != "" {
 		req.Header.Set(TaskHeader, h.agentTask)
+		if h.call != "" {
+			req.Header.Set(CallHeader, h.call)
+		}
 	}
 	resp, err := h.srv.Client().Do(req)
 	if err != nil {

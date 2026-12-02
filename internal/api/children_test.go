@@ -3,8 +3,10 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,11 +42,19 @@ func TestAskAgent(t *testing.T) {
 	if code, body := h.do("POST", "/v0/agents/nobody/messages", "agent-narrow", map[string]any{"text": "help"}); code != http.StatusNotFound {
 		t.Fatalf("unknown agent: %d %v", code, body)
 	}
+	h.call = "7"
 	code, body := h.do("POST", "/v0/agents/wide/messages", "agent-narrow", map[string]any{"text": "Why is notes slow?"})
 	if code != http.StatusOK || field(body, "state") != "TASK_STATE_SUBMITTED" {
 		t.Fatalf("ask: %d %v", code, body)
 	}
 	name, _ := field(body, "id").(string)
+	// The same call again, after the agent restarted, names the child it
+	// made instead of asking twice (E-184).
+	if code, body := h.do("POST", "/v0/agents/wide/messages", "agent-narrow", map[string]any{"text": "Why is notes slow?"}); code != http.StatusConflict ||
+		!strings.Contains(fmt.Sprint(field(body, "error")), "it asked agent wide for task "+name+": read it with getAgentTask") {
+		t.Fatalf("ask again: %d %v", code, body)
+	}
+	h.call = ""
 	var child cellv1.Task
 	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: name}, &child); err != nil {
 		t.Fatal(err)

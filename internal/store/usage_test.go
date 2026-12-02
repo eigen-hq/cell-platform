@@ -34,7 +34,8 @@ func TestDBUsage(t *testing.T) {
 	testUsage(t, db)
 }
 
-// A call recorded twice counts once; spend sums per agent and model.
+// A call recorded twice counts once, another call at the same position
+// counts; spend sums per agent and model.
 func testUsage(t *testing.T, s usage) {
 	ctx := context.Background()
 	start := time.Now().Add(-time.Minute)
@@ -42,6 +43,8 @@ func testUsage(t *testing.T, s usage) {
 		{Task: "t1", Seq: 1, Agent: "ops", Model: "m", Input: 100, Output: 10},
 		{Task: "t1", Seq: 1, Agent: "ops", Model: "m", Input: 100, Output: 10},
 		{Task: "t1", Seq: 4, Agent: "ops", Model: "m", Input: 200, Output: 20},
+		{Task: "t1", Seq: 4, Call: "again", Agent: "ops", Model: "m", Input: 1, Output: 1},
+		{Task: "t1", Seq: 4, Call: "again", Agent: "ops", Model: "m", Input: 1, Output: 1},
 		{Task: "t2", Seq: 1, Agent: "ops", Model: "n", Input: 5, Output: 1},
 		{Task: "t3", Seq: 1, Agent: "aide", Model: "m", Input: 7, Output: 2},
 	} {
@@ -50,7 +53,7 @@ func testUsage(t *testing.T, s usage) {
 		}
 	}
 	got, err := s.Spent(ctx, start)
-	want := []Spend{{"aide", "m", 7, 2}, {"ops", "m", 300, 30}, {"ops", "n", 5, 1}}
+	want := []Spend{{"aide", "m", 7, 2}, {"ops", "m", 301, 31}, {"ops", "n", 5, 1}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("spent: %v %v, want %v", got, err, want)
 	}

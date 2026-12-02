@@ -100,6 +100,9 @@ type budgetView struct {
 // tokens are what model calls used, and the model the gateway named in
 // its answers; without one, the model the cell uses now.
 type tokens struct {
+	// Call names the model calls, so a post sent again counts once and a
+	// turn made again after a restart counts anew (E-184).
+	Call   string `json:"call"`
 	Model  string `json:"model"`
 	Input  int64  `json:"inputTokens"`
 	Output int64  `json:"outputTokens"`

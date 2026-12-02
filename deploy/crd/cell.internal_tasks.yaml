@@ -325,9 +325,23 @@ spec:
                 type: object
               assignee:
                 type: string
+              attempts:
+                description: |-
+                  Attempts counts how often an agent took a run of the task up again
+                  after it restarted (E-184), over the task's life.
+                format: int32
+                type: integer
               finishedAt:
                 format: date-time
                 type: string
+              from:
+                description: |-
+                  From is the position in the task's transcript where the current run
+                  starts: an agent that restarts takes the run up again from there
+                  (E-184).
+                format: int32
+                minimum: 0
+                type: integer
               phase:
                 description: |-
                   Pending until an agent claims it, Running while it works, then
@@ -451,6 +465,12 @@ spec:
                         serves the call.
                       format: int32
                       type: integer
+                    key:
+                      description: |-
+                        Key names a change call within the run's transcript, so the API
+                        refuses to run it twice when the agent restarts (E-184).
+                      maxLength: 64
+                      type: string
                   required:
                   - at
                   - call

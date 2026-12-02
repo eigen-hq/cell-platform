@@ -498,6 +498,11 @@ func (s *Server) sendRemoteMessage(w http.ResponseWriter, r *http.Request, _ *Ca
 	if run.ContextID != "" {
 		mine = append(mine, runTarget("remote-context", ra, run.ContextID))
 	}
+	// A replay of this call after the agent restarts finds the run by its
+	// key (E-184).
+	if k := taskOf(r.Context()).Key; k != "" && len(mine) > 0 {
+		mine = append(mine, "call/"+k)
+	}
 	if len(mine) > 0 {
 		if err := s.affectsNow(r.Context(), mine...); err != nil {
 			return errorf(http.StatusServiceUnavailable, "remote task %s (context %s) was accepted, but this task could not record it, so it cannot read it later: %v", run.ID, run.ContextID, err)
@@ -535,6 +540,17 @@ func (s *Server) sendRemoteMessage(w http.ResponseWriter, r *http.Request, _ *Ca
 func runTarget(kind string, ra *cellv1.RemoteAgent, id string) string {
 	mark := sha256.Sum256([]byte(string(ra.UID) + " " + ra.Spec.URL))
 	return kind + "/" + ra.Name + ":" + id + "@" + hex.EncodeToString(mark[:6])
+}
+
+// fromTarget reads a runTarget of the kind back as the remote agent and the id.
+func fromTarget(kind, target string) (ra, id string, ok bool) {
+	rest, ok := strings.CutPrefix(target, kind+"/")
+	ra, rest, cut := strings.Cut(rest, ":")
+	i := strings.LastIndex(rest, "@")
+	if !ok || !cut || i < 0 {
+		return "", "", false
+	}
+	return ra, rest[:i], true
 }
 
 // ownRun refuses an agent a run or a context of a remote agent that its

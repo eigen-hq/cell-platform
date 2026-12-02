@@ -33,6 +33,29 @@ const TaskHeader = "X-Cell-Task"
 // answer names the steps that show what it found (E-100).
 const StepHeader = "X-Cell-Step"
 
+// CallHeader names an agent's change call by its place in the task's
+// transcript (E-184): the API records it with the step and refuses the
+// same name again, so an agent that restarts does not change twice.
+const CallHeader = "X-Cell-Call"
+
+// AttemptHeader carries the claim an agent process runs a task under
+// (E-184): once a restarted process takes the run up again, the calls of
+// the one before are refused.
+const AttemptHeader = "X-Cell-Attempt"
+
+// superseded refuses a call of an agent process whose run its restarted
+// successor took up again (E-184).
+func superseded(r *http.Request, t *cellv1.Task) error {
+	if t.Status.From != nil && r.Header.Get(AttemptHeader) != strconv.Itoa(int(t.Status.Attempts)) {
+		return errorf(http.StatusConflict, "task %s was taken up again by a newer run of its agent", t.Name)
+	}
+	return nil
+}
+
+// maxResumes is how often an agent takes a run up again after it
+// restarted, before the run fails (E-184).
+const maxResumes = 3
+
 const maxSteps = cellv1.MaxSteps
 
 // taskFree are the calls an agent makes outside a task: finding, claiming
@@ -58,7 +81,14 @@ type taskRef struct {
 	Effort    string
 	// At is when the step was recorded, to the second as it is stored.
 	At time.Time
+	// Key names the step's call in the run (E-184); Ran says how the call
+	// of that key already ran, for an app tool that may only read.
+	Key, Ran string
 }
+
+// callAnnotation names, on a child task, the key of the call that asked for
+// it, so that call, run again after a restart, finds it (E-184).
+var callAnnotation = cellv1.GroupVersion.Group + "/call"
 
 // taskOf is the task the request's agent works in (zero for people).
 func taskOf(ctx context.Context) taskRef {
@@ -78,6 +108,15 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 	if len(call) > 1024 {
 		call = call[:1024]
 	}
+	// A read repeats freely; an agent calls only read-only tools of an
+	// outside MCP server.
+	key := r.Header.Get(CallHeader)
+	if r.Method == http.MethodGet || r.Pattern == "POST /v0/mcp-servers/{name}/tools/{tool}" {
+		key = ""
+	}
+	if len(key) > 64 {
+		return nil, errorf(http.StatusBadRequest, "header %s has at most 64 characters", CallHeader)
+	}
 	backoff := wait.Backoff{Steps: 10, Duration: 10 * time.Millisecond, Factor: 1.5, Jitter: 0.5}
 	var ref taskRef
 	err := retry.RetryOnConflict(backoff, func() error {
@@ -89,12 +128,49 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", name, t.Status.Phase, t.Status.Assignee)
 		}
+		if err := superseded(r, t); err != nil {
+			return err
+		}
 		if len(t.Status.Steps) >= maxSteps {
 			return errorf(http.StatusConflict, "task %s has %d steps, the most a task can have: finish it", name, maxSteps)
 		}
+		if i := slices.IndexFunc(t.Status.Steps, func(st cellv1.TaskStep) bool { return key != "" && st.Key == key }); i >= 0 {
+			ran := fmt.Sprintf("HTTP %d", t.Status.Steps[i].Code)
+			if c := t.Status.Steps[i].Code; c == 0 || c >= 500 {
+				ran = "its answer is unknown: it may or may not have run"
+			}
+			var all cellv1.TaskList
+			if err := s.Kube.List(r.Context(), &all); err != nil {
+				return err
+			}
+			for _, x := range all.Items {
+				if x.Spec.Parent == t.Name && x.Annotations[callAnnotation] == key {
+					ran += fmt.Sprintf("; it asked agent %s for task %s: read it with getAgentTask", x.Spec.Agent, x.Name)
+				}
+			}
+			if s.Actions != nil {
+				found, err := s.Actions.Actions(r.Context(), store.ActionFilter{Task: t.Name, Target: "call/" + key, Limit: 1})
+				if err != nil {
+					return err
+				}
+				for _, a := range found {
+					for _, tg := range a.Targets {
+						if ra, id, ok := fromTarget("remote-task", tg); ok {
+							ran += fmt.Sprintf("; it started remote task %s of agent %s: read it with getRemoteTask", id, ra)
+						}
+					}
+				}
+			}
+			ran = fmt.Sprintf("this call already ran as step %d (%s) before the agent restarted: check what it did before you call it again", i+1, ran)
+			// Only the app knows whether its tool reads: callAppTool decides.
+			if r.Pattern != "POST /v0/apps/{name}/tools/{tool}" {
+				return errorf(http.StatusConflict, "%s", ran)
+			}
+			ref.Ran = ran
+		}
 		ref.At = s.now().Truncate(time.Second)
-		t.Status.Steps = append(t.Status.Steps, cellv1.TaskStep{At: metav1.NewTime(ref.At), Call: call})
-		ref.Step = len(t.Status.Steps)
+		t.Status.Steps = append(t.Status.Steps, cellv1.TaskStep{At: metav1.NewTime(ref.At), Call: call, Key: key})
+		ref.Step, ref.Key = len(t.Status.Steps), key
 		return s.Kube.Status().Update(r.Context(), t)
 	})
 	if err != nil {
@@ -168,6 +244,9 @@ type taskView struct {
 	// Stopped: who stopped the task, while it stays stopped (E-101).
 	Stopped *stopView  `json:"stopped"`
 	Steps   []stepView `json:"steps"`
+	// Attempt is how often the run was taken up again; its agent sends it
+	// back in AttemptHeader (E-184).
+	Attempt int32 `json:"attempt"`
 	// Changes the agent proposed in the task (only for a single task).
 	Changes []string `json:"changes,omitempty"`
 }
@@ -190,7 +269,7 @@ func viewTask(t *cellv1.Task) taskView {
 		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
 		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
-		Answer: viewAnswer(t), Steps: []stepView{}}
+		Answer: viewAnswer(t), Steps: []stepView{}, Attempt: t.Status.Attempts}
 	if v.Phase == "" {
 		v.Phase = string(cellv1.RunPending)
 	}
@@ -338,6 +417,9 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 	if p := req.parent; p != nil {
 		t.Spec.Requester, t.Spec.Parent = p.Requester, p.Name
 		t.Spec.Ancestors = append(slices.Clone(p.Ancestors), agentOf(ctx).Name)
+		if p.Key != "" {
+			t.Annotations = map[string]string{callAnnotation: p.Key}
+		}
 	}
 	if err := s.Kube.Create(ctx, t); err != nil {
 		if apierrors.IsInvalid(err) {
@@ -353,7 +435,8 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 	return t, nil
 }
 
-// claimTask gives a pending task to the calling agent.
+// claimTask gives a pending task to the calling agent, or the task it
+// ran when it restarted back to it (E-184).
 func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	if c.Role != RoleAgent {
 		return errorf(http.StatusForbidden, "tasks are for agents; you are %s", c.Role)
@@ -362,7 +445,19 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err != nil {
 		return err
 	}
-	if t.Status.Phase != "" && t.Status.Phase != cellv1.RunPending {
+	// A run is taken up again only by name of the attempt the agent saw: a
+	// claim of a task another process just claimed is refused (E-184).
+	resume := r.URL.Query().Has("resume")
+	switch {
+	case resume && (t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username):
+		return errorf(http.StatusConflict, "task %s is not running for you (phase %s)", t.Name, t.Status.Phase)
+	case resume && r.URL.Query().Get("resume") != strconv.Itoa(int(t.Status.Attempts)):
+		return errorf(http.StatusConflict, "task %s was taken up again by another process of its agent", t.Name)
+	case resume && t.Status.From == nil:
+		return errorf(http.StatusConflict, "task %s ran before the platform kept where its run starts", t.Name)
+	case resume && t.Status.Attempts >= maxResumes:
+		return errorf(http.StatusConflict, "task %s was taken up again %d times already", t.Name, t.Status.Attempts)
+	case !resume && t.Status.Phase != "" && t.Status.Phase != cellv1.RunPending:
 		return errorf(http.StatusConflict, "task %s is %s", t.Name, t.Status.Phase)
 	}
 	// A reply goes to the agent that holds the conversation (E-99), a task
@@ -377,6 +472,9 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err := mayTake(agentOf(r.Context()), t.Spec.Kind, t.Spec.App); err != nil {
 		if t.Status.Assignee != c.Username {
 			return err
+		}
+		if resume {
+			return errorf(http.StatusConflict, "task %s: %v", t.Name, err)
 		}
 		// A reply waits for this agent, which no longer takes such tasks
 		// since: the task fails, so the reply waits for nobody and the agent
@@ -394,22 +492,55 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err != nil {
 		return err
 	}
-	t.Status.Phase, t.Status.Assignee, t.Status.StartedAt = cellv1.RunRunning, c.Username, &now
+	if resume {
+		t.Status.Attempts++
+	} else {
+		t.Status.Phase, t.Status.Assignee, t.Status.StartedAt = cellv1.RunRunning, c.Username, &now
+		// The run starts where the transcript ends. It goes on after a
+		// restart only with a database and an agent that keys its calls:
+		// one from before, while a cell updates, does not.
+		// Attempts go on counting: a follow-up keeps fencing a process of
+		// an earlier run, and the limit holds for the task's life.
+		t.Status.From = nil
+		if s.Transcripts != nil && r.URL.Query().Get("resumable") == "true" {
+			key, err := transcriptOf(t)
+			if err != nil {
+				return err
+			}
+			items, err := s.Transcripts.Items(r.Context(), key)
+			if err != nil {
+				return err
+			}
+			from := int32(len(items))
+			t.Status.From = &from
+		}
+	}
+	if resume {
+		appending.Lock()
+		defer appending.Unlock()
+	}
 	// The resource version makes two agents claiming at once safe: one wins.
 	if err := s.Kube.Status().Update(r.Context(), t); err != nil {
+		if apierrors.IsConflict(err) && resume {
+			// A step of the run's last call may land just now: the agent
+			// tries again.
+			return errorf(http.StatusServiceUnavailable, "task %s changed while it was taken up again: claim it again", t.Name)
+		}
 		if apierrors.IsConflict(err) {
 			return errorf(http.StatusConflict, "task %s was just claimed", t.Name)
 		}
 		return err
 	}
-	writeJSON(w, http.StatusOK, claimView{viewTask(t), notes})
+	writeJSON(w, http.StatusOK, claimView{viewTask(t), notes, t.Status.From})
 	return nil
 }
 
-// claimView is the claimed task with the notes it reads (E-105).
+// claimView is the claimed task with the notes it reads (E-105) and where
+// its run starts in the transcript (E-184).
 type claimView struct {
 	taskView
 	Notes []store.Note `json:"notes"`
+	From  *int32       `json:"from,omitempty"`
 }
 
 type finishTaskRequest struct {
@@ -452,6 +583,9 @@ func (s *Server) finishTask(w http.ResponseWriter, r *http.Request, c *Caller) e
 		}
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
+		}
+		if err := superseded(r, t); err != nil {
+			return err
 		}
 		// The news of a change is answered with a receipt (E-109); a plain
 		// result would end the task as if the change were seen to.
