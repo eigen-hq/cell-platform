@@ -306,7 +306,7 @@ func (c *Client) EnsureProxy(ctx context.Context, p Proxy) error {
 		"external_host":      p.ExternalHost,
 		"mode":               "forward_single",
 		// The outpost's session lasts this long; each new one is a sign-in
-		// the cell sees, which keeps a personal app from expiring (E-126).
+		// the cell sees, which keeps a personal app from expiring (E-176).
 		"access_token_validity": "hours=24",
 	})
 	if err != nil {

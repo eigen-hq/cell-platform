@@ -6,7 +6,7 @@ import (
 )
 
 // Deploy is one way an app arrives, from what a person dropped in the box to
-// a running app (E-120): the API writes its spec, the operator its status.
+// a running app (E-170): the API writes its spec, the operator its status.
 // It never writes an App: every install and update is a ChangeRequest.
 //
 // +kubebuilder:object:root=true
@@ -33,7 +33,7 @@ type DeploySpec struct {
 	// Requester is the person who dropped it in the box.
 	Requester Requester `json:"requester"`
 	// Start is set once, by the API, when a person with the right starts
-	// it; for a personal deploy it is the decision (E-124).
+	// it; for a personal deploy it is the decision (E-174).
 	Start *DeployStart `json:"start,omitempty"`
 	// Manifest is the App spec the packer (or a person) wrote for it,
 	// checked by the API; it replaces what the rules found. Each new one
@@ -72,9 +72,13 @@ type DeployInput struct {
 	Text string `json:"text,omitempty"`
 	// +kubebuilder:validation:MaxLength=63
 	Catalog string `json:"catalog,omitempty"`
-	// App is the personal app to share with the company (E-127).
+	// App is the personal app to share with the company (E-177).
 	// +kubebuilder:validation:MaxLength=40
 	App string `json:"app,omitempty"`
+	// AppUID is App's uid when it was shared: an app that took its name
+	// since is not shared by a run again.
+	// +kubebuilder:validation:MaxLength=36
+	AppUID string `json:"appUID,omitempty"`
 	// Source is the uploaded source artifact (sources/<deploy>@digest).
 	// +kubebuilder:validation:MaxLength=100
 	Source string `json:"source,omitempty"`
@@ -98,9 +102,17 @@ type DeployStart struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	Port int32 `json:"port,omitempty"`
+	// Follows is the deploy this one runs again (E-179): it updates the
+	// app that deploy made, or installs it again when it is gone.
+	// +kubebuilder:validation:MaxLength=63
+	Follows string `json:"follows,omitempty"`
+	// AppUID is the app a deploy run again updates, as the API found it at
+	// the start; empty: the app was gone, and the deploy installs it.
+	// +kubebuilder:validation:MaxLength=36
+	AppUID string `json:"appUID,omitempty"`
 }
 
-// Deciders by rule (E-124, E-126): a change recorded already decided by
+// Deciders by rule (E-174, E-176): a change recorded already decided by
 // one of them names it as Approval.By. Only the API and the operator may
 // record one (policy cell-change-approval), and the operator runs it only
 // on a personal app.
@@ -133,6 +145,9 @@ type DeployStatus struct {
 	Summary string `json:"summary,omitempty"`
 	// Question is what only the person can answer.
 	Question string `json:"question,omitempty"`
+	// Credentials are what the manifest asks the person to enter (E-183),
+	// each with whether it is set; never a value.
+	Credentials []DeployCredential `json:"credentials,omitempty"`
 	// Name is the app name the platform proposes.
 	Name     string          `json:"name,omitempty"`
 	Source   *DeploySource   `json:"source,omitempty"`
@@ -146,12 +161,35 @@ type DeployStatus struct {
 	// Change is the latest change the deploy recorded.
 	Change string `json:"change,omitempty"`
 	// Revision is the manifest revision Change installs.
-	Revision int32  `json:"revision,omitempty"`
-	App      string `json:"app,omitempty"`
-	URL      string `json:"url,omitempty"`
+	Revision int32 `json:"revision,omitempty"`
+	// From names what holds the manifest a deploy run again compares with
+	// while no change of its own is in place, taken once from the deploy it
+	// follows; one that ends with nothing to change names itself (E-179).
+	From *DeployBase `json:"from,omitempty"`
+	App  string      `json:"app,omitempty"`
+	// AppUID is the app the deploy put in place, so a later app of the
+	// name does not take it as its source.
+	AppUID string `json:"appUID,omitempty"`
+	URL    string `json:"url,omitempty"`
 	// Job is the fetch or build Job that runs now.
 	Job     string        `json:"job,omitempty"`
 	History []DeployEvent `json:"history,omitempty"`
+}
+
+type DeployCredential struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Set         bool   `json:"set,omitempty"`
+}
+
+// DeployBase names what holds the manifest a deploy run again compares
+// with, so a deploy holds no copy of it (E-179).
+type DeployBase struct {
+	// Change is a change, its manifest the one it put in place.
+	Change string `json:"change,omitempty"`
+	// Deploy is a deploy run again that changed nothing, its status.manifest
+	// what its app has.
+	Deploy string `json:"deploy,omitempty"`
 }
 
 type DeploySource struct {
@@ -187,7 +225,7 @@ type DeployList struct {
 
 // Settle makes spec the app the deploy installs: its name and owner,
 // whatever the manifest says. A personal app stays behind the cell login,
-// open to its owner only (E-124).
+// open to its owner only (E-174).
 func (s *DeployStart) Settle(spec *AppSpec) {
 	spec.Owner, spec.Access.Subdomain = s.Owner, s.Name
 	if s.Owner != "" {

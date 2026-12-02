@@ -21,7 +21,7 @@ rules:
   - apiGroups: [cell.internal]
     resources: [changerequests]
     verbs: [get, list, watch, create, update]
-  # Deploys (E-120): what a person dropped in, their start and cancel, the
+  # Deploys (E-170): what a person dropped in, their start and cancel, the
   # packer's manifests. Only the API writes their spec (cell-deploy-spec).
   - apiGroups: [cell.internal]
     resources: [deploys]
@@ -88,6 +88,31 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: cell-api-pods
+subjects:
+  - kind: ServiceAccount
+    name: cell-api
+    namespace: cell-system
+---
+# Credentials people enter for their apps (E-183): written, never read.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cell-api-credentials
+  namespace: cell-credentials
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cell-api-credentials
+  namespace: cell-credentials
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cell-api-credentials
 subjects:
   - kind: ServiceAccount
     name: cell-api
@@ -374,7 +399,7 @@ spec:
                   name: mesh-oidc
                   key: client_secret
                   optional: true
-            # The builder's account in the cell's registry: uploads go there (E-122).
+            # The builder's account in the cell's registry: uploads go there (E-172).
             - name: REGISTRY_PASSWORD
               valueFrom:
                 secretKeyRef:

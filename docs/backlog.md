@@ -86,18 +86,19 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 
 | Feature | Status | Depends on |
 |---|---|---|
-| Deploys: one box for every way in (Git link, image, Compose file, manifest, catalog name, upload), stages the API owns (Queued, Reading, Understood, Build, Start, Check, Ready, waiting for you or for approval, Failed, Cancelled), cancel and retry (E-120) | open | |
-| Sources and detection: a Git repo fetched in a constrained Job into the cell's registry, detection by rules that never run project code, one plain question where the rules cannot decide (E-121) | open | Deploys |
-| Build pipeline: registry and builder in the cell, builds as Jobs without credentials in the build step, images by digest (E-122) | open | Sources |
-| Personal apps, gate 1: one owner, only the owner reaches it, no Helm, MCP, groups, models or backups, fresh namespace, the API decides as `policy:personal` (E-123, E-124) | open | Deploys |
-| Expiry of personal apps: 14 days without the owner opening it, warned at day 10, Keep resets it (E-126) | open | Personal apps, gate 1 |
-| Share with the company: a new install of the tested image, approved by an admin (E-127) | open | Personal apps, gate 1 |
-| Credentials the person enters for a deploy, write-only (E-103) | open | Deploys |
-| The packer for every input: reads the source, writes the manifest of the deploy, tries it as a personal app within 5 attempts (E-121) | open | Deploys, build pipeline |
+| Deploys: one box for every way in (Git link, image, Compose file, manifest, catalog name, upload), stages the API owns (Queued, Reading, Understood, Build, Start, Check, Ready, waiting for you or for approval, Failed, Cancelled), cancel and retry (E-170) | built, unit-tested (E-170); waits for the test on the cell | |
+| Sources and detection: a Git repo fetched in a constrained Job into the cell's registry, detection by rules that never run project code, one plain question where the rules cannot decide (E-171) | built, unit-tested (E-171); waits for the test on the cell | Deploys |
+| Build pipeline: registry and builder in the cell, builds as Jobs without credentials in the build step, images by digest (E-172) | built, unit-tested (E-172); waits for the test on the cell | Sources |
+| Personal apps, gate 1: one owner, only the owner reaches it, no Helm, MCP, groups, models or backups, fresh namespace, the API decides as `policy:personal` (E-173, E-174) | built, unit-tested (E-173, E-174); waits for the test on the cell | Deploys |
+| Expiry of personal apps: 14 days without the owner opening it, warned at day 10, opening it resets the clock (E-176) | built, unit-tested (E-176); waits for the test on the cell | Personal apps, gate 1 |
+| Share with the company: a new install of the tested image, approved by an admin (E-177) | built, unit-tested (E-177); waits for the test on the cell | Personal apps, gate 1 |
+| Credentials the person enters for a deploy, write-only (E-103, E-183) | built, unit-tested (E-183); waits for the test on the cell | Deploys |
+| The packer for every input: reads the source, writes the manifest of the deploy, tries it as a personal app within 5 attempts (E-171) | built, unit-tested (E-171); waits for the test on the cell | Deploys, build pipeline |
 | Placement and preflight: an image's platforms decide where it runs; capacity checked before a start | open | Deploys |
-| Updates from source: a new commit rebuilds; a personal app updates itself, a company app gets an update change for an admin (E-129) | open | Build pipeline |
-| Personal apps, gate 2: every member, behind a sandbox runtime, second domain, egress limits, quotas; opens after an adversarial run on the test cell (E-125, A-13) | open | Personal apps, gate 1 |
+| Updates from source: a new commit rebuilds; a personal app updates itself, a company app gets an update change for an admin (E-179) | built, unit-tested (E-179): run again for every kind, commits followed every 5 minutes; waits for the test on the cell | Build pipeline |
+| Personal apps, gate 2: every member, behind a sandbox runtime, second domain, quotas (egress limits run for every personal app already); opens after an adversarial run on the test cell (E-175, A-13) | open | Personal apps, gate 1 |
 | Reapply adaptations on every update | open | |
+| Pin a version set by hand: a deploy pins its image by digest, but a version people change on the app pulls its tag, which can move | open | |
 
 ### Monitoring and observability
 

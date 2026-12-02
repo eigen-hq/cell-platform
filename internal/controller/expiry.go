@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	// expireAfter is how long a personal app lives unopened (E-126).
+	// expireAfter is how long a personal app lives unopened (E-176).
 	expireAfter = 14 * 24 * time.Hour
 	// warnBefore is how long before that its owner is warned.
 	warnBefore = 4 * 24 * time.Hour
@@ -31,7 +31,7 @@ const (
 )
 
 // ExpiryReconciler removes a personal app its owner has not opened for 14
-// days and mails the owner 4 days before (E-126). The clock starts at the
+// days and mails the owner 4 days before (E-176). The clock starts at the
 // later of the app's creation and the owner's last sign-in to it at the
 // cell's login, so opening the app keeps it. A failed lookup removes
 // nothing. The removal is a remove change decided policy:expiry, which the
@@ -125,7 +125,7 @@ func (r *ExpiryReconciler) expire(ctx context.Context, app *cellv1.App, now time
 		Spec: cellv1.ChangeRequestSpec{
 			App: app.Name, Action: actionRemove, DeleteData: true, Risk: "low",
 			Requester: cellv1.Requester{Kind: "Operator", Name: operatorName},
-			Reason:    fmt.Sprintf("Personal app of %s, not opened for %d days (E-126).", app.Spec.Owner, int(expireAfter.Hours()/24)),
+			Reason:    fmt.Sprintf("Personal app of %s, not opened for %d days (E-176).", app.Spec.Owner, int(expireAfter.Hours()/24)),
 			Approval: cellv1.Approval{Required: true, Decision: "Approved", By: cellv1.PolicyExpiry, At: ptr(metav1.NewTime(now)),
 				AppUID: string(app.UID)},
 		},

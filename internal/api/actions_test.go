@@ -243,7 +243,7 @@ func TestRecordRuns(t *testing.T) {
 
 // A username that still owns a personal app, or a personal deploy under
 // way, is taken, also when written so that the identity provider would
-// trim it to the same name (E-123).
+// trim it to the same name (E-173).
 func TestCreateUserOwnerName(t *testing.T) {
 	deploy := func(name, owner, stage string) *cellv1.Deploy {
 		return &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: name},

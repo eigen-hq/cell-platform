@@ -1,5 +1,5 @@
 // Command source moves sources and images between the cell's build Jobs
-// and its registry (E-122). It runs from the platform image:
+// and its registry (E-172). It runs from the platform image:
 //
 //	source htpasswd <file>          the registry's account file, from REGISTRY_PASSWORD
 //	source pack <dir> <repo:tag>    a fetched checkout as a source artifact

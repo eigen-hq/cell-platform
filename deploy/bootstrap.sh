@@ -341,7 +341,7 @@ EOF
 case $dns in *unchanged*) ;; *) kubectl -n kube-system rollout restart deploy/coredns >/dev/null ;; esac
 kubectl -n kube-system rollout status deploy/coredns --timeout=2m >/dev/null
 
-# The registry the cell builds into and the builder's account (E-122). One
+# The registry the cell builds into and the builder's account (E-172). One
 # password: cell-system holds it for the operator and the API, cell-build
 # for the registry, which reads it only at start.
 step "Registry (Zot $ZOT_VERSION)"

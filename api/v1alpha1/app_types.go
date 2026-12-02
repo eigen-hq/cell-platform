@@ -30,7 +30,7 @@ type App struct {
 // +kubebuilder:validation:XValidation:rule="has(self.owner) == has(oldSelf.owner) && (!has(self.owner) || self.owner == oldSelf.owner)",message="owner is set once, at install, and never changes"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !(has(self.needs.models) && self.needs.models) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups or model access"
 type AppSpec struct {
-	// Owner makes the app personal (E-123): the identity username of the one
+	// Owner makes the app personal (E-173): the identity username of the one
 	// person who may reach it. Set at install, never changed.
 	// +kubebuilder:validation:MaxLength=150
 	Owner string `json:"owner,omitempty"`
@@ -174,12 +174,30 @@ type Needs struct {
 	// Secrets are generated once (key "password") and kept across reinstalls;
 	// templates see their names as {{ .secrets.<name> }}.
 	Secrets []string `json:"secrets,omitempty"`
+	// Credentials are values only a person knows, such as another service's
+	// key: entered write-only at the deploy that installs the app (E-183),
+	// never generated and never shown to a model. An image app gets each as
+	// an env variable of its name; templates see the Secret that holds them
+	// as {{ .credentials.secretName }}, one key per name.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	Credentials []Credential `json:"credentials,omitempty"`
 	// Models gives the app the cell's model gateway with a key of its own
 	// (E-81); templates see {{ .models.url }} and {{ .models.secretName }}.
 	Models bool `json:"models,omitempty"`
 	// Cache gives the app a Valkey (Redis protocol) of its own; templates
 	// see {{ .cache.host }}, {{ .cache.port }} and {{ .cache.secretName }}.
 	Cache *Cache `json:"cache,omitempty"`
+}
+
+type Credential struct {
+	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
+	// +kubebuilder:validation:MaxLength=63
+	Name string `json:"name"`
+	// Description tells the person what to enter.
+	// +kubebuilder:validation:MaxLength=200
+	Description string `json:"description,omitempty"`
 }
 
 // Cache holds its data in memory only: it starts empty after every restart
@@ -287,7 +305,7 @@ type AppStatus struct {
 	// pods passed a health check after they rolled out.
 	RestartChecked string `json:"restartChecked,omitempty"`
 	// ExpiresAt is when the operator removes a personal app unless its
-	// owner opens it before (E-126); unset for a company app.
+	// owner opens it before (E-176); unset for a company app.
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 	// ExpiryWarned is the expiresAt the owner was warned of.
 	ExpiryWarned *metav1.Time `json:"expiryWarned,omitempty"`

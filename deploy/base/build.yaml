@@ -1,4 +1,4 @@
-# The cell's registry and builder (E-121, E-122). The registry holds what
+# The cell's registry and builder (E-171, E-172). The registry holds what
 # the cell builds (apps/<app>) and the sources it read (sources/<deploy>).
 # Nodes pull apps/ through the k3s mirror apps.cell.internal, which points
 # at the registry's fixed address; nobody else writes. Fetch and build Jobs

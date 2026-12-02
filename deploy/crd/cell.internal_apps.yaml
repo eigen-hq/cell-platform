@@ -205,6 +205,31 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
+                  credentials:
+                    description: |-
+                      Credentials are values only a person knows, such as another service's
+                      key: entered write-only at the deploy that installs the app (E-183),
+                      never generated and never shown to a model. An image app gets each as
+                      an env variable of its name; templates see the Secret that holds them
+                      as {{ .credentials.secretName }}, one key per name.
+                    items:
+                      properties:
+                        description:
+                          description: Description tells the person what to enter.
+                          maxLength: 200
+                          type: string
+                        name:
+                          maxLength: 63
+                          pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   database:
                     properties:
                       engine:
@@ -270,7 +295,7 @@ spec:
                 type: object
               owner:
                 description: |-
-                  Owner makes the app personal (E-123): the identity username of the one
+                  Owner makes the app personal (E-173): the identity username of the one
                   person who may reach it. Set at install, never changed.
                 maxLength: 150
                 type: string
@@ -939,7 +964,7 @@ spec:
               expiresAt:
                 description: |-
                   ExpiresAt is when the operator removes a personal app unless its
-                  owner opens it before (E-126); unset for a company app.
+                  owner opens it before (E-176); unset for a company app.
                 format: date-time
                 type: string
               expiryWarned:

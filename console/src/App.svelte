@@ -15,6 +15,7 @@
   import Agents from "./views/Agents.svelte";
   import Audit from "./views/Audit.svelte";
   import Apps from "./views/Apps.svelte";
+  import DeployPage from "./views/DeployPage.svelte";
   import Backups from "./views/Backups.svelte";
   import Changes from "./views/Changes.svelte";
   import Home from "./views/Home.svelte";
@@ -130,7 +131,8 @@
     })();
   });
 
-  const current = (href: string) => (href === "/" ? section === "/" : section === href);
+  // A deploy belongs to the apps.
+  const current = (href: string) => (href === "/" ? section === "/" : section === href || (href === "/apps" && section === "/deploys"));
 </script>
 
 <svelte:document onclick={() => (menu = false)} />
@@ -183,7 +185,9 @@
       <p class="readonly" role="status"><Icon name="eye" size={14} />{roles[role]?.not}</p>
     {/if}
     {#if section === "/apps"}
-      <Apps open={rest} {admin} />
+      <Apps open={rest} {admin} onnavigate={navigate} />
+    {:else if section === "/deploys" && admin && rest}
+      {#key rest}<DeployPage name={rest} onnavigate={navigate} />{/key}
     {:else if section === "/changes"}
       <Changes open={rest} {admin} />
     {:else if section === "/organization" && (admin || role === "auditor")}

@@ -11,11 +11,13 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
 func TestRender(t *testing.T) {
@@ -195,7 +197,7 @@ func TestDigestFollowsTheVersion(t *testing.T) {
 	app := &cellv1.App{Spec: cellv1.AppSpec{Version: "1", Digests: map[string]cellv1.Digest{"1": d1, "2": d2}}}
 	app.Name = "x"
 	image := func() string {
-		objs := imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "")
+		objs := imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "")
 		for _, o := range objs {
 			if d, ok := o.(*appsv1.Deployment); ok {
 				return d.Spec.Template.Spec.Containers[0].Image
@@ -235,7 +237,7 @@ func TestExtraContainers(t *testing.T) {
 		}}
 	var dep *appsv1.Deployment
 	var svc *corev1.Service
-	for _, o := range imageWorkload(app, src, "") {
+	for _, o := range imageWorkload(app, src, "", "") {
 		switch o := o.(type) {
 		case *appsv1.Deployment:
 			dep = o
@@ -272,17 +274,56 @@ func TestExtraContainers(t *testing.T) {
 	}
 
 	app.Spec.Architectures = []cellv1.Architecture{"amd64", "arm64"}
-	for _, o := range imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "") {
+	for _, o := range imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "") {
 		if d, ok := o.(*appsv1.Deployment); ok && (d.Spec.Template.Spec.NodeSelector != nil || d.Spec.Template.Spec.HostAliases != nil) {
 			t.Errorf("two architectures or no containers still constrain the pod: %+v", d.Spec.Template.Spec)
 		}
+	}
+
+	// Entered credentials reach every container, and no env of the
+	// manifest replaces one; a new version rolls the pod (E-183).
+	app.Spec.Needs.Credentials = []cellv1.Credential{{Name: "A"}}
+	for _, o := range imageWorkload(app, src, "", "7") {
+		d, ok := o.(*appsv1.Deployment)
+		if !ok {
+			continue
+		}
+		for _, c := range d.Spec.Template.Spec.Containers {
+			i := slices.IndexFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == "A" })
+			if i < 0 || c.Env[i].ValueFrom == nil || c.Env[i].ValueFrom.SecretKeyRef.Name != cell.AppCredentialsSecret {
+				t.Errorf("%s: credential A not from its secret: %v", c.Name, c.Env)
+			}
+		}
+		if v := d.Spec.Template.Annotations[cellv1.GroupVersion.Group+"/credentials-version"]; v != "7" {
+			t.Errorf("credentials version %q", v)
+		}
+	}
+}
+
+// A personal app's own pods reach nothing of the cell past their
+// namespace, DNS and the ingress; a company app's egress stays open.
+func TestPersonalEgress(t *testing.T) {
+	app := &cellv1.App{Spec: cellv1.AppSpec{Owner: "ada"}}
+	app.Name = "x"
+	objs := network(app)
+	if len(objs) != 2 {
+		t.Fatalf("personal app: %d policies", len(objs))
+	}
+	np := objs[1].(*networkingv1.NetworkPolicy)
+	if np.Spec.PodSelector.MatchLabels[cellv1.LabelApp] != "x" || len(np.Spec.Egress) != 2 ||
+		!slices.Contains(np.Spec.Egress[1].To[0].IPBlock.Except, "10.0.0.0/8") || len(np.Spec.Egress[1].Ports) != 2 {
+		t.Errorf("egress %+v", np.Spec)
+	}
+	app.Spec.Owner = ""
+	if len(network(app)) != 1 {
+		t.Error("company app got an egress policy")
 	}
 }
 
 func TestHelmArchitecture(t *testing.T) {
 	app := &cellv1.App{Spec: cellv1.AppSpec{Architectures: []cellv1.Architecture{"amd64"}}}
 	app.Name = "x"
-	objs, err := helmWorkload(app, cellv1.HelmSource{Repo: "https://charts.example", Chart: "x", Version: "1"})
+	objs, err := helmWorkload(app, cellv1.HelmSource{Repo: "https://charts.example", Chart: "x", Version: "1"}, "7")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,11 +334,18 @@ func TestHelmArchitecture(t *testing.T) {
 			patches = pr[0].(map[string]any)["kustomize"].(map[string]any)["patches"].([]any)
 		}
 	}
-	if len(patches) != 4 {
+	if len(patches) != 7 {
 		t.Fatalf("patches: %v", patches)
 	}
 	if p := patches[1].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, "kubernetes.io/arch: amd64") {
 		t.Errorf("deployment patch: %s", p)
+	}
+	// A credential entered anew restarts the chart's pods.
+	if p := patches[4].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
+		t.Errorf("credentials patch: %s", p)
+	}
+	if p := patches[6].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: DaemonSet") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
+		t.Errorf("credentials patch of a DaemonSet: %s", p)
 	}
 }
 

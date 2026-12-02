@@ -196,7 +196,7 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 	if app.Spec.Owner != "" {
-		// A personal app's data is a trial's: no backups (E-123).
+		// A personal app's data is a trial's: no backups (E-173).
 		target = nil
 	}
 	healthy, msg, err := r.install(ctx, &app, target)
@@ -355,7 +355,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	}
 	if app.Spec.Owner != "" {
 		// A personal app starts in a namespace of its own, never in one an
-		// app of the company or another person left behind (E-123).
+		// app of the company or another person left behind (E-173).
 		var cur corev1.Namespace
 		err := r.Get(ctx, client.ObjectKey{Name: ns}, &cur)
 		if err == nil && cur.Annotations[cellv1.AnnotationOwner] != app.Spec.Owner {
@@ -368,7 +368,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if _, err := r.apply(ctx, append([]client.Object{namespaceObj(app, false)}, grants(app)...)...); err != nil {
 		return false, "", err
 	}
-	if _, err := r.apply(ctx, network(app), caBundle(app, cellCA, r.SystemCAs)); err != nil {
+	if _, err := r.apply(ctx, append(network(app), caBundle(app, cellCA, r.SystemCAs))...); err != nil {
 		return false, "", err
 	}
 	if target != nil && hasData(app) {
@@ -390,6 +390,17 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		secrets[name] = "secret-" + name
 	}
 	data["secrets"] = secrets
+	if len(app.Spec.Needs.Credentials) > 0 {
+		version, missing, err := r.ensureCredentials(ctx, app)
+		if err != nil || missing != "" {
+			return false, "credentials: " + missing, err
+		}
+		data["credentials"] = map[string]any{"secretName": cell.AppCredentialsSecret, "version": version}
+	} else if err := r.dropCredentialCopy(ctx, ns, app); err != nil {
+		// An app that reads no credential keeps no copy; the store keeps
+		// the values for a rollback (E-183).
+		return false, "", err
+	}
 	if app.Spec.Needs.Models {
 		// The gateway admits the key once the models reconcile has read it.
 		if _, err := r.ensureSecret(ctx, ns, cell.AppModelsSecret, corev1.SecretTypeOpaque, map[string]string{cell.AppModelsKey: token()}); err != nil {
@@ -722,6 +733,10 @@ func (r *AppReconciler) loginCurrent(app *cellv1.App) bool {
 
 func (r *AppReconciler) ensureWorkload(ctx context.Context, app *cellv1.App, cfg cell.Config, data map[string]any) (bool, string, error) {
 	src := app.Spec.Source
+	credentials := ""
+	if c, ok := data["credentials"].(map[string]any); ok {
+		credentials, _ = c["version"].(string)
+	}
 	if src.Image != nil {
 		img, err := render(*src.Image, data)
 		if err != nil {
@@ -731,7 +746,7 @@ func (r *AppReconciler) ensureWorkload(ctx context.Context, app *cellv1.App, cfg
 		if cell.InDomain(cfg.Domain, "localhost") {
 			bridge = r.BridgeImage
 		}
-		applied, err := r.apply(ctx, imageWorkload(app, img, bridge)...)
+		applied, err := r.apply(ctx, imageWorkload(app, img, bridge, credentials)...)
 		if err != nil {
 			return false, "", err
 		}
@@ -749,7 +764,7 @@ func (r *AppReconciler) ensureWorkload(ctx context.Context, app *cellv1.App, cfg
 	if err != nil {
 		return false, err.Error(), nil
 	}
-	objs, err := helmWorkload(app, helm)
+	objs, err := helmWorkload(app, helm, credentials)
 	if err != nil {
 		return false, err.Error(), nil
 	}
@@ -973,6 +988,11 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	if err := r.Identity.Delete(ctx, app.Name); err != nil {
 		return ctrl.Result{}, err
 	}
+	// What people entered goes with the app, not to a later one of its name.
+	store := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(app.Name, app.Spec.Owner)}}
+	if err := r.Delete(ctx, store); client.IgnoreNotFound(err) != nil {
+		return ctrl.Result{}, err
+	}
 	r.loginSynced.Delete(app.Name)
 	ns := Namespace(app.Name)
 	if hasNamespace && app.Spec.Owner != "" {
@@ -982,7 +1002,7 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 			return ctrl.Result{}, err
 		}
 		if err == nil && cur.Annotations[cellv1.AnnotationOwner] == app.Spec.Owner {
-			// A personal app's data is a trial's (E-123): its namespace goes
+			// A personal app's data is a trial's (E-173): its namespace goes
 			// with it. Once it is gone, the next pass finishes the removal.
 			if cur.DeletionTimestamp.IsZero() {
 				if err := r.Delete(ctx, &cur, client.Preconditions{UID: &cur.UID}); client.IgnoreNotFound(err) != nil {
@@ -1054,6 +1074,11 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	case !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err):
 		return ctrl.Result{}, err
 	}
+	// The copy of what people entered goes with the store, also from a
+	// namespace kept for its data; a chart's uninstall hook may still read it.
+	if err := r.dropCredentialCopy(ctx, ns, app); err != nil {
+		return ctrl.Result{}, err
+	}
 	if app.Spec.Needs.Database != nil {
 		cluster := &unstructured.Unstructured{}
 		cluster.SetGroupVersionKind(gvkCluster)
@@ -1117,6 +1142,48 @@ func findKind(objs []*unstructured.Unstructured, kind string) *unstructured.Unst
 		}
 	}
 	return nil
+}
+
+// ensureCredentials copies what people entered for app (E-183) from its
+// store into the app's namespace, the declared names alone, and returns
+// the copy's version; missing names those not entered yet.
+// ponytail: a corrected value reaches the app at its next reconcile.
+func (r *AppReconciler) ensureCredentials(ctx context.Context, app *cellv1.App) (version, missing string, err error) {
+	var store corev1.Secret
+	err = r.Get(ctx, client.ObjectKey{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(app.Name, app.Spec.Owner)}, &store)
+	if client.IgnoreNotFound(err) != nil {
+		return "", "", err
+	}
+	data := map[string][]byte{}
+	var absent []string
+	for _, c := range app.Spec.Needs.Credentials {
+		if v := store.Data[c.Name]; len(v) > 0 {
+			data[c.Name] = v
+		} else {
+			absent = append(absent, c.Name)
+		}
+	}
+	if len(absent) > 0 {
+		return "", strings.Join(absent, ", ") + " not entered", nil
+	}
+	applied, err := r.apply(ctx, &corev1.Secret{ObjectMeta: meta(app, cell.AppCredentialsSecret), Type: corev1.SecretTypeOpaque, Data: data})
+	if err != nil {
+		return "", "", err
+	}
+	return applied[0].GetResourceVersion(), "", nil
+}
+
+// dropCredentialCopy deletes the operator's copy of what people entered for
+// app in ns, never a Secret of the name a chart or a person made.
+func (r *AppReconciler) dropCredentialCopy(ctx context.Context, ns string, app *cellv1.App) error {
+	var copied corev1.Secret
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: cell.AppCredentialsSecret}, &copied); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if copied.Labels[cellv1.LabelApp] != app.Name || copied.Labels["app.kubernetes.io/managed-by"] != "cell-operator" {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, &copied))
 }
 
 // ensureSecret creates a secret with the given data once and returns the

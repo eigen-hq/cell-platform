@@ -45,7 +45,8 @@
   const who = $derived(agent ? `${c.requester.name[0]!.toUpperCase()}${c.requester.name.slice(1)}` : c.requester.name);
   const groups = $derived(groupsOf(c));
   const version = $derived(c.action === "update" && c.patch && typeof (c.patch as Record<string, unknown>).version === "string" ? String((c.patch as Record<string, unknown>).version) : "");
-  const patch = $derived(c.patch && Object.keys(c.patch).length ? JSON.stringify(c.patch, null, 2) : "");
+  const shown = $derived(c.replace ?? c.patch);
+  const patch = $derived(shown && Object.keys(shown).length ? JSON.stringify(shown, null, 2) : "");
 </script>
 
 <article class="slip" aria-label={headline(c, title)}>
@@ -94,6 +95,7 @@
           <p>{onFail(c)}.</p>
         </div>
       {/if}
+      {#if c.replace}<p>It writes this whole manifest: a null in it stays a null.</p>{/if}
       {#if patch}<pre class="mono">{patch}</pre>{/if}
       <p class="ref">
         <span class="mono">{c.name}</span>, {agent ? "proposed" : "asked"} {ago(c.createdAt)}

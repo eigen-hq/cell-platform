@@ -32,7 +32,7 @@ spec:
       openAPIV3Schema:
         description: |-
           Deploy is one way an app arrives, from what a person dropped in the box to
-          a running app (E-120): the API writes its spec, the operator its status.
+          a running app (E-170): the API writes its spec, the operator its status.
           It never writes an App: every install and update is a ChangeRequest.
         properties:
           apiVersion:
@@ -67,8 +67,14 @@ spec:
                 properties:
                   app:
                     description: App is the personal app to share with the company
-                      (E-127).
+                      (E-177).
                     maxLength: 40
+                    type: string
+                  appUID:
+                    description: |-
+                      AppUID is App's uid when it was shared: an app that took its name
+                      since is not shared by a run again.
+                    maxLength: 36
                     type: string
                   catalog:
                     maxLength: 63
@@ -167,12 +173,24 @@ spec:
               start:
                 description: |-
                   Start is set once, by the API, when a person with the right starts
-                  it; for a personal deploy it is the decision (E-124).
+                  it; for a personal deploy it is the decision (E-174).
                 properties:
+                  appUID:
+                    description: |-
+                      AppUID is the app a deploy run again updates, as the API found it at
+                      the start; empty: the app was gone, and the deploy installs it.
+                    maxLength: 36
+                    type: string
                   at:
                     format: date-time
                     type: string
                   by:
+                    type: string
+                  follows:
+                    description: |-
+                      Follows is the deploy this one runs again (E-179): it updates the
+                      app that deploy made, or installs it again when it is gone.
+                    maxLength: 63
                     type: string
                   mode:
                     enum:
@@ -217,9 +235,30 @@ spec:
             properties:
               app:
                 type: string
+              appUID:
+                description: |-
+                  AppUID is the app the deploy put in place, so a later app of the
+                  name does not take it as its source.
+                type: string
               change:
                 description: Change is the latest change the deploy recorded.
                 type: string
+              credentials:
+                description: |-
+                  Credentials are what the manifest asks the person to enter (E-183),
+                  each with whether it is set; never a value.
+                items:
+                  properties:
+                    description:
+                      type: string
+                    name:
+                      type: string
+                    set:
+                      type: boolean
+                  required:
+                  - name
+                  type: object
+                type: array
               detected:
                 properties:
                   kind:
@@ -252,6 +291,22 @@ spec:
                     type: array
                 required:
                 - kind
+                type: object
+              from:
+                description: |-
+                  From names what holds the manifest a deploy run again compares with
+                  while no change of its own is in place, taken once from the deploy it
+                  follows; one that ends with nothing to change names itself (E-179).
+                properties:
+                  change:
+                    description: Change is a change, its manifest the one it put in
+                      place.
+                    type: string
+                  deploy:
+                    description: |-
+                      Deploy is a deploy run again that changed nothing, its status.manifest
+                      what its app has.
+                    type: string
                 type: object
               history:
                 items:

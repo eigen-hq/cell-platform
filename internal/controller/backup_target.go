@@ -318,7 +318,7 @@ func (r *BackupTargetReconciler) backUpAll(ctx context.Context, request string) 
 	for i := range apps.Items {
 		app := &apps.Items[i]
 		if !hasData(app) || !app.DeletionTimestamp.IsZero() || app.Spec.Owner != "" {
-			continue // nothing to keep, going, or personal (E-123)
+			continue // nothing to keep, going, or personal (E-173)
 		}
 		if err := createOnce(ctx, r, &cellv1.Backup{
 			ObjectMeta: metav1.ObjectMeta{

@@ -97,7 +97,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if !userName.MatchString(req.Username) {
 		return errorf(http.StatusBadRequest, "username %q: 2 to 63 lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit", req.Username)
 	}
-	// A personal app belongs to a username (E-123): a new person under a
+	// A personal app belongs to a username (E-173): a new person under a
 	// former one's name would own their apps.
 	var apps cellv1.AppList
 	if err := s.Kube.List(r.Context(), &apps); err != nil {

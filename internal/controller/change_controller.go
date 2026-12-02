@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -172,7 +174,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		case cr.Spec.Task != "" && phase != cellv1.RunRejected:
 			cr.Status.FollowedBy = followTask
 		case cr.Labels[cellv1.LabelDeploy] != "" && (phase == cellv1.RunFailed || phase == cellv1.RunRolledBack):
-			// A deploy's own change: its person hears it there (E-131).
+			// A deploy's own change: its person hears it there (E-181).
 			cr.Status.FollowedBy = followDeploy
 		}
 		if err := r.Status().Update(ctx, &cr); err != nil {
@@ -215,7 +217,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return r.install(ctx, &cr, gone, &app, holder, set, end)
 		}
 		// A restart neither backs up nor restores: it needs no target; nor
-		// does a personal app, which has no backups (E-123).
+		// does a personal app, which has no backups (E-173).
 		if action != actionRestart && app.Spec.Owner == "" {
 			if why, err := acquireGateway(ctx, r, apiReader(r.Reader, r), lockUser); err != nil || why != "" {
 				if err != nil {
@@ -256,6 +258,26 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			}
 			if !ok {
 				return end(cellv1.RunFailed, "app "+app.Name+" is no longer open only to the departments of "+cr.Spec.Approval.By+", who approved: propose the change again for an admin")
+			}
+		}
+		// A deploy's update changes the app the deploy pins, also after an
+		// admin's approval, which pins nothing (E-179).
+		if dep := cr.Labels[cellv1.LabelDeploy]; dep != "" {
+			var d cellv1.Deploy
+			if err := r.Get(ctx, client.ObjectKey{Name: dep}, &d); err != nil {
+				if apierrors.IsNotFound(err) {
+					return end(cellv1.RunFailed, "deploy "+dep+", whose change this is, is gone")
+				}
+				return ctrl.Result{}, err
+			}
+			if pin := d.Spec.Start; pin != nil && pin.AppUID != "" {
+				var now cellv1.App
+				if err := apiReader(r.Reader, r).Get(ctx, client.ObjectKey{Name: app.Name}, &now); err != nil {
+					return ctrl.Result{}, err
+				}
+				if string(now.UID) != pin.AppUID {
+					return end(cellv1.RunFailed, "app "+app.Name+" is not the one deploy "+dep+" updates: run the deploy again")
+				}
 			}
 		}
 		cr.Status.StartedAt, cr.Status.AppUID = ptr(metav1.NewTime(r.now())), string(app.UID)
@@ -302,6 +324,14 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return r.restart(ctx, &cr, &app, set, end)
 	}
 
+	// A change made for another state of the app ends before its backup,
+	// and again right before its snapshot.
+	if cr.Status.PreviousSpec == nil {
+		if why := pinned(&cr, &app); why != "" {
+			return end(cellv1.RunFailed, why)
+		}
+	}
+
 	// 1. Rollback point.
 	if cr.Status.Backup == "" {
 		cr.Status.Backup = "none"
@@ -342,6 +372,9 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		if cr.Spec.Patch == nil {
 			return end(cellv1.RunFailed, "no patch")
 		}
+		if why := pinned(&cr, &app); why != "" {
+			return end(cellv1.RunFailed, why)
+		}
 		prev, err := json.Marshal(app.Spec)
 		if err != nil {
 			return ctrl.Result{}, err
@@ -351,7 +384,13 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
 	}
 	if cr.Status.AppliedGeneration == 0 {
-		spec, err := patched(cr.Status.PreviousSpec.Raw, cr.Spec.Patch.Raw)
+		var spec cellv1.AppSpec
+		var err error
+		if w := cr.Spec.Replace; w != nil {
+			err = json.Unmarshal(w.Raw, &spec)
+		} else {
+			spec, err = patched(cr.Status.PreviousSpec.Raw, cr.Spec.Patch.Raw)
+		}
 		if err != nil {
 			return end(cellv1.RunFailed, err.Error())
 		}
@@ -360,13 +399,24 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			return ctrl.Result{}, err
 		}
 		if want, _ := json.Marshal(spec); !sameJSON(cur, want) {
+			// The spec is made from the snapshot: an edit since would be
+			// lost. The update below fails when one comes in meanwhile.
+			if app.Generation != cr.Status.BaseGeneration {
+				return end(cellv1.RunFailed, "app "+app.Name+" changed after this change was made for it: make it again")
+			}
 			app.Spec = spec
+			metav1.SetMetaDataAnnotation(&app.ObjectMeta, cellv1.AnnotationChange, string(cr.UID))
 			if err := r.Update(ctx, &app); err != nil {
 				if apierrors.IsInvalid(err) {
 					return end(cellv1.RunFailed, "patched spec rejected: "+err.Error())
 				}
 				return ctrl.Result{}, err
 			}
+		} else if app.Generation != cr.Status.BaseGeneration &&
+			(app.Annotations[cellv1.AnnotationChange] != string(cr.UID) || app.Generation != cr.Status.BaseGeneration+1) {
+			// The spec is as this change would make it, but another writer
+			// made it so: not this change's to check or roll back.
+			return end(cellv1.RunFailed, "app "+app.Name+" changed after this change was made for it: make it again")
 		}
 		if app.Generation == cr.Status.BaseGeneration {
 			return end(cellv1.RunSucceeded, "nothing to change")
@@ -441,10 +491,16 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	return ctrl.Result{RequeueAfter: wait}, nil
 }
 
-// sameJSON compares two JSON documents by value.
+// sameJSON compares two JSON documents by value, numbers as written: a
+// float would make two large integers one.
 func sameJSON(a, b []byte) bool {
 	var x, y any
-	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+	read := func(raw []byte, v *any) error {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		return dec.Decode(v)
+	}
+	if read(a, &x) != nil || read(b, &y) != nil {
 		return false
 	}
 	return equality.Semantic.DeepEqual(x, y)
@@ -601,7 +657,7 @@ func (r *ChangeReconciler) deleteData(ctx context.Context, cr *cellv1.ChangeRequ
 	if !ns.DeletionTimestamp.IsZero() {
 		return set(cellv1.RunRunning, "deleting the app's data", 5*time.Second)
 	}
-	// A personal app leaves only once its own namespace is gone (E-123):
+	// A personal app leaves only once its own namespace is gone (E-173):
 	// one here holds what another app left.
 	var prev cellv1.AppSpec
 	if cr.Status.PreviousSpec != nil {
@@ -774,8 +830,8 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 	return end(cellv1.RunFailed, fmt.Sprintf("unhealthy %s after the restart (%s); spec and data are unchanged, nothing to roll back", timeout, reason))
 }
 
-// byPolicy says why a change decided by rule must not run, or "" (E-124,
-// E-126). Admission lets only the API and the operator record one; this
+// byPolicy says why a change decided by rule must not run, or "" (E-174,
+// E-176). Admission lets only the API and the operator record one; this
 // checks the app it is about. A personal decision runs only on a personal
 // app, and a person's only on their own; an expiry only removes one.
 func byPolicy(cr *cellv1.ChangeRequest, gone bool, app *cellv1.App, now time.Time) string {
@@ -802,13 +858,26 @@ func byPolicy(cr *cellv1.ChangeRequest, gone bool, app *cellv1.App, now time.Tim
 		return "decided by " + by + ", but app " + cr.Spec.App + " is not personal: an admin decides"
 	case by == cellv1.PolicyExpiry && cr.Spec.Action != actionRemove:
 		return by + " only removes an app"
-	case by == cellv1.PolicyExpiry && cr.Spec.Approval.AppUID != string(app.UID):
+	case !gone && cr.Spec.Approval.AppUID != string(app.UID) && (by == cellv1.PolicyExpiry || cr.Spec.Approval.AppUID != ""):
+		// A deploy run again names the app it updates (E-179).
 		return "app " + cr.Spec.App + " was installed again after " + by + " decided"
 	case by == cellv1.PolicyExpiry && (cr.Spec.Approval.At == nil || now.Sub(cr.Spec.Approval.At.Time) > expiryFresh):
 		// Its owner may have opened it since: the next pass looks again.
 		return by + " decided too long ago; the operator looks again"
 	case cr.Spec.Requester.Kind == "Human" && cr.Spec.Requester.Name != owner:
 		return "app " + cr.Spec.App + " belongs to " + owner + ", not to " + cr.Spec.Requester.Name + ": an admin decides"
+	}
+	return ""
+}
+
+// pinned says why change cr, made for another state of app, may not run on
+// it; "" when it may.
+func pinned(cr *cellv1.ChangeRequest, app *cellv1.App) string {
+	if g := cr.Annotations[cellv1.AnnotationAppGeneration]; g != "" && g != strconv.FormatInt(app.Generation, 10) {
+		return "app " + app.Name + " changed after this change was made for it: make it again"
+	}
+	if u := cr.Annotations[cellv1.AnnotationAppUID]; u != "" && u != string(app.UID) {
+		return "app " + app.Name + " is not the one this change was made for: make it again"
 	}
 	return ""
 }

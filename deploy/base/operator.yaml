@@ -25,7 +25,7 @@ rules:
   - apiGroups: [cell.internal]
     resources: [tasks/status]
     verbs: [update]
-  # A deploy's way to a running app (E-120): its spec is the API's.
+  # A deploy's way to a running app (E-170): its spec is the API's.
   - apiGroups: [cell.internal]
     resources: [deploys]
     verbs: [get, list, watch]
@@ -293,6 +293,39 @@ subjects:
     name: cell-operator
     namespace: cell-system
 ---
+# What people enter for their apps (E-183): the API writes it, the
+# operator reads it into the app's namespace and deletes it with the app.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cell-credentials
+  labels:
+    app.kubernetes.io/part-of: cell
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cell-operator-credentials
+  namespace: cell-credentials
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, update, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cell-operator-credentials
+  namespace: cell-credentials
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cell-operator-credentials
+subjects:
+  - kind: ServiceAccount
+    name: cell-operator
+    namespace: cell-system
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -394,7 +427,7 @@ spec:
             # The cache of every app that declares needs.cache.
             - name: VALKEY_IMAGE
               value: valkey/valkey:${VALKEY_VERSION}
-            # Fetch and build Jobs (E-122): git and BuildKit, Railpack's
+            # Fetch and build Jobs (E-172): git and BuildKit, Railpack's
             # planner and frontend, the platform image for moving sources
             # and images, and the builder's account in the cell's registry.
             - name: BUILDKIT_IMAGE

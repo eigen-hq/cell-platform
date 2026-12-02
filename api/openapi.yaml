@@ -277,7 +277,7 @@ paths:
   /v0/deploys:
     get:
       operationId: listDeploys
-      description: "Deploys, newest first: every way an app arrived or is arriving (E-120)."
+      description: "Deploys, newest first: every way an app arrived or is arriving (E-170)."
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -310,10 +310,11 @@ paths:
         Records a deploy of an app's files: the body is a .tar.gz or .zip
         archive of at most 100 MiB (a folder the console packs, or a file
         the person drops). The cell's registry keeps it; the platform then
-        reads it as it reads a repository (E-122).
+        reads it as it reads a repository (E-172).
       parameters:
         - {name: file, in: query, schema: {type: string, maxLength: 200}, description: The archive's file name; it proposes the app's name.}
         - {name: path, in: query, schema: {type: string}, description: "The app's folder inside the archive, such as apps/web."}
+        - {name: again, in: query, schema: {type: string}, description: "An upload deploy these files run again (E-179): it updates the app that deploy made, in its folder unless path names one. 403 and 409 as for POST /v0/deploys/{name}/again."}
       requestBody:
         required: true
         content: {application/octet-stream: {schema: {type: string, format: binary}}}
@@ -323,6 +324,8 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
         "413": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
@@ -338,13 +341,29 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}/files:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    get:
+      operationId: listDeployFiles
+      x-agent: true
+      description: "Lists a folder of the source a deploy fetched, or reads one file of it (the first 16 KiB): the files beside the one the platform found, such as configuration a Compose file mounts. An agent reads only the deploy its task is about."
+      parameters:
+        - {name: path, in: query, schema: {type: string, maxLength: 4096}, description: "Folder or file from the top of the source; empty is the top."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The folder or file., content: {application/json: {schema: {$ref: "#/components/schemas/DeployFiles"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/deploys/{name}/start:
     parameters: [{$ref: "#/components/parameters/name"}]
     post:
       operationId: startDeploy
       description: |
         Starts an understood deploy with the app's name and who it is for:
-        personal (just the caller, decided by policy, E-123) or company
+        personal (just the caller, decided by policy, E-173) or company
         (an admin approves the install). 409 once started, cancelled,
         failed, still being read, or when the name is taken.
       requestBody:
@@ -366,6 +385,59 @@ paths:
       responses:
         default: {$ref: "#/components/responses/Error"}
         "202": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}/again:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: againDeploy
+      description: |
+        Runs an ended deploy again (E-179) as a new deploy that starts by
+        itself: the same repository, image or app read anew, or for a
+        Compose file or manifest a new version of it (text; none: the same
+        file). It updates the app the deploy made, keeping settings changed
+        since, or installs it again when it is gone; the same commit or
+        nothing changed ends it ready without a change. A personal app's
+        deploy runs again for its owner alone, decided by policy; a company
+        app's update waits for an admin. Uploads run again through
+        POST /v0/deploys/upload?again=<name>, catalog apps update from the
+        catalog. A deploy that ended before anyone started it is read again
+        as a new deploy that waits for its start. 409 while the deploy runs
+        or waits for its start, when another deploy ran it again already,
+        or when the app is not the one it made.
+      requestBody:
+        required: false
+        content: {application/json: {schema: {$ref: "#/components/schemas/DeployAgainRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: The new deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}/credentials:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    put:
+      operationId: setDeployCredentials
+      description: |
+        Enters credentials the deploy's manifest asks for (E-183): values
+        only the person knows, such as another service's API key. Each name
+        must be one of the deploy's credentials; a value is 1 to 8192 bytes.
+        They are stored write-only and never returned: the deploy shows
+        which are set. A deploy waiting for them goes on once all are set;
+        a started deploy takes new values at any time, and the app gets
+        them at its next reconcile. A personal app's are its owner's alone.
+        409 before the deploy is started or once it is cancelled.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DeployCredentialsRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Stored.}
+        "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
@@ -1296,9 +1368,10 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [name, version, phase, groups, lastBackup, conditions, spec]
+      required: [name, uid, version, phase, groups, lastBackup, conditions, spec]
       properties:
         name: {type: string}
+        uid: {type: string, description: "Tells this app from an earlier one of the name."}
         title: {type: string}
         version: {type: string, description: Version the manifest asks for.}
         runningVersion: {type: string, description: Version of the last passed health check.}
@@ -1307,8 +1380,8 @@ components:
           enum: ["", Installing, Ready, Updating, RollingBack, Restoring, NeedsAttention, Removing]
           description: Empty right after the app was created.
         url: {type: string}
-        owner: {type: string, description: "The person a personal app belongs to; absent for a company app (E-123)."}
-        expiresAt: {type: string, format: date-time, description: "When the cell removes a personal app its owner has not opened; opening it moves the date (E-126)."}
+        owner: {type: string, description: "The person a personal app belongs to; absent for a company app (E-173)."}
+        expiresAt: {type: string, format: date-time, description: "When the cell removes a personal app its owner has not opened; opening it moves the date (E-176)."}
         groups: {type: array, items: {type: string}, description: Groups who may use the app; empty means everyone.}
         lastBackup:
           type: object
@@ -1421,10 +1494,48 @@ components:
         mode: {type: string, enum: [personal, company]}
         owner: {type: string}
         port: {type: integer, format: int32}
+        follows: {type: string, description: "The deploy this one runs again (E-179)."}
+        appUID: {type: string, description: "The app a deploy run again updates; empty: it installs the app again."}
+    DeployFiles:
+      type: object
+      additionalProperties: false
+      required: [path]
+      properties:
+        path: {type: string}
+        files:
+          type: array
+          description: The folder's entries, or the link path names.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, kind]
+            properties:
+              name: {type: string}
+              kind: {type: string, enum: [file, folder, link]}
+              size: {type: integer, format: int64}
+              target: {type: string, description: Where a link leads.}
+        text: {type: string, description: "The file's text."}
+        binary: {type: boolean, description: The file is no text.}
+        truncated: {type: boolean, description: "The text or the folder goes on past what is shown."}
+        withheld: {type: string, description: "Why the text is missing or shortened: a file that may hold credentials is not sent, an env file only with its names."}
+    DeployAgainRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        text: {type: string, description: "compose or manifest: the new version of the file."}
+    DeployCredentialsRequest:
+      type: object
+      additionalProperties: false
+      required: [values]
+      properties:
+        values:
+          type: object
+          description: Credential name to value.
+          additionalProperties: {type: string, minLength: 1, maxLength: 8192}
     Deploy:
       type: object
       additionalProperties: false
-      required: [name, input, requester, cancelled, revision, stage, summary, manifest, history, createdAt]
+      required: [name, input, requester, cancelled, revision, stage, summary, manifest, history, createdAt, credentials]
       properties:
         name: {type: string}
         input:
@@ -1474,6 +1585,7 @@ components:
         task: {type: string, description: "The packer's task, when the rules could not finish it."}
         change: {type: string, description: The latest change the deploy recorded.}
         app: {type: string}
+        appUID: {type: string, description: The uid of the app the deploy put in place.}
         url: {type: string}
         history:
           type: array
@@ -1486,6 +1598,17 @@ components:
               at: {type: string, format: date-time}
               note: {type: string}
         createdAt: {type: string, format: date-time}
+        credentials:
+          type: array
+          description: "What the manifest asks the person to enter (E-183), each with whether it is set; never a value."
+          items:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name: {type: string}
+              description: {type: string}
+              set: {type: boolean}
     ChangeRequest:
       type: object
       additionalProperties: false
@@ -1504,6 +1627,7 @@ components:
         reason: {type: string}
         risk: {type: string, enum: [low, medium, high]}
         patch: {type: object, nullable: true, additionalProperties: true, description: "update: JSON merge patch; install: the manifest."}
+        replace: {type: object, additionalProperties: true, description: "update: the whole manifest the change writes in place of patch, when it sets a null, which a merge patch would remove; a null in it stays a null (E-179)."}
         restores: {type: string, description: "restore: the backup that comes back."}
         deleteData: {type: boolean, description: "remove: the app's data in the cell goes too."}
         approval:

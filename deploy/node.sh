@@ -93,7 +93,7 @@ step "Kubernetes (k3s ${K3S_VERSION%%+*})"
 # The machines talk on their node addresses only, in one network (E-57):
 # pod traffic through WireGuard, images between machines through the embedded mirror, the
 # platform's own under registry.cell.internal (E-42), the apps the cell builds
-# under apps.cell.internal (E-122).
+# under apps.cell.internal (E-172).
 mkdir -p /etc/rancher/k3s
 config=/etc/rancher/k3s/config.yaml
 if [ "$role" = server ]; then

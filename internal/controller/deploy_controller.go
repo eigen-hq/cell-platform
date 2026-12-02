@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,10 +33,10 @@ import (
 )
 
 // DeployReconciler carries a deploy from what a person dropped in the box
-// to a running app (E-120). It reads the input and says what it found;
+// to a running app (E-170). It reads the input and says what it found;
 // once a person starts it, it records the install as a change, decided by
-// policy for a personal deploy (E-124, E-130). A change that fails goes to
-// the packer (E-121), whose manifests become the next revisions; the
+// policy for a personal deploy (E-174, E-180). A change that fails goes to
+// the packer (E-171), whose manifests become the next revisions; the
 // deploy follows each change to Ready or Failed.
 type DeployReconciler struct {
 	client.Client
@@ -48,7 +49,7 @@ type DeployReconciler struct {
 	// Answer asks a new app's health path at url as host; nil: answers.
 	Answer func(ctx context.Context, url, host string) error
 	// Builder fetches and builds sources; nil: deploys from Git and
-	// uploads fail (E-122).
+	// uploads fail (E-172).
 	Builder *Builder
 	Now     func() time.Time
 }
@@ -56,7 +57,7 @@ type DeployReconciler struct {
 const (
 	// maxDeployHistory is how many stage changes a deploy keeps.
 	maxDeployHistory = 50
-	// maxDeployRevisions is how many manifests a deploy takes (E-121).
+	// maxDeployRevisions is how many manifests a deploy takes (E-171).
 	maxDeployRevisions = 5
 	// registryPatience is how long a registry may fail before the deploy
 	// does.
@@ -65,7 +66,7 @@ const (
 	// it does not watch.
 	packerWait = 15 * time.Second
 	// answerPatience is how long a new app may take to answer 2xx after
-	// its change ended (E-120).
+	// its change ended (E-170).
 	answerPatience = 3 * time.Minute
 )
 
@@ -80,7 +81,12 @@ func (r *DeployReconciler) resolve(ctx context.Context, ref string) (*oci.Image,
 	if r.Resolve != nil {
 		return r.Resolve(ctx, ref)
 	}
-	return (&oci.Resolver{}).Resolve(ctx, ref)
+	res := &oci.Resolver{}
+	if r.Builder != nil && r.Builder.Registry != nil {
+		// An image the cell built is read where nodes pull it from.
+		res.Mirrors = map[string]string{appRegistry: or(r.Builder.Registry.URL, oci.RegistryURL)}
+	}
+	return res.Resolve(ctx, ref)
 }
 
 func (r *DeployReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -93,13 +99,82 @@ func (r *DeployReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err != nil || equality.Semantic.DeepEqual(before, &d.Status) {
 		return res, err
 	}
-	return res, r.Status().Update(ctx, &d)
+	if !ended(before.Stage) && ended(d.Status.Stage) {
+		if err := r.dropCredentials(ctx, &d); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	err = r.Status().Update(ctx, &d)
+	if apierrors.IsRequestEntityTooLargeError(err) {
+		// What the deploy holds does not fit in one object, as with the
+		// packer's manifest and the one to install both near the limit: it
+		// fails instead of trying again forever.
+		d.Status = *before
+		r.to(&d, cellv1.DeployFailed, "The deploy is larger than the cluster stores in one object: make its manifest smaller.")
+		err = r.Status().Update(ctx, &d)
+	}
+	return res, err
+}
+
+func ended(s string) bool {
+	return s == cellv1.DeployFailed || s == cellv1.DeployCancelled
+}
+
+// dropCredentials removes what people entered for a deploy that ends
+// without its change (failed, rejected or cancelled): an install's whole
+// store, so a later app of the name does not get it; for an update each
+// value its app does not read, unless another deploy of the app is under way.
+func (r *DeployReconciler) dropCredentials(ctx context.Context, d *cellv1.Deploy) error {
+	st := d.Spec.Start
+	if st == nil {
+		return nil
+	}
+	store := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(st.Name, st.Owner)}}
+	var app cellv1.App
+	err := r.Get(ctx, client.ObjectKey{Name: st.Name}, &app)
+	if apierrors.IsNotFound(err) && st.AppUID == "" {
+		return client.IgnoreNotFound(r.Delete(ctx, store))
+	}
+	if err != nil || app.Spec.Owner != st.Owner {
+		return client.IgnoreNotFound(err)
+	}
+	var all cellv1.DeployList
+	if err := r.List(ctx, &all); err != nil {
+		return err
+	}
+	for _, e := range all.Items {
+		if o := e.Spec.Start; o != nil && e.Name != d.Name && o.Name == st.Name && o.Owner == st.Owner && !e.Spec.Cancelled && e.Status.Stage != cellv1.DeployReady && !ended(e.Status.Stage) {
+			return nil
+		}
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(store), store); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	n := len(store.Data)
+	for k := range store.Data {
+		if !slices.ContainsFunc(app.Spec.Needs.Credentials, func(c cellv1.Credential) bool { return c.Name == k }) {
+			delete(store.Data, k)
+		}
+	}
+	if len(store.Data) == n {
+		return nil
+	}
+	return r.Update(ctx, store)
 }
 
 func (r *DeployReconciler) step(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
 	switch d.Status.Stage {
 	case cellv1.DeployReady, cellv1.DeployFailed, cellv1.DeployCancelled:
 		return ctrl.Result{}, nil
+	}
+	// A deploy run again takes what to compare with from the one before
+	// while that one's changes are as they ended, before its own run.
+	if st := d.Spec.Start; st != nil && st.AppUID != "" && d.Status.From == nil {
+		from, err := r.from(ctx, d)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		d.Status.From = from
 	}
 	if d.Spec.Cancelled {
 		return r.cancel(ctx, d)
@@ -113,7 +188,70 @@ func (r *DeployReconciler) step(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 		}
 		return r.start(ctx, d)
 	}
+	// A manifest given while it waits names what it waits for, so a name
+	// corrected is no longer asked for; one that does not read fails later.
+	if d.Status.Stage == cellv1.DeployWaitingForYou && d.Spec.Revision > d.Status.Revision && d.Spec.Manifest != nil {
+		var spec cellv1.AppSpec
+		if json.Unmarshal(d.Spec.Manifest.Raw, &spec) == nil {
+			d.Status.Credentials = nil
+			for _, c := range spec.Needs.Credentials {
+				d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
+			}
+		}
+	}
+	if d.Status.Stage == cellv1.DeployWaitingForYou && slices.ContainsFunc(d.Status.Credentials, func(c cellv1.DeployCredential) bool { return !c.Set }) {
+		// Waiting for credentials: their store alone, not the pipeline
+		// again, until all are there; then the step that asked for them.
+		// A run again whose app is removed or replaced meanwhile ends, so it
+		// does not wait forever nor hold the name.
+		if st := d.Spec.Start; st.AppUID != "" {
+			var app cellv1.App
+			if err := r.Get(ctx, client.ObjectKey{Name: st.Name}, &app); client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, err
+			} else if err != nil || string(app.UID) != st.AppUID {
+				return r.fail(d, "App "+st.Name+" is removed or replaced: deploy it again.")
+			}
+		}
+		if wait, err := r.askCredentials(ctx, d); err != nil || wait {
+			return ctrl.Result{RequeueAfter: credentialsWait}, err
+		}
+		if d.Spec.Revision <= d.Status.Revision {
+			r.to(d, cellv1.DeployUnderstood, "Credentials entered: the platform records the install.")
+			return r.start(ctx, d)
+		}
+		r.to(d, cellv1.DeployStartStage, "Credentials entered: the platform records the manifest.")
+	}
 	return r.follow(ctx, d)
+}
+
+// credentialsWait is how often a deploy looks for credentials it waits for.
+const credentialsWait = 5 * time.Second
+
+// askCredentials marks which of the deploy's credentials their store holds
+// (E-183) and asks the person for the rest; it says whether one is missing.
+func (r *DeployReconciler) askCredentials(ctx context.Context, d *cellv1.Deploy) (bool, error) {
+	if len(d.Status.Credentials) == 0 {
+		return false, nil
+	}
+	var store corev1.Secret
+	err := r.Get(ctx, client.ObjectKey{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(d.Spec.Start.Name, d.Spec.Start.Owner)}, &store)
+	if client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	var missing []string
+	for i := range d.Status.Credentials {
+		c := &d.Status.Credentials[i]
+		c.Set = len(store.Data[c.Name]) > 0
+		if !c.Set {
+			missing = append(missing, c.Name)
+		}
+	}
+	if len(missing) == 0 {
+		return false, nil
+	}
+	r.to(d, cellv1.DeployWaitingForYou, "App "+d.Spec.Start.Name+" needs credentials only you know.")
+	d.Status.Question = "Enter the credentials app " + d.Spec.Start.Name + " needs: " + strings.Join(missing, ", ") + "."
+	return true, nil
 }
 
 // to moves d to a stage with one sentence; a new stage goes in the history.
@@ -211,6 +349,9 @@ func (r *DeployReconciler) read(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 		if app.Spec.Owner == "" {
 			return r.fail(d, "App "+in.App+" is a company app already.")
 		}
+		if in.AppUID != "" && string(app.UID) != in.AppUID {
+			return r.fail(d, "App "+in.App+" is another app than the one shared: share it anew.")
+		}
 		s := app.Spec.DeepCopy()
 		if img := unpinned(s); img != "" {
 			return r.fail(d, "App "+in.App+" runs image "+img+" by tag, so what was tested is not known: update it from its image, then share it.")
@@ -252,7 +393,7 @@ func (r *DeployReconciler) registryTrouble(d *cellv1.Deploy, err error) (ctrl.Re
 }
 
 // digest pins every image of an image manifest as the registry gives it
-// now, so the app runs what was read (E-128): the app's by the digest of
+// now, so the app runs what was read (E-178): the app's by the digest of
 // its version, a further container's by a digest after its tag. A tag may
 // hold the app's placeholders ({{ .app.version }}); one the deploy cannot
 // fill is an error asking again does not change.
@@ -353,8 +494,8 @@ func imageNames(name string, s *cellv1.AppSpec) ([]string, error) {
 // named is the read manifest as the start's name installs it. Read pinned
 // its images under the name it found; an image name holding the app's
 // name is another image under the start's, so the manifest is pinned
-// again under it (E-128). A shared app's cannot be, as it would no longer
-// run what was tested (E-127): that is why it fails.
+// again under it (E-178). A shared app's cannot be, as it would no longer
+// run what was tested (E-177): that is why it fails.
 func (r *DeployReconciler) named(ctx context.Context, d *cellv1.Deploy) (raw []byte, why string, err error) {
 	in, name := d.Spec.Input, d.Spec.Start.Name
 	s, was := &cellv1.AppSpec{}, in.App
@@ -467,6 +608,12 @@ func (r *DeployReconciler) architectures(ctx context.Context, platforms []string
 // start runs what the person started: the packer for a Compose file, the
 // install of the found manifest otherwise.
 func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
+	if same, err := r.sameCommit(ctx, d); err != nil || same {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.unchanged(ctx, d, "Commit "+d.Status.Source.Commit[:min(12, len(d.Status.Source.Commit))]+" runs already.", nil)
+	}
 	if builds(d) {
 		return r.build(ctx, d)
 	}
@@ -493,9 +640,15 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	}
 	brief := fmt.Sprintf("Deploy %s: package this Compose file as app %s (%s). Write the manifest with setDeployManifest; the platform installs it and tells you how it went. Read the deploy with getDeploy.\n\n",
 		d.Name, d.Spec.Start.Name, mode(d))
-	if src := d.Status.Source; src != nil {
-		brief += fmt.Sprintf("It is %s in source %s: images it builds there need the platform's builder, so prefer published images.\n\n", d.Status.Detected.Path, src.Artifact)
+	if d.Spec.Start.AppUID != "" {
+		brief += "The app runs already, from an earlier version of these files: read it with getApp, keep what it sets and change what the files change.\n\n"
 	}
+	if src := d.Status.Source; src != nil {
+		brief += fmt.Sprintf("It is %s in source %s: images it builds there need the platform's builder, so prefer published images. Read the files it mounts or names with listDeployFiles.\n\n", d.Status.Detected.Path, src.Artifact)
+	}
+	// The packer's model reads no secret's value in the file (E-103): it
+	// declares one as a credential the person enters.
+	text = cell.WithholdText(text)
 	if err := r.openPacker(ctx, d, brief, text); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -532,8 +685,8 @@ func (r *DeployReconciler) openPacker(ctx context.Context, d *cellv1.Deploy, bri
 
 // record records revision rev of the deploy's manifest as a change: the
 // install, or an update of the app an earlier revision installed. A
-// personal deploy's start decided it (E-124); a company deploy's waits for
-// an admin (E-128).
+// personal deploy's start decided it (E-174); a company deploy's waits for
+// an admin (E-178).
 func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int32, raw []byte) (ctrl.Result, error) {
 	st := d.Spec.Start
 	var spec cellv1.AppSpec
@@ -541,8 +694,20 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		return r.fail(d, "The manifest does not read: "+err.Error())
 	}
 	st.Settle(&spec)
-	if st.Port != 0 && rev == 0 {
+	// The port the start names goes into the first manifest: the found
+	// one, or for a Compose file the packer's first.
+	if st.Port != 0 && (rev == 0 || rev == 1 && d.Status.Detected != nil && d.Status.Detected.Kind == "compose") {
 		spec.Access.Port = st.Port
+	}
+	if spec.Access.Port == 0 && st.AppUID != "" {
+		// A new version that names no port, as an image without EXPOSE,
+		// keeps the app's.
+		var app cellv1.App
+		if err := r.Get(ctx, client.ObjectKey{Name: st.Name}, &app); err != nil && !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
+		} else if err == nil && string(app.UID) == st.AppUID {
+			spec.Access.Port = app.Spec.Access.Port
+		}
 	}
 	err := r.Create(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: st.Name}, Spec: spec}, client.DryRunAll)
 	switch {
@@ -551,10 +716,23 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	case err != nil && !apierrors.IsAlreadyExists(err):
 		return ctrl.Result{}, err
 	}
+	// Credentials only the person knows come before the change (E-183).
+	d.Status.Credentials = nil
+	for _, c := range spec.Needs.Credentials {
+		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
+	}
+	if wait, err := r.askCredentials(ctx, d); err != nil || wait {
+		return ctrl.Result{RequeueAfter: credentialsWait}, err
+	}
 	desired, err := json.Marshal(spec)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// What an update holds in one object of the cluster's store: the
+	// manifest, its patch, the app's spec before it and the whole spec when
+	// it writes one. Measured as the store writes it, where <, > and & take
+	// six characters each.
+	held := len(desired)
 	cr := &cellv1.ChangeRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-r%d", d.Name, rev), Labels: map[string]string{cellv1.LabelDeploy: d.Name}},
 		Spec: cellv1.ChangeRequestSpec{
@@ -605,6 +783,8 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	var app cellv1.App
 	err = r.Get(ctx, client.ObjectKey{Name: st.Name}, &app)
 	switch {
+	case apierrors.IsNotFound(err) && st.AppUID != "":
+		return r.fail(d, "App "+st.Name+" is gone: run the deploy again to install it.")
 	case apierrors.IsNotFound(err):
 	case err != nil:
 		return ctrl.Result{}, err
@@ -613,26 +793,94 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if !ours {
+		if !ours && (st.AppUID == "" || st.AppUID != string(app.UID)) {
 			return r.fail(d, "App "+st.Name+" exists already, and this deploy did not install it.")
 		}
-		current, err := json.Marshal(app.Spec)
+		if app.Spec.Owner != st.Owner {
+			return r.fail(d, "App "+st.Name+" belongs to "+or(app.Spec.Owner, "the company")+" now.")
+		}
+		live, err := json.Marshal(app.Spec)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		patch, err := jsonpatch.CreateMergePatch(current, desired)
+		from := live
+		again := st.AppUID != ""
+		if again {
+			// Run again: only what changed since the manifest last put in
+			// place, d's own or the app's last deploy's, so what people set
+			// on the app since stays (E-179).
+			base, err := r.base(ctx, d)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if base == nil {
+				return r.fail(d, "No earlier deploy of app "+st.Name+" put it in place to compare with: change the app itself, or remove it and deploy again.")
+			}
+			from = base
+		}
+		patch, err := jsonpatch.CreateMergePatch(from, desired)
 		if err != nil {
 			return ctrl.Result{}, err
+		}
+		if again && string(patch) == "{}" {
+			return r.unchanged(ctx, d, "Nothing changed.", desired)
+		}
+		if again {
+			merged, why, err := keepEdits(from, live, desired)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if why != "" {
+				return r.fail(d, "App "+st.Name+": "+why+". Change the app itself, or remove it and deploy again.")
+			}
+			if patch, err = jsonpatch.CreateMergePatch(live, merged); err != nil {
+				return ctrl.Result{}, err
+			}
+			// A merge patch removes what it sets to null: an update with a
+			// null the source sets writes the whole spec.
+			got, err := jsonpatch.MergePatch(live, patch)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !sameJSON(got, merged) {
+				cr.Spec.Replace = &apiextensionsv1.JSON{Raw: merged}
+				held += len(merged)
+			}
+			if string(patch) == "{}" {
+				return r.unchanged(ctx, d, "The app has these changes already.", desired)
+			}
 		}
 		cr.Spec.Action, cr.Spec.Patch.Raw = actionUpdate, patch
+		held += len(live) + len(patch)
+		cr.Spec.Manifest = &apiextensionsv1.JSON{Raw: desired}
+		cr.Spec.Approval.AppUID = string(app.UID)
+		// The patch is against the app as it is now: the change fails when
+		// the app changed before it runs, as while it waits for an admin.
+		cr.Annotations = map[string]string{cellv1.AnnotationAppGeneration: strconv.FormatInt(app.Generation, 10), cellv1.AnnotationAppUID: string(app.UID)}
+	}
+	// An install holds the manifest once, which detection and the API read
+	// at most 1 MiB of; an update holds it with the app as it is and more.
+	const maxHeld = 1 << 20
+	if held > maxHeld && cr.Spec.Action == actionUpdate {
+		return r.fail(d, fmt.Sprintf("The update is larger than %d MiB as the cluster stores it, where each <, > and & takes six characters: the manifest, the app as it is and the patch, together.", maxHeld>>20))
+	}
+	// The deploy then holds the manifest too: one that would not fit fails
+	// before its change exists, which could run without it.
+	after := d.DeepCopy()
+	after.Status.Manifest = &apiextensionsv1.JSON{Raw: desired}
+	if b, err := json.Marshal(after); err != nil {
+		return ctrl.Result{}, err
+	} else if len(b) > maxHeld {
+		return r.fail(d, fmt.Sprintf("The deploy with its manifest is larger than %d MiB: make the manifest smaller.", maxHeld>>20))
 	}
 	// Another person's manifest for a personal deploy (an admin's) waits
 	// for an admin.
 	if st.Mode == "personal" && (cr.Spec.Requester.Kind != "Human" || cr.Spec.Requester.Name == st.By) {
-		cr.Spec.Approval = cellv1.Approval{Required: true, Decision: "Approved", By: cellv1.PolicyPersonal, At: ptr(metav1.NewTime(r.now()))}
+		cr.Spec.Approval = cellv1.Approval{Required: true, Decision: "Approved", By: cellv1.PolicyPersonal,
+			At: ptr(metav1.NewTime(r.now())), AppUID: cr.Spec.Approval.AppUID}
 	}
 	if err := r.Create(ctx, cr); err != nil && !apierrors.IsAlreadyExists(err) {
-		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) {
+		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsRequestEntityTooLargeError(err) {
 			return r.fail(d, "The platform refused the change: "+err.Error())
 		}
 		return ctrl.Result{}, err
@@ -649,8 +897,539 @@ func (r *DeployReconciler) recorded(d *cellv1.Deploy, cr *cellv1.ChangeRequest, 
 		d.Status.Manifest = &apiextensionsv1.JSON{Raw: desired}
 	}
 	d.Status.Image = imageOf(spec)
-	r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" installs the app.")
+	r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" "+does(cr)+" the app.")
 	return ctrl.Result{}, nil
+}
+
+func compose(d *cellv1.Deploy) bool {
+	return d.Status.Detected != nil && d.Status.Detected.Kind == "compose"
+}
+
+// does is what change cr of a deploy does to its app.
+func does(cr *cellv1.ChangeRequest) string {
+	if cr.Spec.Action == actionUpdate {
+		return "updates"
+	}
+	return "installs"
+}
+
+// sameCommit says whether d, run again, fetched the commit the deploy it
+// follows made the app of: nothing to build, and the app stays. Only when
+// that one ended with its rules' change, the packer's for a Compose file,
+// or none: a fix after the rules' change may have put an older manifest
+// back, and the rules' change of the commit then still has to run.
+func (r *DeployReconciler) sameCommit(ctx context.Context, d *cellv1.Deploy) (bool, error) {
+	st, src := d.Spec.Start, d.Status.Source
+	if st.Follows == "" || st.AppUID == "" || src == nil || src.Commit == "" {
+		return false, nil
+	}
+	var f cellv1.Deploy
+	if err := r.Get(ctx, client.ObjectKey{Name: st.Follows}, &f); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if f.Status.Stage != cellv1.DeployReady || f.Status.Source == nil || f.Status.Source.Commit != src.Commit {
+		return false, nil
+	}
+	if f.Status.Change != "" {
+		// Its last change must be the one in place: a packer's manifest that
+		// changed nothing after a rolled-back change leaves Change on that one.
+		cr, _, err := r.inPlace(ctx, &f, st.AppUID)
+		if err != nil || cr == nil || cr.Name != f.Status.Change {
+			return false, err
+		}
+		if !compose(&f) && cr.Name != f.Name+"-r0" {
+			return false, nil
+		}
+	}
+	// The image the commit built must still be in the cell's registry: a
+	// lost one, or a registry that does not answer, builds again. d carries
+	// it on, so the next run checks it as well.
+	if builds(d) {
+		if f.Status.Image == "" {
+			return false, nil
+		}
+		if _, err := r.resolve(ctx, f.Status.Image); err != nil {
+			return false, nil
+		}
+	}
+	d.Status.Image = f.Status.Image
+	return true, nil
+}
+
+// unchanged ends d run again with nothing to change: its app runs what it
+// would install.
+// Given desired, the manifest the app has, d holds it for the next run to
+// compare with; else d names on what it compared with.
+func (r *DeployReconciler) unchanged(ctx context.Context, d *cellv1.Deploy, why string, desired []byte) (ctrl.Result, error) {
+	st := d.Spec.Start
+	name := st.Name
+	var app cellv1.App
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, &app); err != nil {
+		if apierrors.IsNotFound(err) {
+			return r.fail(d, "App "+name+" is gone: run the deploy again to install it.")
+		}
+		return ctrl.Result{}, err
+	}
+	if st.AppUID != "" && string(app.UID) != st.AppUID {
+		return r.fail(d, "App "+name+" is not the one deploy "+st.Follows+" made.")
+	}
+	// As an install would, it ends with the app healthy: one that failed
+	// its check fails it, one that starts or changes still is waited for.
+	if !appReadyAt(&app, app.Generation) {
+		if app.Status.Phase == cellv1.PhaseNeedsAttention {
+			return r.fail(d, "App "+name+" runs what this deploy installs, but it is not healthy: fix the app, or remove it and deploy again.")
+		}
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
+	// It has run healthy already: one that does not answer 2xx now, as a
+	// deploy's check asks, fails it at once.
+	if path, err := r.probe(ctx, &app); err != nil {
+		return r.fail(d, "App "+name+" runs what this deploy installs, but "+path+" does not answer 2xx: "+err.Error()+". Fix the app or set its health path, then run the deploy again.")
+	}
+	// It takes the app's credentials as an install would, so its page can
+	// enter them anew.
+	d.Status.Credentials = nil
+	for _, c := range app.Spec.Needs.Credentials {
+		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
+	}
+	if wait, err := r.askCredentials(ctx, d); err != nil || wait {
+		return ctrl.Result{RequeueAfter: credentialsWait}, err
+	}
+	if desired != nil {
+		d.Status.Manifest, d.Status.From = &apiextensionsv1.JSON{Raw: desired}, &cellv1.DeployBase{Deploy: d.Name}
+	}
+	d.Status.App, d.Status.AppUID, d.Status.URL = name, string(app.UID), app.Status.URL
+	r.to(d, cellv1.DeployReady, why+" App "+name+" stays as it is.")
+	return ctrl.Result{}, nil
+}
+
+// base is the manifest a revision of d compares with: that of d's latest
+// change still in place, else what the deploy d follows left (from).
+func (r *DeployReconciler) base(ctx context.Context, d *cellv1.Deploy) ([]byte, error) {
+	if cr, _, err := r.inPlace(ctx, d, d.Spec.Start.AppUID); err != nil || cr != nil {
+		return manifestOf(cr), err
+	}
+	from := d.Status.From
+	if from == nil {
+		var err error
+		if from, err = r.from(ctx, d); err != nil {
+			return nil, err
+		}
+	}
+	return r.held(ctx, from)
+}
+
+// from names what holds the manifest the deploy d runs again left on d's
+// app to compare with; nil when not known. One with a change still in
+// place left the rules' manifest when the rules' change took effect, so
+// later fixes count as edits on top; else, and always for a Compose file,
+// which the rules do not read, the manifest of that change. One that
+// changed nothing names itself in its status.from, its status.manifest
+// being what the app has, and one whose change did not take effect carries
+// on there what it took from the deploy before it, so a row of failed runs
+// does not lose it. Only deploys of d's app count: not another app's, nor
+// an install of an app gone since.
+func (r *DeployReconciler) from(ctx context.Context, d *cellv1.Deploy) (*cellv1.DeployBase, error) {
+	uid, name := d.Spec.Start.AppUID, d.Spec.Start.Follows
+	if uid == "" || name == "" {
+		return nil, nil
+	}
+	var f cellv1.Deploy
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, &f); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	if f.Spec.Start == nil || f.Spec.Start.AppUID != "" && f.Spec.Start.AppUID != uid {
+		return nil, nil
+	}
+	cr, rules, err := r.inPlace(ctx, &f, uid)
+	switch {
+	case err != nil:
+		return nil, err
+	case cr != nil && rules != nil && !compose(&f):
+		return &cellv1.DeployBase{Change: rules.Name}, nil
+	case cr != nil:
+		return &cellv1.DeployBase{Change: cr.Name}, nil
+	case f.Spec.Start.AppUID == "":
+		// An install that put nothing in place on d's app.
+		return nil, nil
+	case f.Status.From != nil:
+		return f.Status.From.DeepCopy(), nil
+	}
+	return nil, nil
+}
+
+// held is the manifest what b names holds; nil when it is gone, which
+// fails the run that compares with it.
+func (r *DeployReconciler) held(ctx context.Context, b *cellv1.DeployBase) ([]byte, error) {
+	switch {
+	case b == nil:
+	case b.Change != "":
+		var cr cellv1.ChangeRequest
+		if err := r.Get(ctx, client.ObjectKey{Name: b.Change}, &cr); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		return manifestOf(&cr), nil
+	case b.Deploy != "":
+		var f cellv1.Deploy
+		if err := r.Get(ctx, client.ObjectKey{Name: b.Deploy}, &f); err != nil || f.Status.Manifest == nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		return f.Status.Manifest.Raw, nil
+	}
+	return nil, nil
+}
+
+// inPlace is the latest revision's change of f still in place on app uid,
+// and the rules' change (revision 0) when it took effect on it. A change
+// took effect when it succeeded, or as an install that failed after it
+// applied, which leaves the app as installed for diagnosis. An update that
+// failed rolled the spec back.
+func (r *DeployReconciler) inPlace(ctx context.Context, f *cellv1.Deploy, uid string) (*cellv1.ChangeRequest, *cellv1.ChangeRequest, error) {
+	changes, err := r.changes(ctx, f)
+	if err != nil {
+		return nil, nil, err
+	}
+	var out, rules *cellv1.ChangeRequest
+	latest := int64(-1)
+	for i, cr := range changes {
+		put := cr.Status.Phase == cellv1.RunSucceeded ||
+			cr.Spec.Action == actionInstall && cr.Status.Phase == cellv1.RunFailed && cr.Status.AppliedAt != nil
+		rev, err := strconv.ParseInt(cr.Name[strings.LastIndex(cr.Name, "-r")+2:], 10, 32)
+		if !put || cr.Status.AppUID != uid || err != nil {
+			continue
+		}
+		if rev == 0 {
+			rules = &changes[i]
+		}
+		if rev > latest {
+			out, latest = &changes[i], rev
+		}
+	}
+	return out, rules, nil
+}
+
+// manifestOf is the manifest change cr of a deploy put in place, nil when
+// not known. Every update a deploy records carries its manifest: deploys and
+// the field reach cells in one release, so no older change lacks it.
+func manifestOf(cr *cellv1.ChangeRequest) []byte {
+	switch {
+	case cr == nil:
+	case cr.Spec.Action == actionInstall && cr.Spec.Patch != nil:
+		return cr.Spec.Patch.Raw
+	case cr.Spec.Manifest != nil:
+		return cr.Spec.Manifest.Raw
+	}
+	return nil
+}
+
+// take sets keys of to as from has them: absent where from lacks them.
+// Nil maps take nothing.
+func take(to, from map[string]any, keys ...string) {
+	if to == nil || from == nil {
+		return
+	}
+	for _, k := range keys {
+		if v, ok := from[k]; ok {
+			to[k] = v
+		} else {
+			delete(to, k)
+		}
+	}
+}
+
+// keepEdits puts what the source changed from base to desired onto live,
+// the app as it is, so what people set on it since its last deploy stays
+// (E-179); why says what both changed where neither can win.
+func keepEdits(base, live, desired []byte) (out []byte, why string, err error) {
+	// Numbers stay as written: a float would round a large integer.
+	decode := func(raw []byte, v *any) error {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		return dec.Decode(v)
+	}
+	var b, l, d any
+	if err := errors.Join(decode(base, &b), decode(live, &l), decode(desired, &d)); err != nil {
+		return nil, "", err
+	}
+	// The app's image is one setting: a repository people moved, as to a
+	// mirror, with another version from the source could pull a release
+	// the repository lacks.
+	ref := func(v any) []any {
+		m, _ := v.(map[string]any)
+		src, _ := m["source"].(map[string]any)
+		img, _ := src["image"].(map[string]any)
+		return []any{img["repository"], img["tag"], m["version"], m["digests"]}
+	}
+	same := equality.Semantic.DeepEqual
+	rb, rl, rd := ref(b), ref(l), ref(d)
+	if !same(rl[0], rb[0]) && !same(rb, rd) && !same(rl[0], rd[0]) {
+		return nil, "source.image.repository changed on the app since its last deploy, and the new source brings another image", nil
+	}
+	// So does a container without a repository of its own: it pulls the
+	// tag the source gives it from the app's moved repository.
+	if !same(rl[0], rb[0]) && !same(ownTags(b), ownTags(d)) {
+		return nil, "source.image.repository changed on the app since its last deploy, and the new source changes a container of the app's image", nil
+	}
+	if !same(rb, rl) && !same(rb, rd) {
+		// Both changed the image: the source's comes whole, so a version
+		// never meets another repository. Only the chosen version's pin
+		// comes with it; pins people added for others merge as usual.
+		lm, _ := l.(map[string]any)
+		dm, _ := d.(map[string]any)
+		take(lm, dm, "version")
+		v, _ := dm["version"].(string)
+		dd, _ := dm["digests"].(map[string]any)
+		if ld, _ := lm["digests"].(map[string]any); ld != nil || dd[v] != nil {
+			if ld == nil {
+				ld = map[string]any{}
+				lm["digests"] = ld
+			}
+			if dg, ok := dd[v]; ok {
+				ld[v] = dg
+			} else {
+				delete(ld, v)
+			}
+		}
+		ls, _ := lm["source"].(map[string]any)
+		ds, _ := dm["source"].(map[string]any)
+		li, _ := ls["image"].(map[string]any)
+		di, _ := ds["image"].(map[string]any)
+		take(li, di, "repository", "tag")
+	}
+	merged, why := merge3(b, l, d, "")
+	if why != "" {
+		return nil, why, nil
+	}
+	out, err = json.Marshal(merged)
+	return out, "", err
+}
+
+// ownTags is the tags of an app's containers that pull from its repository,
+// by name.
+func ownTags(app any) map[string]any {
+	out := map[string]any{}
+	m, _ := app.(map[string]any)
+	src, _ := m["source"].(map[string]any)
+	img, _ := src["image"].(map[string]any)
+	cs, _ := img["containers"].([]any)
+	for _, c := range cs {
+		if c, _ := c.(map[string]any); c["repository"] == nil {
+			out[fmt.Sprint(c["name"])] = c["tag"]
+		}
+	}
+	return out
+}
+
+// absent is a key a side does not have, unlike one set to null.
+type missing struct{}
+
+var absent any = missing{}
+
+// merge3 is the three-way merge of one value at path at: a value the
+// source kept takes live's, one people kept takes the source's. Maps
+// merge by key, and lists by each item's name or path, down to what both
+// changed: there the source wins, but a list without such keys that both
+// changed is a conflict, as is a value both changed differently where one
+// side takes it from a reference (valueFrom).
+// A key set to null stays, unlike one absent.
+func merge3(base, live, desired any, at string) (any, string) {
+	same := equality.Semantic.DeepEqual
+	switch {
+	case same(base, desired):
+		return live, ""
+	case same(base, live), same(live, desired):
+		return desired, ""
+	}
+	if _, obj := base.(map[string]any); obj && desired == absent {
+		// The source removed an object: all of it goes, what people added
+		// inside too, as a part of it alone may not hold. A list's items
+		// are whole, so those people added stay.
+		return absent, ""
+	}
+	if _, obj := base.(map[string]any); obj && live == absent {
+		// People removed an object the source changed: it comes back
+		// whole, as the source has it.
+		return desired, ""
+	}
+	if m, ok := asEach[map[string]any](base, live, desired); ok {
+		get := func(m map[string]any, k string) any {
+			if v, ok := m[k]; ok {
+				return v
+			}
+			return absent
+		}
+		// A value and a valueFrom are one setting: both sides changed it,
+		// one of them to a reference, is a conflict (a merged reference
+		// could name a Secret and a ConfigMap at once).
+		one := func(m map[string]any) []any { return []any{get(m, "value"), get(m, "valueFrom")} }
+		from := func(p []any) bool { return p[1] != absent && p[1] != nil }
+		if b, l, d := one(m[0]), one(m[1]), one(m[2]); !same(b, l) && !same(b, d) && !same(l, d) && (from(l) || from(d)) {
+			return nil, at + " changed on the app since its last deploy, and the new source changes it too"
+		}
+		// So are a container's repository and tag, as for the app's image.
+		img := func(m map[string]any) []any { return []any{get(m, "repository"), get(m, "tag")} }
+		if b, l, d := img(m[0]), img(m[1]), img(m[2]); !same(l[0], b[0]) && !same(b, d) && !same(l[0], d[0]) {
+			return nil, at + " changed on the app since its last deploy, and the new source changes it too"
+		} else if !same(b, l) && !same(b, d) {
+			take(m[1], m[2], "repository", "tag")
+		}
+		out := map[string]any{}
+		for _, side := range m[1:] {
+			for k := range side {
+				if _, done := out[k]; done {
+					continue
+				}
+				v, why := merge3(get(m[0], k), get(m[1], k), get(m[2], k), join(at, k))
+				if why != "" {
+					return nil, why
+				}
+				if v != absent {
+					out[k] = v
+				}
+			}
+		}
+		return out, ""
+	}
+	if l, ok := asEach[[]any](base, live, desired); ok {
+		return mergeList(l[0], l[1], l[2], at)
+	}
+	return desired, ""
+}
+
+// mergeList merges lists by each item's name or path: the source drops,
+// changes and adds items, and what people added stays. An item people
+// removed stays removed unless the source changed it. The order is the
+// source's, or people's when only they moved items all three have; an item
+// only the other side has goes after the item before it there. Both moving
+// those items differently is a conflict, as is a key two items share.
+func mergeList(base, live, desired []any, at string) (any, string) {
+	index := func(list []any) (map[string]any, bool) {
+		out := map[string]any{}
+		for _, v := range list {
+			k := itemKey(v)
+			if _, dup := out[k]; k == "" || dup {
+				return nil, false
+			}
+			out[k] = v
+		}
+		return out, true
+	}
+	b, okB := index(base)
+	l, okL := index(live)
+	d, okD := index(desired)
+	if !okB || !okL || !okD {
+		return nil, at + " changed on the app since its last deploy, and the new source changes it too"
+	}
+	keep := map[string]any{}
+	for _, v := range live {
+		k := itemKey(v)
+		was, inBase := b[k]
+		if !inBase {
+			was = absent
+		}
+		now, inDesired := d[k]
+		switch {
+		case inDesired:
+			m, why := merge3(was, v, now, at+"["+k+"]")
+			if why != "" {
+				return nil, why
+			}
+			keep[k] = m
+		case !inBase:
+			keep[k] = v
+		}
+	}
+	for _, v := range desired {
+		k := itemKey(v)
+		was, inBase := b[k]
+		if _, inLive := l[k]; !inLive && (!inBase || !equality.Semantic.DeepEqual(was, v)) {
+			keep[k] = v
+		}
+	}
+	shared := func(list []any) []string {
+		var out []string
+		for _, v := range list {
+			k := itemKey(v)
+			_, inB := b[k]
+			_, inL := l[k]
+			_, inD := d[k]
+			if inB && inL && inD {
+				out = append(out, k)
+			}
+		}
+		return out
+	}
+	first, second, in := desired, live, d
+	if sb, sl, sd := shared(base), shared(live), shared(desired); !slices.Equal(sl, sb) {
+		if !slices.Equal(sd, sb) && !slices.Equal(sd, sl) {
+			return nil, "the order of " + at + " changed on the app since its last deploy, and the new source changes it too"
+		}
+		first, second, in = live, desired, l
+	}
+	after, prev := map[string][]string{}, ""
+	for _, v := range second {
+		k := itemKey(v)
+		if _, ok := in[k]; ok {
+			prev = k
+			continue
+		}
+		after[prev] = append(after[prev], k)
+	}
+	out := []any{}
+	take := func(keys ...string) {
+		for _, k := range keys {
+			if v, ok := keep[k]; ok {
+				out = append(out, v)
+				delete(keep, k)
+			}
+		}
+	}
+	take(after[""]...)
+	for _, v := range first {
+		k := itemKey(v)
+		take(k)
+		take(after[k]...)
+	}
+	if len(out) == 0 && desired == nil {
+		return absent, ""
+	}
+	return out, ""
+}
+
+// asEach gives vs as Ts, a missing value as the zero T; false unless each
+// is a T or missing, and one is a T. A null is a value of its own: where
+// one side has it, the source wins, and a null the source sets fails the
+// update loudly (record).
+func asEach[T any](vs ...any) ([]T, bool) {
+	out, some := make([]T, len(vs)), false
+	for i, v := range vs {
+		if v == absent {
+			continue
+		}
+		t, ok := v.(T)
+		if !ok {
+			return nil, false
+		}
+		out[i], some = t, true
+	}
+	return out, some
+}
+
+func join(at, k string) string {
+	if at == "" {
+		return k
+	}
+	return at + "." + k
+}
+
+func itemKey(v any) string {
+	m, _ := v.(map[string]any)
+	for _, f := range []string{"name", "path"} {
+		if s, ok := m[f].(string); ok && s != "" {
+			return f + "=" + s
+		}
+	}
+	return ""
 }
 
 // installedApp says whether one of d's changes installed app: an app
@@ -723,6 +1502,17 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 	if cr == nil {
 		return r.packer(ctx, d, nil)
 	}
+	// The app a change put in place is the deploy's from then on, also one
+	// that fails its check and stays for diagnosis: its page links here. A
+	// repair that installs it again puts a new one in place.
+	if cr.Status.AppliedAt != nil && d.Status.AppUID != cr.Status.AppUID {
+		var app cellv1.App
+		if err := r.Get(ctx, client.ObjectKey{Name: cr.Spec.App}, &app); client.IgnoreNotFound(err) != nil {
+			return ctrl.Result{}, err
+		} else if err == nil && string(app.UID) == cr.Status.AppUID {
+			d.Status.AppUID = string(app.UID)
+		}
+	}
 	switch cr.Status.Phase {
 	case "", cellv1.RunPending:
 		r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" waits to run: "+or(cr.Status.Message, "it starts soon")+".")
@@ -730,7 +1520,7 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 		r.to(d, cellv1.DeployWaitingForApproval, "An admin decides on change "+cr.Name+".")
 	case cellv1.RunRunning:
 		if cr.Status.AppliedAt == nil {
-			r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" installs the app.")
+			r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" "+does(cr)+" the app.")
 		} else {
 			r.to(d, cellv1.DeployCheck, "The app starts; the platform checks that it answers.")
 		}
@@ -740,15 +1530,22 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 		return r.fail(d, "An admin rejected change "+cr.Name+": "+cr.Status.Message+".")
 	case cellv1.RunFailed, cellv1.RunRolledBack:
 		failure := fmt.Sprintf("Change %s ended %s: %s.", cr.Name, cr.Status.Phase, cr.Status.Message)
+		// One that failed before it touched the app (the app moved on, a
+		// backup failed) is nothing a new manifest fixes.
+		if cr.Status.Phase == cellv1.RunFailed && cr.Status.PreviousSpec == nil && cr.Status.AppliedAt == nil {
+			return r.fail(d, failure+" Run the deploy again.")
+		}
 		if d.Status.Revision >= maxDeployRevisions {
 			return r.fail(d, failure+" That was the last of five manifests.")
 		}
 		if d.Status.Task == "" {
+			// The packer's model reads it: its secrets stay back (E-103), and
+			// setDeployManifest puts them back from this manifest.
 			manifest := ""
 			if d.Status.Manifest != nil {
-				manifest = string(d.Status.Manifest.Raw)
+				manifest = string(cell.WithholdJSON(d.Status.Manifest.Raw))
 			}
-			brief := fmt.Sprintf("Deploy %s: the platform installed app %s (%s) from what it found, and it does not run. %s Find out why from the app's state and logs, then write a manifest that runs with setDeployManifest, or answer why it cannot run.\n\nThe manifest it installed:\n",
+			brief := fmt.Sprintf("Deploy %s: the platform installed app %s (%s) from what it found, and it does not run. %s Find out why from the app's state and logs (and the source's files with listDeployFiles, if it has any), then write a manifest that runs with setDeployManifest, or answer why it cannot run.\n\nThe manifest it installed:\n",
 				d.Name, d.Spec.Start.Name, mode(d), failure)
 			if err := r.openPacker(ctx, d, brief, manifest); err != nil {
 				return ctrl.Result{}, err
@@ -762,7 +1559,7 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 }
 
 // ready makes the deploy ready once its app answers 2xx at its health path
-// through its service (E-120); the change's health check takes any answer
+// through its service (E-170); the change's health check takes any answer
 // below 400, as for running apps.
 func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cellv1.ChangeRequest) (ctrl.Result, error) {
 	var app cellv1.App
@@ -772,13 +1569,37 @@ func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cell
 		}
 		return ctrl.Result{}, err
 	}
+	if cr.Status.AppUID != "" && string(app.UID) != cr.Status.AppUID {
+		return r.fail(d, "App "+app.Name+" was removed and installed anew while the platform checked it.")
+	}
+	if path, err := r.probe(ctx, &app); err != nil {
+		if cr.Status.FinishedAt != nil && r.now().Sub(cr.Status.FinishedAt.Time) > answerPatience {
+			return r.fail(d, "App "+app.Name+" runs, but "+path+" does not answer 2xx: "+err.Error()+". The app stays installed for diagnosis; remove it or set its health path.")
+		}
+		r.to(d, cellv1.DeployCheck, "The app runs; the platform waits for "+path+" to answer 2xx ("+err.Error()+").")
+		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
+	}
+	d.Status.AppUID, d.Status.URL = string(app.UID), app.Status.URL
+	// Its page changes what the app reads now, also a credential an earlier
+	// manifest added and the update kept (E-183); the app runs, so each is set.
+	d.Status.Credentials = nil
+	for _, c := range app.Spec.Needs.Credentials {
+		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description, Set: true})
+	}
+	r.to(d, cellv1.DeployReady, "App "+app.Name+" runs.")
+	return ctrl.Result{}, nil
+}
+
+// probe asks app's health path through its service for 2xx; the path it
+// asked.
+func (r *DeployReconciler) probe(ctx context.Context, app *cellv1.App) (string, error) {
 	host := strings.TrimPrefix(app.Status.URL, "https://")
 	path := or(app.Spec.Health.Path, "/")
 	svc := app.Name
 	var err error
 	if app.Spec.Access.Service != "" {
 		data := map[string]any{
-			"app":    map[string]any{"name": app.Name, "version": app.Spec.Version, "digest": versionDigest(&app), "namespace": Namespace(app.Name)},
+			"app":    map[string]any{"name": app.Name, "version": app.Spec.Version, "digest": versionDigest(app), "namespace": Namespace(app.Name)},
 			"access": map[string]any{"host": host, "url": app.Status.URL},
 		}
 		svc, err = render(app.Spec.Access.Service, data)
@@ -794,16 +1615,7 @@ func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cell
 			err = answers(ctx, url, host)
 		}
 	}
-	if err != nil {
-		if cr.Status.FinishedAt != nil && r.now().Sub(cr.Status.FinishedAt.Time) > answerPatience {
-			return r.fail(d, "App "+app.Name+" runs, but "+path+" does not answer 2xx: "+err.Error()+". The app stays installed for diagnosis; remove it or set its health path.")
-		}
-		r.to(d, cellv1.DeployCheck, "The app runs; the platform waits for "+path+" to answer 2xx ("+err.Error()+").")
-		return ctrl.Result{RequeueAfter: 10 * time.Second}, nil
-	}
-	d.Status.URL = app.Status.URL
-	r.to(d, cellv1.DeployReady, "App "+app.Name+" runs.")
-	return ctrl.Result{}, nil
+	return path, err
 }
 
 // answers asks url as host, following the app's redirects on its own host
@@ -901,7 +1713,20 @@ func (r *DeployReconciler) cancel(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 	}
 	for _, cr := range changes {
 		if cr.Spec.Action == actionInstall && cr.Status.AppliedAt != nil && finished(cr.Status.Phase) {
+			// The app it installed stays the deploy's, while it is that one.
+			var app cellv1.App
+			if err := r.Get(ctx, client.ObjectKey{Name: cr.Spec.App}, &app); client.IgnoreNotFound(err) != nil {
+				return ctrl.Result{}, err
+			} else if err == nil && cr.Status.AppUID != "" && string(app.UID) == cr.Status.AppUID {
+				d.Status.AppUID = cr.Status.AppUID
+			}
 			r.to(d, cellv1.DeployCancelled, "Cancelled after change "+cr.Name+" installed app "+cr.Spec.App+": it stays installed; remove it if it is not wanted.")
+			return ctrl.Result{}, nil
+		}
+	}
+	for _, cr := range changes {
+		if cr.Spec.Action == actionUpdate && cr.Status.Phase == cellv1.RunSucceeded {
+			r.to(d, cellv1.DeployCancelled, "Cancelled after change "+cr.Name+" updated app "+cr.Spec.App+": the new version stays.")
 			return ctrl.Result{}, nil
 		}
 	}
@@ -963,13 +1788,12 @@ func parseManifest(text string) (*cellv1.AppSpec, string, error) {
 		Metadata struct {
 			Name string `json:"name"`
 		} `json:"metadata"`
-		Spec json.RawMessage `json:"spec"`
 	}
 	if err := json.Unmarshal(js, &doc); err != nil {
 		return nil, "", err
 	}
-	if len(doc.Spec) > 0 {
-		js = doc.Spec
+	if js, err = cell.AppSpecJSON(js); err != nil {
+		return nil, "", err
 	}
 	var spec cellv1.AppSpec
 	dec := json.NewDecoder(bytes.NewReader(js))

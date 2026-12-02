@@ -2,7 +2,9 @@
 // distribution API: the digest that pins it, the platforms it runs on and
 // the ports it exposes. It never pulls a layer. Every connection goes to a
 // public address only: a link a person pastes must not reach into the cell
-// or the machine's network.
+// or the machine's network; Mirrors names the one way into the cell, the
+// cell's own registry. Registry writes to that registry and walks the
+// source artifacts in it.
 package oci
 
 import (
@@ -46,6 +48,10 @@ type Image struct {
 // Resolver resolves image references. Client nil: SafeClient().
 type Resolver struct {
 	Client *http.Client
+	// Mirrors maps a registry host to the base URL it is read from, over
+	// the cell's plain client: the cell's own registry, which no public
+	// address reaches. The platform sets it; nothing a person typed does.
+	Mirrors map[string]string
 }
 
 const (
@@ -130,8 +136,10 @@ func (r *Resolver) Resolve(ctx context.Context, s string) (*Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &session{client: r.Client, ref: ref}
-	if c.client == nil {
+	c := &session{client: r.Client, ref: ref, base: "https://" + ref.api}
+	if base, ok := r.Mirrors[ref.host]; ok {
+		c.client, c.base = registryClient, strings.TrimSuffix(base, "/")
+	} else if c.client == nil {
 		c.client = SafeClient()
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -222,6 +230,7 @@ func (r *Resolver) Resolve(ctx context.Context, s string) (*Image, error) {
 type session struct {
 	client *http.Client
 	ref    ref
+	base   string
 	token  string
 }
 
@@ -251,7 +260,7 @@ func (c *session) manifest(ctx context.Context, ref string) ([]byte, string, str
 // get fetches one path of the repository, anonymously or with the pull
 // token the registry hands out to anybody (public images only).
 func (c *session) get(ctx context.Context, path, accept string) (*response, error) {
-	u := "https://" + c.ref.api + "/v2/" + c.ref.repo + "/" + path
+	u := c.base + "/v2/" + c.ref.repo + "/" + path
 	for try := 0; ; try++ {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {

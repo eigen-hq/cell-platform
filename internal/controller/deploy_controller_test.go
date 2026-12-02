@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/cell"
 	"github.com/eigen-hq/cell-platform/internal/oci"
 )
 
@@ -79,7 +81,7 @@ func startDeploy(t *testing.T, name string, start cellv1.DeployStart) {
 }
 
 // A person's own image: read by rules, installed as their decision,
-// behind the cell login, ready at its address (E-120, E-124).
+// behind the cell login, ready at its address (E-170, E-174).
 func TestDeployImagePersonal(t *testing.T) {
 	ctx := context.Background()
 	newDeploy(t, "dep-whoami", "ghcr.io/o/whoami:1.0")
@@ -115,7 +117,7 @@ func TestDeployImagePersonal(t *testing.T) {
 		t.Errorf("ready %s %s", d.Status.URL, d.Status.App)
 	}
 
-	// Removed, its namespace and data go with it (E-123).
+	// Removed, its namespace and data go with it (E-173).
 	if err := k8s.Delete(ctx, app); err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +235,12 @@ func TestDeployHelpers(t *testing.T) {
 	if _, _, err := parseManifest("version: '2'\nport: 80\n"); err == nil {
 		t.Error("parseManifest took an unknown field")
 	}
+	if _, _, err := parseManifest("spec:\n  version: '2'\naccess:\n  groups: [admins]\n"); err == nil {
+		t.Error("parseManifest dropped a field outside spec")
+	}
+	if _, _, err := parseManifest("spec:\n  version: '2'\nstatus:\n  phase: Ready\n"); err != nil {
+		t.Errorf("parseManifest refused an exported App: %v", err)
+	}
 	services, project, err := composeServices("services:\n  web: {}\n  db: {}\n")
 	if err != nil || project != "db" || strings.Join(services, ",") != "db,web" {
 		t.Errorf("composeServices: %v %q %v", err, project, services)
@@ -280,6 +288,7 @@ func TestByPolicy(t *testing.T) {
 		{"expiry removes", personal(actionRemove, cellv1.PolicyExpiry, "ada"), false, app("ada", ""), ""},
 		{"expiry updates", personal("update", cellv1.PolicyExpiry, "ada"), false, app("ada", ""), "only removes"},
 		{"expiry of a replaced app", personal(actionRemove, cellv1.PolicyExpiry, "ada"), false, again, "installed again"},
+		{"a run again of a replaced app", personal("update", cellv1.PolicyPersonal, "ada"), false, again, "installed again"},
 		{"expiry that waited", stale, false, app("ada", ""), "too long ago"},
 	} {
 		if got := byPolicy(c.cr, c.gone, c.app, now); c.deny == "" && got != "" || c.deny != "" && !strings.Contains(got, c.deny) {
@@ -288,7 +297,7 @@ func TestByPolicy(t *testing.T) {
 	}
 }
 
-// A later manifest never installs an image by tag alone (E-128): a
+// A later manifest never installs an image by tag alone (E-178): a
 // registry that does not answer is asked again, one that refuses the
 // image fails the deploy, and no change is recorded meanwhile.
 func TestDeployFollowPinsImage(t *testing.T) {
@@ -316,7 +325,7 @@ func TestDeployFollowPinsImage(t *testing.T) {
 }
 
 // A manifest's further containers run pinned images too, and a tag's
-// placeholders are filled before the registry is asked (E-128).
+// placeholders are filled before the registry is asked (E-178).
 func TestDeployDigestPinsEveryImage(t *testing.T) {
 	asked := map[string]bool{}
 	r := &DeployReconciler{Resolve: func(_ context.Context, ref string) (*oci.Image, error) {
@@ -384,7 +393,7 @@ func TestDeployFollowsAChangeTheCacheMisses(t *testing.T) {
 }
 
 // A person's later manifest needs no packer's task: the change is theirs,
-// decided by the policy only for the deploy's owner (E-124).
+// decided by the policy only for the deploy's owner (E-174).
 func TestDeployHumanManifest(t *testing.T) {
 	ctx := context.Background()
 	manifest := `{"version":"2.0","source":{"image":{"repository":"ghcr.io/o/memo"}},"access":{"subdomain":"memo","port":8080}}`
@@ -410,8 +419,565 @@ func TestDeployHumanManifest(t *testing.T) {
 	}
 }
 
+// A manifest that asks for credentials waits for the person and records
+// its change once they are entered (E-183).
+func TestDeployWaitsForCredentials(t *testing.T) {
+	ctx := context.Background()
+	manifest := `{"version":"2.0","source":{"image":{"repository":"ghcr.io/o/mail"}},"access":{"subdomain":"mail","port":8080},` +
+		`"needs":{"credentials":[{"name":"API_KEY","description":"The mail service's key."}]}}`
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-mail"}, Spec: cellv1.DeploySpec{
+		Revision: 1, Manifest: &apiextensionsv1.JSON{Raw: []byte(manifest)},
+		ManifestBy: &cellv1.Requester{Kind: "Human", Name: "ada"},
+		Start:      &cellv1.DeployStart{By: "ada", Name: "mail", Mode: "personal", Owner: "ada"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou}}
+	cl := fakeClient(k8s.Scheme(), d)
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now,
+		Resolve: func(context.Context, string) (*oci.Image, error) { return &oci.Image{Digest: testDigest}, nil }}
+	for range 2 {
+		if _, err := r.step(ctx, d); err != nil || d.Status.Stage != cellv1.DeployWaitingForYou || d.Status.Change != "" ||
+			!strings.Contains(d.Status.Question, "API_KEY") || len(d.Status.Credentials) != 1 || d.Status.Credentials[0].Set {
+			t.Fatalf("waits: %v %s %q %+v", err, d.Status.Stage, d.Status.Question, d.Status.Credentials)
+		}
+	}
+	store := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore("mail", "ada")},
+		Data: map[string][]byte{"API_KEY": []byte("k")}}
+	if err := cl.Create(ctx, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.step(ctx, d); err != nil || d.Status.Change == "" || d.Status.Question != "" || !d.Status.Credentials[0].Set {
+		t.Fatalf("records: %v %s %s %+v", err, d.Status.Stage, d.Status.Summary, d.Status.Credentials)
+	}
+	// A manifest given while it waits names what it waits for: a name
+	// corrected is no longer asked for.
+	typo := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-post"}, Spec: cellv1.DeploySpec{
+		Revision: 1, Manifest: &apiextensionsv1.JSON{Raw: []byte(manifest)}, ManifestBy: &cellv1.Requester{Kind: "Human", Name: "ada"},
+		Start: &cellv1.DeployStart{By: "ada", Name: "post", Mode: "personal", Owner: "ada"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou, Credentials: []cellv1.DeployCredential{{Name: "API_KY"}}}}
+	if err := cl.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore("post", "ada")},
+		Data: map[string][]byte{"API_KEY": []byte("k")}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.step(ctx, typo); err != nil || typo.Status.Change == "" || len(typo.Status.Credentials) != 1 || typo.Status.Credentials[0].Name != "API_KEY" {
+		t.Fatalf("corrected name: %v %s %s %+v", err, typo.Status.Stage, typo.Status.Summary, typo.Status.Credentials)
+	}
+	// A run again whose app is removed while it waits ends.
+	again := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-mail-2"}, Spec: cellv1.DeploySpec{
+		Start: &cellv1.DeployStart{By: "ada", Name: "gone", Mode: "personal", Owner: "ada", AppUID: "u-gone"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou, Credentials: []cellv1.DeployCredential{{Name: "API_KEY"}}}}
+	if _, err := r.step(ctx, again); err != nil || again.Status.Stage != cellv1.DeployFailed {
+		t.Fatalf("removed app: %v %s %s", err, again.Status.Stage, again.Status.Summary)
+	}
+	// An update that ends without its change drops the new values its app
+	// does not read, and keeps those it does.
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "mail", UID: "u-mail"}, Spec: cellv1.AppSpec{Owner: "ada",
+		Needs: cellv1.Needs{Credentials: []cellv1.Credential{{Name: "API_KEY"}}}}}
+	kept := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore("mail", "ada")},
+		Data: map[string][]byte{"API_KEY": []byte("k"), "NEW_KEY": []byte("n")}}
+	cl2 := fakeClient(k8s.Scheme(), app, kept)
+	upd := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-mail-3"}, Spec: cellv1.DeploySpec{
+		Start: &cellv1.DeployStart{By: "ada", Name: "mail", Mode: "personal", Owner: "ada", AppUID: "u-mail"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployFailed}}
+	if err := (&DeployReconciler{Client: cl2, Reader: cl2}).dropCredentials(ctx, upd); err != nil {
+		t.Fatal(err)
+	}
+	if err := cl2.Get(ctx, client.ObjectKeyFromObject(kept), kept); err != nil || len(kept.Data) != 1 || kept.Data["API_KEY"] == nil {
+		t.Fatalf("pruned store: %v %v", err, kept.Data)
+	}
+}
+
+// A deploy run again updates only what changed since the app's last
+// deploy, so what people set on the app since stays; it updates only the
+// app it names (E-179).
+func TestDeployRunAgain(t *testing.T) {
+	ctx := context.Background()
+	manifest := func(version string) cellv1.AppSpec {
+		return cellv1.AppSpec{Version: version, Owner: "ada",
+			Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "ghcr.io/o/fu"}},
+			Access: cellv1.Access{Subdomain: "fu", Port: 8080, Auth: cellv1.Auth{Mode: "proxy"}}}
+	}
+	set := manifest("1.0")
+	set.Source.Image.Env = []corev1.EnvVar{{Name: "MODE", Value: "set since"}}
+	prev := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev"},
+		Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "personal", Owner: "ada"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-prev-r0"}}
+	ran := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-prev"}},
+		Spec:   cellv1.ChangeRequestSpec{Action: actionInstall, Patch: rawJSON(t, manifest("1.0"))},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
+	var reply error
+	answer := func(context.Context, string, string) error { return reply }
+	run := func(uid, version string, rev int32, objs ...client.Object) (*cellv1.Deploy, client.Client) {
+		t.Helper()
+		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-again"}, Spec: cellv1.DeploySpec{
+			Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "personal", Owner: "ada", Follows: "dep-prev", AppUID: uid}}}
+		if rev > 0 {
+			// A Compose file's manifest, which the rules do not make.
+			d.Spec.ManifestBy = &cellv1.Requester{Kind: "Human", Name: "ada"}
+			d.Status.Detected = &cellv1.DeployDetected{Kind: "compose"}
+		}
+		c := fakeClient(k8s.Scheme(), append(objs, prev.DeepCopy(), ran.DeepCopy(), d)...)
+		r := &DeployReconciler{Client: c, Reader: c, Now: time.Now, Answer: answer}
+		if _, err := r.record(ctx, d, rev, rawJSON(t, manifest(version)).Raw); err != nil {
+			t.Fatal(err)
+		}
+		return d, c
+	}
+	app := func() *cellv1.App {
+		a := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "fu", UID: "u1", Generation: 1}, Spec: *set.DeepCopy()}
+		a.Status.ObservedGeneration = 1
+		a.Status.Conditions = []metav1.Condition{{Type: condReady, Status: metav1.ConditionTrue, ObservedGeneration: 1}}
+		a.Status.URL = "https://fu.example"
+		return a
+	}
+	sick := func(phase cellv1.Phase) *cellv1.App {
+		a := app()
+		a.Status.Phase, a.Status.Conditions = phase, nil
+		return a
+	}
+
+	for _, rev := range []int32{0, 1} {
+		d, c := run("u1", "2.0", rev, app())
+		var cr cellv1.ChangeRequest
+		if err := c.Get(ctx, client.ObjectKey{Name: d.Status.Change}, &cr); err != nil {
+			t.Fatalf("%d: %v: %s %s", rev, err, d.Status.Stage, d.Status.Summary)
+		}
+		var live cellv1.App
+		if err := c.Get(ctx, client.ObjectKey{Name: "fu"}, &live); err != nil {
+			t.Fatal(err)
+		}
+		if cr.Spec.Action != actionUpdate || string(cr.Spec.Patch.Raw) != `{"version":"2.0"}` ||
+			cr.Spec.Approval.AppUID != "u1" || cr.Spec.Approval.By != cellv1.PolicyPersonal ||
+			cr.Annotations[cellv1.AnnotationAppGeneration] != strconv.FormatInt(live.Generation, 10) || cr.Annotations[cellv1.AnnotationAppUID] != "u1" {
+			t.Errorf("update %d: %s %s %+v", rev, cr.Spec.Action, cr.Spec.Patch.Raw, cr.Spec.Approval)
+		}
+		// The change carries the manifest; the status holds no copy.
+		if d.Status.From != nil || cr.Spec.Manifest == nil || !strings.Contains(string(cr.Spec.Manifest.Raw), `"version":"2.0"`) {
+			t.Errorf("base %d: %v", rev, d.Status.From)
+		}
+	}
+	for _, c := range []struct {
+		name, uid, version string
+		app                *cellv1.App
+		stage, summary     string
+	}{
+		{"nothing new", "u1", "1.0", app(), cellv1.DeployReady, "Nothing changed"},
+		{"nothing new on an app that failed its check", "u1", "1.0", sick(cellv1.PhaseNeedsAttention), cellv1.DeployFailed, "not healthy"},
+		{"nothing new on an app that starts still", "u1", "1.0", sick(cellv1.PhaseInstalling), "", ""},
+		{"nothing new on an app whose check is from before its last change", "u1", "1.0", func() *cellv1.App { a := app(); a.Generation = 2; return a }(), "", ""},
+		{"nothing new on an app that does not answer 2xx", "u1", "1.0", app(), cellv1.DeployFailed, "does not answer 2xx"},
+		{"people made the change already", "u1", "1.0-set", func() *cellv1.App { a := app(); a.Spec.Version = "1.0-set"; return a }(), cellv1.DeployReady, "has these changes already"},
+		{"the app is gone", "u1", "2.0", nil, cellv1.DeployFailed, "is gone"},
+		{"another app", "u9", "2.0", app(), cellv1.DeployFailed, "exists already"},
+	} {
+		var objs []client.Object
+		if c.app != nil {
+			objs = append(objs, c.app)
+		}
+		reply = nil
+		if strings.Contains(c.name, "2xx") {
+			reply = errors.New("HTTP 500")
+		}
+		d, cl := run(c.uid, c.version, 0, objs...)
+		var l cellv1.ChangeRequestList
+		if err := cl.List(ctx, &l, client.MatchingLabels{cellv1.LabelDeploy: "dep-again"}); err != nil || len(l.Items) != 0 || d.Status.Stage != c.stage || !strings.Contains(d.Status.Summary, c.summary) {
+			t.Errorf("%s: %v %d %s %s", c.name, err, len(l.Items), d.Status.Stage, d.Status.Summary)
+		}
+	}
+
+	// The same commit as before, but another app under the name now.
+	same := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-same"}, Spec: cellv1.DeploySpec{
+		Start: &cellv1.DeployStart{Name: "fu", Follows: "dep-prev", AppUID: "u9"}}}
+	reply = nil
+	cl := fakeClient(k8s.Scheme(), app())
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now, Answer: answer}
+	if _, err := r.unchanged(ctx, same, "Same commit.", nil); err != nil || same.Status.Stage != cellv1.DeployFailed {
+		t.Errorf("unchanged, another app: %v %s %s", err, same.Status.Stage, same.Status.Summary)
+	}
+	// The same commit, ending Ready, carries on the base it named as it
+	// started.
+	same.Spec.Start.AppUID, same.Status = "u1", cellv1.DeployStatus{}
+	cl = fakeClient(k8s.Scheme(), app(), prev.DeepCopy(), ran.DeepCopy())
+	r = &DeployReconciler{Client: cl, Reader: cl, Now: time.Now, Answer: answer}
+	from, err := r.from(ctx, same)
+	if err != nil || from == nil || from.Change != ran.Name {
+		t.Fatalf("the base of the same commit: %v %v", err, from)
+	}
+	same.Status.From = from
+	if _, err := r.unchanged(ctx, same, "Same commit.", nil); err != nil || same.Status.Stage != cellv1.DeployReady ||
+		same.Status.From == nil || same.Status.From.Change != ran.Name {
+		t.Errorf("unchanged carries the base: %v %s %v", err, same.Status.Stage, same.Status.From)
+	}
+	// One with nothing to change holds what the app has, which the next
+	// compares with.
+	nothing := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-nothing"}, Spec: cellv1.DeploySpec{
+		Start: &cellv1.DeployStart{Name: "fu", Follows: "dep-prev", AppUID: "u1"}}}
+	has := rawJSON(t, manifest("3.0")).Raw
+	if _, err := r.unchanged(ctx, nothing, "Nothing changed.", has); err != nil || nothing.Status.Stage != cellv1.DeployReady ||
+		nothing.Status.From == nil || nothing.Status.From.Deploy != "dep-nothing" {
+		t.Fatalf("nothing changed: %v %s %v", err, nothing.Status.Stage, nothing.Status.From)
+	}
+	if err := cl.Create(ctx, nothing); err != nil {
+		t.Fatal(err)
+	}
+	next := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-next"}, Spec: cellv1.DeploySpec{
+		Start: &cellv1.DeployStart{Name: "fu", Follows: "dep-nothing", AppUID: "u1"}}}
+	if base, err := r.base(ctx, next); err != nil || string(base) != string(has) {
+		t.Errorf("the next compares with what the app has: %v %s", err, base)
+	}
+
+	// One whose change ran put its app in place, though its app did not
+	// answer or it was cancelled after.
+	for _, stage := range []string{cellv1.DeployFailed, cellv1.DeployCancelled} {
+		prev.Status.Stage = stage
+		if d, _ := run("u1", "2.0", 0, app()); d.Status.Change == "" {
+			t.Errorf("%s after its change ran: %s %s", stage, d.Status.Stage, d.Status.Summary)
+		}
+	}
+
+	// No earlier deploy put it in place: nothing tells what people set since.
+	ran.Status.Phase = cellv1.RunRolledBack
+	if d, _ := run("u1", "2.0", 0, app()); d.Status.Stage != cellv1.DeployFailed || !strings.Contains(d.Status.Summary, "compare") {
+		t.Errorf("no base: %s %s", d.Status.Stage, d.Status.Summary)
+	}
+	// An install that failed its health check left its app in place; an
+	// update that failed after it applied rolled its spec back.
+	ran.Spec.Action, ran.Status.Phase, ran.Status.AppliedAt = actionInstall, cellv1.RunFailed, ptr(metav1.Now())
+	prev.Status.Stage = cellv1.DeployFailed
+	if d, _ := run("u1", "2.0", 0, app()); d.Status.Change == "" {
+		t.Errorf("failed install as base: %s %s", d.Status.Stage, d.Status.Summary)
+	}
+	ran.Spec.Action, prev.Spec.Start.AppUID = actionUpdate, "u1"
+	if d, _ := run("u1", "2.0", 0, app()); d.Status.Stage != cellv1.DeployFailed || !strings.Contains(d.Status.Summary, "compare") {
+		t.Errorf("failed update as base: %s %s", d.Status.Stage, d.Status.Summary)
+	}
+	ran.Spec.Action, ran.Status.AppliedAt, prev.Spec.Start.AppUID = "", nil, ""
+	// Nor does a deploy of another app under the name: one that installed
+	// an app removed since, or that updated another.
+	ran.Status.Phase, ran.Status.AppUID, prev.Status.Stage = cellv1.RunSucceeded, "u0", cellv1.DeployReady
+	if d, _ := run("u1", "2.0", 0, app()); d.Status.Stage != cellv1.DeployFailed || !strings.Contains(d.Status.Summary, "compare") {
+		t.Errorf("an earlier app's install: %s %s", d.Status.Stage, d.Status.Summary)
+	}
+	ran.Status.AppUID, prev.Spec.Start.AppUID = "u1", "u0"
+	if d, _ := run("u1", "2.0", 0, app()); d.Status.Stage != cellv1.DeployFailed || !strings.Contains(d.Status.Summary, "compare") {
+		t.Errorf("an earlier app's update: %s %s", d.Status.Stage, d.Status.Summary)
+	}
+	prev.Spec.Start.AppUID = ""
+	// Nor does a manifest read before a start that changed nothing.
+	prev.Status = cellv1.DeployStatus{Stage: cellv1.DeployReady, Manifest: rawJSON(t, manifest("1.0"))}
+	if d, _ := run("u1", "2.0", 0, app()); d.Status.Stage != cellv1.DeployFailed || !strings.Contains(d.Status.Summary, "compare") {
+		t.Errorf("read manifest as base: %s %s", d.Status.Stage, d.Status.Summary)
+	}
+
+	// A revision after one of d's that ran compares with what that one put
+	// in place, not with the deploy before: going back is a change.
+	prev.Status = cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-prev-r0"}
+	two := rawJSON(t, manifest("2.0"))
+	own := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-again-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-again"}},
+		Spec:   cellv1.ChangeRequestSpec{Action: actionUpdate, Manifest: two},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
+	moved := app()
+	moved.Spec.Version = "2.0"
+	d, cl := run("u1", "1.0", 1, moved, own)
+	var back cellv1.ChangeRequest
+	if err := cl.Get(ctx, client.ObjectKey{Name: d.Status.Change}, &back); err != nil || string(back.Spec.Patch.Raw) != `{"version":"1.0"}` ||
+		back.Spec.Manifest == nil || string(back.Spec.Manifest.Raw) != string(rawJSON(t, manifest("1.0")).Raw) {
+		t.Errorf("back after a revision ran: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+
+	// A Compose install that failed its health check left its manifest in
+	// place, though a repair after it rolled back.
+	prev.Status = cellv1.DeployStatus{Stage: cellv1.DeployFailed, Change: "dep-prev-r1", From: &cellv1.DeployBase{Change: "dep-gone"},
+		Detected: &cellv1.DeployDetected{Kind: "compose"}}
+	ran.Spec.Action, ran.Status.Phase, ran.Status.AppliedAt = actionInstall, cellv1.RunFailed, ptr(metav1.Now())
+	ran.Spec.Patch = rawJSON(t, manifest("1.0"))
+	repair := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev-r1", Labels: map[string]string{cellv1.LabelDeploy: "dep-prev"}},
+		Spec: cellv1.ChangeRequestSpec{Action: actionUpdate}, Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunRolledBack, AppUID: "u1"}}
+	d, cl = run("u1", "2.0", 0, app(), repair)
+	if err := cl.Get(ctx, client.ObjectKey{Name: d.Status.Change}, &back); err != nil || string(back.Spec.Patch.Raw) != `{"version":"2.0"}` {
+		t.Errorf("after a failed Compose install: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+
+	// The rules' update that rolled back left nothing in place, the repair
+	// after it did: 2.0 is still new.
+	prev.Spec.Start.AppUID = "u1"
+	prev.Status = cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-prev-r1", From: &cellv1.DeployBase{Change: "dep-gone"}}
+	ran.Spec.Action, ran.Status.Phase, ran.Status.AppliedAt = actionUpdate, cellv1.RunRolledBack, nil
+	repair.Spec.Manifest, repair.Status.Phase = rawJSON(t, manifest("1.0")), cellv1.RunSucceeded
+	d, cl = run("u1", "2.0", 0, app(), repair)
+	if err := cl.Get(ctx, client.ObjectKey{Name: d.Status.Change}, &back); err != nil || string(back.Spec.Patch.Raw) != `{"version":"2.0"}` {
+		t.Errorf("after a revision that rolled back: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+
+	// A null the new source sets, which a merge patch removes, goes with
+	// the whole spec.
+	helm := manifest("1.0")
+	helm.Source = cellv1.Source{Helm: &cellv1.HelmSource{Repo: "https://charts.example.org", Chart: "fu", Version: "1.0.0",
+		Values: &apiextensionsv1.JSON{Raw: []byte(`{"a":1}`)}}}
+	withNull := *helm.DeepCopy()
+	withNull.Source.Helm.Values = &apiextensionsv1.JSON{Raw: []byte(`{"a":1,"k":null}`)}
+	prev.Spec.Start.AppUID = ""
+	prev.Status = cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-prev-r0"}
+	ran.Spec.Action, ran.Spec.Patch, ran.Status.Phase = actionInstall, rawJSON(t, helm), cellv1.RunSucceeded
+	nulled := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-null"}, Spec: cellv1.DeploySpec{
+		Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "personal", Owner: "ada", Follows: "dep-prev", AppUID: "u1"}}}
+	cl = fakeClient(k8s.Scheme(), prev.DeepCopy(), ran.DeepCopy(), nulled, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "fu", UID: "u1"}, Spec: helm})
+	r = &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.record(ctx, nulled, 0, rawJSON(t, withNull).Raw); err != nil || nulled.Status.Stage != cellv1.DeployStartStage {
+		t.Fatalf("a null from the source: %v %s %s", err, nulled.Status.Stage, nulled.Status.Summary)
+	}
+	if err := cl.Get(ctx, client.ObjectKey{Name: nulled.Status.Change}, &back); err != nil || back.Spec.Replace == nil ||
+		!sameJSON(back.Spec.Replace.Raw, rawJSON(t, withNull).Raw) {
+		t.Errorf("the whole spec with the null: %v %+v", err, back.Spec.Replace)
+	}
+}
+
+// Runs again that failed before their change carry the base on, however
+// many; the same commit counts only after the rules' change of it.
+func TestDeployRunAgainChain(t *testing.T) {
+	ctx := context.Background()
+	one := rawJSON(t, cellv1.AppSpec{Version: "1.0"})
+	prev := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-0"},
+		Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{Name: "fu"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-0-r0", Source: &cellv1.DeploySource{Commit: "c1"}}}
+	ran := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-0-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-0"}},
+		Spec: cellv1.ChangeRequestSpec{Action: actionInstall, Patch: one}, Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
+	objs := []client.Object{prev, ran}
+	for i := 1; i <= 12; i++ {
+		objs = append(objs, &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("dep-%d", i)},
+			Spec: cellv1.DeploySpec{Cancelled: true, Start: &cellv1.DeployStart{Name: "fu", Follows: fmt.Sprintf("dep-%d", i-1), AppUID: "u1"}}})
+	}
+	c := fakeClient(k8s.Scheme(), objs...)
+	r := &DeployReconciler{Client: c, Reader: c, Now: time.Now}
+	for i := 1; i <= 12; i++ {
+		var d cellv1.Deploy
+		if err := c.Get(ctx, client.ObjectKey{Name: fmt.Sprintf("dep-%d", i)}, &d); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.step(ctx, &d); err != nil {
+			t.Fatal(err)
+		}
+		// The fake client keeps no status apart.
+		if err := c.Update(ctx, &d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var last cellv1.Deploy
+	if err := c.Get(ctx, client.ObjectKey{Name: "dep-12"}, &last); err != nil || last.Status.Stage != cellv1.DeployCancelled ||
+		last.Status.From == nil || last.Status.From.Change != "dep-0-r0" {
+		t.Errorf("base after twelve cancelled runs: %v %s %v", err, last.Status.Stage, last.Status.From)
+	}
+
+	fix := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-0-r1", Labels: map[string]string{cellv1.LabelDeploy: "dep-0"}},
+		Spec: cellv1.ChangeRequestSpec{Action: actionUpdate}, Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
+	same := func(f *cellv1.Deploy) bool {
+		t.Helper()
+		d := &cellv1.Deploy{Spec: cellv1.DeploySpec{Start: &cellv1.DeployStart{Name: "fu", Follows: f.Name, AppUID: "u1"}},
+			Status: cellv1.DeployStatus{Source: &cellv1.DeploySource{Commit: "c1"}}}
+		cl := fakeClient(k8s.Scheme(), f, ran.DeepCopy(), fix.DeepCopy())
+		ok, err := (&DeployReconciler{Client: cl, Reader: cl}).sameCommit(ctx, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	// The rules' change, with a later fix that is not in place.
+	fix.Status.Phase = cellv1.RunRolledBack
+	if !same(prev.DeepCopy()) {
+		t.Error("the rules' change of the commit")
+	}
+	// Change names a rolled-back one: the packer's fix changed nothing.
+	rolled := prev.DeepCopy()
+	rolled.Status.Change = "dep-0-r1"
+	if same(rolled) {
+		t.Error("a rolled-back change counts as the commit")
+	}
+	fix.Status.Phase = cellv1.RunSucceeded
+	fixed := prev.DeepCopy()
+	fixed.Status.Change = "dep-0-r1"
+	if same(fixed) {
+		t.Error("a fix after the rules' change counts as the commit")
+	}
+	fixed.Status.Detected = &cellv1.DeployDetected{Kind: "compose"}
+	if !same(fixed) {
+		t.Error("the packer's manifest of a Compose file")
+	}
+	fixed.Status.Detected, fixed.Status.Change = nil, ""
+	if !same(fixed) {
+		t.Error("one that changed nothing")
+	}
+
+	// A built commit whose image the registry lost builds again.
+	fix.Status.Phase = cellv1.RunRolledBack
+	built := prev.DeepCopy()
+	built.Status.Image = "registry.cell/app-fu:c1@sha256:aa"
+	for _, lost := range []bool{false, true} {
+		d := &cellv1.Deploy{Spec: cellv1.DeploySpec{Start: &cellv1.DeployStart{Name: "fu", Follows: built.Name, AppUID: "u1"}},
+			Status: cellv1.DeployStatus{Source: &cellv1.DeploySource{Commit: "c1"}, Detected: &cellv1.DeployDetected{Kind: "dockerfile"}}}
+		cl := fakeClient(k8s.Scheme(), built.DeepCopy(), ran.DeepCopy(), fix.DeepCopy())
+		r := &DeployReconciler{Client: cl, Reader: cl, Resolve: func(_ context.Context, ref string) (*oci.Image, error) {
+			if lost {
+				return nil, fmt.Errorf("%w: manifest unknown", oci.ErrPermanent)
+			}
+			return &oci.Image{}, nil
+		}}
+		if ok, err := r.sameCommit(ctx, d); err != nil || ok == lost || ok && d.Status.Image != built.Status.Image {
+			t.Errorf("image lost %v: same %v, %v, carried %q", lost, ok, err, d.Status.Image)
+		}
+	}
+}
+
+// The size cap counts what a change holds: an install its manifest, an
+// update also the app as it is and the patch.
+func TestDeployChangeSize(t *testing.T) {
+	ctx := context.Background()
+	big := func(version string) cellv1.AppSpec {
+		return cellv1.AppSpec{Version: version, Owner: "ada",
+			Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "ghcr.io/o/fu",
+				Env: []corev1.EnvVar{{Name: "BIG", Value: strings.Repeat("x", 600<<10)}}}},
+			Access: cellv1.Access{Subdomain: "fu", Port: 8080, Auth: cellv1.Auth{Mode: "proxy"}}}
+	}
+	start := &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "personal", Owner: "ada"}
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-big"}, Spec: cellv1.DeploySpec{Start: start}}
+	c := fakeClient(k8s.Scheme(), d)
+	r := &DeployReconciler{Client: c, Reader: c, Now: time.Now}
+	if _, err := r.record(ctx, d, 0, rawJSON(t, big("1.0")).Raw); err != nil || d.Status.Change == "" {
+		t.Errorf("a large install: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+	ran := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-big-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-big"}},
+		Spec: cellv1.ChangeRequestSpec{Action: actionInstall, Patch: rawJSON(t, big("1.0"))}, Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
+	again := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-big2"}, Spec: cellv1.DeploySpec{Start: start.DeepCopy()}}
+	again.Spec.Start.Follows, again.Spec.Start.AppUID = "dep-big", "u1"
+	prev := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-big"}, Spec: cellv1.DeploySpec{Start: start},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-big-r0"}}
+	c = fakeClient(k8s.Scheme(), prev, ran, again, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "fu", UID: "u1"}, Spec: big("1.0")})
+	r = &DeployReconciler{Client: c, Reader: c, Now: time.Now}
+	if _, err := r.record(ctx, again, 0, rawJSON(t, big("2.0")).Raw); err != nil || again.Status.Stage != cellv1.DeployFailed ||
+		!strings.Contains(again.Status.Summary, "larger than 1 MiB") {
+		t.Errorf("a large update: %v %s %s", err, again.Status.Stage, again.Status.Summary)
+	}
+
+	// A status the cluster refuses as too large fails the deploy instead
+	// of trying again forever.
+	huge := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-huge"}, Spec: cellv1.DeploySpec{Cancelled: true}}
+	c = fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(huge).WithStatusSubresource(&cellv1.Deploy{}).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
+			if o.(*cellv1.Deploy).Status.Stage != cellv1.DeployFailed {
+				return apierrors.NewRequestEntityTooLargeError("limit is 3145728")
+			}
+			return c.SubResource(sub).Update(ctx, o, opts...)
+		}}).Build()
+	r = &DeployReconciler{Client: c, Reader: c, Now: time.Now}
+	_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: "dep-huge"}})
+	var got cellv1.Deploy
+	if gerr := c.Get(ctx, client.ObjectKey{Name: "dep-huge"}, &got); err != nil || gerr != nil || got.Status.Stage != cellv1.DeployFailed ||
+		!strings.Contains(got.Status.Summary, "larger than the cluster stores") {
+		t.Errorf("a status too large: %v %v %s %s", err, gerr, got.Status.Stage, got.Status.Summary)
+	}
+}
+
+// A run again puts what the source changed in a list onto the list as it
+// is now: what people added since stays (E-179).
+func TestKeepEdits(t *testing.T) {
+	base := `{"version":"1","source":{"image":{"env":[{"name":"A","value":"1"},{"name":"GONE","value":"x"}]}},"access":{"groups":["a"]}}`
+	live := `{"version":"1","source":{"image":{"env":[{"name":"A","value":"1"},{"name":"GONE","value":"x"},{"name":"MINE","value":"set since"}]}},"access":{"groups":["a","b"]}}`
+	for _, c := range []struct{ name, base, live, desired, want, why string }{
+		{"keyed", base, live,
+			`{"version":"2","source":{"image":{"env":[{"name":"A","value":"2"},{"name":"NEW","value":"y"}]}},"access":{"groups":["a"]}}`,
+			`{"access":{"groups":["a","b"]},"source":{"image":{"env":[{"name":"A","value":"2"},{"name":"MINE","value":"set since"},{"name":"NEW","value":"y"}]}},"version":"2"}`, ""},
+		{"the source drops the list", base, live, `{"version":"1","source":{"image":{}},"access":{"groups":["a"]}}`,
+			`{"access":{"groups":["a","b"]},"source":{"image":{"env":[{"name":"MINE","value":"set since"}]}},"version":"1"}`, ""},
+		{"people take a value from a secret, the source changes it", `{"env":[{"name":"A","value":"1"}]}`,
+			`{"env":[{"name":"A","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}`,
+			`{"env":[{"name":"A","value":"2"}]}`, "", "env[name=A] changed on the app"},
+		{"people change a value, the source takes it from a secret", `{"env":[{"name":"A","value":"1"}]}`,
+			`{"env":[{"name":"A","value":"3"}]}`,
+			`{"env":[{"name":"A","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}`, "", "env[name=A] changed on the app"},
+		{"people take a value from a secret, the source from a config map", `{"env":[{"name":"A","value":"1"}]}`,
+			`{"env":[{"name":"A","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}`,
+			`{"env":[{"name":"A","valueFrom":{"configMapKeyRef":{"name":"c","key":"k"}}}]}`, "", "env[name=A] changed on the app"},
+		{"people move the image to a mirror, the source brings a new version", `{"version":"1","source":{"image":{"repository":"r"}}}`,
+			`{"version":"1","source":{"image":{"repository":"m"}}}`, `{"version":"2","source":{"image":{"repository":"r"}}}`, "",
+			"source.image.repository changed on the app"},
+		{"people pin a version, the source moves to another registry", `{"version":"2","source":{"image":{"repository":"r"}}}`,
+			`{"version":"1","source":{"image":{"repository":"r","tag":"1","env":[{"name":"A","value":"1"}]}}}`, `{"source":{"image":{"repository":"n"}}}`,
+			`{"source":{"image":{"env":[{"name":"A","value":"1"}],"repository":"n"}}}`, ""},
+		{"people move the image to a mirror, the source retags a container of it",
+			`{"version":"1","source":{"image":{"repository":"r","containers":[{"name":"w","tag":"1"}]}}}`,
+			`{"version":"1","source":{"image":{"repository":"m","containers":[{"name":"w","tag":"1"}]}}}`,
+			`{"version":"1","source":{"image":{"repository":"r","containers":[{"name":"w","tag":"2"}]}}}`, "",
+			"a container of the app's image"},
+		// Both change the image: pins people added for other versions stay.
+		{"people pin another version, the source brings a new one",
+			`{"version":"1","digests":{"1":"a"},"source":{"image":{"repository":"r"}}}`,
+			`{"version":"0","digests":{"0":"z","1":"a"},"source":{"image":{"repository":"r"}}}`,
+			`{"version":"2","digests":{"2":"b"},"source":{"image":{"repository":"r"}}}`,
+			`{"digests":{"0":"z","2":"b"},"source":{"image":{"repository":"r"}},"version":"2"}`, ""},
+		{"people pin a container's tag, the source moves it", `{"containers":[{"name":"w","repository":"r","tag":"2"}]}`,
+			`{"containers":[{"name":"w","repository":"r","tag":"1"}]}`, `{"containers":[{"name":"w","repository":"n"}]}`,
+			`{"containers":[{"name":"w","repository":"n"}]}`, ""},
+		{"people move a container to a mirror, the source changes its tag", `{"containers":[{"name":"w","repository":"r","tag":"1"}]}`,
+			`{"containers":[{"name":"w","repository":"m","tag":"1"}]}`, `{"containers":[{"name":"w","repository":"r","tag":"2"}]}`, "",
+			"containers[name=w] changed on the app"},
+		{"people remove an object the source changes", `{"needs":{"database":{"engine":"postgres","size":"1Gi"}}}`,
+			`{"needs":{}}`, `{"needs":{"database":{"engine":"postgres","size":"2Gi"}}}`,
+			`{"needs":{"database":{"engine":"postgres","size":"2Gi"}}}`, ""},
+		{"both change a value", `{"env":[{"name":"A","value":"1"}]}`, `{"env":[{"name":"A","value":"3"}]}`,
+			`{"env":[{"name":"A","value":"2"}]}`, `{"env":[{"name":"A","value":"2"}]}`, ""},
+		{"people take a value from a secret", `{"env":[{"name":"A","value":"1"}],"v":"1"}`,
+			`{"env":[{"name":"A","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}],"v":"1"}`,
+			`{"env":[{"name":"A","value":"1"}],"v":"2"}`,
+			`{"env":[{"name":"A","valueFrom":{"secretKeyRef":{"key":"k","name":"s"}}}],"v":"2"}`, ""},
+		{"both add an item of one name", `{"env":[{"name":"A","value":"1"}]}`,
+			`{"env":[{"name":"A","value":"1"},{"name":"N","value":"1","mine":"x"}]}`,
+			`{"env":[{"name":"A","value":"1"},{"name":"N","value":"2"}]}`,
+			`{"env":[{"name":"A","value":"1"},{"mine":"x","name":"N","value":"2"}]}`, ""},
+		{"a list without keys both changed", base, live,
+			`{"version":"2","source":{"image":{"env":[{"name":"A","value":"1"},{"name":"GONE","value":"x"}]}},"access":{"groups":["a","c"]}}`,
+			"", "access.groups changed"},
+		// An item both changed merges down to its values; a value both
+		// changed takes the source's.
+		{"a container both changed",
+			`{"version":"1","containers":[{"name":"web","image":"w1"},{"name":"side","image":"s1"}]}`,
+			`{"version":"1.5","containers":[{"name":"web","image":"w1","env":[{"name":"MINE","value":"m"}]},{"name":"side","image":"s1"}]}`,
+			`{"version":"2","containers":[{"name":"web","image":"w2"},{"name":"side","image":"s1"}]}`,
+			`{"containers":[{"env":[{"name":"MINE","value":"m"}],"image":"w2","name":"web"},{"image":"s1","name":"side"}],"version":"2"}`, ""},
+		// An item people removed comes back only when the source changed it.
+		{"people removed an item", base,
+			`{"version":"1","source":{"image":{"env":[{"name":"MINE","value":"set since"}]}},"access":{"groups":["a"]}}`,
+			`{"version":"1","source":{"image":{"env":[{"name":"A","value":"2"},{"name":"GONE","value":"x"}]}},"access":{"groups":["a"]}}`,
+			`{"access":{"groups":["a"]},"source":{"image":{"env":[{"name":"MINE","value":"set since"},{"name":"A","value":"2"}]}},"version":"1"}`, ""},
+		{"the source removes an object people added to", `{"v":"1","ingress":{"host":"a"}}`, `{"v":"1","ingress":{"host":"a","annotations":{"x":"y"}}}`,
+			`{"v":"2"}`, `{"v":"2"}`, ""},
+		{"numbers stay exact", `{"n":12345678901234567891,"v":"1"}`, `{"n":12345678901234567891,"v":"1"}`, `{"n":12345678901234567891,"v":"2"}`,
+			`{"n":12345678901234567891,"v":"2"}`, ""},
+		// The order is the source's, or people's when only they moved
+		// items; what only one side has goes after the item before it.
+		{"the source reorders", `{"r":[{"name":"a"},{"name":"b"}]}`, `{"r":[{"name":"a"},{"name":"b"},{"name":"c"}]}`,
+			`{"r":[{"name":"b"},{"name":"a"}]}`, `{"r":[{"name":"b"},{"name":"c"},{"name":"a"}]}`, ""},
+		{"people reorder", `{"r":[{"name":"a"},{"name":"b"}]}`, `{"r":[{"name":"b"},{"name":"a"}]}`,
+			`{"r":[{"name":"a"},{"name":"b"},{"name":"n"}]}`, `{"r":[{"name":"b"},{"name":"n"},{"name":"a"}]}`, ""},
+		{"both reorder", `{"r":[{"name":"a"},{"name":"b"},{"name":"c"}]}`, `{"r":[{"name":"b"},{"name":"a"},{"name":"c"}]}`,
+			`{"r":[{"name":"a"},{"name":"c"},{"name":"b"}]}`, "", "order of r"},
+		// Two items under one key are no key: both changing the list fails.
+		{"a key twice", `{"r":[{"name":"a","v":1},{"name":"a","v":2}]}`, `{"r":[{"name":"a","v":1},{"name":"a","v":3}]}`,
+			`{"r":[{"name":"a","v":5},{"name":"a","v":2}]}`, "", "r changed"},
+		// A key set to null is not an absent one.
+		{"a null people set stays", `{"v":{"a":1}}`, `{"v":{"a":1,"k":null}}`, `{"v":{"a":2}}`, `{"v":{"a":2,"k":null}}`, ""},
+		{"a null the source sets", `{"v":{"a":1}}`, `{"v":{"a":1,"m":1}}`, `{"v":{"a":1,"k":null}}`, `{"v":{"a":1,"k":null,"m":1}}`, ""},
+		// A null is no empty object: the source's null wins, and record
+		// refuses to write it.
+		{"the source sets an object to null", `{"v":{"a":1}}`, `{"v":{"a":1,"m":1}}`, `{"v":null}`, `{"v":null}`, ""},
+		// An object the source removed goes, though people tuned it.
+		{"the source removes a tuned object", `{"v":{"a":1},"x":1}`, `{"v":{"a":2},"x":1}`, `{"x":1}`, `{"x":1}`, ""},
+	} {
+		out, why, err := keepEdits([]byte(c.base), []byte(c.live), []byte(c.desired))
+		if err != nil || string(out) != c.want || c.why == "" && why != "" || !strings.Contains(why, c.why) {
+			t.Errorf("%s: %v %q\n%s", c.name, err, why, out)
+		}
+	}
+}
+
 // Removing a personal app with its data never deletes a namespace another
-// app left, even one marked as retained data (E-123).
+// app left, even one marked as retained data (E-173).
 func TestPersonalRemovalKeepsForeignData(t *testing.T) {
 	ctx := context.Background()
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-gone", Labels: map[string]string{cellv1.LabelRetained: "true"}}}
@@ -439,7 +1005,7 @@ func TestPersonalRemovalKeepsForeignData(t *testing.T) {
 }
 
 // Sharing a personal app copies it as tested: an image it runs by tag
-// could have moved since, so the deploy fails instead (E-127).
+// could have moved since, so the deploy fails instead (E-177).
 func TestDeployShareNeedsPinnedImages(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -465,12 +1031,41 @@ func TestDeployShareNeedsPinnedImages(t *testing.T) {
 			t.Errorf("%s: %v %s %s", c.name, err, d.Status.Stage, d.Status.Summary)
 		}
 	}
+	// The shared app expired and another took its name: a run again fails.
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes-ada", UID: "new"}, Spec: cellv1.AppSpec{Owner: "ada", Version: "1.0", Access: cellv1.Access{Port: 80}}}
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-share"},
+		Spec: cellv1.DeploySpec{Input: cellv1.DeployInput{Kind: "app", App: "notes-ada", AppUID: "old"}}}
+	cl := fakeClient(k8s.Scheme(), app)
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.read(ctx, d); err != nil || d.Status.Stage != cellv1.DeployFailed {
+		t.Errorf("another app under the shared name: %v %s", err, d.Status.Stage)
+	}
 }
 
 // A cancelled deploy counts as cancelled only once its packer stopped: a
-// failed stop is tried again (E-121). A packer task and a waiting change
+// failed stop is tried again (E-171). A packer task and a waiting change
 // made before a failed status write, the change not yet in the cache, are
 // found and stopped or taken back too.
+// The packer's model reads no token of a pasted JSON Compose file.
+func TestDeployPackerReadsNoToken(t *testing.T) {
+	ctx := context.Background()
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-json"},
+		Spec: cellv1.DeploySpec{Input: cellv1.DeployInput{Kind: "compose",
+			Text: "{\"services\": {\"web\": {\"image\": \"nginx\"}},\n \"allowedTokens\": [\n  \"tok-one\",\n  \"tok-two\"\n ]}"},
+			Start: &cellv1.DeployStart{By: "ada", Name: "json", Mode: "personal", Owner: "ada"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployStartStage, Detected: &cellv1.DeployDetected{Kind: "compose"}}}
+	cl := fakeClient(k8s.Scheme(), d)
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.start(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	var task cellv1.Task
+	if err := cl.Get(ctx, client.ObjectKey{Name: d.Status.Task}, &task); err != nil || strings.Contains(task.Spec.Input, "tok-") ||
+		!strings.Contains(task.Spec.Input, "nginx") {
+		t.Errorf("packer task: %v %q", err, task.Spec.Input)
+	}
+}
+
 func TestDeployCancelStopsPacker(t *testing.T) {
 	ctx := context.Background()
 	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-pack"},
@@ -515,8 +1110,42 @@ func TestDeployCancelStopsPacker(t *testing.T) {
 	}
 }
 
+// A repair that installs a removed app again links the new one, also
+// when its check fails and it stays for diagnosis.
+func TestDeployLinksReinstalledApp(t *testing.T) {
+	ctx := context.Background()
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-re"},
+		Spec:   cellv1.DeploySpec{Revision: 2, Start: &cellv1.DeployStart{By: "ada", Name: "re", Mode: "personal", Owner: "ada"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployCheck, Change: "dep-re-r2", Revision: 2, AppUID: "u1"}}
+	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-re-r2", Labels: map[string]string{cellv1.LabelDeploy: "dep-re"}},
+		Spec:   cellv1.ChangeRequestSpec{App: "re", Action: actionInstall},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunRunning, AppUID: "u2", AppliedAt: ptr(metav1.Now())}}
+	cl := fakeClient(k8s.Scheme(), d.DeepCopy(), cr, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "re", UID: "u2"}})
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.follow(ctx, d); err != nil || d.Status.AppUID != "u2" {
+		t.Errorf("reinstalled app: %v %s %q", err, d.Status.Stage, d.Status.AppUID)
+	}
+}
+
+// A deploy cancelled after its install keeps the app it installed, so the
+// app's page still links its source.
+func TestDeployCancelAfterInstallKeepsApp(t *testing.T) {
+	ctx := context.Background()
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-inst"}, Spec: cellv1.DeploySpec{Cancelled: true},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployCheck}}
+	done := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-inst-r1", Labels: map[string]string{cellv1.LabelDeploy: "dep-inst"}},
+		Spec:   cellv1.ChangeRequestSpec{App: "inst", Action: actionInstall},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1", AppliedAt: ptr(metav1.Now())}}
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "inst", UID: "u1"}}
+	cl := fakeClient(k8s.Scheme(), done, app)
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.cancel(ctx, d); err != nil || d.Status.Stage != cellv1.DeployCancelled || d.Status.AppUID != "u1" {
+		t.Errorf("cancelled after the install: %v %s %q", err, d.Status.Stage, d.Status.AppUID)
+	}
+}
+
 // An expiry that resumes after an outage removes nothing: the owner may
-// have opened the app meanwhile (E-126).
+// have opened the app meanwhile (E-176).
 func TestExpiryRecheckedBeforeRemoval(t *testing.T) {
 	ctx := context.Background()
 	for _, c := range []struct {
@@ -641,11 +1270,18 @@ func TestDeployReadyWaitsFor2xx(t *testing.T) {
 	if want := "http://memo.app-memo.svc.cluster.local:80/ as memo.cell.example"; asked != want {
 		t.Errorf("asked %q, want %q", asked, want)
 	}
+	// Another app of the name since the change: not this deploy's.
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-x"}}
+	cr := &cellv1.ChangeRequest{Spec: cellv1.ChangeRequestSpec{App: "memo"},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "before", FinishedAt: ptr(metav1.NewTime(now))}}
+	if _, err := r.ready(ctx, d, cr); err != nil || d.Status.Stage != cellv1.DeployFailed {
+		t.Errorf("replaced app: %v %s", err, d.Status.Stage)
+	}
 }
 
 // An image name holding the app's name is pinned again under the name the
-// deploy starts with; a shared app's cannot be, so its share fails (E-127,
-// E-128).
+// deploy starts with; a shared app's cannot be, so its share fails (E-177,
+// E-178).
 func TestDeployStartPinsUnderItsName(t *testing.T) {
 	ctx := context.Background()
 	other := "sha256:" + strings.Repeat("b", 64)
@@ -689,5 +1325,23 @@ func TestDeployStartPinsUnderItsName(t *testing.T) {
 	share.Spec.Start = &cellv1.DeployStart{By: "root", Name: "notes", Mode: "company"}
 	if _, err := r.start(ctx, share); err != nil || share.Status.Stage != cellv1.DeployFailed {
 		t.Errorf("share under another name: %v %s %s", err, share.Status.Stage, share.Status.Summary)
+	}
+}
+
+// A cancel that meets an update which took effect says the new version
+// stays.
+func TestCancelAfterUpdate(t *testing.T) {
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-up"},
+		Spec:   cellv1.DeploySpec{Cancelled: true},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployBuild}}
+	now := metav1.Now()
+	done := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-up-r1", Labels: map[string]string{cellv1.LabelDeploy: "dep-up"}},
+		Spec:   cellv1.ChangeRequestSpec{App: "up", Action: actionUpdate},
+		Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppliedAt: &now}}
+	cl := fakeClient(k8s.Scheme(), d.DeepCopy(), done)
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.step(context.Background(), d); err != nil || d.Status.Stage != cellv1.DeployCancelled ||
+		!strings.Contains(d.Status.Summary, "updated app up: the new version stays") {
+		t.Errorf("cancel after an update: %v %s %s", err, d.Status.Stage, d.Status.Summary)
 	}
 }

@@ -659,7 +659,7 @@ func TestSwitchAdmitsRunsOfHoldingChange(t *testing.T) {
 
 // A personal app keeps no backups: a new target backs up the company's
 // apps only, and a backup asked for anyway fails instead of waiting for an
-// archive that never comes (E-123).
+// archive that never comes (E-173).
 func TestPersonalAppsKeepNoBackups(t *testing.T) {
 	ctx := context.Background()
 	target := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetSecret},

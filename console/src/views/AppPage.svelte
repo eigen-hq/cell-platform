@@ -6,6 +6,7 @@
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { deciders, ended, headline, open, withChange, type Change } from "../lib/change";
+  import { again, given, type Deploy } from "../lib/deploy";
   import { appState, isDown, isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
@@ -37,8 +38,10 @@
     admin,
     machines,
     offered,
+    source,
+    onnavigate,
     onchange,
-  }: { app: App; admin: boolean; machines: string[]; offered: string; onchange: () => void } = $props();
+  }: { app: App; admin: boolean; machines: string[]; offered: string; source?: Deploy; onnavigate: (href: string) => void; onchange: () => void } = $props();
   let backups = $state<Backup[]>([]);
   let changes = $state<Change[]>([]);
   let events = $state<AppEvent[]>([]);
@@ -128,6 +131,16 @@
   const roof = (pts: { v: number }[]) => 1.15 * pts.reduce((m, p) => Math.max(m, p.v), 0) || 1;
 
   const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+  // A deploy that updates the app from its source or makes a personal app
+  // a company app; its page shows the rest.
+  async function toDeploy(send: () => Promise<Deploy>) {
+    note = null;
+    try {
+      onnavigate(itemPath("/deploys", (await send()).name));
+    } catch (e) {
+      note = { text: why(e), bad: true };
+    }
+  }
   // Runs an action, then says what became of it.
   async function act(what: () => Promise<{ text: string; task?: string }>) {
     confirming = "";
@@ -290,6 +303,10 @@
       Version {runs}{app.runningVersion && app.runningVersion !== app.version ? `, asked for ${app.version}` : ""}.
       {app.lastBackup ? `Backed up ${ago(app.lastBackup.at)}.` : "No backup yet."}
       Open to {audience(app).join(", ")}.
+      {#if app.owner}
+        Personal app of {app.owner}{app.expiresAt ? `; it goes away after ${new Date(app.expiresAt).toLocaleDateString()} unless opened` : ""}.
+        {#if admin}<button class="go" onclick={() => toDeploy(async () => must(await api.POST("/v0/deploys", { body: { kind: "app", app: app.name } })))}>Make it a company app<Icon name="right" size={13} stroke={2} /></button>{/if}
+      {/if}
     </p>
   </div>
   {#if app.url}
@@ -333,8 +350,14 @@
     <span class="sub">
       {#if updating}An update waits or runs.{:else if admin && offered && offered !== app.version}The catalog has {offered}.{:else}An update backs up first and rolls back by itself if the health check fails.{/if}
     </span>
-    {#if admin && nextVersion === null}
-      <span class="more"><button class="go" onclick={() => (nextVersion = offered && offered !== app.version ? offered : app.version)}>Change version<Icon name="arrow" size={13} stroke={2.2} /></button></span>
+    {#if admin && (nextVersion === null || source)}
+      <span class="more">
+        {#if nextVersion === null}<button class="go" onclick={() => (nextVersion = offered && offered !== app.version ? offered : app.version)}>Change version<Icon name="arrow" size={13} stroke={2.2} /></button>{/if}
+        {#if source && again(source) === "read"}
+          <button class="go" onclick={() => toDeploy(async () => must(await api.POST("/v0/deploys/{name}/again", { params: { path: { name: source.name } }, body: {} })))}>Update from source<Icon name="arrow" size={13} stroke={2.2} /></button>
+        {/if}
+        {#if source}<a class="from" href={itemPath("/deploys", source.name)}>From {given(source)}</a>{/if}
+      </span>
     {/if}
   </div>
   <div class="fact">
@@ -698,6 +721,12 @@
   }
   .more a:hover {
     color: var(--color-ink);
+  }
+  .from {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .cols {
     display: grid;

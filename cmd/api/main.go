@@ -184,6 +184,7 @@ func run(log *slog.Logger) error {
 		platform.Registry = &oci.Registry{Password: pw}
 	}
 	go platform.RecordRuns(ctx, 30*time.Second)
+	go platform.WatchCommits(ctx, 5*time.Minute)
 	srv := &http.Server{
 		Addr:              ":8080",
 		Handler:           platform.Handler(),

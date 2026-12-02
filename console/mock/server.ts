@@ -1,8 +1,9 @@
 // `npm run mock`: the console without a cell. A Vite plugin answers the
 // platform API (/v0/*) from the made-up cell in data.ts and signs the page in
 // with a token that is no token, so design work needs no cluster. Reads are
-// complete; of the writes only a decision on a change and starting or
-// stopping a task are played, in memory. Every other write says so.
+// complete; of the writes only a decision on a change, starting or stopping
+// a task and the steps of a deploy are played, in memory. Every other write
+// says so.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Plugin } from "vite";
 import { cell, usage, type Cell } from "./data.ts";
@@ -91,6 +92,86 @@ function answer(c: Cell, method: string, path: string, query: URLSearchParams, b
       return c.loginPolicy;
     case "GET actions":
       return { actions: c.actions };
+    case "GET deploys":
+      return c.deploys;
+    case "GET deploys/:name":
+      return find(c.deploys, b!, "deploy");
+    case "GET deploys/:name/files": {
+      const deploy = find(c.deploys, b!, "deploy");
+      const path = query.get("path") ?? "";
+      if (path.endsWith(".env")) return { path, text: "MAIL_PASSWORD=\nTRACKER_TOKEN=\n", withheld: "An env file is sent with its names only." };
+      return { path, text: deploy.input.text ?? `# ${path} of ${deploy.name}\nFROM node:24-alpine\nWORKDIR /app\nCOPY . .\nRUN npm ci\nEXPOSE 3000\nCMD ["node", "server.js"]\n` };
+    }
+
+    // A deploy's steps, played at once: read, started, credentials entered.
+    case "POST deploys":
+    case "POST deploys/:name": {
+      if (b && b !== "upload") throw new Refused(404, `The mock has no POST ${path}.`);
+      const kind = (b ? "upload" : body.kind) as Cell["deploys"][number]["input"]["kind"];
+      const text = (k: string) => (typeof body[k] === "string" ? (body[k] as string) : undefined);
+      const input = b ? { kind, file: query.get("file") ?? "upload.zip" } : { kind, url: text("url"), ref: text("ref"), path: text("path"), text: text("text"), catalog: text("catalog"), app: text("app") };
+      const name = String(input.file ?? input.url ?? input.catalog ?? input.app ?? kind).split(/[/:@.]/).filter(Boolean).at(kind === "upload" ? 0 : -1) ?? kind;
+      const proposed = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "app";
+      const deploy: Cell["deploys"][number] = {
+        name: `${proposed}-${Math.random().toString(36).slice(2, 6)}`,
+        input,
+        requester: { kind: "Human", name: me.username },
+        cancelled: false,
+        revision: 0,
+        stage: "Understood",
+        summary: "The mock read it as an app with a Dockerfile that listens on port 8080.",
+        proposedName: proposed,
+        detected: { kind: "dockerfile", path: "Dockerfile", port: 8080 },
+        manifest: null,
+        history: [{ stage: "Reading", at: now }, { stage: "Understood", at: now }],
+        createdAt: now,
+        credentials: [],
+        ...(query.get("again") ? { start: { ...find(c.deploys, query.get("again")!, "deploy").start!, at: now, follows: query.get("again")! }, stage: "Build" as const } : {}),
+      };
+      c.deploys.unshift(deploy);
+      return deploy;
+    }
+    case "POST deploys/:name/start": {
+      const deploy = find(c.deploys, b!, "deploy");
+      if (deploy.stage !== "Understood" || deploy.start) throw new Refused(409, `${b} is not waiting for its start.`);
+      const mode = body.mode === "personal" ? "personal" : "company";
+      deploy.start = { by: me.username, at: now, name: String(body.name), mode, ...(mode === "personal" ? { owner: me.username } : {}) };
+      deploy.stage = mode === "company" ? "WaitingForApproval" : "Build";
+      deploy.history.push({ stage: deploy.stage, at: now });
+      return deploy;
+    }
+    case "POST deploys/:name/cancel": {
+      const deploy = find(c.deploys, b!, "deploy");
+      if (deploy.stage === "Ready" || deploy.stage === "Failed") throw new Refused(409, `${b} has ended.`);
+      deploy.cancelled = true;
+      deploy.stage = "Cancelled";
+      deploy.history.push({ stage: "Cancelled", at: now, note: `cancelled by ${me.username}` });
+      return deploy;
+    }
+    case "POST deploys/:name/again": {
+      const old = find(c.deploys, b!, "deploy");
+      if (c.deploys.some((x) => x.start?.follows === old.name)) throw new Refused(409, `${b} ran again already.`);
+      const deploy = { ...old, name: `${old.start?.name ?? old.name}-${Math.random().toString(36).slice(2, 6)}`, stage: "Reading" as const, summary: "", question: undefined, detected: undefined, app: undefined, appUID: undefined, cancelled: false, createdAt: now, history: [{ stage: "Reading", at: now }], ...(old.start ? { start: { ...old.start, at: now, follows: old.name, ...(old.appUID ? { appUID: old.appUID } : {}) } } : {}) };
+      if (typeof body.text === "string" && body.text) deploy.input = { ...old.input, text: body.text };
+      c.deploys.unshift(deploy);
+      return deploy;
+    }
+    case "PUT deploys/:name/credentials": {
+      const deploy = find(c.deploys, b!, "deploy");
+      if (!deploy.start || deploy.cancelled) throw new Refused(409, `${b} is not started or cancelled.`);
+      const values = (body.values ?? {}) as Record<string, string>;
+      for (const k of Object.keys(values)) {
+        const cred = deploy.credentials.find((x) => x.name === k);
+        if (!cred) throw new Refused(400, `${k} is none of the deploy's credentials.`);
+        cred.set = true; // the mock keeps no value, as the platform returns none
+      }
+      if (deploy.stage === "WaitingForYou" && deploy.credentials.every((x) => x.set)) {
+        deploy.stage = "Start";
+        delete deploy.question;
+        deploy.history.push({ stage: "Start", at: now, note: "Credentials entered." });
+      }
+      return null;
+    }
 
     case "POST changes/:name/approve":
     case "POST changes/:name/reject": {
@@ -171,7 +252,16 @@ export function mock(): Plugin {
         };
         try {
           const method = req.method ?? "GET";
-          send(method === "POST" && url.pathname === "/v0/tasks" ? 201 : 200, answer(state, method, url.pathname, url.searchParams, method === "GET" ? {} : await json(req)));
+          // An upload's body is an archive, not JSON: the mock drops it.
+          const upload = url.pathname === "/v0/deploys/upload";
+          if (upload) await new Promise((done) => req.on("end", done).resume());
+          const body = method === "GET" || upload ? {} : await json(req);
+          const result = answer(state, method, url.pathname, url.searchParams, body);
+          const created = method === "POST" && (url.pathname === "/v0/tasks" || /^\/v0\/deploys(\/upload|\/[^/]+\/again)?$/.test(url.pathname));
+          if (result === null) {
+            res.writeHead(204);
+            res.end();
+          } else send(created ? 201 : method === "POST" && url.pathname.startsWith("/v0/deploys/") ? 202 : 200, result);
         } catch (e) {
           if (!(e instanceof Refused)) server.config.logger.error(String(e));
           send(e instanceof Refused ? e.status : 500, { error: e instanceof Error ? e.message : String(e) });

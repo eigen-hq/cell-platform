@@ -11,6 +11,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
 // What an admin looks at when an app is in trouble: its pods, their logs
@@ -146,14 +149,29 @@ func (s *Server) pods(r *http.Request) ([]corev1.Pod, string, error) {
 	return list.Items, ns, nil
 }
 
-func (s *Server) listPods(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+func (s *Server) listPods(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	pods, ns, err := s.pods(r)
+	if err != nil {
+		return err
+	}
+	bare, err := s.printsCredentials(r.Context(), c, r.PathValue("name"), pods)
 	if err != nil {
 		return err
 	}
 	out := []podView{}
 	for i := range pods {
-		out = append(out, viewPod(&pods[i]))
+		v := viewPod(&pods[i])
+		// A container's last words can be the end of its log
+		// (FallbackToLogsOnError): its code and reason stay.
+		for j := range v.Containers {
+			if ct := &v.Containers[j]; bare && ct.State == "terminated" {
+				ct.Message = ""
+			}
+			if ct := &v.Containers[j]; bare && ct.LastExit != nil {
+				ct.LastExit.Message = ""
+			}
+		}
+		out = append(out, v)
 	}
 	// The usage is optional: without the metrics store the pods come without.
 	cpu, mem, err := s.containersNow(r.Context(), ns)
@@ -165,8 +183,28 @@ func (s *Server) listPods(w http.ResponseWriter, r *http.Request, _ *Caller) err
 	return nil
 }
 
+// printsCredentials tells whether an agent reads an app that may print a
+// credential people entered bare, with no name to withhold it by; the API
+// never reads the values (E-183), so an admin reads those apps' logs. A
+// pod an older spec started with credentials counts too.
+func (s *Server) printsCredentials(ctx context.Context, c *Caller, name string, pods []corev1.Pod) (bool, error) {
+	if c.Role != RoleAgent {
+		return false, nil
+	}
+	for _, p := range pods {
+		if _, ok := p.Annotations[cellv1.GroupVersion.Group+"/credentials-version"]; ok {
+			return true, nil
+		}
+	}
+	var app cellv1.App
+	if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &app); err != nil {
+		return false, err
+	}
+	return len(app.Spec.Needs.Credentials) > 0, nil
+}
+
 // appLogs returns the end of a container's log as text.
-func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	pods, ns, err := s.pods(r)
 	if err != nil {
 		return err
@@ -197,6 +235,11 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 		}
 		return errorf(http.StatusNotFound, "app %s has no pods", r.PathValue("name"))
 	}
+	if bare, err := s.printsCredentials(r.Context(), c, r.PathValue("name"), pods); err != nil {
+		return err
+	} else if bare {
+		return errorf(http.StatusForbidden, "app %s reads credentials people entered and its log may print them: ask an admin to read it", r.PathValue("name"))
+	}
 	container := q.Get("container")
 	if container == "" && len(pod.Spec.Containers) > 0 {
 		container = pod.Spec.Containers[0].Name
@@ -211,6 +254,19 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 	defer func() { _ = stream.Close() }()
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("X-Cell-Pod", pod.Name)
+	if c.Role == RoleAgent {
+		// What an agent reads reaches the model provider (E-103): a value
+		// under a name of a secret, a URL's password, a key stays back.
+		// Concern (open): a generated secret (a database password) a log
+		// prints bare still passes.
+		text, err := io.ReadAll(stream)
+		if err != nil {
+			return err
+		}
+		out, _ := cell.WithholdSecrets(string(text))
+		_, err = io.WriteString(w, out)
+		return err
+	}
 	_, err = io.Copy(w, stream)
 	return err
 }
@@ -225,14 +281,25 @@ type eventView struct {
 }
 
 // appEvents are the newest events in the app's namespace.
-func (s *Server) appEvents(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	app, err := s.app(r.Context(), r.PathValue("name"))
+func (s *Server) appEvents(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	pods, ns, err := s.pods(r)
+	if err != nil {
+		return err
+	}
+	// A failed exec probe's output is in its event's message.
+	bare, err := s.printsCredentials(r.Context(), c, r.PathValue("name"), pods)
 	if err != nil {
 		return err
 	}
 	var list corev1.EventList
-	if err := s.appList(r.Context(), &list, "app-"+app.Name); err != nil {
+	if err := s.appList(r.Context(), &list, ns); err != nil {
 		return err
+	}
+	// A pod gone may have read a credential its app no longer declares:
+	// its events' messages stay back from agents.
+	live := map[string]bool{}
+	for _, p := range pods {
+		live[string(p.UID)] = true
 	}
 	out := []eventView{}
 	for _, e := range list.Items {
@@ -249,8 +316,12 @@ func (s *Server) appEvents(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		if e.Series != nil {
 			count = e.Series.Count
 		}
+		msg := e.Message
+		if bare || c.Role == RoleAgent && e.InvolvedObject.Kind == "Pod" && !live[string(e.InvolvedObject.UID)] {
+			msg = ""
+		}
 		out = append(out, eventView{Type: e.Type, Reason: e.Reason, Object: e.InvolvedObject.Kind + "/" + e.InvolvedObject.Name,
-			Message: e.Message, Count: count, Last: last})
+			Message: msg, Count: count, Last: last})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Last.After(out[j].Last) })
 	if len(out) > 100 {

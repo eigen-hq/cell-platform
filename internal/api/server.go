@@ -121,7 +121,7 @@ type Server struct {
 	// Actions records every changing call and what the operator ran; nil
 	// records nothing.
 	Actions Actions
-	// Registry takes uploaded sources (E-122); nil answers 503.
+	// Registry takes uploaded sources (E-172); nil answers 503.
 	Registry *oci.Registry
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
@@ -189,8 +189,11 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/deploys", RoleAdmin, s.createDeploy},
 		{"POST", "/v0/deploys/upload", RoleAdmin, s.uploadDeploy},
 		{"GET", "/v0/deploys/{name}", RoleAgent, s.getDeploy},
+		{"GET", "/v0/deploys/{name}/files", RoleAgent, s.listDeployFiles},
 		{"POST", "/v0/deploys/{name}/start", RoleAdmin, s.startDeploy},
 		{"POST", "/v0/deploys/{name}/cancel", RoleAdmin, s.cancelDeploy},
+		{"POST", "/v0/deploys/{name}/again", RoleAdmin, s.againDeploy},
+		{"PUT", "/v0/deploys/{name}/credentials", RoleAdmin, s.setDeployCredentials},
 		{"PUT", "/v0/deploys/{name}/manifest", RoleAgent, s.setDeployManifest},
 		{"PUT", "/v0/apps/{name}/access", RoleAdmin, s.setAccess},
 		{"GET", "/v0/users", RoleAdmin, s.listUsers},

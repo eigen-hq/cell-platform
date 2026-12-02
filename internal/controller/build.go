@@ -2,7 +2,6 @@ package controller
 
 import (
 	"archive/tar"
-	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,7 +29,7 @@ import (
 )
 
 // Builder fetches and builds sources in Jobs of the build namespace
-// (E-122): images it runs, and the registry it reads sources from.
+// (E-172): images it runs, and the registry it reads sources from.
 type Builder struct {
 	// BuildKit also clones repositories: it carries git.
 	BuildKit string
@@ -116,7 +115,7 @@ func sourceFiles(ctx context.Context, reg *oci.Registry, artifact, dir string, w
 		return nil, err
 	}
 	// The fetch kept only links that end inside the tree (cmd/source).
-	if at, err := resolve(links, dir); err != nil {
+	if at, err := oci.Resolve(links, dir); err != nil {
 		return nil, err
 	} else if at != dir {
 		if files, linked, _, err = listDir(ctx, reg, artifact, at, want); err != nil {
@@ -128,14 +127,14 @@ func sourceFiles(ctx context.Context, reg *oci.Registry, artifact, dir string, w
 	}
 	real := map[string][]string{}
 	for base, name := range linked {
-		p, err := resolve(links, name)
+		p, err := oci.Resolve(links, name)
 		if err != nil {
 			return nil, err
 		}
 		real[p] = append(real[p], base)
 	}
 	found := map[string]bool{}
-	err = eachSource(ctx, reg, artifact, func(name string, h *tar.Header, r io.Reader) error {
+	err = reg.Walk(ctx, artifact, func(name string, h *tar.Header, r io.Reader) error {
 		bases := real[name]
 		if bases == nil || h.Typeflag != tar.TypeReg {
 			return nil
@@ -163,7 +162,7 @@ func sourceFiles(ctx context.Context, reg *oci.Registry, artifact, dir string, w
 // the tree.
 func listDir(ctx context.Context, reg *oci.Registry, artifact, dir string, want func(string) bool) (files, linked, links map[string]string, err error) {
 	files, linked, links = map[string]string{}, map[string]string{}, map[string]string{}
-	err = eachSource(ctx, reg, artifact, func(name string, h *tar.Header, r io.Reader) error {
+	err = reg.Walk(ctx, artifact, func(name string, h *tar.Header, r io.Reader) error {
 		if h.Typeflag == tar.TypeSymlink {
 			links[name] = h.Linkname
 		}
@@ -184,59 +183,6 @@ func listDir(ctx context.Context, reg *oci.Registry, artifact, dir string, want 
 		return nil
 	})
 	return files, linked, links, err
-}
-
-// resolve follows the links of a tree, by path from its top, to where
-// name really is: links of its folders too.
-func resolve(links map[string]string, name string) (string, error) {
-	parts, cur := strings.Split(name[1:], "/"), "/"
-	for i, hops := 0, 0; i < len(parts); i++ {
-		next := path.Join(cur, parts[i])
-		target, ok := links[next]
-		if !ok {
-			cur = next
-			continue
-		}
-		if hops++; hops > 40 {
-			return "", fmt.Errorf("%w: %s leads through too many links", oci.ErrPermanent, name[1:])
-		}
-		parts = append(strings.Split(strings.TrimPrefix(path.Join(cur, target), "/"), "/"), parts[i+1:]...)
-		cur, i = "/", -1
-	}
-	return cur, nil
-}
-
-// eachSource calls fn for every entry of a source artifact, named by its
-// path from the top.
-func eachSource(ctx context.Context, reg *oci.Registry, artifact string, fn func(name string, h *tar.Header, r io.Reader) error) error {
-	body, desc, err := reg.Source(ctx, artifact)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = body.Close() }()
-	if desc.MediaType != oci.MediaTarGz {
-		return fmt.Errorf("%w: %s is no tar archive", oci.ErrPermanent, artifact)
-	}
-	gz, err := gzip.NewReader(body)
-	if err != nil {
-		return fmt.Errorf("%w: %s: %v", oci.ErrPermanent, artifact, err)
-	}
-	tr := tar.NewReader(gz)
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return fmt.Errorf("%w: %s: %v", oci.ErrPermanent, artifact, err)
-		}
-		if err := fn(path.Clean("/"+h.Name), h, tr); err != nil {
-			return err
-		}
-	}
-	// To the end: the blob checks its digest there.
-	_, err = io.Copy(io.Discard, body)
-	return err
 }
 
 // readText reads a file detection needs in full, or fails for one past

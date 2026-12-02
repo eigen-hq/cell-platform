@@ -18,9 +18,9 @@ const app: Record<App["phase"], [string, Tone]> = {
 /** How people get in: oidc and proxy need an account of the cell, none is open. */
 export const authMode = (a: App) => (a.spec as { access?: { auth?: { mode?: string } } }).access?.auth?.mode ?? "oidc";
 
-/** Who may open the app, as chips: its groups, or everyone. */
+/** Who may open the app, as chips: its owner, its groups, or everyone. */
 export const audience = (a: App) =>
-  authMode(a) === "none" ? ["anyone, no sign-in"] : a.groups.length ? [...new Set(a.groups)] : ["everyone with an account"];
+  a.owner ? [`${a.owner} only`] : authMode(a) === "none" ? ["anyone, no sign-in"] : a.groups.length ? [...new Set(a.groups)] : ["everyone with an account"];
 
 /** A light as a Tag or Tile tone: bad needs a look, everything not ok is neutral. */
 export const tagTone = (t: Tone) => (t === "ok" ? "ok" : t === "bad" ? "warn" : "neutral");

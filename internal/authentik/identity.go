@@ -677,7 +677,7 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title, tokenValidity
 const denyPolicy = "cell-deny"
 
 // EnsureAccess limits an application to members of the given groups, or to
-// its owner alone when owner is set (a personal app, E-123). No groups and
+// its owner alone when owner is set (a personal app, E-173). No groups and
 // no owner means everyone may use it (authentik passes without bindings).
 // New bindings come before old ones go, so a failure halfway leaves the
 // application restricted, never open.
@@ -768,7 +768,7 @@ func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string,
 // LastUse is when username last signed in to the application at the cell's
 // login (its newest authorize_application event); zero when never or when
 // the application does not exist. A result that does not match the filters
-// is an error, never a zero: a caller removes apps by it (E-126).
+// is an error, never a zero: a caller removes apps by it (E-176).
 func (c *Client) LastUse(ctx context.Context, slug, username string) (time.Time, error) {
 	app, err := c.findApplication(ctx, slug)
 	if err != nil || app == nil {

@@ -1,9 +1,11 @@
 <script lang="ts">
   // The apps of the cell: what is installed, its state, where it runs and
   // its last backup; /apps/<name> opens one app's page. New apps come from
-  // the catalog or a Compose file and wait for approval like every change.
+  // the catalog or as a deploy of anything else (E-170); deploys under way
+  // show above the apps until they end.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
+  import { deployState, ended, given, madeBy, type Deploy } from "../lib/deploy";
   import { appState, isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
@@ -15,18 +17,19 @@
   import Icon from "../lib/ui/Icon.svelte";
   import Logo from "../lib/ui/Logo.svelte";
   import AppPage from "./AppPage.svelte";
-  import PackageForm from "./PackageForm.svelte";
+  import DeployForm from "./DeployForm.svelte";
 
   type App = components["schemas"]["App"];
   type Entry = components["schemas"]["CatalogEntry"];
   type Change = components["schemas"]["ChangeRequest"];
   type Node = components["schemas"]["Node"];
 
-  let { open, admin }: { open?: string; admin: boolean } = $props();
+  let { open, admin, onnavigate }: { open?: string; admin: boolean; onnavigate: (href: string) => void } = $props();
   let apps = $state<App[] | null>(null);
   let nodes = $state<Node[]>([]);
   let catalog = $state<Entry[]>([]);
   let changes = $state<Change[]>([]);
+  let deploys = $state<Deploy[]>([]);
   let failed = $state("");
   let adding = $state(false);
   // An install on its way (the request) or refused (why), by catalog name.
@@ -43,14 +46,16 @@
           // The catalog and the installs under way only feed "Add an app": admins only (E-63).
           admin ? api.GET("/v0/catalog") : null,
           admin ? api.GET("/v0/changes") : null,
+          admin ? api.GET("/v0/deploys") : null,
         ]),
       );
       if (answer === STALE) return;
-      const [a, n, c, ch] = answer;
+      const [a, n, c, ch, de] = answer;
       apps = must(a).sort((x, y) => (x.title || x.name).localeCompare(y.title || y.name));
       nodes = must(n);
       catalog = c ? must(c) : [];
       changes = ch ? must(ch) : [];
+      deploys = de ? must(de).sort((x, y) => y.createdAt.localeCompare(x.createdAt)) : [];
       failed = "";
     } catch (e) {
       failed = e instanceof Error ? e.message : String(e);
@@ -78,6 +83,13 @@
   let installed = $derived(new Set(apps?.map((a) => a.name)));
   let offer = $derived(catalog.filter((e) => !installed.has(e.name)));
   let up = $derived(apps?.filter(isUp).length ?? 0);
+  // Deploys under way, and the ones that failed in the last day (their
+  // last event is the failure).
+  let arriving = $derived(deploys.filter((d) => !ended(d) || (d.stage === "Failed" && Date.now() - Date.parse(d.history?.at(-1)?.at ?? d.createdAt) < 86400000)));
+  // Ended deploys whose app is not here (cancelled, failed, removed since):
+  // "Add an app" lists them to run again.
+  let uids = $derived(new Set(apps?.map((a) => a.uid)));
+  let earlier = $derived(deploys.filter((d) => ended(d) && !arriving.includes(d) && !uids.has(d.appUID || d.start?.appUID || "")));
   // Installs not done yet, by app name: what the row says instead of Install.
   let underway = $derived(
     new Map(
@@ -89,7 +101,7 @@
 
   // Live events reload at once (a burst counts once); the poll covers a
   // stream that is away, quickly while an app or an install moves.
-  const moving = $derived(underway.size > 0 || (apps?.some((a) => a.phase !== "Ready" && a.phase !== "NeedsAttention") ?? false));
+  const moving = $derived(underway.size > 0 || arriving.some((d) => !ended(d)) || (apps?.some((a) => a.phase !== "Ready" && a.phase !== "NeedsAttention") ?? false));
   $effect(() => {
     load();
     const t = setInterval(load, moving ? 5000 : 15000);
@@ -117,7 +129,7 @@
 {#if open}
   {#if current}
     {#key current.name}
-      <AppPage app={current} {admin} machines={where(current.name)} offered={catalog.find((e) => e.name === current?.name)?.version ?? ""} onchange={load} />
+      <AppPage app={current} {admin} machines={where(current.name)} offered={catalog.find((e) => e.name === current?.name)?.version ?? ""} source={madeBy(deploys, current.uid)} {onnavigate} onchange={load} />
     {/key}
   {:else if apps}
     <nav class="crumb" aria-label="Breadcrumb"><a href="/apps">Apps</a><span aria-hidden="true">/</span><span>{open}</span></nav>
@@ -132,7 +144,7 @@
       <p>
         {#if apps}
           {apps.length ? `${plural(apps.length, "app")}, ${up} of them ${up === 1 ? "answers" : "answer"}.` : "Nothing installed yet."}
-          Each one runs from its manifest; every change to it waits for approval.
+          Each one runs from its manifest and changes only through a recorded change.
         {:else}
           Everything that runs in your cell.
         {/if}
@@ -140,6 +152,34 @@
     </div>
     {#if admin}<Button size="lg" onclick={() => (adding = true)}><Icon name="plus" size={15} stroke={2} />Add an app</Button>{/if}
   </header>
+
+  {#snippet deployRow(d: Deploy)}
+    {@const s = deployState(d)}
+    <a class="arrive row" href={itemPath("/deploys", d.name)}>
+      <span class="who">
+        <strong>{d.start?.name ?? d.proposedName ?? d.name}</strong>
+        <small class="mono">{given(d)}</small>
+      </span>
+      <span class="state {tagTone(s.tone)}"><span class="dot" aria-hidden="true"></span>{s.label}</span>
+      <span class="meta">{d.question || d.summary}</span>
+      <span class="meta">{ago(d.createdAt)}</span>
+      <Icon name="right" size={14} stroke={2} />
+    </a>
+  {/snippet}
+
+  {#if arriving.length}
+    <section class="sec" aria-labelledby="h-arriving">
+      <div class="sec-head">
+        <h2 id="h-arriving">Arriving</h2>
+        <span>{plural(arriving.length, "deploy")}</span>
+      </div>
+      <ul class="list" aria-label="Deploys under way">
+        {#each arriving as d (d.name)}
+          <li>{@render deployRow(d)}</li>
+        {/each}
+      </ul>
+    </section>
+  {/if}
 
   {#if apps}
     <section class="sec" aria-labelledby="h-installed">
@@ -157,7 +197,7 @@
                 <Logo app={a} title={a.title || a.name} size={36} />
                 <span class="who">
                   <strong>{a.title || a.name}</strong>
-                  <small class="mono">{a.name} {a.runningVersion || a.version}</small>
+                  <small class="mono">{a.name} {a.runningVersion || a.version}{a.owner ? `, ${a.owner}'s own` : ""}</small>
                 </span>
                 <span class="state {tone(a)}"><span class="dot" class:pulse-ok={tone(a) === "ok"} aria-hidden="true"></span>{s.label}</span>
                 <span class="meta"><Icon name="server" size={13} stroke={2} />{on.length ? on.join(", ") : "no machine yet"}</span>
@@ -169,7 +209,7 @@
           {/each}
         </ul>
       {:else}
-        <p class="empty plain">Nothing installed yet.{admin ? " Add a first app from the catalog or a Compose file." : ""}</p>
+        <p class="empty plain">Nothing installed yet.{admin ? " Add a first app from the catalog, a link or its files." : ""}</p>
       {/if}
     </section>
   {:else if !failed}
@@ -178,7 +218,7 @@
 
   <!-- Adding an app is a write: viewers see what runs, not the catalog (E-63). -->
   {#if admin && adding}
-    <Drawer title="Add an app" subtitle="Every install waits for approval, like every change." onclose={() => (adding = false)}>
+    <Drawer title="Add an app" subtitle="A company app installs once an admin approves it; a personal app right away." onclose={() => (adding = false)}>
       <section class="part" aria-labelledby="h-catalog">
         <h3 id="h-catalog">From the catalog</h3>
         {#if offer.length}
@@ -205,11 +245,22 @@
           <p class="empty plain">Every app of the catalog is installed.</p>
         {/if}
       </section>
-      <section class="part" aria-labelledby="h-package">
-        <h3 id="h-package">From a Compose file or a manifest</h3>
-        <p class="hint">Packer turns a Compose file into an app; a manifest installs as written.</p>
-        <PackageForm taken={installed} />
+      <section class="part" aria-labelledby="h-deploy">
+        <h3 id="h-deploy">From anything else</h3>
+        <p class="hint">A repository, an image, an archive of its files, a Compose file or a manifest.</p>
+        <DeployForm {onnavigate} />
       </section>
+      {#if earlier.length}
+        <section class="part" aria-labelledby="h-earlier">
+          <h3 id="h-earlier">Earlier deploys</h3>
+          <p class="hint">Cancelled, failed or removed since: open one to run it again.</p>
+          <ul class="list">
+            {#each earlier as d (d.name)}
+              <li>{@render deployRow(d)}</li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
     </Drawer>
   {/if}
 {/if}
@@ -294,6 +345,14 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .arrive {
+    display: grid;
+    grid-template-columns: minmax(160px, 1.2fr) 170px minmax(0, 1.6fr) auto auto;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 20px;
+    color: var(--color-muted);
+  }
   .addr {
     display: block;
     color: var(--color-muted);
@@ -339,6 +398,16 @@
       grid-column: 2 / -1;
     }
     .app .addr {
+      display: none;
+    }
+    .arrive {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 6px 14px;
+    }
+    .arrive .meta {
+      grid-column: 1 / -1;
+    }
+    .arrive > :global(svg) {
       display: none;
     }
   }

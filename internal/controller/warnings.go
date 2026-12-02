@@ -108,7 +108,7 @@ func (w changeWarnings) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	if cr.Labels[cellv1.LabelDeploy] != "" {
-		// A deploy's change: its person hears it there (E-131).
+		// A deploy's change: its person hears it there (E-181).
 		return ctrl.Result{}, nil
 	}
 	who := "The ops agent"

@@ -1,7 +1,9 @@
 package oci
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,11 +14,12 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"time"
 )
 
-// The source artifact (E-122): a tar+gzip of a checkout or an upload as the
+// The source artifact (E-172): a tar+gzip of a checkout or an upload as the
 // one layer of an OCI artifact, with the empty config.
 const (
 	SourceType  = "application/vnd.cell.source.v1"
@@ -314,4 +317,57 @@ func (r *Registry) Source(ctx context.Context, ref string) (io.ReadCloser, Descr
 	}
 	body, err := r.Blob(ctx, repo, l)
 	return body, Descriptor{MediaType: l.MediaType, Digest: l.Digest, Size: l.Size, ArtifactType: m.ArtifactType}, err
+}
+
+// Walk calls fn for every entry of the source artifact ref (a tar
+// archive), named by its path from the top.
+func (r *Registry) Walk(ctx context.Context, ref string, fn func(name string, h *tar.Header, rd io.Reader) error) error {
+	body, desc, err := r.Source(ctx, ref)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = body.Close() }()
+	if desc.MediaType != MediaTarGz {
+		return fmt.Errorf("%w: %s is no tar archive", ErrPermanent, ref)
+	}
+	gz, err := gzip.NewReader(body)
+	if err != nil {
+		return fmt.Errorf("%w: %s: %v", ErrPermanent, ref, err)
+	}
+	tr := tar.NewReader(gz)
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("%w: %s: %v", ErrPermanent, ref, err)
+		}
+		if err := fn(path.Clean("/"+h.Name), h, tr); err != nil {
+			return err
+		}
+	}
+	// To the end: the blob checks its digest there.
+	_, err = io.Copy(io.Discard, body)
+	return err
+}
+
+// Resolve follows the links of a tree, by path from its top, to where
+// name really is: links of its folders too.
+func Resolve(links map[string]string, name string) (string, error) {
+	parts, cur := strings.Split(name[1:], "/"), "/"
+	for i, hops := 0, 0; i < len(parts); i++ {
+		next := path.Join(cur, parts[i])
+		target, ok := links[next]
+		if !ok {
+			cur = next
+			continue
+		}
+		if hops++; hops > 40 {
+			return "", fmt.Errorf("%w: %s leads through too many links", ErrPermanent, name[1:])
+		}
+		parts = append(strings.Split(strings.TrimPrefix(path.Join(cur, target), "/"), "/"), parts[i+1:]...)
+		cur, i = "/", -1
+	}
+	return cur, nil
 }

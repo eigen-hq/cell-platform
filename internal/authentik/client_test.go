@@ -331,7 +331,7 @@ func bindingsOf(api *fakeAPI) string {
 }
 
 // A personal app opens to its owner alone; an owner the identity does not
-// know leaves the bindings as they were, never open (E-123).
+// know leaves the bindings as they were, never open (E-173).
 func TestEnsureAccessOwner(t *testing.T) {
 	api := newFakeAPI()
 	api.objects["core/users/"] = []map[string]any{{"pk": 7, "username": "ada"}}

@@ -166,8 +166,8 @@ func TestJoinKeyPolicies(t *testing.T) {
 	}
 }
 
-// The rules on decisions by policy (E-124, E-126) and on who writes a
-// deploy (E-120): only the API and the operator record a change decided by
+// The rules on decisions by policy (E-174, E-176) and on who writes a
+// deploy (E-170): only the API and the operator record a change decided by
 // policy:personal, only the operator one by policy:expiry and only to
 // remove; only the API writes a deploy's spec.
 func TestChangeAndDeployPolicies(t *testing.T) {

@@ -97,6 +97,33 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+// TestResolveMirror: the cell's registry answers for its host over plain
+// HTTP on a private address, which the public client never reaches.
+func TestResolveMirror(t *testing.T) {
+	cfg := []byte(`{"os":"linux","architecture":"arm64","config":{}}`)
+	image := fmt.Appendf(nil, `{"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"digest":%q}}`, digest(cfg))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/apps/web/manifests/d1":
+			w.Header().Set("Content-Type", "application/vnd.oci.image.manifest.v1+json")
+			_, _ = w.Write(image)
+		case "/v2/apps/web/blobs/" + digest(cfg):
+			_, _ = w.Write(cfg)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	res := &Resolver{Mirrors: map[string]string{"apps.cell.internal": srv.URL + "/"}}
+	img, err := res.Resolve(context.Background(), "apps.cell.internal/apps/web:d1")
+	if err != nil || img.Digest != digest(image) || !slices.Equal(img.Platforms, []string{"linux/arm64"}) {
+		t.Fatalf("%+v %v", img, err)
+	}
+	if _, err := (&Resolver{}).Resolve(context.Background(), strings.TrimPrefix(srv.URL, "http://")+"/apps/web:d1"); err == nil {
+		t.Error("an unmirrored private address resolved")
+	}
+}
+
 func TestPublic(t *testing.T) {
 	for _, s := range []string{"127.0.0.1", "10.1.2.3", "192.168.0.1", "172.16.0.1", "169.254.169.254", "100.64.0.1",
 		"0.0.0.0", "::1", "::", "fd00::1", "fe80::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::1", "224.0.0.1"} {
