@@ -32,6 +32,8 @@ const (
 	// BudgetKey; only the API writes it.
 	Budget    = "cell-budget"
 	BudgetKey = "budget.json"
+	// BudgetWarnedKey holds the warnings sent this month, space separated.
+	BudgetWarnedKey = "warned"
 	// ModelsMetricsURL is the gateway's Prometheus endpoint: tokens per
 	// account since the gateway started.
 	ModelsMetricsURL = "http://cell-models.cell-system.svc.cluster.local:15020/metrics"
