@@ -333,6 +333,21 @@ func TestDiagnosisReads(t *testing.T) {
 	if code, body := h.do("GET", "/v0/apps/notes/logs?contains=nothing", "agent", nil); code != 200 || body != "" {
 		t.Errorf("no match: %d %q", code, body)
 	}
+	// An agent's filtered log loses a token the lines it filters out mark.
+	token := "Zm9vYmFy" + "c2VjcmV0" + "dG9rZW4x" + "Qm9vMTIz"
+	curl := "curl https://api.example.com/v1 \\\n  --header \"Authorization: Bearer " + token + "\"\n"
+	if got := readLog(curl, "authorization", 10, true); strings.Contains(got, token) || !strings.Contains(got, "Authorization") {
+		t.Errorf("readLog(curl) = %q", got)
+	}
+	// So does a structured log's message, where JSON escapes the quotes.
+	structured := `{"level":"info","msg":"curl https://api.example.com/v1 -H \"Authorization: Bearer ` + token + `\""}` + "\n"
+	if got := readLog(structured, "authorization", 10, true); strings.Contains(got, token) || !strings.Contains(got, "Authorization") {
+		t.Errorf("readLog(structured) = %q", got)
+	}
+	// Its filter tells nothing of a withheld value.
+	if got := readLog("connect password=hunter2\n", "password=h", 10, true); got != "" {
+		t.Errorf("readLog matches a withheld value: %q", got)
+	}
 	for _, path := range []string{"/v0/apps/notes/logs?since=15m", "/v0/apps/notes/logs?contains=x&follow=true"} {
 		if code, _ := h.do("GET", path, "admin", nil); code != 400 {
 			t.Errorf("%s: %d, want 400", path, code)

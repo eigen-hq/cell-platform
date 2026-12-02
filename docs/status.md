@@ -215,6 +215,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Overview | `TestConsoleLogin` (`home.spec.ts`); `console/unit/home.test.ts` | passed (2026-11-27) |
 | Pods and logs per app | `TestConsoleLogin` (`apps.spec.ts`); `go test ./internal/api` `TestDiagnosisReads`, `TestPodUsage` | not yet: daily run; usage live on the test cell (2026-11-27) |
 | A container's log, followed live (people only, not agents) | `go test ./internal/api` `TestDiagnosisReads`, `TestBrokenLogStream`, `TestFollowedLogTimesOut`, `TestFollowedLogStalledReader, TestWithheldBody`; `go test ./internal/agent` `TestOperations` | passed locally (2026-12-01); not yet: against a cell |
+| Tokens under any name (gitleaks' rules) and more names of secrets withheld before the model (E-202) | `go test ./internal/cell -run 'TestWithhold'`; `go test ./internal/cell -bench Withhold` | passed locally (2026-12-02) |
 | App page: containers as cards, one opens a drawer with the live log (follow, filter, copy, run before the restart) and its pod's events; removal in a menu | `npm run check` (`unit/logtail.test.ts`); `make console-mock` both tones, viewer and narrow; `TestConsoleLogin` (`apps.spec.ts`) | mock passed (2026-12-01); not yet: against a cell |
 | Update an app from the console | `TestConsoleLogin` (`apps.spec.ts`) | not yet: daily run |
 | Package from the console | `TestConsoleLogin` (`apps.spec.ts`); `console/unit/package.test.ts` | not yet: daily run |

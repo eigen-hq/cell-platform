@@ -5,63 +5,122 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
+
+// secretWords is what in a name tells it names a secret, after gitleaks'
+// and detect-secrets' keyword lists (E-202). A word pass stands alone or
+// after _ . - or a lower case letter (DB_PASS, smtpPass), not in bypass.
+const secretWords = `(?:secret|credential|creds|passw|passphrase|pwd|token|salt|authorization|header[-_]?value|` +
+	`(?:api|access|auth|priv(?:ate)?|client|service|account|db|database|app|master|encryption|signing|session|jwt|hmac)[-_]?key|` +
+	`(?:\b|[_.-])pass\b|(?-i:[a-z]Pass)\b)`
 
 // What reaches the cell's model provider loses the values of names of
 // secrets (E-103).
 var (
 	// secretValue is a value set under a name that names a secret, in YAML,
 	// JSON, INI, TOML, env or shell style; urlSecret is a URL's password.
-	secretValue = regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]*)?(?:export[ \t]+)?["']?[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*["']?[ \t]*[:=][ \t]*)\S.*$`)
+	secretValue = regexp.MustCompile(`(?im)^([ \t]*(?:-[ \t]*)?(?:export[ \t]+)?["']?[\w.-]*` + secretWords + `[\w.-]*["']?[ \t]*[:=][ \t]*)\S.*$`)
 	urlSecret   = regexp.MustCompile(`(://[^:/@\s]*:)[^@\s/]+@`)
 	// secretKey is a YAML key that names a secret and has its value on the
 	// lines below; yamlKey is a line that starts a mapping entry or list
 	// item, not a value.
-	secretKey = regexp.MustCompile(`(?i)^[ \t]*(?:-[ \t]*)?["']?[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*["']?[ \t]*:[ \t]*(?:#.*)?$`)
+	secretKey = regexp.MustCompile(`(?i)^[ \t]*(?:-[ \t]*)?["']?[\w.-]*` + secretWords + `[\w.-]*["']?[ \t]*:[ \t\r]*(?:#.*)?$`)
 	yamlKey   = regexp.MustCompile(`^(?:-(?:\s|$)|[^"'#][^#]*?:(?:\s|$))`)
 	// entryName names a secret in a name/value entry; entryBlock is the
 	// line below it that starts its value as a YAML block (value: |-).
-	entryName  = regexp.MustCompile(`(?i)^[ \t]*(?:-[ \t]*)?["']?name["']?[ \t]*:[ \t]*["']?[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*["']?[ \t]*(?:#.*)?$`)
+	entryName  = regexp.MustCompile(`(?i)^[ \t]*(?:-[ \t]*)?["']?name["']?[ \t]*:[ \t]*["']?[\w.-]*` + secretWords + `[\w.-]*["']?[ \t\r]*(?:#.*)?$`)
 	entryBlock = regexp.MustCompile(`(?i)^[ \t]*["']?value["']?[ \t]*:[ \t]*[|>]`)
 	// secretNames is Compose's list of the secrets a service reads, by name.
 	secretNames = regexp.MustCompile(`^[ \t]*(?:-[ \t]*)?["']?secrets["']?[ \t]*:`)
 	// xmlSecret is the text of an XML element that names a secret, as in
 	// Maven's settings.xml, CDATA too.
-	xmlSecret = regexp.MustCompile(`(?is)(<[\w.:-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.:-]*(?:\s[^>]*)?>)(?:<!\[CDATA\[.*?\]\]>|[^<])+(</)`)
+	xmlSecret = regexp.MustCompile(`(?is)(<[\w.:-]*` + secretWords + `[\w.:-]*(?:\s[^>]*)?>)(?:<!\[CDATA\[.*?\]\]>|[^<])+(</)`)
 	// jsonSecret is a value in double quotes anywhere on a line, as in
 	// compact JSON or a YAML flow mapping; flowSecret is one plain or in
 	// single quotes in a flow mapping ({user: a, password: b}).
-	jsonSecret = regexp.MustCompile(`(?i)(["']?[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*["']?\s*:\s*)"(?:[^"\\]|\\.)*"`)
-	flowSecret = regexp.MustCompile(`(?i)([{,]\s*["']?[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*["']?\s*:\s*)(?:'(?:[^']|'')*'|[^,}\s"][^,}]*)`)
+	jsonSecret = regexp.MustCompile(`(?i)\b(["']?[\w.-]*` + secretWords + `[\w.-]*["']?\s*:\s*)"(?:[^"\\]|\\.)*"`)
+	flowSecret = regexp.MustCompile(`(?i)([{,]\s*["']?[\w.-]*` + secretWords + `[\w.-]*["']?\s*:\s*)(?:'(?:[^']|'')*'|[^,}\s"][^,}]*)`)
 	// entrySecret is the value of a name/value entry whose name names a
 	// secret, as in a Kubernetes container's env, in YAML or a flow mapping.
-	entrySecret = regexp.MustCompile(`(?i)(\bname["']?[ \t]*:[ \t]*["']?[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*["']?[ \t]*(?:,|(?:#[^\n]*)?\n)\s*["']?value["']?[ \t]*:[ \t]*)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|[^,}\s][^,}\n]*)`)
+	entrySecret = regexp.MustCompile(`(?i)(\bname["']?[ \t]*:[ \t]*["']?[\w.-]*` + secretWords + `[\w.-]*["']?[ \t\r]*(?:,|(?:#[^\n]*)?\n)\s*["']?value["']?[ \t]*:[ \t]*)(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|[^,}\s][^,}\n]*)`)
 	// dockerSecret is a Dockerfile ENV or ARG that names a secret, in its
 	// space form too (ENV API_KEY abc); inlineSecret is name=value anywhere
 	// on a line (ENV PORT=80 API_KEY=abc, --password=abc).
-	dockerSecret = regexp.MustCompile(`(?im)^([ \t]*(?:ENV|ARG)[ \t]+[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*[ \t=])[ \t]*\S.*$`)
+	dockerSecret = regexp.MustCompile(`(?im)^([ \t]*(?:ENV|ARG)[ \t]+[\w.-]*` + secretWords + `[\w.-]*[ \t=])[ \t]*\S.*$`)
 	// quotedSecret is name=value in quotes, as a Compose environment item
 	// ("AUTHORIZATION=Bearer abc"): the value runs to the quote.
-	quotedSecret = regexp.MustCompile(`(?i)("[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*=)(?:[^"\\\n]|\\.)*|('[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*=)[^'\n]*`)
-	inlineSecret = regexp.MustCompile(`(?i)(\b[\w.-]*(?:secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization)[\w.-]*=)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'<]\S*)`)
+	quotedSecret = regexp.MustCompile(`(?i)("[\w.-]*` + secretWords + `[\w.-]*=)(?:[^"\\\n]|\\.)*|('[\w.-]*` + secretWords + `[\w.-]*=)[^'\n]*`)
+	inlineSecret = regexp.MustCompile(`(?i)(\b[\w.-]*` + secretWords + `[\w.-]*=)(?:"(?:[^"\\\n]|\\.)*"|'[^'\n]*'|[^\s"'<]\S*)`)
 	// connSecret is a connection string's password.
 	connSecret = regexp.MustCompile(`(?i)\b((?:password|pwd)\s*=\s*)(?:"(?:[^"]|"")*"|'(?:[^']|'')*'|[^;"'\s]+)`)
 	// A key the read cut has no end: the rest goes.
-	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)`)
+	privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|.*)`)
 )
 
 // WithholdSecrets takes the values set under names of secrets, URL and
-// connection string passwords and private keys out of text; whether it
-// took any.
+// connection string passwords, private keys and tokens out of text;
+// whether it took any.
 func WithholdSecrets(text string) (string, bool) {
+	// Private keys go first: a key in a quoted value over lines keeps its
+	// markers only until a line goes.
+	out := privateKey.ReplaceAllString(jsonLines(text), "<withheld private key>")
+	// Tokens before URL passwords: a rule may need the whole URL (Sidekiq's
+	// user and password are one credential).
+	out = urlSecret.ReplaceAllString(scanTokens(withholdNamed(out), out, false), "${1}<withheld>@")
+	return out, out != text
+}
+
+// jsonLines withholds a structured log's lines whose strings JSON escapes
+// by their decoded strings: a rule sees the quotes and line breaks it reads
+// (curl's header in a message). A line nothing is withheld from stays as it
+// was. ponytail: such a line costs about four times a plain one (300 KB of
+// them in about 0.3 s); walk only its escaped strings if logs grow.
+func jsonLines(text string) string {
+	if !strings.Contains(text, `\`) {
+		return text
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if !strings.HasPrefix(t, "{") || !strings.Contains(t, `\`) || !json.Valid([]byte(t)) {
+			continue
+		}
+		doc, err := decodeJSON([]byte(t))
+		if err != nil {
+			continue
+		}
+		before, err := encodeJSON(doc)
+		if err != nil {
+			continue
+		}
+		if after, err := encodeJSON(withhold(doc, "", "")); err == nil && !bytes.Equal(before, after) {
+			lines[i] = string(after)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// withholdNamed takes the values set under names of secrets out of text.
+func withholdNamed(text string) string {
+	// Most text names no secret, and most lines of the rest none: a look
+	// for the words a name of one holds spares the patterns.
+	lower := strings.ToLower(text)
+	if !hintsSecret(lower) {
+		return text
+	}
+	low := strings.Split(lower, "\n")
 	// A YAML block value (key: |) under a name of a secret goes with the
 	// lines indented under it, a TOML multi-line string with its lines up
 	// to the closing quotes.
-	// Private keys go first: a key in a quoted value over lines keeps its
-	// markers only until a line goes.
-	lines := strings.Split(privateKey.ReplaceAllString(text, "<withheld private key>"), "\n")
+	lines := strings.Split(text, "\n")
 	kept, under, closer, named, items := lines[:0], -1, "", false, -1
+	hints, done := make([]bool, 0, len(lines)), make([]bool, 0, len(lines))
+	// A Secret's data and stringData lose every value, whatever its key.
+	// ponytail: a Secret in JSON keeps its data; withhold and restore need
+	// the kind beside the key for that.
+	docs, data, flow := secretDocs(lines), -1, false
 	for i, line := range lines {
 		if closer != "" {
 			if strings.Contains(line, closer) {
@@ -83,10 +142,49 @@ func WithholdSecrets(text string) (string, bool) {
 			under = -1
 		}
 		kept = append(kept, line)
+		hint := hintsSecret(low[i])
+		hints, done = append(hints, hint), append(done, false)
+		if trimmed := strings.TrimSpace(line); data >= 0 && trimmed != "" && trimmed[0] != '#' {
+			if indent <= data {
+				data = -1
+			} else {
+				// A value runs on the lines indented under its key, a block
+				// or a wrapped scalar; a line that is no entry belongs to one.
+				// The line is done: the passes keep off its flow delimiters.
+				done[len(done)-1] = true
+				if m := dataEntry.FindStringSubmatch(line); m != nil {
+					kept[len(kept)-1] = m[1] + "<withheld>" + flowEnd(m[2], flow)
+					under = indent
+				} else if end := flowEnd(line[indent:], flow); end != "" {
+					kept[len(kept)-1] = line[:indent] + end
+				} else {
+					kept, hints, done = kept[:len(kept)-1], hints[:len(hints)-1], done[:len(done)-1]
+				}
+				continue
+			}
+		}
+		if docs != nil && docs[i] {
+			// A flow mapping open past its line goes on like a block of
+			// data: entries to the lines indented under its key.
+			if m := lastApplied.FindStringSubmatch(line); m != nil {
+				kept[len(kept)-1] = m[1] + " <withheld>"
+				under = indent
+			} else if m := dataFlow.FindStringSubmatch(line); m != nil {
+				kept[len(kept)-1] = m[1] + flowValue.ReplaceAllString(m[2], "${1}<withheld>")
+				if bare := quoted.ReplaceAllString(m[2], ""); strings.Count(bare, "{") > strings.Count(bare, "}") {
+					data, flow = keyColumn(line), true
+				}
+			} else if dataKey.MatchString(line) {
+				data, flow = keyColumn(line), false
+			}
+		}
 		if named && entryBlock.MatchString(line) {
 			under = strings.IndexFunc(line, func(r rune) bool { return r != ' ' && r != '\t' })
 		}
-		named = entryName.MatchString(line)
+		named = hint && entryName.MatchString(line)
+		if !hint {
+			continue
+		}
 		if secretKey.MatchString(line) {
 			// A value on the lines below, indented: a scalar goes, a
 			// mapping or list stays.
@@ -120,21 +218,115 @@ func WithholdSecrets(text string) (string, bool) {
 			closer = v[:3]
 		}
 	}
-	out := secretValue.ReplaceAllString(strings.Join(kept, "\n"), "${1}<withheld>")
-	out = urlSecret.ReplaceAllString(out, "${1}<withheld>@")
+	// The passes run on the lines near a name of a secret: from the line
+	// above (a flow mapping's brace) to three below (a value after its name).
+	// ponytail: a quoted value running on past three lines below its name
+	// stays; widen the reach if one turns up. An element's text goes by the
+	// whole text, as its tags mark where it ends.
+	near := func(i int) bool { return slices.Contains(hints[max(i-3, 0):min(i+2, len(hints))], true) }
+	pieces := make([]string, 0, len(kept))
+	for i := 0; i < len(kept); {
+		j := i
+		for j < len(kept) && near(j) && !done[j] {
+			j++
+		}
+		if j == i {
+			pieces = append(pieces, kept[i])
+			i++
+			continue
+		}
+		pieces = append(pieces, namedPasses(strings.Join(kept[i:j], "\n")))
+		i = j
+	}
+	return xmlSecret.ReplaceAllString(strings.Join(pieces, "\n"), "${1}<withheld>${2}")
+}
+
+var (
+	// secretKind is a line that declares a Kubernetes Secret; dataKey one
+	// that starts its data, and dataEntry a value set in it.
+	secretKind = regexp.MustCompile(`^[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*["']?Secret["']?[ \t\r]*(?:#.*)?$`)
+	dataKey    = regexp.MustCompile(`^[ \t]*(?:-[ \t]+)?["']?(?:data|stringData)["']?[ \t]*:(?:[ \t]+&\S+)?[ \t\r]*(?:#.*)?$`)
+	dataEntry  = regexp.MustCompile(`^([ \t]*[^\s#][^:]*:[ \t]+)(\S.*)$`)
+	// dataFlow is data in one line's flow mapping, flowValue a value in it.
+	dataFlow  = regexp.MustCompile(`^([ \t]*(?:-[ \t]+)?["']?(?:data|stringData)["']?[ \t]*:[ \t]*(?:&\S+[ \t]+)?)(\{.*)$`)
+	flowValue = regexp.MustCompile(`([{,][ \t]*[^,{}:]+:[ \t]*)("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^,}]+)`)
+	quoted    = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'`)
+	// lastApplied is kubectl's copy of what it applied, a Secret's data too;
+	// its value may start on the line below.
+	lastApplied = regexp.MustCompile(`^([ \t]*["']?kubectl\.kubernetes\.io/last-applied-configuration["']?[ \t]*:)`)
+)
+
+// secretDocs marks the lines of the YAML objects that declare a Secret, a
+// document or a list's item (kubectl's List); nil when none does.
+func secretDocs(lines []string) []bool {
+	var marks []bool
+	for k, line := range lines {
+		if !strings.Contains(line, "Secret") || !secretKind.MatchString(line) {
+			continue
+		}
+		if marks == nil {
+			marks = make([]bool, len(lines))
+		}
+		// The object's keys stand in the kind's column: it runs up to its
+		// item's dash or its document's start, and down while lines stay
+		// indented to that column.
+		col := keyColumn(line)
+		inside := func(l string) bool {
+			t := strings.TrimLeft(l, " \t")
+			return t == "" || t[0] == '#' || len(l)-len(t) >= col
+		}
+		s := k
+		for s > 0 && inside(lines[s]) && !strings.HasPrefix(lines[s-1], "---") && (inside(lines[s-1]) || keyColumn(lines[s-1]) == col) {
+			s--
+		}
+		e := k + 1
+		for e < len(lines) && inside(lines[e]) && !strings.HasPrefix(lines[e], "---") {
+			e++
+		}
+		for j := s; j < e; j++ {
+			marks[j] = true
+		}
+	}
+	return marks
+}
+
+// keyColumn is where a YAML line's key starts, past a list item's dash.
+func keyColumn(line string) int {
+	return strings.IndexFunc(line, func(r rune) bool { return r != ' ' && r != '\t' && r != '-' })
+}
+
+// flowEnd is what a line of a flow mapping open past its line ends with
+// after its value, the commas and braces that keep the mapping whole.
+func flowEnd(value string, flow bool) string {
+	if !flow {
+		return ""
+	}
+	v := quoted.ReplaceAllString(value, "")
+	return v[len(strings.TrimRight(v, ",} \t\r")):]
+}
+
+// secretHints are words one of which each name of a secret holds
+// (secretWords), in lower case.
+var secretHints = []string{"secret", "cred", "pass", "pwd", "token", "salt", "authorization", "header", "key"}
+
+func hintsSecret(lower string) bool {
+	return slices.ContainsFunc(secretHints, func(w string) bool { return strings.Contains(lower, w) })
+}
+
+// namedPasses takes the values under names of secrets out of lines of text.
+func namedPasses(text string) string {
+	out := secretValue.ReplaceAllString(text, "${1}<withheld>")
 	out = jsonSecret.ReplaceAllString(out, `${1}"<withheld>"`)
 	out = flowSecret.ReplaceAllString(out, "${1}<withheld>")
 	out = connSecret.ReplaceAllString(out, "${1}<withheld>")
 	out = entrySecret.ReplaceAllString(out, "${1}<withheld>")
 	out = dockerSecret.ReplaceAllString(out, "${1}<withheld>")
 	out = quotedSecret.ReplaceAllString(out, "${1}${2}<withheld>")
-	out = inlineSecret.ReplaceAllString(out, "${1}<withheld>")
-	out = xmlSecret.ReplaceAllString(out, "${1}<withheld>${2}")
-	return out, out != text
+	return inlineSecret.ReplaceAllString(out, "${1}<withheld>")
 }
 
 // secretName is a name that names a secret.
-var secretName = regexp.MustCompile(`(?i)secret|credential|passw|pwd|token|api[-_]?key|private[-_]?key|access[-_]?key|header[-_]?value|authorization`)
+var secretName = regexp.MustCompile(`(?i)` + secretWords)
 
 // WithholdJSON is a JSON document as a model may read it (E-103): a string
 // under a name of a secret, or the value of a name/value entry whose name
@@ -208,6 +400,18 @@ func decodeJSON(raw []byte) (any, error) {
 func withheldValue(key, name, s string) string {
 	if namesSecret(key, name) {
 		return "<withheld>"
+	}
+	// A random value under a name like FOO_KEY: gitleaks' generic rule
+	// tells it with the name beside it, as in text.
+	if key == "value" && name != "" {
+		key = name
+	}
+	if key != "" && !strings.Contains(strings.TrimRight(s, "\n"), "\n") {
+		v, ok := strings.CutPrefix(valueTokens(key+"="+s), key+"=")
+		if !ok {
+			return "<withheld>"
+		}
+		s = v
 	}
 	s, _ = WithholdSecrets(s)
 	return s
