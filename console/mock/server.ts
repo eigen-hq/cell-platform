@@ -178,7 +178,7 @@ function logLine(app: string, t: number, i: number, previous: boolean): string {
 // A usage span ends at end, or now.
 const end = (q: URLSearchParams) => (q.get("end") ? Date.parse(q.get("end")!) : Date.now());
 
-// As the API (E-206): the files a message names, each kept and no other
+// As the API (E-209): the files a message names, each kept and no other
 // task's; they then belong to task.
 function sent(c: Cell, ids: unknown, task: string): S["TaskAttachment"][] {
   if (ids === undefined || ids === null) return [];
@@ -677,7 +677,7 @@ export function mock(): Plugin {
           const text = words.slice(0, Math.max(1, Math.round(seconds * 2.2))).join(" ");
           return void setTimeout(() => send(200, { text, segments: [{ start: 0, end: seconds, text }] }), 400);
         }
-        // A file for the next message (E-206), typed by its content as the API does.
+        // A file for the next message (E-209), typed by its content as the API does.
         if (path === "/v0/attachments" && req.method === "POST") {
           if (role !== "admin") return send(403, { error: "Only an admin sends files to Ops." });
           const chunks: Uint8Array[] = [];

@@ -23,8 +23,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // ModelsReconciler writes the model gateway's configuration (E-80) from the
@@ -214,7 +214,7 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) (
 		// Token usage per account, read by the API (GET /v0/models/usage).
 		"config": map[string]any{"metrics": map[string]any{"fields": map[string]any{"add": map[string]any{"account": "apiKey.account"}}}},
 		// Agent conversations grow, and a task's files go along on each call
-		// (up to 13 MiB, E-206); the default buffer is too small for them.
+		// (up to 13 MiB, E-209); the default buffer is too small for them.
 		"frontendPolicies": map[string]any{"http": map[string]any{"maxBufferSize": 32 << 20}},
 		"llm": map[string]any{
 			"port":     3000,

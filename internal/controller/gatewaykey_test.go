@@ -16,7 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/yaml"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
 
 // The backup gateway's auth proxy derives the same key in sh:

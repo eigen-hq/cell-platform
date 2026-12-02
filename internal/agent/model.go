@@ -45,11 +45,11 @@ type message struct {
 	// Reasoning and Signature are the provider's reasoning on an assistant
 	// turn; they go back unchanged, since a provider may need them to go on.
 	Reasoning, Signature string
-	// Files are the files a person sent with a user message (E-206).
+	// Files are the files a person sent with a user message (E-209).
 	Files []file
 }
 
-// file is a file a person sent to the agent (E-206). data is its text, or
+// file is a file a person sent to the agent (E-209). data is its text, or
 // its content as a data URL, once loaded; empty when it is no longer kept.
 type file struct {
 	ID        string `json:"id"`
@@ -104,7 +104,7 @@ type usage struct {
 }
 
 // content is what the model reads of msg: its text, then each file a
-// person sent under its name (E-206), in the parts the gateway translates
+// person sent under its name (E-209), in the parts the gateway translates
 // for every provider. A file in sent went with an earlier message of the
 // request: it goes once, so a task's files stay within its bounds.
 func content(msg message, sent map[string]bool) any {

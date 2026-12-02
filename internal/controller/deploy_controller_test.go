@@ -22,9 +22,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/oci"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
 // registry plays the image registries: reference -> *oci.Image.

@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -57,7 +57,7 @@ func (h *harness) fetch(token, task, id string) (int, string, string) {
 var png = append([]byte("\x89PNG\r\n\x1a\n"), make([]byte, 100)...)
 
 // Files reach a task's agent only through the task they were sent with,
-// from the person who uploaded them, within their bounds (E-206).
+// from the person who uploaded them, within their bounds (E-209).
 func TestAttachments(t *testing.T) {
 	// The fake cluster gives created tasks no UID.
 	h := newHarnessWith(t, interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {

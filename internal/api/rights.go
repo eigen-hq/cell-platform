@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
 
 // rightsTTL is how long an answer of the identity about a person's access

@@ -361,7 +361,7 @@ import Composer from "./Composer.svelte";
     const out: (Said | Called)[] = [];
     const calls = new Map<string, Called>();
     for (const { at, item: it } of entries ?? []) {
-      // A person's message carries the files they sent after its text (E-206).
+      // A person's message carries the files they sent after its text (E-209).
       const parts = it.parts ?? [];
       const text = parts.flatMap((p) => (p.attachment ? [] : [p.text])).join("\n");
       const files = parts.flatMap((p) => (p.attachment ? [{ id: p.attachment, name: p.name ?? "file", mediaType: p.mediaType }] : []));

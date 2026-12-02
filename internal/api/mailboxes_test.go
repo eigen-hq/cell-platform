@@ -8,10 +8,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/stalwart"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
 type fakeMailboxes struct {
@@ -31,11 +33,11 @@ func (f *fakeMailboxes) List(context.Context) ([]stalwart.Mailbox, error) {
 	return out, nil
 }
 
-func (f *fakeMailboxes) Create(_ context.Context, name, description, owner string) (stalwart.Mailbox, error) {
+func (f *fakeMailboxes) Create(_ context.Context, name, description string) (stalwart.Mailbox, error) {
 	if _, ok := f.boxes[name]; ok {
 		return stalwart.Mailbox{}, stalwart.ErrExists
 	}
-	f.boxes[name] = &stalwart.Mailbox{Name: name, Address: name + "@example.org", Description: description, Created: time.Now(), Passwords: []stalwart.Password{}, Owner: owner}
+	f.boxes[name] = &stalwart.Mailbox{Name: name, Address: name + "@example.org", Description: description, Created: time.Now(), Passwords: []stalwart.Password{}}
 	return *f.boxes[name], nil
 }
 
@@ -175,6 +177,21 @@ func TestMailboxes(t *testing.T) {
 		t.Errorf("mail after the person: %v", body)
 	}
 
+	// Nor does another account renamed to alice.
+	f.mu.Lock()
+	f.users["alice"] = authentik.User{Username: "alice", Name: "Carol", Active: true, Joined: time.Now().Add(-time.Hour)}
+	f.mu.Unlock()
+	_, body = h.do("GET", "/v0/mailboxes", "admin", nil)
+	if boxes, _ := field(body, "mailboxes").([]any); len(boxes) != 1 || field(boxes[0], "person") != "removed" {
+		t.Errorf("earlier mail with a renamed account: %v", body)
+	}
+	if code, _ := h.do("POST", "/v0/users/alice/mailbox/passwords", "admin", map[string]any{"description": "Phone"}); code != 409 {
+		t.Errorf("password for earlier mail after a rename: %d", code)
+	}
+	f.mu.Lock()
+	delete(f.users, "alice")
+	f.mu.Unlock()
+
 	// A new alice does not get the earlier one's mail.
 	h.do("POST", "/v0/users", "admin", map[string]any{"username": "alice", "name": "New alice"})
 	_, body = h.do("GET", "/v0/mailboxes", "admin", nil)
@@ -204,13 +221,36 @@ func TestMailboxes(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 201 {
 		t.Errorf("invite into the own mailbox: %d", code)
 	}
-	mail.boxes["bob"] = &stalwart.Mailbox{Name: "bob", Owner: "an earlier bob"}
+	mail.boxes["bob"] = &stalwart.Mailbox{Name: "bob", Created: time.Now()}
 	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 409 {
 		t.Errorf("invite into an earlier person's mailbox: %d", code)
 	}
-	mail.boxes["bob"].Owner = f.users["bob"].UID
+	recordOwner(t, h, *mail.boxes["bob"], f.users["bob"].UID)
 	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 201 {
 		t.Errorf("invite into the own mailbox made for them: %d", code)
+	}
+	// A mailbox upstream's image made keeps its owner by their fixed id.
+	f.mu.Lock()
+	f.users["erin"] = authentik.User{Username: "erin", UID: "uid-erin", Name: "Erin", Email: "erin@example.org", Active: true}
+	f.mu.Unlock()
+	mail.boxes["erin"] = &stalwart.Mailbox{Name: "erin", Created: time.Now(), Owner: "uid-erin"}
+	if code, _ := h.do("POST", "/v0/users/erin/mailbox/passwords", "admin", map[string]any{"description": "Phone"}); code != 201 {
+		t.Errorf("password for an earlier made mailbox of the same person: %d", code)
+	}
+	for _, o := range []string{"uid-other", ""} {
+		mail.boxes["erin"].Owner = o
+		if code, _ := h.do("POST", "/v0/users/erin/mailbox/passwords", "admin", map[string]any{"description": "Phone"}); code != 409 {
+			t.Errorf("password for a mailbox of owner %q without a record: %d", o, code)
+		}
+	}
+
+	// A mailbox whose record fails is taken back.
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "dan", "name": "Dan"})
+	if err := h.server.Kube.Delete(context.Background(), mailboxOwners()); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := h.do("POST", "/v0/users/dan/mailbox", "admin", nil); code == 201 || mail.boxes["dan"] != nil {
+		t.Errorf("mailbox without its record: %d", code)
 	}
 	// The API makes only lowercase names, authentik itself also others.
 	f.mu.Lock()
@@ -305,5 +345,26 @@ func TestAddressDuringInvite(t *testing.T) {
 	close(f.release)
 	if code := <-invited; code != 201 {
 		t.Errorf("invite: %d", code)
+	}
+}
+
+// mailboxOwners is the empty record of mailbox owners the cell ships with.
+func mailboxOwners() *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MailboxOwners}}
+}
+
+// recordOwner records uid as the person m was made for.
+func recordOwner(t *testing.T, h *harness, m stalwart.Mailbox, uid string) {
+	t.Helper()
+	cm := mailboxOwners()
+	if err := h.server.Kube.Get(context.Background(), client.ObjectKeyFromObject(cm), cm); err != nil {
+		t.Fatal(err)
+	}
+	if cm.Data == nil {
+		cm.Data = map[string]string{}
+	}
+	cm.Data[m.Name] = ownerRecord(m, uid)
+	if err := h.server.Kube.Update(context.Background(), cm); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // appToolsClient calls the gateway's listener for the API. A tool may take a

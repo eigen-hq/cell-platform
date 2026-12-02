@@ -21,9 +21,9 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/agent"
-	"github.com/eigen-hq/cell-platform/internal/agent/agenttest"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/agent"
+	"github.com/eigen-hq/eigen-platform/internal/agent/agenttest"
 )
 
 // cellAgent is agent name of the cell with its account and a scripted
@@ -149,7 +149,7 @@ func TestAgentRepairsApp(t *testing.T) {
 	tc.pauseAgent(t, "ops")
 	admin.removed(t, "ailing")
 	t.Cleanup(func() { admin.removed(t, "ailing") })
-	install := admin.propose(t, admin, http.MethodPost, "/v0/apps", map[string]any{"catalog": "whoami", "name": "ailing", "subdomain": "ailing"})
+	install := admin.propose(t, admin, http.MethodPost, "/v0/apps", refApp(t, "whoami", map[string]any{"name": "ailing", "subdomain": "ailing"}))
 	admin.waitChange(t, install, 5*time.Minute, "Succeeded")
 
 	// The world: someone sets a wrong value past the platform.
@@ -334,8 +334,6 @@ func TestAgentPackagesApp(t *testing.T) {
 			if err := check(strings.Contains(c.Task, "neosmemo/memos:26.11.1"), "brief %q", c.Task); err != nil {
 				return agenttest.Turn{}, err
 			}
-			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "getCatalogEntry", Input: map[string]any{"name": "whoami"}}}}, nil
-		case 1:
 			// A first try with a subdomain of the cell's: the cluster's own
 			// rules refuse it before anyone approves.
 			wrong := map[string]any{}
@@ -344,13 +342,13 @@ func TestAgentPackagesApp(t *testing.T) {
 			}
 			wrong["access"] = map[string]any{"subdomain": "api", "port": 5230, "auth": map[string]any{"mode": "proxy"}}
 			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "installApp", Input: map[string]any{"name": "memos", "manifest": wrong, "reason": "e2e"}}}}, nil
-		case 2:
+		case 1:
 			if err := check(len(c.Results) == 1 && strings.HasPrefix(c.Results[0], "ERROR") && strings.Contains(c.Results[0], "belong to the cell"), "refusal %q", c.Results); err != nil {
 				return agenttest.Turn{}, err
 			}
 			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "installApp", Input: map[string]any{"name": "memos", "manifest": manifest,
 				"reason": "Memos from its Compose file: one container, data in /var/opt/memos, behind the cell's login"}}}}, nil
-		case 3:
+		case 2:
 			var cr struct{ Name string }
 			if len(c.Results) != 1 || json.Unmarshal([]byte(c.Results[0]), &cr) != nil || cr.Name == "" {
 				return agenttest.Turn{}, fmt.Errorf("proposal %q", c.Results)
@@ -364,7 +362,7 @@ func TestAgentPackagesApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := admin.do(t, http.MethodGet, "/v0/tasks/"+task, nil, http.StatusOK)
-	if field(done, "phase") != "Succeeded" || !slices.Equal(calls(done), []string{"GET /v0/catalog/whoami", "POST /v0/apps", "POST /v0/apps"}) {
+	if field(done, "phase") != "Succeeded" || !slices.Equal(calls(done), []string{"POST /v0/apps", "POST /v0/apps"}) {
 		t.Fatalf("task %v", done)
 	}
 	cr := admin.do(t, http.MethodGet, "/v0/changes/"+change, nil, http.StatusOK)

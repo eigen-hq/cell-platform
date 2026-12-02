@@ -287,6 +287,14 @@ metadata:
   name: cell-budget
   namespace: cell-system
 ---
+# Whom each mailbox of the own mail server was made for (E-208): the API
+# writes a record per mailbox, applying the base again keeps them.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cell-mailboxes
+  namespace: cell-system
+---
 # How long backups are kept (E-174); ships without data like cell-budget.
 apiVersion: v1
 kind: ConfigMap
@@ -304,11 +312,11 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-models-status, cell-mail-dns, cell-budget]
+    resourceNames: [cell-models-status, cell-mail-dns, cell-budget, cell-mailboxes]
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-budget]
+    resourceNames: [cell-budget, cell-mailboxes]
     verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]

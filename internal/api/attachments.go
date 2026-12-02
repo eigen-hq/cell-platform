@@ -13,13 +13,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // Attachments keeps the files people send to agents with tasks and
-// replies (E-206).
+// replies (E-209).
 type Attachments interface {
 	PutAttachment(ctx context.Context, a store.Attachment, data []byte, room int64) error
 	Attachments(ctx context.Context, task string, ids []string) ([]store.Attachment, error)
@@ -27,7 +27,7 @@ type Attachments interface {
 	AttachmentData(ctx context.Context, id string) (store.Attachment, []byte, error)
 }
 
-// The bounds of files (E-206): a model reads a text file whole, every
+// The bounds of files (E-209): a model reads a text file whole, every
 // file goes to the model again on each turn of its task, and all files of
 // the cell live in its database.
 const (
@@ -84,7 +84,7 @@ func fileName(name string) string {
 }
 
 // uploadAttachment keeps a file a person sends with their next task or
-// reply (E-206); a file no task names goes after a day.
+// reply (E-209); a file no task names goes after a day.
 func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	as, err := s.attachments()
 	if err != nil {

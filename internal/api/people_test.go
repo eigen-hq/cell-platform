@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eigen-hq/cell-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
 )
 
 // fakePerson is the person guard of the adapter: akadmin is a superuser,

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -29,13 +30,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	apidoc "github.com/eigen-hq/cell-platform/api"
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/catalog"
-	"github.com/eigen-hq/cell-platform/internal/agent/agenttest"
-	cellapi "github.com/eigen-hq/cell-platform/internal/api"
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	apidoc "github.com/eigen-hq/eigen-platform/api"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/agent/agenttest"
+	cellapi "github.com/eigen-hq/eigen-platform/internal/api"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // cell is the platform API over a fake cluster, with the agent's account.
@@ -83,7 +83,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 		}}).Build()
 	items := &store.Memory{}
 	api := httptest.NewServer((&cellapi.Server{
-		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: catalog.FS, OpenAPI: apidoc.OpenAPI, Transcripts: items, Notes: items, Usage: items, Attachments: items,
+		Kube: kube, Pods: k8sfake.NewSimpleClientset(pods...).CoreV1(), Catalog: os.DirFS("../../test/apps"), OpenAPI: apidoc.OpenAPI, Transcripts: items, Notes: items, Usage: items, Attachments: items,
 		Identity: noAdmins{},
 		Authenticate: func(_ context.Context, token string) (*cellapi.Caller, error) {
 			if token == "admin-token" {
@@ -839,7 +839,7 @@ func TestFollowUp(t *testing.T) {
 	}
 }
 
-// The files a person sends (E-206) reach the model with the task and each
+// The files a person sends (E-209) reach the model with the task and each
 // turn after it: images and PDFs as parts, text inline, a file no longer
 // kept as a note; the transcript keeps them as file parts.
 func TestFiles(t *testing.T) {

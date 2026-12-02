@@ -74,7 +74,7 @@ type task struct {
 	Assignee  string    `json:"assignee"`
 	CreatedAt time.Time `json:"createdAt"`
 	Effort    string    `json:"effort"`
-	// Attachments are the files the person sent with the task (E-206).
+	// Attachments are the files the person sent with the task (E-209).
 	Attachments []file `json:"attachments"`
 	// Parent is the task whose agent asked for this one (E-165).
 	Parent string `json:"parent"`
@@ -775,7 +775,7 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 	return append(msgs, more...), 0, tr.add(ctx, more...)
 }
 
-// load reads the files of msgs from the API, each once (E-206); a file no
+// load reads the files of msgs from the API, each once (E-209); a file no
 // longer kept stays empty.
 // ponytail: every file of a task stays in memory while it runs, at most
 // 10 MiB, 13 as data URLs; the agent's memory limit allows for a few.

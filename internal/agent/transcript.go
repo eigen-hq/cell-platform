@@ -23,7 +23,7 @@ type item struct {
 	Signature string `json:"signature,omitempty"`
 }
 
-// part is text, or a file a person sent (E-206): its ID and name, without
+// part is text, or a file a person sent (E-209): its ID and name, without
 // text.
 type part struct {
 	MediaType  string `json:"mediaType"`

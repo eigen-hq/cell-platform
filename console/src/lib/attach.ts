@@ -1,4 +1,4 @@
-// Files a person sends to an agent with a task or a reply (E-206). Each
+// Files a person sends to an agent with a task or a reply (E-209). Each
 // uploads as soon as it is picked; the message then names their IDs.
 import { api, must } from "./api/client.ts";
 import type { components } from "./api/schema";

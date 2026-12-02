@@ -1,9 +1,10 @@
 # Contributing
 
 Contributions are welcome. Before we can merge your first one, we need your
-agreement to our [Contributor License Agreement](CLA.md). It lets us offer
-the platform under the AGPL and under commercial licenses; you keep the
-copyright in your work. Background: [LICENSING.md](LICENSING.md).
+agreement to our [Contributor License Agreement](CLA.md). We offer the
+platform only under the AGPL; the CLA also allows other terms, so the
+platform as a whole stays licensable by one owner. You keep the copyright
+in your work. Background: [LICENSING.md](LICENSING.md).
 
 ## Agreeing to the CLA
 

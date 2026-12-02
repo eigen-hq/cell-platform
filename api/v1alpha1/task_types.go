@@ -63,12 +63,12 @@ type TaskSpec struct {
 	// is high. A child task gets its parent's (E-167).
 	// +kubebuilder:validation:Enum=low;medium;high
 	Effort string `json:"effort,omitempty"`
-	// Attachments are the files the person sent with an ask (E-206).
+	// Attachments are the files the person sent with an ask (E-209).
 	// +kubebuilder:validation:MaxItems=4
 	Attachments []TaskAttachment `json:"attachments,omitempty"`
 }
 
-// TaskAttachment is a file a person sent with a task or a reply (E-206);
+// TaskAttachment is a file a person sent with a task or a reply (E-209);
 // its data is in the platform database, where it stays 30 days.
 type TaskAttachment struct {
 	// +kubebuilder:validation:MaxLength=64
@@ -309,7 +309,7 @@ type TaskReply struct {
 	// (E-109): the answer to it carries a receipt for it.
 	// +kubebuilder:validation:MaxLength=253
 	Change string `json:"change,omitempty"`
-	// Attachments are the files the person sent with the reply (E-206).
+	// Attachments are the files the person sent with the reply (E-209).
 	// +kubebuilder:validation:MaxItems=4
 	Attachments []TaskAttachment `json:"attachments,omitempty"`
 }

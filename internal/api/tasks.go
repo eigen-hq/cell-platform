@@ -19,9 +19,9 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // TaskHeader names the task an agent's call belongs to. Agents work only
@@ -286,7 +286,7 @@ type taskView struct {
 	Attempt int32 `json:"attempt"`
 	// Changes the agent proposed in the task (only for a single task).
 	Changes []string `json:"changes,omitempty"`
-	// Attachments are the files the person sent with the task (E-206).
+	// Attachments are the files the person sent with the task (E-209).
 	Attachments []cellv1.TaskAttachment `json:"attachments,omitempty"`
 }
 
@@ -301,7 +301,7 @@ type replyView struct {
 	Text string    `json:"text"`
 	// Change: the reply is the platform's news of this change (E-109).
 	Change string `json:"change,omitempty"`
-	// Attachments are the files the person sent with the reply (E-206).
+	// Attachments are the files the person sent with the reply (E-209).
 	Attachments []cellv1.TaskAttachment `json:"attachments,omitempty"`
 }
 
@@ -401,7 +401,7 @@ type createTaskRequest struct {
 	Input string `json:"input"`
 	// Effort: low, medium or high (E-167); empty is high.
 	Effort string `json:"effort"`
-	// Attachments are the IDs of files the person uploaded (E-206).
+	// Attachments are the IDs of files the person uploaded (E-209).
 	Attachments []string `json:"attachments"`
 	// parent is the task an agent asks another agent from (E-165); it is
 	// never read from a request.
@@ -939,7 +939,7 @@ type replyRequest struct {
 	Text string `json:"text"`
 	// Proposal is the step of the proposal the reply rejects (E-202).
 	Proposal *int32 `json:"proposal"`
-	// Attachments are the IDs of files the person uploaded (E-206).
+	// Attachments are the IDs of files the person uploaded (E-209).
 	Attachments []string `json:"attachments"`
 }
 

@@ -13,7 +13,7 @@ K3D := $(BIN)/k3d-$(K3D_VERSION)
 KUBECTL := $(BIN)/kubectl-$(KUBECTL_VERSION)
 FLUX := $(BIN)/flux-$(FLUX_VERSION)
 
-.PHONY: help tools cell-up cell-down status lint check test test-pkg e2e demo lima vm-test generate model-prices dr-test db-test console console-mock console-browser release
+.PHONY: help tools cell-up cell-down status lint check test test-pkg e2e demo lima vm-test generate model-prices dr-test db-test console console-mock console-browser release mail-image
 
 help:
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -86,6 +86,17 @@ demo: cell-up ## Target demo on the local cell, step by step (docs/status.md)
 release: ## Sign and publish the tagged release VERSION=vX.Y.Z (key: CELL_RELEASE_KEY)
 	@[ -n "$(VERSION)" ] || { echo "usage: make release VERSION=vX.Y.Z" >&2; exit 1; }
 	deploy/release.sh publish $(VERSION)
+
+MAIL_BUILD = docker buildx build --builder cell-build --build-arg STALWART_COMMIT=$(STALWART_COMMIT) -f deploy/mail.Dockerfile -t $(MAIL_IMAGE):$(STALWART_VERSION)
+
+# One platform at a time, since two release builds at once do not fit in a
+# laptop's Docker; the push then takes both from the build cache.
+mail-image: ## Build the mail server image (Stalwart without its enterprise code, amd64 and arm64), push it and print its digest for images.lock (E-208)
+	docker buildx inspect cell-build >/dev/null 2>&1 || docker buildx create --name cell-build --driver docker-container >/dev/null
+	$(MAIL_BUILD) --platform linux/arm64 deploy
+	$(MAIL_BUILD) --platform linux/amd64 deploy
+	$(MAIL_BUILD) --platform linux/amd64,linux/arm64 --push deploy
+	@echo "$(MAIL_IMAGE):$(STALWART_VERSION)@$$(docker buildx imagetools inspect $(MAIL_IMAGE):$(STALWART_VERSION) --format '{{.Manifest.Digest}}')"
 
 db-test: ## Platform database queries against a throwaway Postgres (Docker)
 	@docker rm -f cell-db-test >/dev/null 2>&1 || true

@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Attachment is a file a person sent with a task or a reply (E-206),
+// Attachment is a file a person sent with a task or a reply (E-209),
 // without its data.
 type Attachment struct {
 	ID string
@@ -25,7 +25,7 @@ type Attachment struct {
 	At        time.Time
 }
 
-// How long files stay: one no task named, and any at all (E-206).
+// How long files stay: one no task named, and any at all (E-209).
 const (
 	unboundFor  = 24 * time.Hour
 	attachedFor = 30 * 24 * time.Hour

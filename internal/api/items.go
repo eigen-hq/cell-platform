@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // Transcripts keeps the items of task transcripts in the platform database
@@ -50,7 +50,7 @@ type item struct {
 	Signature string `json:"signature,omitempty"`
 }
 
-// part is text, or a file a person sent (E-206): its ID and name.
+// part is text, or a file a person sent (E-209): its ID and name.
 type part struct {
 	MediaType  string `json:"mediaType"`
 	Text       string `json:"text"`

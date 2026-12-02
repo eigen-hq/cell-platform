@@ -22,8 +22,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // AgentIdentity sets up an agent's account; implemented by
@@ -289,7 +289,7 @@ func agentDeployment(name, image string, paused bool, owner metav1.OwnerReferenc
 						Env: []corev1.EnvVar{secret("CELL_AGENT_USERNAME", "username"), secret("CELL_AGENT_PASSWORD", "password"), secret("CELL_MODELS_KEY", cell.AgentModelKey)},
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
-							// A task holds its files while it runs (E-206), up
+							// A task holds its files while it runs (E-209), up
 							// to 40 MiB at a model call.
 							// ponytail: 512Mi fits about ten such tasks at once.
 							Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},

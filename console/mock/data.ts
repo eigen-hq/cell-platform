@@ -36,7 +36,7 @@ export type Cell = {
   // What each outside MCP server's tools/list answers.
   mcpTools: Record<string, { name: string; description?: string; annotations?: { readOnlyHint?: boolean } }[]>;
   agents: S["Agent"][];
-  // The files people sent to agents (E-206), with the task that has each.
+  // The files people sent to agents (E-209), with the task that has each.
   files: Record<string, S["TaskAttachment"] & { task?: string; data: Uint8Array }>;
 };
 

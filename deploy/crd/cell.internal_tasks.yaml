@@ -83,10 +83,10 @@ spec:
                 type: string
               attachments:
                 description: Attachments are the files the person sent with an ask
-                  (E-206).
+                  (E-209).
                 items:
                   description: |-
-                    TaskAttachment is a file a person sent with a task or a reply (E-206);
+                    TaskAttachment is a file a person sent with a task or a reply (E-209);
                     its data is in the platform database, where it stays 30 days.
                   properties:
                     id:
@@ -473,10 +473,10 @@ spec:
                     type: string
                   attachments:
                     description: Attachments are the files the person sent with the
-                      reply (E-206).
+                      reply (E-209).
                     items:
                       description: |-
-                        TaskAttachment is a file a person sent with a task or a reply (E-206);
+                        TaskAttachment is a file a person sent with a task or a reply (E-209);
                         its data is in the platform database, where it stays 30 days.
                       properties:
                         id:

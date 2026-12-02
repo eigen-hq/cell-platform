@@ -4,7 +4,7 @@
 </script>
 
 <script lang="ts">
-  // The files of a message (E-206). In the ask box they show while they
+  // The files of a message (E-209). In the ask box they show while they
   // upload, with a way to take one out. In a thread, with task, they load
   // from the API as blob URLs, freed when the chips go: an image shows
   // itself, a PDF or text file opens in a new tab.

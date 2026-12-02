@@ -5,7 +5,7 @@
   // turns while the box may hand work to an agent. With reply, the box
   // answers the agent's question or follows up on its answer in that task
   // (E-99): the agent goes on from the conversation. Files go along with
-  // either (E-206): picked, pasted or dropped, each uploads at once.
+  // either (E-209): picked, pasted or dropped, each uploads at once.
   import { api, must } from "../lib/api/client";
   import { accept, MAX_FILES, upload } from "../lib/attach";
   import Files from "../lib/ui/Files.svelte";

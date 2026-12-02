@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // People share entries with everyone or groups; agents read what every

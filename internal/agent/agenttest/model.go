@@ -57,7 +57,7 @@ type Conversation struct {
 	// Model is the model the agent asked for.
 	Model string
 	// Files are the images and documents of the user messages, in order:
-	// an image's URL, a document's "name: data URL" (E-206).
+	// an image's URL, a document's "name: data URL" (E-209).
 	Files []string
 }
 

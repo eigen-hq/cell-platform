@@ -23,9 +23,9 @@ import (
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/oci"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
 // Roles, from identity groups. An account in none of the groups logs in
@@ -151,7 +151,7 @@ type Server struct {
 	// Usage keeps the tokens of agents' model calls for their budget
 	// (E-169); nil records nothing and bounds nothing priced.
 	Usage Usage
-	// Attachments keeps the files people send to agents (E-206); nil
+	// Attachments keeps the files people send to agents (E-209); nil
 	// answers 503.
 	Attachments Attachments
 	// Catalog holds <app>/manifest.yaml files.

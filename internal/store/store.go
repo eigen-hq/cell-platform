@@ -120,7 +120,7 @@ var migrations = []string{
 	// A turn made again after the agent restarted counts anew (E-184).
 	`alter table model_usage add column call_id text not null default '';
 	alter table model_usage drop constraint model_usage_pkey, add primary key (task, seq, call_id)`,
-	// Files people send with tasks and replies (E-206).
+	// Files people send with tasks and replies (E-209).
 	`create table attachments (
 		id text primary key,
 		task text,
