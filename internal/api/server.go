@@ -195,6 +195,8 @@ type Server struct {
 	// Speech is the speech model's address (E-162); empty means the one in
 	// the cell.
 	Speech string
+	// TTS is the voice's address (E-210); empty means the one in the cell.
+	TTS string
 
 	grown  grown
 	rights rights
@@ -296,6 +298,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/tasks", RoleAgent, s.listTasks},
 		{"POST", "/v0/tasks", RoleAdmin, s.createTask},
 		{"POST", "/v0/transcriptions", RoleAdmin, s.transcribe},
+		{"POST", "/v0/speech", RoleAdmin, s.speak},
 		{"POST", "/v0/attachments", RoleAdmin, s.uploadAttachment},
 		{"GET", "/v0/tasks/{name}", RoleAgent, s.getTask},
 		{"POST", "/v0/tasks/{name}/claim", RoleAgent, s.claimTask},

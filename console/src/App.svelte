@@ -213,7 +213,7 @@
     {:else if section === "/audit" && (admin || role === "auditor")}
       <Audit />
     {:else if section === "/agents" && admin}
-      <Agents open={rest} />
+      <Agents open={rest} {admin} />
     {:else if section === "/machines"}
       <Machines {cell} {admin} />
     {:else if section === "/backups"}

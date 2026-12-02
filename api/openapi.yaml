@@ -1223,6 +1223,34 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/speech:
+    post:
+      operationId: speak
+      description: |
+        Reads a text aloud with the voice in the cell (E-210): German text
+        with a German voice, any other with an English one. The text goes to
+        no model provider and is not kept. 502 when the voice does not
+        answer or fails; its first use downloads it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              additionalProperties: false
+              properties:
+                text: {type: string, description: "What to read aloud, as plain text: at most 5000 characters."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The text, spoken.
+          content: {audio/wav: {}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
   /v0/transcriptions:
     post:
       operationId: transcribe

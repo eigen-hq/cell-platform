@@ -76,6 +76,7 @@ A cell is a k3s cluster with everything a customer needs, on one or more machine
 | MCP gateway | One endpoint for the tools of all apps, with permission check | agentgateway, configuration by the operator (E-36) |
 | Model gateway | One open model API for agents and apps, any provider behind it | agentgateway in standalone mode, `cell-models` (E-80) |
 | Speech model | Writes down what a person says to the ask box, on the CPU and offline | Parakeet TDT 0.6B v3 in `cell-speech` (achetronic/parakeet), reached only by the API (E-162) |
+| Voice | Reads an agent's answer aloud, on the CPU | Piper in `cell-tts` (rhasspy/wyoming-piper) over Wyoming, reached only by the API (E-210) |
 | Ops agents | Diagnosis, asks, packaging; later more agents | Own development in Go: an own loop on one open model API, Chat Completions (E-88, E-94), see [Agent harness](#agent-harness) |
 
 ## Own resources
@@ -185,7 +186,7 @@ Agents in other systems reach the cell's agents over A2A through an adapter in t
 
 **Records and recovery.** `cell-db` is backed up like an app's database and restored by `make dr-test` with the apps. `Task` headers and `ChangeRequest`s live in the cluster and are lost with it, so a conversation whose header is gone comes back read-only, and no run resumes after a restore: the API starts a new epoch and refuses claims from before it, so nothing done before is done again. The tasks of today move into the database once, as read-only conversations. A conversation is deleted with its task, except what an action record still refers to (its answer and figures), which stays as long as the record. The DR test proves that no finished change runs again.
 
-**Later: more media.** Speech to text and text to speech through the gateway's audio routes, or a speech model in the cell; live voice over a separate realtime connection whose transcript is appended to the task as items. Neither changes the loop.
+**Later: more media.** Speech in and out run in the cell (E-162, E-210). Live voice would run over a separate realtime connection whose transcript is appended to the task as items; it does not change the loop.
 
 ## Integration and data
 

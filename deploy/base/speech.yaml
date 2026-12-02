@@ -87,3 +87,89 @@ spec:
               app.kubernetes.io/name: cell-api
       ports:
         - port: 5092
+---
+# The voice (E-210): Piper through wyoming-piper on the CPU. It reads an
+# agent's answer aloud when a person asks; only the platform API calls it,
+# and the text goes to no provider. It speaks the Wyoming protocol.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cell-tts
+  namespace: cell-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cell-tts
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cell-tts
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: tts
+          image: rhasspy/wyoming-piper:${TTS_VERSION}
+          # The default voice; the API names one per request. Voices come
+          # from Hugging Face into /data on their first use.
+          # ponytail: unpinned and fetched again after each restart; bake
+          # them into an image of ours when that start time or trust matters.
+          args: [--voice, de_DE-thorsten-medium]
+          ports:
+            - name: wyoming
+              containerPort: 10200
+          readinessProbe:
+            tcpSocket: {port: wyoming}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: tmp
+              mountPath: /tmp
+          resources:
+            requests: {cpu: 50m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            # The image sets no user.
+            runAsUser: 65532
+            runAsGroup: 65532
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cell-tts
+  namespace: cell-system
+spec:
+  selector:
+    app.kubernetes.io/name: cell-tts
+  ports:
+    - name: wyoming
+      port: 10200
+      targetPort: wyoming
+---
+# Only the API sends text.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cell-tts
+  namespace: cell-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cell-tts
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-api
+      ports:
+        - port: 10200
