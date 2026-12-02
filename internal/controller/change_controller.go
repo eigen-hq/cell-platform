@@ -587,15 +587,22 @@ func (r *ChangeReconciler) deleteData(ctx context.Context, cr *cellv1.ChangeRequ
 }
 
 // restore brings back a backup's data under the change's hold, after the
-// change's own backup of the current state.
+// change's own backup of the current state. A restore that fails while
+// replacing data is rolled back onto that backup, once (E-185).
 func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest, app *cellv1.App, removing bool, set setFunc, end endFunc) (ctrl.Result, error) {
 	if cr.Status.Restore == "" {
 		cr.Status.Restore = cr.Name + "-restore"
 		return set(cellv1.RunRunning, "restoring backup "+cr.Spec.Backup, time.Second)
 	}
+	// While rolling back, the message keeps why; the change ends Failed.
+	rollback := cr.Status.Restore == cr.Name+"-rollback"
+	backup, done, restored := cr.Spec.Backup, cellv1.RunSucceeded, "backup "+cr.Spec.Backup+" restored"
+	if rollback {
+		backup, done, restored = cr.Status.Backup, cellv1.RunFailed, cr.Status.Message+"; backup "+cr.Status.Backup+" restored"
+	}
 	rs := &cellv1.Restore{
 		ObjectMeta: metav1.ObjectMeta{Name: cr.Status.Restore, Labels: runLabels(map[string]string{cellv1.LabelApp: app.Name}, labelChange, cr.Name)},
-		Spec:       cellv1.RestoreSpec{App: app.Name, Backup: cr.Spec.Backup, Change: cr.Name},
+		Spec:       cellv1.RestoreSpec{App: app.Name, Backup: backup, Change: cr.Name},
 	}
 	if ok, err := ensureChild(ctx, r, rs, string(cr.UID)); err != nil || !ok {
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
@@ -603,15 +610,25 @@ func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest
 	switch rs.Status.Phase {
 	case cellv1.RunCompleted:
 	case cellv1.RunFailed:
+		if rollback {
+			return end(cellv1.RunFailed, cr.Status.Message+"; rollback failed: "+rs.Status.Message)
+		}
+		if (rs.Status.Step == stepVolumes || rs.Status.Step == stepDatabase) && cr.Status.Backup != "none" {
+			cr.Status.Restore = cr.Name + "-rollback"
+			return set(cellv1.RunRunning, fmt.Sprintf("restore failed at step %s (%s), rolling back to backup %s", rs.Status.Step, rs.Status.Message, cr.Status.Backup), time.Second)
+		}
 		return end(cellv1.RunFailed, "restore failed: "+rs.Status.Message)
 	default:
+		if rollback {
+			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
+		}
 		return set(cellv1.RunRunning, "restoring backup "+cr.Spec.Backup, 5*time.Second)
 	}
 	if removing {
-		return end(cellv1.RunFailed, "backup "+cr.Spec.Backup+" restored, but app "+app.Name+" was removed")
+		return end(cellv1.RunFailed, restored+", but app "+app.Name+" was removed")
 	}
 	if appReadyAt(app, app.Generation) {
-		return end(cellv1.RunSucceeded, "backup "+cr.Spec.Backup+" restored, app healthy")
+		return end(done, restored+", app healthy")
 	}
 	timeout := healthDeadline(app, app.Generation)
 	if rs.Status.CompletedAt != nil && r.now().Sub(rs.Status.CompletedAt.Time) > timeout {
@@ -619,7 +636,10 @@ func (r *ChangeReconciler) restore(ctx context.Context, cr *cellv1.ChangeRequest
 		if c := apimeta.FindStatusCondition(app.Status.Conditions, condReady); c != nil {
 			reason = c.Message
 		}
-		return end(cellv1.RunFailed, fmt.Sprintf("backup %s restored, but the app is not healthy after %s (%s); backup %s holds the state before the restore", cr.Spec.Backup, timeout, reason, cr.Status.Backup))
+		return end(cellv1.RunFailed, fmt.Sprintf("%s, but the app is not healthy after %s (%s); backup %s holds the state before the restore", restored, timeout, reason, cr.Status.Backup))
+	}
+	if rollback {
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 	}
 	return set(cellv1.RunRunning, "backup restored, waiting for the health check", 5*time.Second)
 }

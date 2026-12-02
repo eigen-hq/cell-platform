@@ -93,6 +93,7 @@ Status 2026-11-19: backups through barman-cloud and restic (E-23 to E-28), local
 | Restore in the same cell | `make e2e`, `TestBackupAndRestore` | passed; about 100 s each for Forgejo and Nextcloud |
 | Backups through the gateway (E-47) | `make e2e`, `TestBackupAndRestore`, `TestAppSecret` | passed (2026-11-25) |
 | Failed update | `make e2e`, `TestFailedUpdateRollsBack` | passed; rollback after the 90 s health deadline |
+| Failed restore change rolls back to its safety backup (E-185) | `make test-pkg PKG=./internal/controller RUN=TestRestoreChange`: `TestRestoreChangeDatabaseUnrecoverable`, `TestRestoreChangeVolumesFail`, `TestRestoreChangeSnapshotGone`, `TestRestoreChangeRollbackFails`; unit tests `TestRecoveryFailed`, `TestLookupScript`, `TestResticJobReportsItsError` | passed (2026-12-02); not yet seen on a cell |
 | Change log | `make test` (envtest), `make e2e` | passed |
 | Control logic | `make test` | passed |
 | Restart as a change (E-73) | `make test`: `TestRestartChange`, `TestChangeActionValidation`; `internal/api` `TestAppChanges`; `make e2e` `TestRestart` (compiled with `go vet -tags e2e`) | passed (2026-11-26); not yet: `TestRestart` on a cell (daily run) |

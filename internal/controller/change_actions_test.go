@@ -10,6 +10,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -448,6 +449,7 @@ func TestRestoreChangeEndsWhenUnhealthy(t *testing.T) {
 	completeBackup(t, "app-sick", "sick-keep", "keep-s", "snap-s")
 	approvedChange(t, "restore-sick", cellv1.ChangeRequestSpec{App: "sick", Action: "restore", Backup: "sick-keep"})
 	completeBackup(t, "app-sick", "restore-sick-pre", "pre-s", "snap-pre-s")
+	lookedUp(t, "app-sick", "restore-sick-restore")
 	// Play a restore that finished while the app stays down.
 	healthy.Store("sick", false)
 	eventually(t, func() error {
@@ -503,6 +505,7 @@ func TestRestoreChange(t *testing.T) {
 	if rs.Spec.Change != "restore-vault" || rs.Spec.Backup != "vault-keep" {
 		t.Errorf("restore %+v", rs.Spec)
 	}
+	lookedUp(t, "app-vault", "restore-vault-restore")
 	phase(t, "vault", cellv1.PhaseRestoring)
 	eventually(t, func() error {
 		var d appsv1.Deployment
@@ -546,6 +549,285 @@ func TestRestoreChange(t *testing.T) {
 		t.Errorf("change log %q", done.Status.Message)
 	}
 	phase(t, "vault", cellv1.PhaseReady)
+}
+
+// startRestoreChange restores backup name-keep of a new data app by a
+// change and runs it up to the volume restore job.
+func startRestoreChange(t *testing.T, name string) *cellv1.App {
+	t.Helper()
+	app := readyDataApp(t, name)
+	// An active CronJob that neither a chart nor the operator sets back.
+	pod := corev1.PodTemplateSpec{Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{Name: "c", Image: "busybox"}}}}
+	cron := &batchv1.CronJob{ObjectMeta: metav1.ObjectMeta{Namespace: "app-" + name, Name: "nightly"},
+		Spec: batchv1.CronJobSpec{Schedule: "0 3 * * *", JobTemplate: batchv1.JobTemplateSpec{Spec: batchv1.JobSpec{Template: pod}}}}
+	if err := k8s.Create(context.Background(), cron); err != nil {
+		t.Fatal(err)
+	}
+	keep := &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: name + "-keep"}, Spec: cellv1.BackupSpec{App: name, Reason: "manual"}}
+	if err := k8s.Create(context.Background(), keep); err != nil {
+		t.Fatal(err)
+	}
+	completeBackup(t, "app-"+name, name+"-keep", "keep-"+name, "snap-keep-"+name)
+	approvedChange(t, "restore-"+name, cellv1.ChangeRequestSpec{App: name, Action: "restore", Backup: name + "-keep"})
+	completeBackup(t, "app-"+name, "restore-"+name+"-pre", "pre-"+name, "snap-pre-"+name)
+	lookedUp(t, "app-"+name, "restore-"+name+"-restore")
+	eventually(t, func() error {
+		if n := replicasOf(t, "app-"+name, name); n != 0 {
+			return fmt.Errorf("app not stopped for restore (%d replicas)", n)
+		}
+		return nil
+	})
+	return app
+}
+
+// lookedUp plays a restore's lookup job finding the snapshot of the
+// backup record it restores. The job asks for that snapshot by its ID: a
+// backup name can repeat.
+func lookedUp(t *testing.T, ns, restore string) {
+	t.Helper()
+	ctx := context.Background()
+	var rs cellv1.Restore
+	eventually(t, func() error { return k8s.Get(ctx, client.ObjectKey{Name: restore}, &rs) })
+	var b cellv1.Backup
+	if err := k8s.Get(ctx, client.ObjectKey{Name: rs.Spec.Backup}, &b); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal([]map[string]any{{"id": b.Status.VolumesSnapshot, "tags": []string{"backup=" + b.Name}}})
+	job := completeJob(t, ns, jobName("lookup", restore), string(raw))
+	if env := job.Spec.Template.Spec.Containers[0].Env; !slices.Contains(env, corev1.EnvVar{Name: "SNAPSHOT", Value: b.Status.VolumesSnapshot}) {
+		t.Errorf("lookup of %s asks %v, want snapshot %s", restore, env, b.Status.VolumesSnapshot)
+	}
+}
+
+// recoveredBy waits for the database cluster that a restore recreates.
+func recoveredBy(t *testing.T, app, restore string) *unstructured.Unstructured {
+	t.Helper()
+	ctx := context.Background()
+	var db *unstructured.Unstructured
+	eventually(t, func() error {
+		var rs cellv1.Restore
+		if err := k8s.Get(ctx, client.ObjectKey{Name: restore}, &rs); err != nil {
+			return err
+		}
+		c, err := get(ctx, gvkCluster, "app-"+app, "db")
+		if err != nil {
+			return err
+		}
+		if c.GetAnnotations()[restoreAnnotation] != string(rs.UID) {
+			return fmt.Errorf("database not recreated by %s yet", restore)
+		}
+		db = c
+		return nil
+	})
+	return db
+}
+
+// rolledBack plays the restore of the change's safety backup and checks
+// that the app runs again on it and the change failed naming the step.
+func rolledBack(t *testing.T, name, step string) {
+	t.Helper()
+	rollback := "restore-" + name + "-rollback"
+	rs := restorePhase(t, rollback, cellv1.RunRunning)
+	if rs.Spec.Backup != "restore-"+name+"-pre" || rs.Spec.Change != "restore-"+name {
+		t.Errorf("rollback restore %+v", rs.Spec)
+	}
+	lookedUp(t, "app-"+name, rollback)
+	completeJob(t, "app-"+name, jobName("restore", rollback), "[]")
+	setReady(t, recoveredBy(t, name, rollback))
+	eventually(t, func() error {
+		if n := replicasOf(t, "app-"+name, name); n != 1 {
+			return fmt.Errorf("app not started again (%d replicas)", n)
+		}
+		return nil
+	})
+	kubelet(t, "app-"+name, name)
+	cr := changePhase(t, "restore-"+name, cellv1.RunFailed)
+	// What ran before the change runs again, not what the failed restore
+	// left stopped.
+	var cron batchv1.CronJob
+	if err := k8s.Get(context.Background(), client.ObjectKey{Namespace: "app-" + name, Name: "nightly"}, &cron); err != nil {
+		t.Fatal(err)
+	}
+	if cron.Spec.Suspend != nil && *cron.Spec.Suspend {
+		t.Error("CronJob nightly still suspended after the rollback")
+	}
+	if !strings.Contains(cr.Status.Message, "at step "+step) || !strings.Contains(cr.Status.Message, "restore-"+name+"-pre restored") {
+		t.Errorf("change log %q", cr.Status.Message)
+	}
+	// The change rolled back on its own: nobody was told the app stays
+	// stopped in between.
+	var tasks cellv1.TaskList
+	if err := k8s.List(context.Background(), &tasks); err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range tasks.Items {
+		if task.Spec.App == name && strings.Contains(task.Spec.Input, "failed while replacing data") {
+			t.Errorf("diagnose task %s while the change rolled back: %s", task.Name, task.Spec.Input)
+		}
+	}
+	// Healthy again; like any failed change, it asks for a look.
+	eventually(t, func() error {
+		var app cellv1.App
+		if err := k8s.Get(context.Background(), client.ObjectKey{Name: name}, &app); err != nil {
+			return err
+		}
+		c := apimeta.FindStatusCondition(app.Status.Conditions, condReady)
+		if app.Status.Phase != cellv1.PhaseNeedsAttention || c == nil || c.Status != metav1.ConditionTrue {
+			return fmt.Errorf("app %s, ready %+v", app.Status.Phase, c)
+		}
+		return nil
+	})
+}
+
+// A restore whose database recovery CloudNativePG gives up on fails, and
+// the change brings the app back on the data it had before.
+func TestRestoreChangeDatabaseUnrecoverable(t *testing.T) {
+	ctx := context.Background()
+	app := startRestoreChange(t, "wane")
+	defer removeApp(t, app)
+	completeJob(t, "app-wane", jobName("restore", "restore-wane-restore"), "[]")
+	db := recoveredBy(t, "wane", "restore-wane-restore")
+	// CloudNativePG's recovery job is the database's, not the app's: the
+	// rollback does not wait for it to finish.
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "db-1-full-recovery", Namespace: "app-wane", Labels: map[string]string{"cnpg.io/cluster": "db", "cnpg.io/jobRole": "full-recovery"}},
+		Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever,
+			Containers: []corev1.Container{{Name: "full-recovery", Image: "postgres"}}}}},
+	}
+	if err := k8s.Create(ctx, job); err != nil {
+		t.Fatal(err)
+	}
+	_ = unstructured.SetNestedField(db.Object, cnpgUnrecoverable, "status", "phase")
+	_ = unstructured.SetNestedField(db.Object, "Instance creation failed for the following jobs: db-1-full-recovery", "status", "phaseReason")
+	if err := k8s.Status().Update(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	rs := restorePhase(t, "restore-wane-restore", cellv1.RunFailed)
+	if rs.Status.Step != stepDatabase || !strings.Contains(rs.Status.Message, "db-1-full-recovery") {
+		t.Errorf("restore failed at %s: %s", rs.Status.Step, rs.Status.Message)
+	}
+	rolledBack(t, "wane", stepDatabase)
+}
+
+// A restore that fails while it writes the volumes fails, and the change
+// brings the app back on the data it had before instead of leaving it
+// stopped.
+func TestRestoreChangeVolumesFail(t *testing.T) {
+	app := startRestoreChange(t, "fray")
+	defer removeApp(t, app)
+	failJob(t, "app-fray", jobName("restore", "restore-fray-restore"), "restic: read error: unexpected EOF")
+	restorePhase(t, "restore-fray-restore", cellv1.RunFailed)
+	rolledBack(t, "fray", stepVolumes)
+}
+
+// A restore whose snapshot is gone from the bucket fails before it stops
+// the app: the app runs on untouched and nothing rolls back.
+func TestRestoreChangeSnapshotGone(t *testing.T) {
+	ctx := context.Background()
+	app := readyDataApp(t, "lapse")
+	defer removeApp(t, app)
+	keep := &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "lapse-keep"}, Spec: cellv1.BackupSpec{App: "lapse", Reason: "manual"}}
+	if err := k8s.Create(ctx, keep); err != nil {
+		t.Fatal(err)
+	}
+	completeBackup(t, "app-lapse", "lapse-keep", "keep-lapse", "snap-keep-lapse")
+	approvedChange(t, "restore-lapse", cellv1.ChangeRequestSpec{App: "lapse", Action: "restore", Backup: "lapse-keep"})
+	completeBackup(t, "app-lapse", "restore-lapse-pre", "pre-lapse", "snap-pre-lapse")
+	// The record lists the backup; restic no longer finds its snapshot.
+	completeJob(t, "app-lapse", jobName("lookup", "restore-lapse-restore"), "[]")
+	rs := restorePhase(t, "restore-lapse-restore", cellv1.RunFailed)
+	if rs.Status.Step != stepLookup || rs.Status.Replicas != nil {
+		t.Errorf("restore failed at %s (replicas %v): %s", rs.Status.Step, rs.Status.Replicas, rs.Status.Message)
+	}
+	cr := changePhase(t, "restore-lapse", cellv1.RunFailed)
+	if !strings.HasPrefix(cr.Status.Message, "restore failed: ") {
+		t.Errorf("change log %q", cr.Status.Message)
+	}
+	if err := k8s.Get(ctx, client.ObjectKey{Name: "restore-lapse-rollback"}, &cellv1.Restore{}); !apierrors.IsNotFound(err) {
+		t.Errorf("rollback of an untouched app: %v", err)
+	}
+	if n := replicasOf(t, "app-lapse", "lapse"); n != 1 {
+		t.Errorf("app stopped by a restore that found no snapshot (%d replicas)", n)
+	}
+}
+
+// When the safety backup cannot be restored either, the change ends and
+// the app waits for a person; nothing tries again on its own.
+func TestRestoreChangeRollbackFails(t *testing.T) {
+	ctx := context.Background()
+	app := startRestoreChange(t, "moot")
+	defer removeApp(t, app)
+	failJob(t, "app-moot", jobName("restore", "restore-moot-restore"), "restic: read error: unexpected EOF")
+	restorePhase(t, "restore-moot-restore", cellv1.RunFailed)
+	lookedUp(t, "app-moot", "restore-moot-rollback")
+	failJob(t, "app-moot", jobName("restore", "restore-moot-rollback"), "restic: read error: unexpected EOF")
+	cr := changePhase(t, "restore-moot", cellv1.RunFailed)
+	if !strings.Contains(cr.Status.Message, "rollback failed") {
+		t.Errorf("change log %q", cr.Status.Message)
+	}
+	stopped := phase(t, "moot", cellv1.PhaseNeedsAttention)
+	if c := apimeta.FindStatusCondition(stopped.Status.Conditions, condReady); c == nil || !strings.Contains(c.Message, "failed while replacing data") {
+		t.Errorf("ready %+v", c)
+	}
+	time.Sleep(3 * time.Second)
+	var list cellv1.RestoreList
+	if err := k8s.List(ctx, &list); err != nil {
+		t.Fatal(err)
+	}
+	for _, rs := range list.Items {
+		if rs.Spec.App == "moot" && rs.Name != "restore-moot-restore" && rs.Name != "restore-moot-rollback" {
+			t.Errorf("unexpected restore %s after the rollback failed", rs.Name)
+		}
+	}
+	if n := replicasOf(t, "app-moot", "moot"); n != 0 {
+		t.Errorf("app started on data between two backups (%d replicas)", n)
+	}
+	// Both failed restores hold the app; the reason names both.
+	stoppedBy := func(names string) {
+		t.Helper()
+		eventually(t, func() error {
+			c := apimeta.FindStatusCondition(phase(t, "moot", cellv1.PhaseNeedsAttention).Status.Conditions, condReady)
+			if c == nil || !strings.Contains(c.Message, "or "+names+" deleted") {
+				return fmt.Errorf("ready %+v", c)
+			}
+			return nil
+		})
+	}
+	stoppedBy("restore-moot-restore and restore-moot-rollback are")
+	if err := k8s.Delete(ctx, &cellv1.Restore{ObjectMeta: metav1.ObjectMeta{Name: "restore-moot-rollback"}}); err != nil {
+		t.Fatal(err)
+	}
+	stoppedBy("restore-moot-restore is")
+	if n := replicasOf(t, "app-moot", "moot"); n != 0 {
+		t.Errorf("app started while restore-moot-restore still holds it (%d replicas)", n)
+	}
+	if err := k8s.Delete(ctx, &cellv1.Restore{ObjectMeta: metav1.ObjectMeta{Name: "restore-moot-restore"}}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, func() error {
+		if n := replicasOf(t, "app-moot", "moot"); n != 1 {
+			return fmt.Errorf("replicas %d after deleting both failed restores", n)
+		}
+		return nil
+	})
+}
+
+func TestRecoveryFailed(t *testing.T) {
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	cluster := func(phase, reason string, age time.Duration) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{"phase": phase, "phaseReason": reason}}}
+		u.SetCreationTimestamp(metav1.NewTime(now.Add(-age)))
+		return u
+	}
+	if got := recoveryFailed(cluster(cnpgUnrecoverable, "job failed", time.Minute), now); !strings.Contains(got, "job failed") {
+		t.Errorf("unrecoverable: %q", got)
+	}
+	if got := recoveryFailed(cluster("Setting up primary", "", recoveryDeadline+time.Minute), now); !strings.Contains(got, "not recovered") {
+		t.Errorf("past the deadline: %q", got)
+	}
+	if got := recoveryFailed(cluster("Setting up primary", "", recoveryDeadline-time.Minute), now); got != "" {
+		t.Errorf("still recovering: %q", got)
+	}
 }
 
 // Only listed groups may use an app; a group the identity does not

@@ -212,8 +212,9 @@ func resticJob(app *cellv1.App, image, name, script string, claims []string, rea
 			{Name: "APP", Value: app.Name},
 			secret("AWS_ACCESS_KEY_ID"), secret("AWS_SECRET_ACCESS_KEY"), secret("AWS_DEFAULT_REGION"), secret("RESTIC_PASSWORD"),
 		}, env...),
-		VolumeMounts:             []corev1.VolumeMount{{Name: "cell", MountPath: resticDataRoot + "/.cell"}},
-		TerminationMessagePolicy: corev1.TerminationMessageReadFile,
+		VolumeMounts: []corev1.VolumeMount{{Name: "cell", MountPath: resticDataRoot + "/.cell"}},
+		// restic's error is on stderr: a failed job reports its log tail.
+		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 	}
 	volumes := []corev1.Volume{{Name: "cell", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	for i, c := range claims {
@@ -245,7 +246,9 @@ for c in $CLAIMS; do claims="$claims --tag claim=$c"; done
 restic backup --host "$APP" --tag "backup=$BACKUP" --tag "db-server=$DB_SERVER" --tag "db-backup=$DB_BACKUP" --tag claims=recorded $claims /data
 restic forget --host "$APP" --keep-within 30d --prune
 restic snapshots --json --host "$APP" --tag "backup=$BACKUP" --latest 1 > /dev/termination-log`
-	lookupScript = `if [ "$BACKUP" = latest ]; then
+	lookupScript = `if [ -n "${SNAPSHOT:-}" ]; then
+  restic snapshots --json "$SNAPSHOT" > /dev/termination-log
+elif [ "$BACKUP" = latest ]; then
   restic snapshots --json --host "$APP" --latest 1 > /dev/termination-log
 else
   restic snapshots --json --host "$APP" --tag "backup=$BACKUP" --latest 1 > /dev/termination-log
