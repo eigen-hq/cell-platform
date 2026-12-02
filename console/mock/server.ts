@@ -677,6 +677,32 @@ export function mock(): Plugin {
           const text = words.slice(0, Math.max(1, Math.round(seconds * 2.2))).join(" ");
           return void setTimeout(() => send(200, { text, segments: [{ start: 0, end: seconds, text }] }), 400);
         }
+        // An answer read aloud (E-210): a rising tone, a second per 15 words.
+        if (path === "/v0/speech" && req.method === "POST") {
+          if (role !== "admin") return send(403, { error: "Only an admin has answers read aloud." });
+          let body = "";
+          for await (const chunk of req) body += chunk;
+          const text = String(JSON.parse(body || "{}").text ?? "").trim();
+          if (!text) return send(400, { error: "the text is empty" });
+          const rate = 16_000;
+          const n = Math.round(rate * Math.min(10, Math.max(1, text.split(/\s+/).length / 15)));
+          const wav = Buffer.alloc(44 + 2 * n);
+          wav.write("RIFF", 0);
+          wav.writeUInt32LE(36 + 2 * n, 4);
+          wav.write("WAVEfmt ", 8);
+          wav.writeUInt32LE(16, 16);
+          wav.writeUInt16LE(1, 20);
+          wav.writeUInt16LE(1, 22);
+          wav.writeUInt32LE(rate, 24);
+          wav.writeUInt32LE(2 * rate, 28);
+          wav.writeUInt16LE(2, 32);
+          wav.writeUInt16LE(16, 34);
+          wav.write("data", 36);
+          wav.writeUInt32LE(2 * n, 40);
+          for (let i = 0; i < n; i++) wav.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * (220 + (220 * i) / n) * i) / rate)), 44 + 2 * i);
+          res.writeHead(200, { "Content-Type": "audio/wav" });
+          return void setTimeout(() => res.end(wav), 600);
+        }
         // A file for the next message (E-209), typed by its content as the API does.
         if (path === "/v0/attachments" && req.method === "POST") {
           if (role !== "admin") return send(403, { error: "Only an admin sends files to Ops." });

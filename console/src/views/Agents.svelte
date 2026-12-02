@@ -3,7 +3,7 @@
   // and the work board (running tasks first, then finished ones). One task
   // opens as its own page under /agents/<task>: what it was asked, every API
   // call it made, its answer and the changes it proposed.
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { ended, headline, type Change } from "../lib/change";
@@ -56,7 +56,7 @@ import Composer from "./Composer.svelte";
   type Entry = components["schemas"]["TranscriptEntry"];
   type Agent = components["schemas"]["Agent"];
 
-  let { open }: { open?: string } = $props();
+  let { open, admin = false }: { open?: string; admin?: boolean } = $props();
   let tasks = $state<Task[] | null>(null);
   // The cell's agents (E-160), for admins; others see the fixed crew.
   let roster = $state<Agent[] | null>(null);
@@ -159,6 +159,36 @@ import Composer from "./Composer.svelte";
     }
   }
 
+  // Read aloud (E-210): the voice in the cell reads the answer; the text
+  // goes to no model provider. A second press stops it.
+  let voice = $state<HTMLAudioElement | null>(null);
+  let fetchingVoice = $state(false);
+  let readFailed = $state("");
+  function hush() {
+    if (!voice) return;
+    voice.pause();
+    URL.revokeObjectURL(voice.src);
+    voice = null;
+  }
+  $effect(() => hush);
+  async function readAloud(text: string) {
+    if (voice) return hush();
+    fetchingVoice = true;
+    readFailed = "";
+    try {
+      const wav = must(await api.POST("/v0/speech", { body: { text: text.slice(0, 5000) }, parseAs: "blob" }));
+      const a = new Audio(URL.createObjectURL(wav));
+      a.onended = () => voice === a && hush();
+      voice = a;
+      await a.play();
+    } catch (e) {
+      hush();
+      readFailed = msg(e);
+    } finally {
+      fetchingVoice = false;
+    }
+  }
+
   // A setting the agent proposed (E-202): a person approves it with the
   // credentials it needs, which go only to the setting, or rejects it with a
   // reply. So also a call of an outside tool (E-203), which goes once.
@@ -220,6 +250,8 @@ import Composer from "./Composer.svelte";
       parents = [];
       taskFailed = "";
       stopFailed = "";
+      readFailed = "";
+      untrack(hush);
       creds = {};
       decideFailed = null;
       entries = null;
@@ -432,9 +464,13 @@ import Composer from "./Composer.svelte";
             <h2 id="t-answer">{a.name} agent</h2>
             <span>{t.phase === "Succeeded" ? `answered${took(t) ? ` in ${took(t)}` : ""}` : t.phase === "Failed" ? s.label.toLowerCase() : asking(t) ? "asks you" : s.label.toLowerCase()}</span>
             {#if t.stopped}<Tag>Stopped</Tag>{:else if t.phase === "Failed"}<Tag tone="warn">Could not finish</Tag>{:else if asking(t)}<Tag tone="agent">Waiting for your reply</Tag>{/if}
+            {#if admin && answer.first && !running(t)}
+              <span class="stop"><Button kind="outline" size="sm" disabled={fetchingVoice} onclick={() => readAloud([answer.first, answer.rest].filter(Boolean).join("\n\n"))}><Icon name="speaker" size={13} stroke={2} />{fetchingVoice ? "Getting the voice" : voice ? "Stop reading" : "Read aloud"}</Button></span>
+            {/if}
             {#if running(t) || t.phase === "WaitingForInput"}<span class="stop"><Button kind="outline" size="sm" disabled={stopping} onclick={() => t && stop(t.name)}>{stopping ? "Stopping" : "Stop"}</Button></span>{/if}
           </div>
           {#if stopFailed}<p class="fail" role="alert">{stopFailed}</p>{/if}
+          {#if readFailed}<p class="fail" role="alert">{readFailed}</p>{/if}
 
           {#if spine.length}
             <ol class="spine" aria-label="Stages">
