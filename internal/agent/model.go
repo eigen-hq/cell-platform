@@ -85,7 +85,7 @@ type wireTool struct {
 // 1.25 times it, Anthropic's 5-minute cache: an upper bound but for 1-hour
 // writes (2 times); price them apart when a provider's cache matters.
 type usage struct {
-	// Call names the model calls of one post (E-171).
+	// Call names the model calls of one post (E-184).
 	Call   string `json:"call,omitempty"`
 	Model  string `json:"model,omitempty"`
 	Input  int64  `json:"inputTokens"`

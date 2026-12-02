@@ -58,7 +58,7 @@ type Agent struct {
 	// lowest and highest attempt it takes them at: those running at its
 	// first look, those whose run ended here unfinished, and those whose
 	// claim answer got lost. A task another process took up is not among
-	// them (E-171).
+	// them (E-184).
 	mine map[string][2]int
 	wg   sync.WaitGroup
 }
@@ -84,7 +84,7 @@ type task struct {
 	// Notes are what agents and people kept from earlier tasks (E-105);
 	// only the claim's answer has them.
 	Notes []note `json:"notes"`
-	// From is where the run starts in the transcript (E-171); only the
+	// From is where the run starts in the transcript (E-184); only the
 	// claim's answer has it. Attempt is the claim the agent's calls carry.
 	From    *int `json:"from"`
 	Attempt int  `json:"attempt"`
@@ -242,7 +242,7 @@ func (a *Agent) ready(ctx context.Context, provider bool) (why string, counts bo
 }
 
 // resume takes up again the tasks of this agent that are still running
-// between two polls (E-171): an earlier run of the agent left them, or the
+// between two polls (E-184): an earlier run of the agent left them, or the
 // answer to a claim got lost. A run the API does not give back fails; the
 // transcript keeps what was said, and a reply goes on from there.
 func (a *Agent) resume(ctx context.Context, done chan<- struct{}) error {
@@ -368,7 +368,7 @@ func (a *Agent) spawn(ctx context.Context, t task, done chan<- struct{}) {
 }
 
 // isMine tells whether the running task r is this process's to take up
-// again (E-171); take forgets it, as its claim decides anew.
+// again (E-184); take forgets it, as its claim decides anew.
 func (a *Agent) isMine(r task, take bool) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -540,7 +540,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		return failed(err.Error())
 	}
 	msgs := append([]message{{Role: "system", Text: prompt}}, said...)
-	// A run taken up again after a restart (E-171) goes on where it
+	// A run taken up again after a restart (E-184) goes on where it
 	// stopped: with the calls of its last turn that have no output yet,
 	// or with the end that turn's outputs make.
 	// It keeps the model calls it made before (made).
@@ -637,7 +637,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 // the ones after the outputs the transcript had, and records their
 // outputs. The transcript holds the turn's calls last, then had. Each call
 // names its place in the transcript, so the API runs a change once though
-// the agent restarts (E-171). done tells that the turn ends the task, with
+// the agent restarts (E-184). done tells that the turn ends the task, with
 // end.
 func (a *Agent) act(ctx context.Context, tools []tool, tr *transcript, calls []toolCall, had []message) (outputs []message, end answer, done bool, err error) {
 	at := tr.next - len(had) - len(calls)
@@ -692,7 +692,7 @@ func settle(calls []toolCall, outputs []message) (answer, bool) {
 
 // conversation is what was said in task before the model's next turn: the
 // brief of a new task, or the transcript and the person's reply (E-99); a
-// run taken up again after a restart is the transcript as it is (E-171).
+// run taken up again after a restart is the transcript as it is (E-184).
 // The transcript holds what was said; tr goes on after it.
 func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]message, int, error) {
 	var items []struct {

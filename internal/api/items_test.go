@@ -312,7 +312,7 @@ func TestFirstClaimAttempt(t *testing.T) {
 
 // Once a restarted agent took a run up again, the calls of the process
 // before it are refused: its tool calls, transcript posts and finish
-// (E-171).
+// (E-184).
 func TestSuperseded(t *testing.T) {
 	running := pendingTask("running")
 	running.UID = "u-running"

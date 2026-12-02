@@ -13,7 +13,7 @@ K3D := $(BIN)/k3d-$(K3D_VERSION)
 KUBECTL := $(BIN)/kubectl-$(KUBECTL_VERSION)
 FLUX := $(BIN)/flux-$(FLUX_VERSION)
 
-.PHONY: help tools cell-up cell-down status lint check test test-pkg e2e demo lima vm-test generate dr-test db-test console console-mock console-browser release
+.PHONY: help tools cell-up cell-down status lint check test test-pkg e2e demo lima vm-test generate model-prices dr-test db-test console console-mock console-browser release
 
 help:
 	@grep -hE '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -107,6 +107,9 @@ lima: $(LIMACTL)
 
 vm-test: $(LIMACTL) ## Cell check on a fresh Ubuntu VM (Lima, local)
 	test/vm/run.sh
+
+model-prices: ## Refresh the model price list from LiteLLM at a commit: make model-prices COMMIT=<sha> (E-177)
+	go run ./internal/modelprices/gen $(COMMIT)
 
 generate: ## Regenerate deepcopy code and CRDs from api/
 	go tool controller-gen object paths=./api/... crd paths=./api/... output:crd:artifacts:config=deploy/crd

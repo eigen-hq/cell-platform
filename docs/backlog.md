@@ -2,6 +2,8 @@
 
 All features in one list, without phases (E-37). The order within an area follows the dependencies.
 
+"Learned from" names the project a row takes its design from: we compared our features with leading projects (2026-12-02) and kept only what they do better and what fits.
+
 ## Direction (E-78)
 
 An agentic operations platform for any software. It runs the apps of a company, and it gives agents one shared brain over them: context collected in the platform where it can be, MCP tools of the apps where it cannot, each agent getting what its permissions allow. Model access is a core part and provider-agnostic. The work happens in the office UI, an app of the cell like any other: everything it gets from the platform, every app can get.
@@ -49,7 +51,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Checks on a change: a change names the checks that prove it worked (from a fixed catalog with parameters, each with its data source: healthy, processor or memory below or above a value and no restarts first, response time with the probes, a log line gone once logs are kept), editable before approval; a result is passed, failed or inconclusive, and inconclusive never counts as passed; each kind of change says which rollback it has, and data a rollback would lose is shown before approval; the operator runs the checks in a verify window (rollback where the kind has one) and a watch window (task reopens, IT is warned; a change without a task gets a diagnosis task), keeps their state across restarts, and writes a receipt with before and after | first slice built (E-108): memory below, processor below and no restarts on install, update and restart, verify window of 15 minutes (fails the change, an update rolls back), watch up to 7 days (a diagnosis task), results with peak and before, in the console and as the task page's Verify and Watch; open: editing before approval, response time and log kinds, data a rollback would lose; task reopening and IT warned came with E-109 | Metrics, availability and response times per app |
 | Try on a copy: before it proposes a risky change, an agent applies it to a restored copy of the app and runs the checks there | open | Restore as a copy, checks on a change |
 | Approval policy: what the platform can undo applies itself, a person decides the rest (E-95) | decided, open | Autonomy levels |
-| Update policy | open | O-09 |
+| Update policy: a time window, an opt-out per app, no update when the backup before it fails. Learned from: Cloudron | open | O-09 |
 | Roles in the console: managers approve for their department, auditors read only | built | E-119 |
 | Managers see the details of decided and finished changes of their departments; today these are redacted for them as for viewers | open | Roles in the console |
 
@@ -107,6 +109,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |
 | Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82); other events and channels open | System mail |
+| Default warnings with no setup: out-of-memory kills, restart loops, memory near its limit, disk, certificate expiry; each with its own level to raise and to clear, one mail per incident, and a diagnose task where it helps (today only failed changes, restores and health checks reach the agent). Learned from: Netdata (stock alerts), HolmesGPT (alert investigation) | open | Warnings and notifications, metrics |
 | Capacity: when the cell needs to grow | open | Metrics |
 | Disk warning per machine: a warning to IT well before Longhorn stops scheduling at 75 % use, with what takes the space (images, volumes, logs, outside the cell); both disk leaks so far showed only after volumes faulted | open | Metrics (disk history), warnings and notifications |
 | Memory and CPU limits per app: set in the manifest, changed as a change with approval, shown next to the use | set in the manifest (`resources`, E-112), built; shown next to the use open | Metrics |
@@ -117,12 +120,15 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 |---|---|---|
 | Backups per app, trigger a backup now | running | |
 | Restore over the current state | running | |
-| Restore as a copy | open | |
+| Restore as a copy, at an address of its own next to the original. Learned from: Cloudron (clone) | open | |
 | Set and change the backup target (console, API) | running | |
+| Backup retention as a setting: days and count for the cell and per app, and a keep flag on a single backup that pruning skips; today fixed at 30 days (`backupRetention`, restic `--keep-within 30d`, barman `30d`). Learned from: Cloudron, Velero, Coolify | open | |
+| Backup health: the target is checked again on a schedule, not only when it is set, and IT is warned when an app's scheduled backup did not arrive in time. Learned from: Velero (location check every minute), Coolify | open | Warnings and notifications |
+| Apps without a working backup in one view: no backup yet, the last one failed, or older than its schedule | open | Backup health |
 | A Storage Box as backup target: SFTP with password or SSH key, WebDAV and SMB, set in the console and the API and switched to on a live cell (E-121); a folder or another rclone remote no longer, also not at installation (E-123) | built, not yet verified on a cell: a backup and a restore through a real Storage Box (A-13) | |
 | Backup of the whole cell or selected apps at once | open | |
-| Include app-own backups (hooks in the manifest: app export, maintenance mode) | open | E-52 |
-| Restore test | open | |
+| Include app-own backups (hooks in the manifest: app export, maintenance mode): before and after, fail or continue on error, a timeout, the result kept on the backup. Learned from: Velero (backup hooks) | open | E-52 |
+| Restore test: the latest backup restored on a schedule as a copy, checked and removed again. Learned from: Cloudron | open | Restore as a copy |
 | Export of all data and move to own infrastructure | open | |
 
 ### Audit and security
@@ -134,7 +140,8 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Security overview: second factor, orphaned accounts, admins (E-115) | built, not yet verified on a cell | |
 | What goes to the model provider | open | E-48 |
 | Who can open what, what leaves the cell | open | Data access per app |
-| Escalation to human support (only with consent, time-limited, logged) | open | |
+| Security warnings from the action record: an admin role granted or revoked, a second factor reset, an admin added by an agent; a mail to the admins. The data is recorded already, nobody is told. Learned from: Google Workspace (alert center) | open | Action record, warnings and notifications |
+| Escalation to human support (only with consent, time-limited, logged): a request with a reason, approved by an admin, expiring by itself. Learned from: Teleport (access requests) | open | |
 | Check and fix: the MCP gateway's agents listener (`internal/controller/gateway.go`, port `AppToolsPort`, routes `/apps/<name>/mcp`) may take tool calls from any pod in the cluster and trust identity headers the caller sets (`x-authentik-*`). Flagged by an automated review on 2026-12-01, not yet verified. If real: let only the API's pods reach the port (NetworkPolicy) and drop caller-set identity headers on that route | open | |
 
 ### Before the first customer cell (E-52)
@@ -163,6 +170,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Departments and teams as structure of the identity service (E-117) | built, not yet verified on a cell | |
 | Invite a person: a mail with a link, the person sets password and second factor; no credentials sent by hand | built, not yet verified on a cell | System mail |
 | Remove a person (admins; not themselves, superusers or service accounts) | built, not yet verified on a cell | |
+| Removing a person locks them at once and deletes them after 20 days; until then one click restores them. Learned from: Google Workspace | open | Remove a person |
 | Change a person's name and mail address (admins, console and API; not superusers or service accounts) | built, not yet verified on a cell | |
 | Person changes with approval | open | |
 | Account help: reset link, second factor, sign-out, lock (E-114) | built, not yet verified on a cell | |
@@ -179,7 +187,10 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Agent tasks with all steps | running | |
 | Free-form tasks for the ops agent from the console (ask box on Home and per app, E-85), acting through the API, with approval | running (asks about the cell verified on the test cell); credentials and cell-level changes open (E-103) | |
 | Neutral model API: the agent's own lean loop and a thin client for one open, stateless model API through the model gateway; no provider SDK in agent code (anthropic-sdk-go goes). Same behaviour as today: scenarios A and B and the agent tests pass against a scripted fake of the new API. Wire API Chat Completions (E-94). First check on the test cell: the gateway's Chat Completions route with tool calls and reasoning against an Anthropic and an OpenAI-compatible provider | built, fake-tested; check on the test cell open | Model gateway |
-| Conversations: a task holds turns of typed items; follow-ups on any task, also a finished one; the agent asks back and the task waits for you; several tasks at once, up to a limit per agent; resume after a restart without acting twice (one owner per run, an idempotency key on every tool call, catch-up before events; checked by scripted crash tests); an effort level per task; stop, also of child tasks; every step keeps an excerpt of its response, without the cap of 200 | built: turns in the transcript (E-98), follow-ups and questions (E-99), stop of a task and of its child tasks (E-101, E-170), several tasks at once up to the Agent's `maxTasks` (E-164), effort per task (E-167), resume after a restart without acting twice (E-171); the step excerpts open; the 200 steps and 2000 items still count over the whole conversation | Neutral model API, platform database |
+| Conversations: a task holds turns of typed items; follow-ups on any task, also a finished one; the agent asks back and the task waits for you; several tasks at once, up to a limit per agent; resume after a restart without acting twice (one owner per run, an idempotency key on every tool call, catch-up before events; checked by scripted crash tests); an effort level per task; stop, also of child tasks; every step keeps an excerpt of its response, without the cap of 200 | built: turns in the transcript (E-98), follow-ups and questions (E-99), stop of a task and of its child tasks (E-101, E-170), several tasks at once up to the Agent's `maxTasks` (E-164), effort per task (E-167), resume after a restart without acting twice (E-184); the step excerpts open; the 200 steps and 2000 items still count over the whole conversation | Neutral model API, platform database |
+| Reply while the agent works: a reply during a run waits and goes in before the agent's next model call, instead of being refused. Learned from: Codex, Claude Code | open | Conversations |
+| Long conversations: when a conversation outgrows the model's context, older tool results are trimmed first and the person's messages stay word for word. Learned from: Codex | open | Conversations |
+| Questions with options: an `ask` carries 1 to 4 questions, each with 2 to 4 options and free text. Learned from: Claude Code | open | Conversations |
 | Live progress: run, step, tool call, text, stage and waiting-for-input on the event stream; the console and the agent stop polling; task content only on the task's own stream, `GET /v0/events` says only that a task changed; the model client streams | built: `GET /v0/events` tells of a task's phase, step and transcript without its content, to admins and to the agent that may take it; the agent wakes at a pending task, the console's task list and task page follow the stream (E-106); the task's own stream with its content, stages and the model client's streaming open | Conversations |
 | Task thread in the console: reply box, *Waiting for you* with the agent's question, stop | built: reply box on every task an agent finished, *Waiting for your reply* with the question on Home and in Agents, replies in the conversation (E-99); *Stop* on a task that runs or waits (E-101) | Conversations, live progress |
 | Memory across tasks: what agents learned per app and about the cell, shown to admins, who can correct or delete it | built: notes per app and for the cell in the platform database, read at the claim, kept, corrected and forgotten by agents through three tools, admins add, correct, forget, restore and delete them under Agents (E-105) | Conversations |
@@ -203,14 +214,16 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Agents as accounts with permissions per app: an `Agent` resource with its own account, instructions, tools, apps, model and budget; Ops and Packer become two of them; an agent can hand part of a task to another (a child task, with at most the rights and the remaining budget of its parent, nested to a fixed depth); every call in a task has only the rights that both the agent and the requester have | API running for accounts, kinds, apps, tools and instructions (E-97); console lists and pauses them (E-160); child tasks with the rights of every agent above, three deep (E-165); money budget per agent, a child's calls count against its own agent (E-169); a parent stops its children and answers one that asks back (E-170); open: model per agent, requester rights, editing an agent in the console | Tools from the API contract |
 | Autonomy levels: agents apply changes the operator can undo themselves, with snapshot, checks and automatic rollback; a person decides deleting data or backups, uninstalling, restoring over the current state, unreviewed manifests, patches to source, needs or subdomain, spend, anything outside the cell and every widening of rights (E-95, replaces A-10); admins tighten per agent and kind of change | open | Checks on a change, agents as accounts |
 | Context index, the rest: agents read what other people wrote, within the requester's rights (E-147 reads only admins' entries; every admin reads a task's transcript, so this decides who sees a person's private entries) | open | Context index (E-147) |
-| Context from the apps: documents, tickets, people and their references across all apps, in the platform's database and storage; own apps write directly, third-party apps are indexed | open | Context index, data access per app |
-| Evals with real models: scenarios with a score per model and prompt | deliberately not now (E-89) | |
+| Context from the apps: documents, tickets, people and their references across all apps, in the platform's database and storage; own apps write directly, third-party apps are indexed; permissions per document come from the app, a document is private when they are unknown, checked at query time when an app cannot export them, and removed when deleted in the app. Learned from: Onyx (the pattern only, own code: Onyx's code for this is under its enterprise license) | open | Context index, data access per app |
+| Review-by date on shared context entries: an entry names its owner and a date to look at it again; stale entries are marked | open | Context index |
+| Evals with real models: scenarios with a score per model and prompt; when reopened, fixed broken-app scenarios scored per model. Learned from: HolmesGPT | deliberately not now (E-89) | |
 
 #### Other assistants and agents
 
 | Feature | Status | Depends on |
 |---|---|---|
 | A2A, the rest: streaming and push notifications for later results (E-145, E-146 built without; the cards are listed, E-160) | open | Agent to agent (E-145, E-146) |
+| Health of outside tool servers (MCP): a dot per server, its last call working or failing | open | |
 | Outside MCP tools not marked read-only: an agent proposes the call, a person approves it, and the change log says the cell cannot undo it (agents call only read-only tools today, E-163) | open | Approval policy |
 
 ### Models
@@ -221,8 +234,9 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 |---|---|---|
 | Model gateway: one open model API in the cell, any provider or own model behind it; no agent code bound to one provider's SDK | built (E-80); the agent speaks Chat Completions to it (E-94) | |
 | Providers and keys in the console and the API (the customer's own keys), not only at install (`CELL_LLM_API_KEY`) | built (E-80) | Model gateway |
-| Model per task: several providers in the gateway at once (today one entry for all models), which model an agent uses, fallback to another provider | open | Neutral model API, providers and keys |
+| Model per task: several providers in the gateway at once (today one entry for all models), which model an agent uses, fallback to another provider: an ordered list, a pause for a provider after repeated failures, another model when the context is too long. Learned from: LiteLLM (router) | open | Neutral model API, providers and keys |
 | Usage and costs, budget and limits per agent, app or department | built: tokens per account and one hourly token limit for each (E-81); a money budget a month for all agents and per agent, with usage kept in the platform database (E-169); open: budgets per app or department (E-102) | Model gateway, platform database |
+| Soft budget, the line in the task: a task says in its answer that its budget is nearly used (the mail to the admins is built, E-176). Learned from: LiteLLM | open | Usage and costs |
 | Run open models in the cell | open | Model gateway |
 | System 1 decision models: a small, fast model answers a typed question (pick 1 of K, yes or no, a score) with probabilities in one pass and hands over to the full agent below a calibrated threshold. Only where fuzzy input must become a typed answer; a decision a rule can make stays a rule (guardrail 1). First candidate: a gate before the operator's diagnose task (transient, known cause, or needs the full agent); then sorting asks to agent, kind and app; screening logs and manifests for prompt injection only as an extra layer. Why not now: no volume, so nothing to save, and measured savings are small (arXiv 2610.02267: a claimed 23.9 % saving was 4.3 % once the gate's own tokens counted, a strict threshold cost 4.7 % more); confidence needs calibration per decision from real runs (26 % of an open model's answers at 0.9 or more were wrong, a 5 % miss target became up to 17 % on new data, about 50 runs per workflow, arXiv 2611.23751); not a safety gate (the open model missed about half of the injections hidden in documents); the wire API is unknown, an endpoint of its own would be a second adapter (guardrail 9, E-88, E-94); the strongest model is hosted only, against own models and EU hosting (E-48); its confidence is never a platform number (`agents.md`) and never decides an irreversible step (E-95). Meanwhile Model per task gives a simple task a smaller chat model through the same API, and the transcripts (E-98) already keep the typed steps a calibration needs. Revisit when paying cells make model cost or latency measurable: an open model behind the gateway as one more provider, judged by its miss rate on held-out runs and its full cost | deliberately not now | Model per task, Run open models in the cell, Evals with real models |
 | Images and files in a task: attachments as parts of a message, shown in the thread and sent to models that read them | open | Conversations |
@@ -234,11 +248,13 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | Feature | Status | Depends on |
 |---|---|---|
 | Cell and domain | open | |
+| DNS records written through the customer's DNS provider (an API token), so the cell sets its own records instead of showing them. Learned from: Cloudron | open | Cell and domain |
 | System mail of the cell (send only: invitations, password links, warnings) | built (invitations, warnings), through a mail server of the admin's or the cell's own (E-84) | |
 | Mailboxes for people on the cell domain: `<username>@<domain>` on the cell's own mail server, app passwords for mail clients, revoked when a person is locked or removed (E-120) | running (test cell, 2026-12-01: mail from outside, IMAP and SMTP over the internet) | System mail |
 | Mail in the backups: the mailboxes into the cell's backup target (Stalwart's export) and back on a restore | open | Mailboxes |
 | A mail domain of its own (`example.com` instead of the cell domain), with its DNS records shown like the cell domain's | open | Mailboxes |
 | Mail to `postmaster@` and `abuse@` reaches the admins (aliases to the admins' mailboxes or a forward to their mail addresses) | open | Mailboxes |
+| Mail health beyond DNS: blocklists, certificate expiry, MTA-STS; checked again daily, a mail to the admins when something changes. Learned from: Mail-in-a-Box (status checks) | open | Mailboxes |
 | Check from outside whether 25, 465 and 993 reach the cell, so the console can say which port the customer's firewall still blocks | open | Mailboxes |
 | Removing a person offers to remove their mailbox in the same step, so a later person under the same username starts empty | open | Mailboxes |
 | Switching on the own mail server checks only addresses that can take mail: the delivery check skips the cell's own domain (the start admin's `admin@<domain>`, which the send-only server never receives) and domains with a null MX, and when none is left it says that a person needs a real mail address instead of blaming port 25 | open | System mail |
@@ -277,6 +293,7 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Cell across two servers without a private network (node traffic over public addresses, firewall per server) | running, not yet verified (E-61) | Add machine |
 | Machines of mixed CPU architecture: place apps only where their images run | built: `architectures` in the manifest (E-112); found out from the image itself open | |
 | Update of the platform to a release tag | running (E-59) | |
+| Install and join check free disk, memory and the OS before they start; today they check only ports and architecture | open | |
 | A platform update reaches every machine: a changed `node.sh` (k3s config, registry mirror, kubelet drop-ins such as the image GC of E-104) runs on the joined machines too, not only on the server | open: a joined machine gets it only when the join command runs again on it (`slider-1` got E-104 by hand, 2026-11-29) | Update of the platform, add a machine |
 | Short install address `get.eigen-platform.com` | running (E-59) | |
 | Prebuilt platform images from a public registry instead of building on the server | open; until then the server keeps the build images (2.3 GB in Docker on the test cell) and builds with Docker's legacy builder, which Docker deprecates for BuildKit | Image registry in the cell |
@@ -291,6 +308,23 @@ The platform's own development and releases run on a cell, as the first real use
 | Image registry in the cell (Forgejo's container registry; Zot or Harbor if it falls short) | open | |
 | Releases, install address and platform images served from the cell | open | Git hosting, image registry |
 | Test runs keep their caches bounded on the cell's disk: the end-to-end runs on the test cell leave npm, Playwright and Go build caches under `/root` (3.5 GB on 2026-11-29, 2 GB of it from recent runs) | open | |
+
+### Native clients (E-172)
+
+Not needed yet. Each row is large product work of its own, measured in weeks to months, not a slice of a day; none starts before it is asked for. Stacks, scope and the reasons are in E-172. Until then the console in the browser is the only client.
+
+| Feature | Status | Depends on |
+|---|---|---|
+| API groundwork: a login client per native app (public, PKCE, app redirect), refresh tokens in Keychain or Keystore, pairing a device with a cell by a QR code from the console, several cells per app, a version handshake between app and cell | not needed yet; large | |
+| Devices per person: list them in the console, remove one, cut all off when the person is locked or removed | not needed yet; medium | API groundwork |
+| Approvals from an app client with a biometric check per decision (assistant tokens stay refused) | not needed yet; medium | API groundwork |
+| Push relay in our own cell: stateless, passes payloads encrypted for the device to APNs and FCM; our Apple and Google keys never go into a cell | not needed yet; large | Apple and Google developer accounts |
+| Console as an installable PWA with Web Push (a key per cell, no relay) | not needed yet; medium | |
+| Generated API clients (Swift, Kotlin) from `api/openapi.yaml` and design tokens for Swift and Kotlin from `console/tokens/` | not needed yet; medium | |
+| Apple app in SwiftUI for iPhone, iPad and Apple Watch: an agent companion (approvals, state at a glance, ask, follow a task live), the six answer blocks drawn natively, widgets, notifications with actions, watch complications; store release | not needed yet; very large | API groundwork, devices, approvals from an app, push relay, generated clients, Apple developer account, demo cell for the app review |
+| Android and Wear OS app in Kotlin with Compose, the same scope as the Apple app; store release | not needed yet; very large | API groundwork, devices, approvals from an app, push relay, generated clients, Google Play developer account |
+| Desktop shell in Electron for macOS, Windows and Linux: loads the cell's own console, tray, notifications, signed builds and auto-update | not needed yet; large | PWA |
+| Later surfaces: CarPlay, Android Auto, visionOS, Apple TV, a Mac menu bar app; Garmin, Huawei and other watches only through the phone's mirrored notifications | not needed yet | Apple app, Android app |
 
 ## Belongs to the office UI
 

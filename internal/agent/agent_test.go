@@ -239,7 +239,7 @@ func TestDiagnose(t *testing.T) {
 		"reasoning:sig-3", "message:assistant"}; !slices.Equal(got, want) {
 		t.Errorf("transcript %q, want %q", got, want)
 	}
-	// The change call is keyed by the place of its item (E-171); reads are not.
+	// The change call is keyed by the place of its item (E-184); reads are not.
 	if i := len(got.Status.Steps) - 1; i != 3 || got.Status.Steps[i].Key != "10" || got.Status.Steps[0].Key != "" {
 		t.Errorf("step keys %+v", got.Status.Steps)
 	}
@@ -404,7 +404,7 @@ func TestTranscriptPosts(t *testing.T) {
 // A task the model cannot finish fails with the reason, and a restarted
 // agent ends the tasks it left running that it cannot take up again: one
 // claimed before the API kept where its run starts, one taken up again
-// too often (E-171).
+// too often (E-184).
 func TestFailures(t *testing.T) {
 	stuck := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
 		Spec:   cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
@@ -510,7 +510,7 @@ func TestTasksAtOnce(t *testing.T) {
 }
 
 // The API claims a task for the agent, but the answer gets lost: the
-// agent takes the task up again on its next poll (E-171) instead of
+// agent takes the task up again on its next poll (E-184) instead of
 // leaving it running.
 func TestLostClaim(t *testing.T) {
 	pending := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
@@ -934,7 +934,7 @@ func TestReplyAfterRestart(t *testing.T) {
 	}
 }
 
-// An agent that restarts takes its run up again where it stopped (E-171):
+// An agent that restarts takes its run up again where it stopped (E-184):
 // a change call whose output it did not record runs again under its place
 // in the transcript, and the API, which ran it before the restart, refuses
 // it; a turn that asked twice, with one output recorded, asks the second
@@ -1035,7 +1035,7 @@ func TestResume(t *testing.T) {
 }
 
 // A restarted agent takes up only as many runs as its Agent's limit
-// allows; the others wait for a free slot (E-171).
+// allows; the others wait for a free slot (E-184).
 func TestResumeUpToTheLimit(t *testing.T) {
 	var objs []client.Object
 	for _, name := range []string{"board-ask-1", "board-ask-2"} {
@@ -1068,7 +1068,7 @@ func TestResumeUpToTheLimit(t *testing.T) {
 }
 
 // A run taken up again keeps the model calls it made before the restart,
-// cut turns too: it gets no more than its effort allows (E-171).
+// cut turns too: it gets no more than its effort allows (E-184).
 func TestResumeKeepsItsModelCalls(t *testing.T) {
 	tk := askTask("Which version runs?")
 	tk.Spec.Effort = "low"
@@ -1108,7 +1108,7 @@ func TestResumeKeepsItsModelCalls(t *testing.T) {
 }
 
 // A run taken up again right after a cut turn ends at the next cut, as it
-// would have without the restart (E-171).
+// would have without the restart (E-184).
 func TestResumeAfterACut(t *testing.T) {
 	tk := askTask("Which version runs?")
 	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
@@ -1139,7 +1139,7 @@ func TestResumeAfterACut(t *testing.T) {
 }
 
 // Past its first look, a process takes up again only the runs it knows
-// are its own (E-171): not one a newer process took up, nor one another
+// are its own (E-184): not one a newer process took up, nor one another
 // process claimed, but one whose claim answer it lost.
 func TestResumeOnlyItsOwn(t *testing.T) {
 	for _, tc := range []struct {
@@ -1165,7 +1165,7 @@ func TestResumeOnlyItsOwn(t *testing.T) {
 }
 
 // A task another process claimed after this one's first look, which found
-// none running, is not this one's to take up (E-171).
+// none running, is not this one's to take up (E-184).
 func TestResumeAfterAnEmptyLook(t *testing.T) {
 	tk := askTask("Which version runs?")
 	calls := 0
@@ -1192,7 +1192,7 @@ func TestResumeAfterAnEmptyLook(t *testing.T) {
 
 // A claim to take a run up again that the API answers with 503 is tried
 // again at the same attempt, and not at all once another process took the
-// run up (E-171).
+// run up (E-184).
 func TestResumeAfterBusyClaim(t *testing.T) {
 	tk := askTask("Which version runs?")
 	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}
@@ -1228,7 +1228,7 @@ func TestResumeAfterBusyClaim(t *testing.T) {
 }
 
 // A claim to take a run up again that is lost before the API took it is
-// tried again at the attempt the agent read (E-171).
+// tried again at the attempt the agent read (E-184).
 func TestResumeAfterDroppedClaim(t *testing.T) {
 	tk := askTask("Which version runs?")
 	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: new(int32)}

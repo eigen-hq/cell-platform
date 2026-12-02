@@ -129,7 +129,7 @@ func TestMayUseWithoutLogin(t *testing.T) {
 }
 
 // After the agent restarts, a call of a tool that only reads runs again; one
-// that adds runs once (E-171).
+// that adds runs once (E-184).
 func TestAppToolsReplay(t *testing.T) {
 	h, _, _ := toolsHarness(t, true)
 	for _, try := range []struct {

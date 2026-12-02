@@ -14,7 +14,7 @@ type Usage struct {
 	// Task is the task's UID, Seq the transcript position the call's turn
 	// starts at and Call the agent's name for the calls: together they make
 	// a repeated record harmless, while a turn made again after a restart
-	// counts (E-171).
+	// counts (E-184).
 	Task          string
 	Seq           int
 	Call          string

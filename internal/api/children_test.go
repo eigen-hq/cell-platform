@@ -49,7 +49,7 @@ func TestAskAgent(t *testing.T) {
 	}
 	name, _ := field(body, "id").(string)
 	// The same call again, after the agent restarted, names the child it
-	// made instead of asking twice (E-171).
+	// made instead of asking twice (E-184).
 	if code, body := h.do("POST", "/v0/agents/wide/messages", "agent-narrow", map[string]any{"text": "Why is notes slow?"}); code != http.StatusConflict ||
 		!strings.Contains(fmt.Sprint(field(body, "error")), "it asked agent wide for task "+name+": read it with getAgentTask") {
 		t.Fatalf("ask again: %d %v", code, body)

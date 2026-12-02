@@ -21,6 +21,7 @@
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import { resultRow } from "../lib/row";
+  import { prefill } from "../lib/prices";
   import Segmented from "../lib/ui/Segmented.svelte";
   import GroupDrawer, { KINDS, kindHint } from "./GroupDrawer.svelte";
 
@@ -138,6 +139,8 @@
   const money = (n: number) => n.toLocaleString("en", { style: "currency", currency: budget?.currency || "USD" });
   let bounded = $derived(!!budget && (budget.monthly > 0 || Object.keys(budget.agents).length > 0));
   let allReached = $derived(!!budget?.spent.reached);
+  // At 80 percent the admins get a mail (E-176); the screen says it too.
+  let allNearly = $derived(!!budget?.spent.nearly && !allReached);
   // Each agent with a budget of its own or spend this month, against its
   // own budget, else the one of all, else the most any agent spent.
   let spendRows = $derived.by(() => {
@@ -148,7 +151,7 @@
     return names.map((name) => {
       const spent = b.spent.agents[name] ?? 0;
       const cap = b.agents[name] ?? 0;
-      return { name, spent, cap, share: Math.min(1, spent / (cap || b.monthly || most)), reached: b.spent.agentsReached.includes(name) };
+      return { name, spent, cap, share: Math.min(1, spent / (cap || b.monthly || most)), reached: b.spent.agentsReached.includes(name), nearly: b.spent.agentsNearly.includes(name) && !b.spent.agentsReached.includes(name) };
     });
   });
   let price = $derived(budget && models?.model ? budget.prices[models.model] : undefined);
@@ -514,6 +517,10 @@
   let budgetNote = $state<{ text: string; bad?: boolean } | null>(null);
   let savingBudget = $state(false);
   let newModel = $state("");
+  // The price list of the release (E-177) fills a price that is empty, never one set.
+  type PriceList = components["schemas"]["ModelPriceList"]["prices"];
+  let priceList = $state<PriceList>();
+  let prefilled = $state<string[]>([]);
   // A dated model name has the price of its base unless it has its own, as the API counts it.
   function basePriced(m: string) {
     const base = /^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$/.exec(m)?.[1];
@@ -522,7 +529,10 @@
   }
   function addPrice() {
     const m = newModel.trim();
-    if (m && !budgetForm.prices[m]) budgetForm.prices[m] = { input: null, output: null };
+    if (m && !budgetForm.prices[m]) {
+      budgetForm.prices[m] = { input: null, output: null };
+      prefilled = [...prefilled, ...prefill({ [m]: budgetForm.prices[m] }, budgetForm.currency, priceList, models?.provider)];
+    }
     newModel = "";
   }
   async function editBudget() {
@@ -535,7 +545,14 @@
     budgetAgents = Object.keys(budgetForm.agents).sort();
     budgetNote = null;
     newModel = "";
+    prefilled = [];
     editingBudget = true;
+    try {
+      priceList = must(await api.GET("/v0/models/prices")).prices;
+      prefilled = prefill(budgetForm.prices, budgetForm.currency, priceList, models?.provider);
+    } catch (err) {
+      budgetNote = { text: msg(err), bad: true };
+    }
     try {
       const names = must(await api.GET("/v0/agents")).map((a) => a.name);
       budgetAgents = [...new Set([...budgetAgents, ...names])].sort();
@@ -1008,23 +1025,23 @@
       {@const b = budget}
       <div class="panel">
         <p class="line">
-          <Tile icon="pulse" tone={allReached ? "warn" : "agent"} size={28} />
+          <Tile icon="pulse" tone={allReached || allNearly ? "warn" : "agent"} size={28} />
           <span>
             <strong class="mono">{money(b.spent.all)}</strong>
-            {#if b.monthly > 0}of {money(b.monthly)} spent this month by all agents.{#if allReached}{" "}Reached: agent tasks wait until next month or a higher budget.{/if}
+            {#if b.monthly > 0}of {money(b.monthly)} spent this month by all agents.{#if allReached}{" "}Reached: agent tasks wait until next month or a higher budget.{:else if allNearly}{" "}Nearly used.{/if}
             {:else}spent this month. {bounded ? "No budget for all agents together." : "No budget yet: agents spend without a bound."}{/if}
           </span>
         </p>
         {#if b.monthly > 0}
-          <span class="bar total" aria-hidden="true"><span class="spend" class:reached={allReached} style:width="{Math.min(1, b.spent.all / b.monthly) * 100}%"></span></span>
+          <span class="bar total" aria-hidden="true"><span class="spend" class:reached={allReached || allNearly} style:width="{Math.min(1, b.spent.all / b.monthly) * 100}%"></span></span>
         {/if}
         {#if spendRows.length}
           <ul class="usage" aria-label="Spend per agent this month">
             {#each spendRows as r (r.name)}
               <li>
                 <span class="acct">{r.name} agent</span>
-                <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached} style:width="{r.share * 100}%"></span></span>
-                <small class="mono" class:over={r.reached}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", reached" : ""}</small>
+                <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached || r.nearly} style:width="{r.share * 100}%"></span></span>
+                <small class="mono" class:over={r.reached || r.nearly}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", reached" : r.nearly ? ", nearly used" : ""}</small>
               </li>
             {/each}
           </ul>
@@ -1176,7 +1193,8 @@
             <legend>Price of {m}, per million tokens{m === models?.model ? " (in use)" : ""}</legend>
             <label class="field">Input<input type="number" min="0" step="0.001" bind:value={p.input} required={needed || p.output != null} /></label>
             <label class="field">Output<input type="number" min="0" step="0.001" bind:value={p.output} required={needed || p.input != null} /></label>
-            {#if m === models?.model}<small>from the provider's price list; cache reads count at the full input price</small>{/if}
+            {#if prefilled.includes(m)}<small>filled from the price list of this release; check it against your provider</small>
+            {:else if m === models?.model}<small>from the provider's price list; cache reads count at the full input price</small>{/if}
           </fieldset>
         {/each}
         <div class="add-price">

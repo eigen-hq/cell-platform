@@ -63,7 +63,7 @@ func (s *Server) affectsNow(ctx context.Context, targets ...string) error {
 	if !ok {
 		return errorf(http.StatusServiceUnavailable, "no action record to name %v in", targets)
 	}
-	// What the call did stays recorded even if its caller left (E-171).
+	// What the call did stays recorded even if its caller left (E-184).
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err := s.Actions.AddTargets(ctx, n.id, targets); err != nil {

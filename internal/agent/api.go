@@ -25,11 +25,11 @@ const StepHeader = "X-Cell-Step"
 
 // CallHeader names a tool call by its place in the task's transcript, so
 // the API runs a change once though the agent restarts (internal/api.
-// CallHeader, E-171).
+// CallHeader, E-184).
 const CallHeader = "X-Cell-Call"
 
 // AttemptHeader carries the claim the agent runs a task under
-// (internal/api.AttemptHeader, E-171).
+// (internal/api.AttemptHeader, E-184).
 const AttemptHeader = "X-Cell-Attempt"
 
 type callKey struct{}

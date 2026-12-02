@@ -21,7 +21,7 @@ type Transcripts interface {
 }
 
 // appending orders a transcript post after or before a claim that takes
-// its task up again (E-171): a post of the run's older process either lands
+// its task up again (E-184): a post of the run's older process either lands
 // before the claim answers or reads the new attempt and is refused.
 // ponytail: one lock for all tasks and one API replica (like asking); a
 // Postgres advisory lock per task when the API runs more than one.
@@ -173,6 +173,7 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if err := s.recordUsage(r.Context(), key, req); err != nil {
 		return err
 	}
+	s.warnLater(r.Context())
 	if t.Status.Phase != cellv1.RunRunning {
 		return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
 	}

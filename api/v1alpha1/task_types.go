@@ -79,11 +79,11 @@ type TaskStatus struct {
 	Steps []TaskStep `json:"steps,omitempty"`
 	// From is the position in the task's transcript where the current run
 	// starts: an agent that restarts takes the run up again from there
-	// (E-171).
+	// (E-184).
 	// +kubebuilder:validation:Minimum=0
 	From *int32 `json:"from,omitempty"`
 	// Attempts counts how often an agent took a run of the task up again
-	// after it restarted (E-171), over the task's life.
+	// after it restarted (E-184), over the task's life.
 	Attempts int32 `json:"attempts,omitempty"`
 	// Result is the agent's answer: the cause it found and what it
 	// proposed, or why it could not. With an Answer it is the answer as
@@ -182,6 +182,30 @@ type TaskAnswer struct {
 	// components (E-126).
 	// +kubebuilder:validation:MaxItems=6
 	Blocks []TaskBlock `json:"blocks,omitempty"`
+	// Affected, Healthy and Unchecked are the scope of the answer: what
+	// the problem touches, what the agent checked and found healthy, and
+	// what it did not check (E-173).
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=200
+	Affected []string `json:"affected,omitempty"`
+	// +kubebuilder:validation:MaxItems=8
+	Healthy []TaskChecked `json:"healthy,omitempty"`
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=200
+	Unchecked []string `json:"unchecked,omitempty"`
+}
+
+// TaskChecked is one thing the agent checked and found healthy, with the
+// steps of the task whose results show it.
+type TaskChecked struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=200
+	What string `json:"what"`
+	// +kubebuilder:validation:MaxItems=20
+	// +kubebuilder:validation:items:Minimum=1
+	Steps []int32 `json:"steps,omitempty"`
 }
 
 // TaskBlock is one component of the answer in the A2UI shape: an id, the
@@ -268,7 +292,7 @@ type TaskStep struct {
 	// serves the call.
 	Code int32 `json:"code,omitempty"`
 	// Key names a change call within the run's transcript, so the API
-	// refuses to run it twice when the agent restarts (E-171).
+	// refuses to run it twice when the agent restarts (E-184).
 	// +kubebuilder:validation:MaxLength=64
 	Key string `json:"key,omitempty"`
 }

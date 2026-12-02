@@ -34,17 +34,17 @@ const TaskHeader = "X-Cell-Task"
 const StepHeader = "X-Cell-Step"
 
 // CallHeader names an agent's change call by its place in the task's
-// transcript (E-171): the API records it with the step and refuses the
+// transcript (E-184): the API records it with the step and refuses the
 // same name again, so an agent that restarts does not change twice.
 const CallHeader = "X-Cell-Call"
 
 // AttemptHeader carries the claim an agent process runs a task under
-// (E-171): once a restarted process takes the run up again, the calls of
+// (E-184): once a restarted process takes the run up again, the calls of
 // the one before are refused.
 const AttemptHeader = "X-Cell-Attempt"
 
 // superseded refuses a call of an agent process whose run its restarted
-// successor took up again (E-171).
+// successor took up again (E-184).
 func superseded(r *http.Request, t *cellv1.Task) error {
 	if t.Status.From != nil && r.Header.Get(AttemptHeader) != strconv.Itoa(int(t.Status.Attempts)) {
 		return errorf(http.StatusConflict, "task %s was taken up again by a newer run of its agent", t.Name)
@@ -53,7 +53,7 @@ func superseded(r *http.Request, t *cellv1.Task) error {
 }
 
 // maxResumes is how often an agent takes a run up again after it
-// restarted, before the run fails (E-171).
+// restarted, before the run fails (E-184).
 const maxResumes = 3
 
 const maxSteps = cellv1.MaxSteps
@@ -81,13 +81,13 @@ type taskRef struct {
 	Effort    string
 	// At is when the step was recorded, to the second as it is stored.
 	At time.Time
-	// Key names the step's call in the run (E-171); Ran says how the call
+	// Key names the step's call in the run (E-184); Ran says how the call
 	// of that key already ran, for an app tool that may only read.
 	Key, Ran string
 }
 
 // callAnnotation names, on a child task, the key of the call that asked for
-// it, so that call, run again after a restart, finds it (E-171).
+// it, so that call, run again after a restart, finds it (E-184).
 var callAnnotation = cellv1.GroupVersion.Group + "/call"
 
 // taskOf is the task the request's agent works in (zero for people).
@@ -245,7 +245,7 @@ type taskView struct {
 	Stopped *stopView  `json:"stopped"`
 	Steps   []stepView `json:"steps"`
 	// Attempt is how often the run was taken up again; its agent sends it
-	// back in AttemptHeader (E-171).
+	// back in AttemptHeader (E-184).
 	Attempt int32 `json:"attempt"`
 	// Changes the agent proposed in the task (only for a single task).
 	Changes []string `json:"changes,omitempty"`
@@ -436,7 +436,7 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 }
 
 // claimTask gives a pending task to the calling agent, or the task it
-// ran when it restarted back to it (E-171).
+// ran when it restarted back to it (E-184).
 func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	if c.Role != RoleAgent {
 		return errorf(http.StatusForbidden, "tasks are for agents; you are %s", c.Role)
@@ -446,7 +446,7 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		return err
 	}
 	// A run is taken up again only by name of the attempt the agent saw: a
-	// claim of a task another process just claimed is refused (E-171).
+	// claim of a task another process just claimed is refused (E-184).
 	resume := r.URL.Query().Has("resume")
 	switch {
 	case resume && (t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username):
@@ -536,7 +536,7 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 }
 
 // claimView is the claimed task with the notes it reads (E-105) and where
-// its run starts in the transcript (E-171).
+// its run starts in the transcript (E-184).
 type claimView struct {
 	taskView
 	Notes []store.Note `json:"notes"`
@@ -653,6 +653,23 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		return nil
 	}
 	bad := func(format string, args ...any) error { return errorf(http.StatusBadRequest, format, args...) }
+	steps := func(what string, ns []int32) error {
+		if len(ns) > 20 {
+			return bad("%s names more than 20 steps", what)
+		}
+		for _, n := range ns {
+			if n < 1 || int(n) > len(t.Status.Steps) {
+				return bad("%s names step %d; the task has steps 1 to %d", what, n, len(t.Status.Steps))
+			}
+		}
+		return nil
+	}
+	item := func(what, v string) error {
+		if strings.TrimSpace(v) == "" {
+			return bad("%s needs text", what)
+		}
+		return long(what, v, 200)
+	}
 	if strings.TrimSpace(a.Summary) == "" {
 		return bad("the answer needs a summary")
 	}
@@ -677,13 +694,30 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		default:
 			return bad("finding %d: status must be confirmed, suspected or ruledOut", i+1)
 		}
-		if len(f.Steps) > 20 {
-			return bad("finding %d names more than 20 steps", i+1)
+		if err := steps(fmt.Sprintf("finding %d", i+1), f.Steps); err != nil {
+			return err
 		}
-		for _, n := range f.Steps {
-			if n < 1 || int(n) > len(t.Status.Steps) {
-				return bad("finding %d names step %d; the task has steps 1 to %d", i+1, n, len(t.Status.Steps))
-			}
+	}
+	if len(a.Affected) > 8 || len(a.Healthy) > 8 || len(a.Unchecked) > 8 {
+		return bad("an answer lists at most 8 affected, 8 healthy and 8 unchecked items")
+	}
+	for i, v := range a.Affected {
+		if err := item(fmt.Sprintf("affected item %d", i+1), v); err != nil {
+			return err
+		}
+	}
+	for i, h := range a.Healthy {
+		what := fmt.Sprintf("healthy item %d", i+1)
+		if err := item(what, h.What); err != nil {
+			return err
+		}
+		if err := steps(what, h.Steps); err != nil {
+			return err
+		}
+	}
+	for i, v := range a.Unchecked {
+		if err := item(fmt.Sprintf("unchecked item %d", i+1), v); err != nil {
+			return err
 		}
 	}
 	recommended, changes := 0, 0
@@ -783,18 +817,7 @@ func render(a *cellv1.TaskAnswer) string {
 		b.WriteString("\n\nFound:")
 	}
 	for _, f := range a.Findings {
-		fmt.Fprintf(&b, "\n- [%s] %s", f.Status, f.Claim)
-		if len(f.Steps) > 0 {
-			steps := make([]string, len(f.Steps))
-			for i, n := range f.Steps {
-				steps[i] = strconv.Itoa(int(n))
-			}
-			label := " (steps "
-			if len(steps) == 1 {
-				label = " (step "
-			}
-			b.WriteString(label + strings.Join(steps, ", ") + ")")
-		}
+		fmt.Fprintf(&b, "\n- [%s] %s%s", f.Status, f.Claim, stepsText(f.Steps))
 	}
 	renderBlocks(&b, a.Blocks)
 	if len(a.Options) > 0 {
@@ -815,7 +838,36 @@ func render(a *cellv1.TaskAnswer) string {
 	if rc := a.Receipt; rc != nil {
 		fmt.Fprintf(&b, "\n\nReceipt for change %s: %s", rc.Change, rc.Outcome)
 	}
+	// The scope comes last: a long one must not cut the options off the result.
+	healthy := make([]string, len(a.Healthy))
+	for i, h := range a.Healthy {
+		healthy[i] = h.What + stepsText(h.Steps)
+	}
+	for _, l := range []struct {
+		title string
+		items []string
+	}{{"Affected", a.Affected}, {"Checked and healthy", healthy}, {"Not checked", a.Unchecked}} {
+		if len(l.items) > 0 {
+			b.WriteString("\n\n" + l.title + ":\n- " + strings.Join(l.items, "\n- "))
+		}
+	}
 	return b.String()
+}
+
+// stepsText names the steps that show a claim, as " (steps 1, 3)".
+func stepsText(ns []int32) string {
+	if len(ns) == 0 {
+		return ""
+	}
+	steps := make([]string, len(ns))
+	for i, n := range ns {
+		steps[i] = strconv.Itoa(int(n))
+	}
+	label := " (steps "
+	if len(steps) == 1 {
+		label = " (step "
+	}
+	return label + strings.Join(steps, ", ") + ")"
 }
 
 type replyRequest struct {

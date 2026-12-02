@@ -15,13 +15,17 @@
 # CELL_VERSION picks a release (default: the latest), for example
 # ... | CELL_VERSION=v0.2.0 bash. Other settings (CELL_*, NO_COLOR) pass
 # through to deploy/install.sh the same way. The release lands in /opt/cell; settings
-# and data live elsewhere, so an update only replaces that folder.
+# and data live elsewhere, so an update only replaces that folder. The
+# release before waits in /opt/cell.old until the new one is healthy and
+# goes back in when it is not (E-180).
 set -euo pipefail
 # Read as a whole before running: a download cut short runs nothing.
 {
 cell_get() {
 repo=${CELL_REPO:-eigen-hq/cell-platform}
 dir=/opt/cell
+log=/var/log/cell-install.log
+settings=/etc/cell/install.env
 fail() { printf '\n  error: %s\n\n' "$*" >&2; exit 1; }
 
 # The key that signs the releases (deploy/release-signers, E-65). Every
@@ -71,11 +75,77 @@ release() {
   rm -rf "$dl"
 }
 
+# update puts the release in $new in $dir and runs its installer, which ends
+# well only once the cell is healthy. Until then the release before waits in
+# $dir.old; when the new one fails, it goes back in and its installer runs
+# again (E-180).
+update() {
+  local rc=0 back
+  # $dir is never gone for good: a failed step brings the release before back.
+  trap 'rm -rf "$new" "$new.gone"; [ -d "$dir" ] || [ ! -d "$dir.old" ] || mv "$dir.old" "$dir"' EXIT
+  # An update that did not finish left the release before it in $dir.old:
+  # that stays the way back, the unfinished one goes.
+  if [ -d "$dir.old" ]; then
+    [ ! -d "$dir" ] || mv "$dir" "$new.gone"
+    # Going back to it by hand: with the settings it ran with, kept in $dir.old
+    # until it is healthy.
+    [ "$(cat "$dir.old/VERSION" 2>/dev/null)" != "$version" ] || [ ! -f "$dir.old/.install.env" ] ||
+      cp -p "$dir.old/.install.env" "$settings"
+  elif [ -d "$dir" ]; then
+    mv "$dir" "$dir.old"
+    # The installer's saved settings go back with it.
+    [ ! -f "$settings" ] || cp -p "$settings" "$dir.old/.install.env"
+  fi
+  mv "$new" "$dir"
+  rm -rf "$new.gone"
+  # A closed SSH session or output pipe must not stop this script before it
+  # can go back: HUP is ignored, PIPE only caught (the installer keeps its own).
+  trap '' HUP
+  trap : PIPE
+  run_install || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    rm -rf "$dir.old"
+    exit 0
+  fi
+  # Stopped by a person (Ctrl-C, or the pkill the lock's error names): no
+  # failure, the next run goes on from $dir.old. A first install, or a rerun
+  # of the same release, has no other way back.
+  case $rc in 130 | 143) exit "$rc" ;; esac
+  back=$(cat "$dir.old/VERSION" 2>/dev/null) || back="the release before"
+  [ -d "$dir.old" ] && [ "$back" != "$version" ] || exit "$rc"
+  say "the update to $version failed: going back to $back"
+  # Output that went away (a closed SSH session) would stop the installer at
+  # its first line; its log gets everything anyway.
+  if ! { printf '\n' 2>/dev/null && printf '\n' >&2 2>/dev/null; }; then exec >/dev/null 2>&1; fi
+  mv "$dir" "$new"
+  mv "$dir.old" "$dir"
+  rm -rf "$new"
+  # It runs as a plain update, with the settings it ran with, not this run's
+  # (a rejected backup target, say).
+  [ ! -f "$dir/.install.env" ] || mv "$dir/.install.env" "$settings"
+  (unset "${!CELL_@}"; run_install) || {
+    say "error: the update to $version failed, and going back to $back failed too; $dir holds $back (log: $log)"
+    exit 1
+  }
+  say "error: the update to $version failed; the cell runs $back again (log: $log)"
+  exit 1
+}
+
+# Piped into bash, stdin is this script: the installer asks on the terminal,
+# when this is its foreground job.
+run_install() { if on_terminal; then "$dir/deploy/install.sh" </dev/tty; else "$dir/deploy/install.sh"; fi; }
+# say tells the terminal, while it is there, and the installer's log, which is
+# root's own file, never a link (as the installer checks).
+say() {
+  printf '\n  %s\n\n' "$*" >&2 2>/dev/null || true
+  [ -L "$log" ] || printf '%s get.sh: %s\n' "$(date -u +%FT%TZ)" "$*" 2>/dev/null >>"$log" || true
+}
+
 [ "$(id -u)" -eq 0 ] || fail "run as root"
 for c in curl tar flock; do command -v "$c" >/dev/null || fail "$c is missing (apt-get install $c)"; done
 [ ! -d "$dir/.git" ] || fail "$dir is a git clone: run deploy/install.sh there"
 # One run at a time, from before the release in $dir is replaced to the end
-# of the installer, which keeps this lock (fd 8).
+# of the installer and of going back; the installer keeps this lock (fd 8).
 exec 8>/run/cell-install.lock
 flock -n 8 || fail "another installation is running: follow it with sudo tail -f /var/log/cell-install.log, or stop it with sudo pkill -f 'deploy/(install|bootstrap).sh' and run again"
 
@@ -94,16 +164,7 @@ trap 'rm -rf "$new" "$dl"' EXIT
 release "$version" "$dl" "$new"
 echo "$version" >"$new/VERSION"
 chmod 755 "$new"
-rm -rf "$dir.old"
-[ ! -d "$dir" ] || mv "$dir" "$dir.old"
-mv "$new" "$dir"
-rm -rf "$dir.old"
-trap - EXIT
-
-# Piped into bash, stdin is this script: the installer asks on the terminal,
-# when this is its foreground job.
-if on_terminal; then exec "$dir/deploy/install.sh" </dev/tty; fi
-exec "$dir/deploy/install.sh"
+update
 }
 
 # on_terminal: this is the terminal's foreground job (in the background,

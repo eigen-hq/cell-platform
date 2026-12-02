@@ -157,7 +157,7 @@ func TestRemoteAgents(t *testing.T) {
 		t.Fatalf("slow send: %d %v", code, body)
 	}
 	// The same send again, after the agent restarts, names the run to read
-	// instead of starting the work twice (E-171).
+	// instead of starting the work twice (E-184).
 	h.call = "5"
 	for i, want := range []int{200, 409} {
 		code, body := h.do("POST", "/v0/remote-agents/peer/messages", "agent", map[string]any{"text": "slow"})

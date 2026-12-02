@@ -23,6 +23,7 @@ export type Cell = {
   models: S["Models"];
   modelsUsage: S["ModelsUsage"];
   modelsBudget: S["ModelsBudgetView"];
+  modelPrices: S["ModelPriceList"];
   backupTarget: S["BackupTarget"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
@@ -141,7 +142,7 @@ export function cell(now: number, domain: string): Cell {
       risk: "medium",
       reason: "An ask wanted Memos open to everyone without sign-in.",
       patch: { access: { auth: { mode: "none" } } },
-      approval: { required: true, decision: "Rejected", by: "anna", at: at(3 * DAY - 20 * MIN) },
+      approval: { required: true, decision: "Rejected", by: "anna", at: at(3 * DAY - 20 * MIN), reason: "Memos holds private notes: it stays behind sign-in." },
       startedAt: null,
     }),
     change("vaultwarden-update-0e4b", "vaultwarden", "update", "RolledBack", 5 * DAY, {
@@ -254,6 +255,9 @@ export function cell(now: number, domain: string): Cell {
           { claim: "The last update is not the cause: the restarts began two days after it.", status: "ruledOut", steps: [3] },
           { claim: "A user uploaded a few thousand photos on Monday, which the previews are still working through.", status: "suspected" },
         ],
+        affected: ["Nextcloud", "Previews of new photos"],
+        healthy: [{ what: "Machine m2, with 9 GiB of memory free", steps: [6] }, { what: "The other apps on m2" }],
+        unchecked: ["The sync clients on people's phones"],
         options: [
           { title: "Raise the memory limit to 1 GiB", why: "Covers the measured peak of 700 MiB with room to spare. m2 has 9 GiB free. Rolls back by itself if the health check fails.", change: "nextcloud-memory-7k2p", recommended: true },
           { title: "Make previews at night only", why: "Keeps the limit, but people see no previews of new files until the next morning." },
@@ -493,12 +497,20 @@ export function cell(now: number, domain: string): Cell {
     },
     models: { configured: true, provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", tokensPerHour: 2_000_000 },
     modelsUsage: { accounts: [{ account: "ops", inputTokens: 412_300, outputTokens: 38_900 }, { account: "packer", inputTokens: 96_100, outputTokens: 21_400 }] },
+    modelPrices: {
+      source: "https://github.com/BerriAI/litellm",
+      commit: "07cea9e2d4a1ef5b7bd9c981be824a7133718280",
+      prices: {
+        anthropic: { "claude-opus-5-5": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 }, "claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 } },
+        openai: { "gpt-4o": { input: 2.5, output: 10, cacheRead: 1.25 } },
+      },
+    },
     modelsBudget: {
       currency: "USD",
       monthly: 200,
       agents: { ops: 120, packer: 40 },
       prices: { "claude-opus-5-5": { input: 5, output: 25 } },
-      spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [] },
+      spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [], nearly: false, agentsNearly: ["packer"] },
     },
     backupTarget: {
       configured: true,

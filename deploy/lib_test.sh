@@ -486,6 +486,88 @@ for v in v0.2.6 v0.2.05 v00.2.5 v0.2.5-rc1 v0.2.5.1 v0.10.0 v1.0.0; do
 done
 unset -f curl fail
 
+# get.sh's update (E-180), with fake releases in $upd: release <dir> <version>
+# <exit> [command] makes one whose installer notes its run in $upd/runs, runs
+# the command and ends so.
+source <(sed -n '/^say()/,/^}/p; /^run_install()/p; /^update()/,/^}/p' "$here/../get.sh")
+on_terminal() { false; }
+upd=$(mktemp -d)
+settings=$upd/install.env
+release() {
+  mkdir -p "$1/deploy"
+  echo "$2" >"$1/VERSION"
+  printf '#!/usr/bin/env bash\necho %s >>"%s/runs"\n%s\nexit %s\n' "$2" "$upd" "${4:-}" "$3" >"$1/deploy/install.sh"
+  chmod +x "$1/deploy/install.sh"
+}
+# updates <version> <exit> [command] runs update to a new release as get.sh does and
+# prints "<exit>:<release in cell>:<installer runs>:<what is left>".
+updates() {
+  local rc
+  : >"$upd/runs"
+  new=$(mktemp -d "$upd/cell.XXXXXX")
+  release "$new" "$1" "$2" "${3:-}"
+  set +e
+  (set -e; dir=$upd/cell log=$upd/log version=$1; update) >"$upd/out" 2>&1
+  rc=$?
+  set -e
+  echo "$rc:$(cat "$upd/cell/VERSION"):$(paste -sd, "$upd/runs"):$(cd "$upd" && ls -d cell* | paste -sd, -)"
+}
+release "$upd/cell" v1 0
+check "a healthy update keeps no release before it" "0:v2:v2:cell" "$(updates v2 0)"
+check "a failed update goes back and installs the release before again" "1:v2:v3,v2:cell" "$(updates v3 1)"
+check "a failed update says where it went" "1:1:1" "$(grep -c 'the update to v3 failed: going back to v2' "$upd/out"):$(grep -c 'the cell runs v2 again' "$upd/out"):$(grep -c 'the cell runs v2 again' "$upd/log")"
+release "$upd/cell" v2 1
+check "going back that fails keeps the release before" "1:v2:v3,v2:cell" "$(updates v3 1)"
+check "going back that fails says so" 1 "$(grep -c 'going back to v2 failed too' "$upd/out")"
+rm -rf "$upd/cell"
+check "a failed first install stays, with the installer's exit" "3:v1:v1:cell" "$(updates v1 3)"
+release "$upd/cell" v1 0
+check "a failed rerun of the same release does not go back to itself" "1:v1:v1:cell,cell.old" "$(updates v1 1)"
+rm -rf "$upd"/cell*
+release "$upd/cell.old" v1 0
+release "$upd/cell" v2 1
+check "after an update that did not finish, its release before is the way back" "1:v1:v3,v1:cell" "$(updates v3 1)"
+release "$upd/cell.old" v1 0
+release "$upd/cell" v2 1
+check "an update that did not finish, run again, goes back on failure too" "1:v1:v2,v1:cell" "$(updates v2 1)"
+release "$upd/cell.old" v1 0
+release "$upd/cell" v2 1
+check "an update that did not finish, run again, can come up" "0:v2:v2:cell" "$(updates v2 0)"
+set +e
+(set -e; dir=$upd/cell log=$upd/log version=v3 new=$upd/missing; update) >"$upd/out" 2>&1
+rc=$?
+set -e
+check "a failed swap leaves the release that ran" "1:v2:cell" "$rc:$(cat "$upd/cell/VERSION"):$(cd "$upd" && ls -d cell* | paste -sd, -)"
+check "a stopped installer (pkill) is no failure to go back from" "143:v3:v3:cell,cell.old" "$(updates v3 143)"
+rm -rf "$upd"/cell*
+release "$upd/cell" v1 0 "echo its first line; echo reached >$upd/seen"
+: >"$upd/runs"
+new=$(mktemp -d "$upd/cell.XXXXXX")
+release "$new" v2 1
+set +e
+(set -e; dir=$upd/cell log=$upd/log version=v2; sleep 1; update) 2>&1 | (exec true)
+set -e
+check "a closed output pipe stops neither going back nor its installer" "v1:v2,v1:reached" "$(cat "$upd/cell/VERSION"):$(paste -sd, "$upd/runs"):$(cat "$upd/seen")"
+: >"$upd/target"
+ln -sf "$upd/target" "$upd/log"
+updates v3 1 >/dev/null
+check "going back writes no log through a link" "" "$(cat "$upd/target")"
+rm -rf "$upd"/cell*
+echo CELL_DOMAIN=a >"$settings"
+release "$upd/cell" v1 0 "echo \"\${CELL_BACKUP_S3_ENDPOINT:-none} \$(cat $settings)\" >$upd/seen"
+check "an update with new settings that fails goes back" "1:v1:v2,v1:cell" "$(export CELL_BACKUP_S3_ENDPOINT=https://rejected; updates v2 1 "echo CELL_DOMAIN=b >$settings")"
+check "going back runs with the settings the release before ran with" "none CELL_DOMAIN=a" "$(cat "$upd/seen")"
+check "going back leaves no copy of the settings in the release" no "$([ -e "$upd/cell/.install.env" ] && echo yes || echo no)"
+rm -rf "$upd"/cell*
+release "$upd/cell.old" v1 0
+echo CELL_DOMAIN=a >"$upd/cell.old/.install.env"
+release "$upd/cell" v2 1
+echo CELL_DOMAIN=b >"$settings"
+check "the release before, installed by hand after an update that did not finish, comes back" "0:v1:v1:cell" "$(updates v1 0 "cat $settings >$upd/seen")"
+check "it comes back with the settings it ran with" CELL_DOMAIN=a "$(cat "$upd/seen")"
+rm -rf "$upd"
+unset -f on_terminal release say run_install update
+
 # A target named again on a live cell goes through the operator (E-69).
 # The fake cell's backup-target: one file per key in $tmp/bt.
 kubectl() {

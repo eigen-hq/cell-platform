@@ -142,6 +142,17 @@ spec:
                   what it understood, what it found with the steps that show it, and
                   the options with the one it recommends.
                 properties:
+                  affected:
+                    description: |-
+                      Affected, Healthy and Unchecked are the scope of the answer: what
+                      the problem touches, what the agent checked and found healthy, and
+                      what it did not check (E-173).
+                    items:
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                    maxItems: 8
+                    type: array
                   blocks:
                     description: |-
                       Blocks show readings of the task's steps with the console's own
@@ -227,6 +238,28 @@ spec:
                       type: object
                     maxItems: 12
                     type: array
+                  healthy:
+                    items:
+                      description: |-
+                        TaskChecked is one thing the agent checked and found healthy, with the
+                        steps of the task whose results show it.
+                      properties:
+                        steps:
+                          items:
+                            format: int32
+                            minimum: 1
+                            type: integer
+                          maxItems: 20
+                          type: array
+                        what:
+                          maxLength: 200
+                          minLength: 1
+                          type: string
+                      required:
+                      - what
+                      type: object
+                    maxItems: 8
+                    type: array
                   options:
                     items:
                       description: |-
@@ -276,6 +309,13 @@ spec:
                     maxLength: 2000
                     minLength: 1
                     type: string
+                  unchecked:
+                    items:
+                      maxLength: 200
+                      minLength: 1
+                      type: string
+                    maxItems: 8
+                    type: array
                   understood:
                     description: Understood is what the agent took the task to be.
                     maxLength: 1000
@@ -288,7 +328,7 @@ spec:
               attempts:
                 description: |-
                   Attempts counts how often an agent took a run of the task up again
-                  after it restarted (E-171), over the task's life.
+                  after it restarted (E-184), over the task's life.
                 format: int32
                 type: integer
               finishedAt:
@@ -298,7 +338,7 @@ spec:
                 description: |-
                   From is the position in the task's transcript where the current run
                   starts: an agent that restarts takes the run up again from there
-                  (E-171).
+                  (E-184).
                 format: int32
                 minimum: 0
                 type: integer
@@ -428,7 +468,7 @@ spec:
                     key:
                       description: |-
                         Key names a change call within the run's transcript, so the API
-                        refuses to run it twice when the agent restarts (E-171).
+                        refuses to run it twice when the agent restarts (E-184).
                       maxLength: 64
                       type: string
                   required:

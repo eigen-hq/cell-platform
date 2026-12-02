@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -83,6 +84,10 @@ type Spent struct {
 	// AgentsReached are the agents that reached their own.
 	Reached       bool     `json:"reached"`
 	AgentsReached []string `json:"agentsReached"`
+	// Nearly and AgentsNearly are the same at softShare of a budget, the
+	// ones that reached it included.
+	Nearly       bool     `json:"nearly"`
+	AgentsNearly []string `json:"agentsNearly"`
 	// unpricedOf are the unpriced models by agent.
 	unpricedOf map[string][]string
 }
@@ -96,7 +101,7 @@ type budgetView struct {
 // its answers; without one, the model the cell uses now.
 type tokens struct {
 	// Call names the model calls, so a post sent again counts once and a
-	// turn made again after a restart counts anew (E-171).
+	// turn made again after a restart counts anew (E-184).
 	Call   string `json:"call"`
 	Model  string `json:"model"`
 	Input  int64  `json:"inputTokens"`
@@ -155,6 +160,11 @@ func (s *Server) budget(ctx context.Context) (Budget, error) {
 // over tells whether spent reached a budget; cent absorbs float sums.
 func over(spent, budget float64) bool { return budget > 0 && spent+cent >= budget }
 
+// softShare is the share of a budget at which the admins are warned.
+const softShare = 0.8
+
+func nearly(spent, budget float64) bool { return budget > 0 && spent+cent >= softShare*budget }
+
 // dated is a model name with the date of its version, as providers name
 // what they served: gpt-5-2025-08-07, claude-sonnet-4-5-20250929.
 var dated = regexp.MustCompile(`^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$`)
@@ -175,7 +185,7 @@ func (b Budget) price(model string) (Price, bool) {
 // spent is what the agents spent of b this month.
 func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 	now := s.now().UTC()
-	sp := Spent{Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Agents: map[string]float64{}, Unpriced: []string{}, AgentsReached: []string{}, unpricedOf: map[string][]string{}}
+	sp := Spent{Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Agents: map[string]float64{}, Unpriced: []string{}, AgentsReached: []string{}, AgentsNearly: []string{}, unpricedOf: map[string][]string{}}
 	if s.Usage == nil {
 		return sp, nil
 	}
@@ -198,13 +208,17 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 		sp.Agents[r.Agent] += cost
 		sp.All += cost
 	}
-	sp.Reached = over(sp.All, b.Monthly)
+	sp.Reached, sp.Nearly = over(sp.All, b.Monthly), nearly(sp.All, b.Monthly)
 	for name, own := range b.Agents {
 		if over(sp.Agents[name], own) {
 			sp.AgentsReached = append(sp.AgentsReached, name)
 		}
+		if nearly(sp.Agents[name], own) {
+			sp.AgentsNearly = append(sp.AgentsNearly, name)
+		}
 	}
 	slices.Sort(sp.AgentsReached)
+	slices.Sort(sp.AgentsNearly)
 	return sp, nil
 }
 
@@ -308,5 +322,126 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err := s.Kube.Patch(r.Context(), cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
 		return err
 	}
+	// A lower budget may be at 80 percent of spend already made.
+	s.warnLater(r.Context())
 	return s.writeBudget(w, r.Context(), b)
+}
+
+// warnLater runs warnBudget beside the answer: the mail may take a while,
+// and a failed one must not fail the call; the next post tries again.
+func (s *Server) warnLater(ctx context.Context) {
+	ctx = context.WithoutCancel(ctx)
+	s.warning.Go(func() {
+		if err := s.warnBudget(ctx); err != nil {
+			s.log().Error("budget warning", "err", err)
+		}
+	})
+}
+
+// warnBudget mails the admins once per budget and month when spend reaches
+// softShare of it, through the mail server of the cell (E-82). What went out
+// is kept in the budget's ConfigMap; without a mail server or an admin with
+// an address nothing is kept, and the next call tries again.
+//
+// One call at a time (one API replica), so no mark is lost to another, and
+// at most one waits: it reads the spend of every post that came before it.
+func (s *Server) warnBudget(ctx context.Context) error {
+	if s.warnWaits.Swap(true) {
+		return nil
+	}
+	s.warnMu.Lock()
+	defer s.warnMu.Unlock()
+	s.warnWaits.Store(false)
+	b, err := s.budget(ctx)
+	if err != nil || b.Monthly == 0 && len(b.Agents) == 0 {
+		return err
+	}
+	sp, err := s.spent(ctx, b)
+	if err != nil {
+		return err
+	}
+	month := sp.Since.Format("2006-01") + "/"
+	var cm corev1.ConfigMap
+	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.Budget}, &cm); err != nil {
+		return err
+	}
+	// The budgets at 80 percent or more, with what to tell about each.
+	type due struct{ key, line string }
+	var nearBy []due
+	add := func(key, what string, spent, cap float64) {
+		if nearly(spent, cap) {
+			nearBy = append(nearBy, due{month + key, fmt.Sprintf("%s: %.2f of %.2f %s spent this month.", what, spent, cap, b.Currency)})
+		}
+	}
+	add("all", "All agents together", sp.All, b.Monthly)
+	for _, name := range slices.Sorted(maps.Keys(b.Agents)) {
+		add("agent/"+name, "The agent "+name, sp.Agents[name], b.Agents[name])
+	}
+	if len(nearBy) == 0 {
+		return nil
+	}
+	var secret corev1.Secret
+	err = s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MailSettings}, &secret)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	m, err := cell.ReadMail(secret.Data)
+	if err != nil {
+		return err
+	}
+	users, err := s.Identity.ListUsers(ctx)
+	if err != nil {
+		return err
+	}
+	send := s.Send
+	if send == nil {
+		send = func(ctx context.Context, m cell.Mail, to []string, subject, body string) error {
+			return m.Send(ctx, to, subject, body)
+		}
+	}
+	// A mark is one budget told to one admin, kept for this month only: a
+	// server that refuses one address neither keeps the others from their
+	// mail nor mails them again when the next post tries the refused one.
+	var failed []error
+	marks := []string{}
+	for _, k := range strings.Fields(cm.Data[cell.BudgetWarnedKey]) {
+		if strings.HasPrefix(k, month) {
+			marks = append(marks, k)
+		}
+	}
+	n := len(marks)
+	for _, u := range users {
+		if !u.Active || u.Email == "" || !slices.Contains(u.Groups, cell.AdminGroup) {
+			continue
+		}
+		var lines, mine []string
+		for _, d := range nearBy {
+			if k := d.key + "|" + u.Email; !slices.Contains(marks, k) {
+				lines, mine = append(lines, d.line), append(mine, k)
+			}
+		}
+		if len(lines) == 0 {
+			continue
+		}
+		body := "Agents are close to their model budget (80 percent or more):\n\n" + strings.Join(lines, "\n") +
+			"\n\nAt the budget, agent tasks wait until next month or a higher budget. Change it under Organization, Budget in the console.\n"
+		if err := send(ctx, m, []string{u.Email}, "Agents nearly used their model budget", body); err != nil {
+			failed = append(failed, fmt.Errorf("%s: %w", u.Email, err))
+			continue
+		}
+		marks = append(marks, mine...)
+	}
+	if len(marks) > n {
+		patch, err := json.Marshal(map[string]any{"data": map[string]string{cell.BudgetWarnedKey: strings.Join(marks, " ")}})
+		if err != nil {
+			return err
+		}
+		if err := s.Kube.Patch(ctx, &cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+			return err
+		}
+	}
+	return errors.Join(failed...)
 }
