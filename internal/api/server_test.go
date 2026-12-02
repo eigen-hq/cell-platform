@@ -273,7 +273,7 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 	// The harness's agent takes every task and calls every tool.
 	ops := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
 		Spec: cellv1.AgentSpec{Kinds: []string{"diagnose", "package", "ask"}, Apps: []string{"*"}, Tools: []string{"*"}}}
-	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, work, ops)...).WithInterceptorFuncs(funcs).
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, work, ops, mailboxOwners())...).WithInterceptorFuncs(funcs).
 		WithStatusSubresource(&cellv1.Task{}).Build()
 	spec, err := os.ReadFile("../../api/openapi.yaml")
 	if err != nil {

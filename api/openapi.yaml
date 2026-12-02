@@ -2648,7 +2648,7 @@ components:
         created: {type: string, format: date-time}
         used: {type: integer, description: "Bytes of mail."}
         passwords: {type: array, items: {$ref: "#/components/schemas/MailPassword"}}
-        person: {type: string, enum: [active, locked, removed], description: "removed: the person is gone, the mail is left; also when a later person took over the username."}
+        person: {type: string, enum: [active, locked, removed], description: "removed: the person is gone, the mail is left; also when a later person or a renamed account took over the username."}
     MailPassword:
       type: object
       additionalProperties: false

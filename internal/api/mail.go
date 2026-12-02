@@ -437,7 +437,11 @@ func (s *Server) inviteUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 				return mailboxError(err)
 			}
 			if j := slices.IndexFunc(list, func(m stalwart.Mailbox) bool { return m.Name == name }); j >= 0 {
-				if _, ok := owner(users[i:i+1], list[j]); !ok {
+				owners, err := s.mailboxOwners(r.Context())
+				if err != nil {
+					return err
+				}
+				if _, ok := owner(users[i:i+1], owners, list[j]); !ok {
 					return errorf(http.StatusConflict, "%s holds the mail of an earlier person of that name; remove the mailbox first", e)
 				}
 			}
