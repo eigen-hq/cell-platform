@@ -24,7 +24,7 @@
   import Spans from "../lib/ui/Spans.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import UsageChart from "../lib/ui/UsageChart.svelte";
-  import { series, spanMs, type Span, type Usage } from "../lib/usage";
+  import { roof, series, spanMs, type Span, type Usage } from "../lib/usage";
   import Composer from "./Composer.svelte";
   import ContainerPanel from "./ContainerPanel.svelte";
   import Slip from "./Slip.svelte";
@@ -127,8 +127,6 @@
       clearInterval(t);
     };
   });
-  // An app has no fixed size: its axis reaches a little past its peak.
-  const roof = (pts: { v: number }[]) => 1.15 * pts.reduce((m, p) => Math.max(m, p.v), 0) || 1;
 
   const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
   // Runs an action, then says what became of it.

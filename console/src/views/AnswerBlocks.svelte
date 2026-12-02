@@ -14,7 +14,7 @@
   import { itemPath } from "../lib/route";
   import { machineName, textOf } from "../lib/text";
   import { ago, clock24, day } from "../lib/time";
-  import { series, spanMs, spans, type Span, type Usage } from "../lib/usage";
+  import { roof, series, spanMs, spans, type Span, type Usage } from "../lib/usage";
   import ContainerCard from "../lib/ui/ContainerCard.svelte";
   import EventList from "../lib/ui/EventList.svelte";
   import Icon from "../lib/ui/Icon.svelte";
@@ -174,7 +174,6 @@
     const d = day(iso);
     return d === "Today" ? clock24(iso) : `${d}, ${clock24(iso)}`;
   }
-  const roof = (pts: { v: number }[]) => 1.15 * pts.reduce((m, p) => Math.max(m, p.v), 0) || 1;
   // A chart and a log need the width; the rest pair up.
   const wide = (b: Block) => b.component === "UsageChart" || b.component === "LogExcerpt" || (b.component === "Containers" && !b.container);
   // A block with no partner beside it takes the whole row: no hole.
