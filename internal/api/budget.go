@@ -198,7 +198,8 @@ func (b Budget) price(model string) (Price, bool) {
 		p, ok := b.Prices[m[1]]
 		return p, ok
 	}
-	return Price{}, false
+	// The open model in the cell (E-211) costs no tokens.
+	return Price{}, model == cell.OpenModel
 }
 
 // spent is what the agents spent of b this month.

@@ -3299,7 +3299,7 @@ components:
       required: [configured]
       properties:
         configured: {type: boolean, description: Agents have a model.}
-        provider: {type: string, enum: [anthropic, openai]}
+        provider: {type: string, enum: [anthropic, openai, cell]}
         baseUrl: {type: string}
         model: {type: string}
         tokensPerHour: {type: integer, format: int64, description: "Tokens each agent and app may use per hour; absent means no limit."}
@@ -3389,7 +3389,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        provider: {type: string, enum: [anthropic, openai], description: "Default: anthropic. openai means any OpenAI-compatible API (baseUrl required)."}
+        provider: {type: string, enum: [anthropic, openai, cell], description: "Default: anthropic. openai means any OpenAI-compatible API (baseUrl required). cell runs the open model qwen3-4b-instruct-2507 in the cell, without baseUrl or apiKey (E-211); agents get it once it runs."}
         baseUrl: {type: string, description: "Default for anthropic: https://api.anthropic.com. For anthropic the address without /v1 (a trailing /v1 is dropped); for openai the address the API answers under, such as https://api.openai.com/v1."}
         model: {type: string, description: "The provider's model name; default for anthropic: claude-opus-5-5."}
         apiKey: {type: string, x-credential: true, description: "Stays in the model gateway; no answer holds it. Empty keeps the key set before for the same provider and address."}
