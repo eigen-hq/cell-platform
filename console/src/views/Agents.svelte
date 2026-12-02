@@ -245,7 +245,6 @@ import Composer from "./Composer.svelte";
       pausing = "";
     }
   }
-  // A task addressed to an agent counts for it, another for the agent of its kind.
   // A task named for or taken by an agent counts for it, another for each agent of its kind.
   const count = (c: { id: string; kinds: string[] }, live: boolean) =>
     (tasks ?? []).filter((x) => {
