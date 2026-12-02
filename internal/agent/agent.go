@@ -498,7 +498,8 @@ func (a *Agent) lost(ctx context.Context, name string) bool {
 }
 
 // finish ends a task. It retries while the API is unreachable or failing,
-// to keep the answer; abandon ends the task otherwise.
+// to keep the answer; a task it cannot end stays running, and resume takes
+// it up again.
 func (a *Agent) finish(ctx context.Context, name string, ans answer) error {
 	return a.send(ctx, "/v0/tasks/"+url.PathEscape(name)+"/finish", ans, http.StatusOK, 0)
 }
