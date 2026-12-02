@@ -546,6 +546,7 @@ func TestRestoresTakeTurnsAndFailSafe(t *testing.T) {
 	}
 	completeJob(t, "app-vault", jobName("lookup", "vault-r1"),
 		`[{"id":"snap-9","tags":["backup=b9","db-server=db-x","db-backup=id-9"]}]`)
+	checked(t, "app-vault", "vault-r1")
 	eventually(t, func() error {
 		if n := replicasOf(t, "app-vault", "vault"); n != 0 {
 			return fmt.Errorf("replicas %d", n)
@@ -755,6 +756,7 @@ func TestRollbackNotBlockedByQueuedRestore(t *testing.T) {
 	restorePhase(t, "atlas-manual", cellv1.RunRunning)
 	completeJob(t, "app-atlas", jobName("lookup", "atlas-manual"),
 		`[{"id":"snap-m","tags":["backup=m","db-server=db-m","db-backup=id-m","claims=recorded","claim=files"]}]`)
+	checked(t, "app-atlas", "atlas-manual")
 	failJob(t, "app-atlas", jobName("restore", "atlas-manual"), "restic: repository unreachable")
 	restorePhase(t, "atlas-manual", cellv1.RunFailed)
 	phase(t, "atlas", cellv1.PhaseNeedsAttention)
@@ -1038,6 +1040,7 @@ func TestDeletingRunningRestoreWaits(t *testing.T) {
 	}
 	completeJob(t, "app-ledgerx", jobName("lookup", "ledgerx-r"),
 		`[{"id":"snap-l","tags":["backup=l","db-server=db-l","db-backup=id-l","claims=recorded","claim=files"]}]`)
+	checked(t, "app-ledgerx", "ledgerx-r")
 	eventually(t, func() error {
 		var rs cellv1.Restore
 		_ = k8s.Get(ctx, client.ObjectKey{Name: "ledgerx-r"}, &rs)
@@ -1201,6 +1204,7 @@ func TestReusedRunNames(t *testing.T) {
 			t.Fatal(err)
 		}
 		completeJob(t, "app-relic", jobName("lookup", "relic-again"), lookup)
+		checked(t, "app-relic", "relic-again")
 		completeJob(t, "app-relic", jobName("restore", "relic-again"), "[]")
 		recovered(t, "app-relic", "relic-again")
 		restorePhase(t, "relic-again", cellv1.RunCompleted)
@@ -1305,6 +1309,7 @@ func TestRemovalWaitsForRestore(t *testing.T) {
 	}
 	completeJob(t, "app-plume", jobName("lookup", "plume-r"),
 		`[{"id":"snap-q","tags":["backup=q","db-server=db-q","db-backup=id-q","claims=recorded","claim=files"]}]`)
+	checked(t, "app-plume", "plume-r")
 	eventually(t, func() error {
 		return k8s.Get(ctx, client.ObjectKey{Namespace: "app-plume", Name: jobName("restore", "plume-r")}, &batchv1.Job{})
 	})
@@ -2451,6 +2456,7 @@ func TestStoppedAppGetsNewBackupResources(t *testing.T) {
 	restorePhase(t, "cairn-r1", cellv1.RunRunning)
 	completeJob(t, "app-cairn", jobName("lookup", "cairn-r1"),
 		`[{"id":"snap-9","tags":["backup=b9","db-server=db-x","db-backup=id-9"]}]`)
+	checked(t, "app-cairn", "cairn-r1")
 	failJob(t, "app-cairn", jobName("restore", "cairn-r1"), "restic: repository unreachable")
 	restorePhase(t, "cairn-r1", cellv1.RunFailed)
 	phase(t, "cairn", cellv1.PhaseNeedsAttention)

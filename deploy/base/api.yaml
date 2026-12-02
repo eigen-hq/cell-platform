@@ -217,7 +217,7 @@ spec:
 # The backup target: the API reads what the operator tells about it and
 # asks for a new one with a request the operator checks (only that one
 # secret name, policy cell-api-backup-target below). The target's own
-# secret stays out of reach.
+# secret stays out of reach. It reads and sets the retention (E-174).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -226,8 +226,12 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [backup-target-status]
+    resourceNames: [backup-target-status, backup-settings]
     verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [backup-settings]
+    verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create]
@@ -281,6 +285,13 @@ apiVersion: v1
 kind: ConfigMap
 metadata:
   name: cell-budget
+  namespace: cell-system
+---
+# How long backups are kept (E-174); ships without data like cell-budget.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: backup-settings
   namespace: cell-system
 ---
 # The model provider (E-80): the API reads what the operator tells about it

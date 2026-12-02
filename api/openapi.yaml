@@ -1487,6 +1487,33 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/backup-settings:
+    get:
+      operationId: getBackupSettings
+      x-assistant: true
+      description: How long the cell keeps backups.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The settings., content: {application/json: {schema: {$ref: "#/components/schemas/BackupSettings"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    put:
+      operationId: setBackupSettings
+      description: |
+        Sets how long the cell keeps backups (admins). Older ones go for
+        good: an app's volumes with its next backups, 23 at a time, its database within
+        30 minutes, and their records with them. An app whose newest
+        completed backup is older keeps the database backup that one needs.
+        Database backups in an archive a restore retired are not pruned yet.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/BackupSettings"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The settings., content: {application/json: {schema: {$ref: "#/components/schemas/BackupSettings"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/apps/{name}/tools:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -2504,6 +2531,12 @@ components:
         message: {type: string}
         createdAt: {type: string, format: date-time}
         completedAt: {type: string, format: date-time, nullable: true}
+    BackupSettings:
+      type: object
+      additionalProperties: false
+      required: [retentionDays]
+      properties:
+        retentionDays: {type: integer, minimum: 7, maximum: 365, description: Days a backup is kept.}
     User:
       type: object
       additionalProperties: false
