@@ -36,3 +36,13 @@ export function must<T>(r: { data?: T; error?: { error: string } | unknown; resp
   const msg = (r.error as { error?: string } | undefined)?.error;
   throw new Error(msg || `The API answered HTTP ${r.response.status}.`);
 }
+
+type Proposal = components["schemas"]["TaskProposal"];
+const isProposal = (d: object): d is Proposal => "operation" in d && "credentials" in d;
+
+/** must for a setting: a person's call applies it, only an agent's comes back as a proposal (E-202). */
+export function applied<T extends object>(r: { data?: T | Proposal; error?: unknown; response: Response }): T {
+  const d = must(r);
+  if (isProposal(d)) throw new Error("The API kept the setting as a proposal instead of applying it.");
+  return d;
+}

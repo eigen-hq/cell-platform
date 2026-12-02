@@ -133,7 +133,7 @@ func TestArchiveStores(t *testing.T) {
 			t.Errorf("restore of %s reads %s, want %s", from, got, want)
 		}
 	}
-	objs := backupResources(app, &backupTarget{Password: "pw", GatewayKey: "gk"})
+	objs := backupResources(app, &backupTarget{Password: "pw", GatewayKey: "gk", KeepDays: 14})
 	creds := objs[0].(*corev1.Secret).StringData
 	if creds["CRYPT_ACCESS_KEY_ID"] != "notes.db" || creds["CRYPT_ACCESS_SECRET_KEY"] != (&backupTarget{GatewayKey: "gk"}).appSecret("notes.db") {
 		t.Errorf("credentials %v", creds)
@@ -150,6 +150,9 @@ func TestArchiveStores(t *testing.T) {
 		every, _, _ := unstructured.NestedInt64(o.(*unstructured.Unstructured).Object, "spec", "instanceSidecarConfiguration", "retentionPolicyIntervalSeconds")
 		if every <= 0 || time.Duration(every)*time.Second >= archiveConfirm {
 			t.Errorf("store %s checks its catalog every %d s, the backup waits %s", o.GetName(), every, archiveConfirm)
+		}
+		if p, _, _ := unstructured.NestedString(o.(*unstructured.Unstructured).Object, "spec", "retentionPolicy"); p != "14d" {
+			t.Errorf("store %s keeps %q", o.GetName(), p)
 		}
 	}
 }

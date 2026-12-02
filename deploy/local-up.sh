@@ -30,10 +30,19 @@ OPERATOR_IMAGE=$(build_image cell-operator operator "$root" "$CELL_NAME" api cat
 BRIDGE_IMAGE=$(build_image cell-bridge bridge "$root" "$CELL_NAME" cmd/bridge Dockerfile go.mod go.sum)
 export OPERATOR_IMAGE BRIDGE_IMAGE
 
-# Off-cell backup target: an S3 server next to the cell (rclone serve s3).
-# Its data and credentials live in .cell/ and survive cell-down, like a
+# Off-cell backup target: an S3 server next to the cell (rclone serve s3),
+# shared by all checkouts like the cell itself. Its data and credentials
+# live together in one .cell/ (the running server's, else the main
+# checkout's, which outlives worktrees) and survive cell-down, like a
 # bucket at a provider would.
-state="$root/.cell"
+if src=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' cell-backup-s3 2>/dev/null) && [ -n "$src" ]; then
+  state=$(dirname "${src#/host_mnt}") # Docker Desktop may name the host path so
+  [ -f "$state/backup.env" ] || die "the backup S3 server keeps its data in $src, but its credentials $state/backup.env are gone: remove it (docker rm -f cell-backup-s3) and run again; its old backups stay unreadable"
+elif common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+  state="$(dirname "$common")/.cell"
+else
+  state="$root/.cell"
+fi
 mkdir -p "$state/backup-s3/cell-backups"
 if [ ! -f "$state/backup.env" ]; then
   (umask 077 && printf 'CELL_BACKUP_S3_ACCESS_KEY=%s\nCELL_BACKUP_S3_SECRET_KEY=%s\nCELL_BACKUP_PASSWORD=%s\n' \

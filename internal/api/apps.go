@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -309,11 +310,18 @@ func (s *Server) getApp(w http.ResponseWriter, r *http.Request, c *Caller) error
 // before the agent proposes no more in it.
 const maxFailedChanges = 3
 
-// record writes a ChangeRequest for the caller. It never carries a
-// decision: an admin approves or rejects it in a call of its own (A-10).
-// A change pinned to an app runs on that app as it was read, or not at all.
+// proposing serializes an agent's proposals: the checks of its task's
+// changes and the new change happen as one step.
+var proposing sync.Mutex
+
+// record writes a ChangeRequest for the caller. A person decides it in a
+// call of its own, unless a policy decides it here: a person's own change
+// to their personal app (E-190), or an agent's change the operator can
+// undo (E-95, E-205). A change pinned to an app runs on that app as it was
+// read, or not at all.
 func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, spec cellv1.ChangeRequestSpec, pin ...*cellv1.App) error {
 	spec.Requester = cellv1.Requester{Kind: "Human", Name: c.Username}
+	spec.Approval = cellv1.Approval{Required: true}
 	if c.Role == RoleAgent {
 		// An agent proposes changes only for the app its task is about.
 		task := taskOf(ctx)
@@ -324,22 +332,67 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 		spec.Requester = cellv1.Requester{Kind: "Agent", Name: agentOf(ctx).Name}
 		spec.Task = task.Name
 		// The news of each change wakes the task again (E-109): a cap keeps
-		// changes that do not work from going round without end.
+		// changes that do not work from going round without end. The lock
+		// holds until the change exists, so parallel calls see each other.
+		// ponytail: one lock for one API replica; a lease if it ever scales.
+		proposing.Lock()
+		defer proposing.Unlock()
 		var changes cellv1.ChangeRequestList
 		if err := s.Kube.List(ctx, &changes); err != nil {
 			return err
 		}
-		n := 0
-		for _, cr := range changes.Items {
-			if cr.Spec.Task == task.Name && (cr.Status.Phase == cellv1.RunFailed || cr.Status.Phase == cellv1.RunRolledBack) {
+		n, open, rejected := 0, false, false
+		ended := []cellv1.RunPhase{cellv1.RunSucceeded, cellv1.RunFailed, cellv1.RunRolledBack, cellv1.RunRejected}
+		var last *cellv1.ChangeRequest
+		for i, cr := range changes.Items {
+			if f := cr.Status.FinishedAt; cr.Spec.App == spec.App && f != nil && cr.Status.Phase != cellv1.RunRejected && (last == nil || last.Status.FinishedAt.Before(f)) {
+				last = &changes.Items[i]
+			}
+			// Another task's change that applied itself may yet fail too.
+			if cr.Spec.App == spec.App && cr.Spec.Approval.By == cellv1.PolicyAutonomy && !slices.Contains(ended, cr.Status.Phase) {
+				open = true
+			}
+			if cr.Spec.Task != task.Name {
+				continue
+			}
+			switch cr.Status.Phase {
+			case cellv1.RunFailed, cellv1.RunRolledBack:
 				n++
+			case cellv1.RunRejected:
+				rejected = true
+			case cellv1.RunSucceeded:
+			default:
+				open = true
 			}
 		}
 		if n >= maxFailedChanges {
 			return errorf(http.StatusConflict, "%d changes of task %s failed or rolled back: propose no more, answer with what they showed", n, task.Name)
 		}
+		// After one failed or a person rejected one, or while one has not
+		// ended (it may yet fail), or one of the app that applied itself,
+		// a person looks at the next; so too after
+		// the app's last change applied itself and failed, whichever task
+		// proposes the next (a diagnosis of that failure would repeat it).
+		relapse := last != nil && last.Spec.Approval.By == cellv1.PolicyAutonomy &&
+			(last.Status.Phase == cellv1.RunFailed || last.Status.Phase == cellv1.RunRolledBack)
+		if n == 0 && !open && !rejected && !relapse && spec.AppliesItself() {
+			ask, err := s.asksFirst(ctx, agentOf(ctx), task.Ancestors, spec.Action)
+			if err != nil {
+				return err
+			}
+			ok, app := false, &cellv1.App{}
+			if !ask {
+				if ok, err = s.appliesItself(ctx, spec, task, app); err != nil {
+					return err
+				}
+			}
+			if ok {
+				// It runs only on the app as it was judged here.
+				spec.Approval.Decision, spec.Approval.By, spec.Approval.At = "Approved", cellv1.PolicyAutonomy, &metav1.Time{Time: s.now()}
+				pin = append(pin, app)
+			}
+		}
 	}
-	spec.Approval = cellv1.Approval{Required: true}
 	if c.Role != RoleAgent && spec.Action != "install" {
 		// A person's own change to their personal app is theirs to decide
 		// (E-190): recorded decided, by policy. The operator checks the
@@ -370,6 +423,78 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 	affects(ctx, "change/"+cr.Name)
 	writeJSON(w, http.StatusAccepted, changeForAgent(c, viewChange(cr)))
 	return nil
+}
+
+// asksFirst tells whether the agent, or one above its task (E-165), has
+// a person decide this kind of change (E-205). An agent above that is
+// gone counts as asking.
+func (s *Server) asksFirst(ctx context.Context, agent *cellv1.Agent, ancestors []string, action string) (bool, error) {
+	if slices.Contains(agent.Spec.AskFirst, action) {
+		return true, nil
+	}
+	for _, name := range ancestors {
+		var a cellv1.Agent
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &a); apierrors.IsNotFound(err) {
+			return true, nil
+		} else if err != nil {
+			return false, err
+		}
+		if slices.Contains(a.Spec.AskFirst, action) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// appliesItself tells whether an agent's change of a kind that applies
+// itself does so for this app and task: an app with backups (a personal
+// one has none, E-189, so only a restart), and a task for someone who
+// could make the change: the operator, or an active admin (E-91), not
+// through their assistant.
+func (s *Server) appliesItself(ctx context.Context, spec cellv1.ChangeRequestSpec, task taskRef, a *cellv1.App) (bool, error) {
+	if err := s.Kube.Get(ctx, client.ObjectKey{Name: spec.App}, a); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if a.Spec.Owner != "" && spec.Action != "restart" || a.NeedsPerson(spec.Patch) {
+		return false, nil
+	}
+	var pods corev1.PodList
+	if err := s.appList(ctx, &pods, "app-"+a.Name); err != nil || cellv1.RunsLatest(podSpecs(pods.Items)...) {
+		return false, err
+	}
+	if via, err := s.viaAssistant(ctx, task.Name); err != nil || via {
+		return false, err
+	}
+	requester := task.Requester
+	switch requester.Kind {
+	case "Operator":
+		return true, nil
+	case "Human":
+		groups, err := s.Identity.ListGroups(ctx)
+		if err != nil {
+			return false, identityError(err)
+		}
+		i := slices.IndexFunc(groups, func(g authentik.Group) bool { return g.Name == GroupAdmins })
+		if i < 0 || !slices.Contains(groups[i].Members, requester.Name) {
+			return false, nil
+		}
+		// A locked admin keeps their groups.
+		users, err := s.Identity.ListUsers(ctx)
+		if err != nil {
+			return false, identityError(err)
+		}
+		// A machine account in the admins is no person who could decide.
+		return slices.ContainsFunc(users, func(u authentik.User) bool { return u.Username == requester.Name && u.Active && !u.Machine }), nil
+	}
+	return false, nil
+}
+
+func podSpecs(pods []corev1.Pod) []corev1.PodSpec {
+	specs := make([]corev1.PodSpec, len(pods))
+	for i, p := range pods {
+		specs[i] = p.Spec
+	}
+	return specs
 }
 
 // changeForAgent is v as c reads it: what an agent reads reaches the model

@@ -356,6 +356,10 @@ func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw js
 		return nil, err
 	}
 	m := p.Message
+	// Its task's changes wait for a person, as for an assistant (E-205).
+	ext := *c
+	ext.Via = ViaA2A
+	c = &ext
 	if m.MessageID == "" || len(m.Parts) == 0 {
 		return nil, rpcErr(rpcInvalidParams, "a message needs a messageId and parts")
 	}

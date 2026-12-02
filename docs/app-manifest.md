@@ -83,7 +83,7 @@ spec:
 | `access.groups` | Groups of the identity service whose members may use the app; empty means all users of the cell. Needs a login (`oidc` or `proxy`); others are rejected at login |
 | `health` | `path` (default `/`) and `timeoutSeconds` (default 300), see Status. Also the deadline within which an update must become healthy. An app that passes its own check and waits only for the login proxy gets 10 minutes more (E-75) |
 | `mcp` | `path` of the MCP endpoint of the app (Streamable HTTP on `access.port`). Once the app has been healthy, the MCP gateway of the cell offers its tools, with the app name in front (`notes_memo_list_memos`), only to accounts that may use the app (`access.groups`). The status shows the internal address (`mcpEndpoint`) |
-| `backup.schedule` | `none`, `hourly`, `daily` (default), `weekly`. Apps with a database or volumes are backed up, the first time right after installation. Retention is 30 days |
+| `backup.schedule` | `none`, `hourly`, `daily` (default), `weekly`. Apps with a database or volumes are backed up, the first time right after installation. Retention is the cell's, 30 days at first (E-174) |
 | `architectures` | `amd64`, `arm64`: the CPU architectures the app's images run on. With one, the app's pods (for charts: Deployments, StatefulSets and Jobs) run only on machines of it. Empty: every machine |
 
 Not implemented yet and therefore not in the schema: backup hooks (O-10), `update` (O-09), `provisioning`, MCP server as a separate container (O-19), object storage, SMTP (E-113).

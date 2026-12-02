@@ -123,6 +123,8 @@ type agentView struct {
 	MaxTasks     int32    `json:"maxTasks,omitempty"`
 	// Model is the agent's own model; empty for the cell's (E-201).
 	Model string `json:"model,omitempty"`
+	// AskFirst are the kinds of its change that wait for a person (E-205).
+	AskFirst []string `json:"askFirst,omitempty"`
 	// Card is the agent's A2A card, for one that answers over A2A (E-145).
 	Card string `json:"card,omitempty"`
 }
@@ -145,7 +147,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request, _ *Caller) e
 }
 
 func (s *Server) rosterView(a *cellv1.Agent) agentView {
-	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model}
+	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model, AskFirst: a.Spec.AskFirst}
 	if s.A2A != nil && a.Spec.Takes("ask", "") {
 		v.Card = s.A2A.URL + "/v0/agents/" + a.Name + "/a2a/.well-known/agent-card.json"
 	}
@@ -153,14 +155,16 @@ func (s *Server) rosterView(a *cellv1.Agent) agentView {
 }
 
 // updateAgent changes what admins may change of an agent: whether it is
-// paused (E-160), its model, instructions and task limit (E-201). Kinds,
+// paused (E-160), its model, instructions and task limit (E-201), and the
+// kinds of change it asks a person for first (E-205). Kinds,
 // apps and tools of the built-in agents come with each release.
 func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	var req struct {
-		Paused       *bool   `json:"paused"`
-		Model        *string `json:"model"`
-		Instructions *string `json:"instructions"`
-		MaxTasks     *int32  `json:"maxTasks"`
+		Paused       *bool    `json:"paused"`
+		Model        *string  `json:"model"`
+		Instructions *string  `json:"instructions"`
+		MaxTasks     *int32   `json:"maxTasks"`
+		AskFirst     []string `json:"askFirst"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -175,6 +179,9 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if req.MaxTasks != nil {
 		spec["maxTasks"] = *req.MaxTasks
 	}
+	if req.AskFirst != nil {
+		spec["askFirst"] = req.AskFirst
+	}
 	if req.Model != nil {
 		// The alias names the cell's model to the gateway, not one of the
 		// provider's.
@@ -187,7 +194,7 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		}
 	}
 	if len(spec) == 0 {
-		return errorf(http.StatusBadRequest, "send paused, model, instructions or maxTasks")
+		return errorf(http.StatusBadRequest, "send paused, model, instructions, maxTasks or askFirst")
 	}
 	var a cellv1.Agent
 	if err := s.Kube.Get(r.Context(), client.ObjectKey{Name: r.PathValue("name")}, &a); apierrors.IsNotFound(err) || err == nil && !a.DeletionTimestamp.IsZero() {

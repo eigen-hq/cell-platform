@@ -310,17 +310,7 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 		if err != nil {
 			return err
 		}
-		out := string(raw)
-		if contains != "" {
-			out = filterLines(out, contains, tail)
-		}
-		if c != nil && c.Role == RoleAgent {
-			// What an agent reads reaches the model provider (E-103): a value
-			// under a name of a secret, a URL's password, a key stays back.
-			// Concern (open): a generated secret (a database password) a log
-			// prints bare still passes.
-			out, _ = cell.WithholdSecrets(out)
-		}
+		out := readLog(string(raw), contains, tail, c != nil && c.Role == RoleAgent)
 		if len(out) > 512<<10 { // the answer is as small as an unfiltered one
 			out = out[len(out)-512<<10:]
 		}
@@ -339,6 +329,27 @@ func (s *Server) appLogs(w http.ResponseWriter, r *http.Request, c *Caller) erro
 		return err
 	}
 	return s.live(ctx, w, r, stream)
+}
+
+// readLog is a log as its reader gets it: the lines that contain contains,
+// if set, and for an agent without its secrets. What an agent reads reaches
+// the model provider (E-103): a value under a name of a secret, a token, a
+// URL's password, a key stays back, withheld before the filter, as a rule may
+// need the lines around a token (curl's command above its header). So the
+// filter matches what the agent may read: one on the original lines would
+// tell, by which lines come back, what a withheld value holds (contains=
+// password=a, then password=b, ...). A word withheld with a value (Bearer)
+// finds nothing.
+// Concern (open): a generated secret (a database password) a log prints bare
+// still passes.
+func readLog(out, contains string, tail int64, agent bool) string {
+	if agent {
+		out, _ = cell.WithholdSecrets(out)
+	}
+	if contains != "" {
+		out = filterLines(out, contains, tail)
+	}
+	return out
 }
 
 // filterLines keeps the last tail lines of text that contain contains.

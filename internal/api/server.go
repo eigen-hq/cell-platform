@@ -54,6 +54,8 @@ var rank = map[string]int{RoleNone: 0, RoleViewer: 1, RoleManager: 1, RoleAudito
 var granted = map[string]map[string]bool{
 	RoleAuditor: {"GET /v0/users": true, "GET /v0/groups": true, "GET /v0/security": true, "GET /v0/login-policy": true, "GET /v0/actions": true},
 	RoleManager: {"POST /v0/changes/{name}/approve": true, "POST /v0/changes/{name}/reject": true},
+	// An agent's call to a setting is only a proposal (E-202).
+	RoleAgent: {"PUT /v0/backup-target": true, "PUT /v0/mail": true, "PUT /v0/models": true},
 }
 
 // Caller is the authenticated user of a request.
@@ -73,6 +75,10 @@ type Caller struct {
 // ViaAssistant marks a call a person's assistant makes through the MCP
 // gateway (E-141).
 const ViaAssistant = "assistant"
+
+// ViaA2A marks what an outside agent sends through A2A (E-99): its words,
+// not the person's whose token it holds.
+const ViaA2A = "a2a"
 
 // RoleOf maps identity groups to an API role: admins may do everything,
 // managers decide on their departments' changes, auditors read the record,
@@ -292,6 +298,7 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/tasks/{name}/finish", RoleAgent, s.finishTask},
 		{"POST", "/v0/tasks/{name}/reply", RoleAdmin, s.replyTask},
 		{"POST", "/v0/tasks/{name}/stop", RoleAdmin, s.stopTask},
+		{"POST", "/v0/tasks/{name}/proposal/approve", RoleAdmin, s.approveProposal},
 		{"GET", "/v0/tasks/{name}/items", RoleAgent, s.listItems},
 		{"POST", "/v0/tasks/{name}/items", RoleAgent, s.appendItems},
 		{"GET", "/v0/notes", RoleAdmin, s.listNotes},
@@ -306,6 +313,8 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/nodes/join.sh", "", s.joinScript},
 		{"GET", "/v0/backup-target", RoleViewer, s.getBackupTarget},
 		{"PUT", "/v0/backup-target", RoleAdmin, s.setBackupTarget},
+		{"GET", "/v0/backup-settings", RoleViewer, s.getBackupSettings},
+		{"PUT", "/v0/backup-settings", RoleAdmin, s.setBackupSettings},
 		{"GET", "/v0/apps/{name}/tools", RoleAgent, s.listAppTools},
 		{"POST", "/v0/apps/{name}/tools/{tool}", RoleAgent, s.callAppTool},
 		{"GET", "/v0/me/assistants", RoleNone, s.getAssistants},
@@ -396,7 +405,7 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 				r = r.WithContext(ctx)
 			}
-			if c.Role == RoleAgent && !taskFree[rt.method+" "+rt.path] {
+			if c.Role == RoleAgent && !freeOfTask(r, rt.method+" "+rt.path) {
 				ctx, err := s.inTask(r, c)
 				if err != nil {
 					s.refuse(rt, w, r, c, err)
@@ -438,11 +447,15 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 			}
 		}
+		run := rt
+		if sp, ok := proposable[rt.method+" "+rt.path]; ok && sp.check != nil && c != nil && c.Role == RoleAgent {
+			run.handle = s.propose(sp)
+		}
 		if rt.method != http.MethodGet && s.Actions != nil && !unrecorded[rt.method+" "+rt.path] {
-			s.act(rt, w, r, c)
+			s.act(run, w, r, c)
 			return
 		}
-		if err := rt.handle(w, r, c); err != nil {
+		if err := run.handle(w, r, c); err != nil {
 			s.fail(w, r, err)
 		}
 	}

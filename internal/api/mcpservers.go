@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -211,7 +212,8 @@ func (s *Server) mcpServer(ctx context.Context, name string) (*cellv1.MCPServer,
 }
 
 // listMCPTools lists all of a server's tools, or the one the query names.
-// An agent sees only those an admin marked read-only.
+// An agent sees all: it calls those an admin marked read-only and
+// proposes calls of the others (E-203).
 func (s *Server) listMCPTools(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	m, c, err := s.mcpServer(r.Context(), r.PathValue("name"))
 	if err != nil {
@@ -228,14 +230,14 @@ func (s *Server) listMCPTools(w http.ResponseWriter, r *http.Request, _ *Caller)
 		return errorf(http.StatusBadGateway, "MCP server %s listed no tools: %v", m.Name, err)
 	}
 	// A tool whose x-mcp-header MCP does not allow is left out, as MCP wants.
-	agent, only := agentOf(r.Context()) != nil, r.URL.Query().Get("tool")
+	only := r.URL.Query().Get("tool")
 	page.Tools = slices.DeleteFunc(page.Tools, func(raw json.RawMessage) bool {
 		var t mcpToolDef
 		if json.Unmarshal(raw, &t) != nil {
 			return true
 		}
 		_, err := mcpParams(t.InputSchema)
-		return err != nil || agent && !slices.Contains(m.Spec.ReadOnly, t.Name) || only != "" && t.Name != only
+		return err != nil || only != "" && t.Name != only
 	})
 	page.Tools = append([]json.RawMessage{}, page.Tools...)
 	writeJSON(w, http.StatusOK, page)
@@ -243,7 +245,8 @@ func (s *Server) listMCPTools(w http.ResponseWriter, r *http.Request, _ *Caller)
 }
 
 // callMCPTool calls one tool of a server. An agent calls only a tool an
-// admin marked read-only: the server's own marks do not count (E-95).
+// admin marked read-only: the server's own marks do not count (E-95). It
+// proposes a call of another, which a person approves (E-203).
 func (s *Server) callMCPTool(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	var body struct {
 		// Raw, so that a large number reaches the tool as it was written.
@@ -264,7 +267,20 @@ func (s *Server) callMCPTool(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		return err
 	}
 	if agentOf(r.Context()) != nil && !slices.Contains(m.Spec.ReadOnly, tool) {
-		return errorf(http.StatusForbidden, "tool %s of MCP server %s is not marked read-only, so a person calls it, not an agent", tool, m.Name)
+		args, err := json.Marshal(body.Arguments)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(mcpProposal{Server: m.Name, Tool: tool, Arguments: string(args), Endpoint: m.Spec.Endpoint})
+		if err != nil {
+			return err
+		}
+		return s.keepProposal(w, r, "callMCPTool", raw, nil)
+	}
+	// An approved call goes only to the save of the server it was proposed
+	// for, checked on the same read as the token it goes with.
+	if want, ok := r.Context().Value(mcpEndpointKey{}).(string); ok && m.Spec.Endpoint != want {
+		return errorf(http.StatusConflict, "MCP server %s was saved again after the agent proposed the call: reject it, and the agent may propose it again", m.Name)
 	}
 	res, err := mcpCall(r.Context(), m, c, "tools/call", map[string]any{"name": tool, "arguments": body.Arguments})
 	if err != nil {
@@ -376,11 +392,71 @@ func mcpCall(ctx context.Context, m *cellv1.MCPServer, c remoteCred, method stri
 			return nil, err
 		}
 	}
+	if out, ok := ctx.Value(sentKey{}).(func() error); ok {
+		if err := out(); err != nil {
+			return nil, err
+		}
+	}
 	res, refused, err = send(method, params, h)
 	if err == nil && refused != nil {
 		err = mcpRefused(m, refused)
 	}
 	return res, err
+}
+
+// mcpProposal is a call of a tool not marked read-only that an agent
+// proposes (E-203). Arguments are JSON text, so that a person sees a large
+// number with all its digits. Endpoint is the ID of the server's save it
+// was proposed for: a person approves no call to a server saved since.
+type mcpProposal struct {
+	Server    string `json:"server"`
+	Tool      string `json:"tool"`
+	Arguments string `json:"arguments"`
+	Endpoint  string `json:"endpoint"`
+}
+
+// mcpEndpointKey holds the endpoint ID an approved call must go to.
+type mcpEndpointKey struct{}
+
+// mcpApproval makes the call an approved proposal names.
+func mcpApproval(_ *Server, r *http.Request, values []byte) (*http.Request, error) {
+	var q mcpProposal
+	if err := json.Unmarshal(values, &q); err != nil {
+		return nil, fmt.Errorf("proposed MCP call: %w", err)
+	}
+	body, err := json.Marshal(map[string]json.RawMessage{"arguments": json.RawMessage(q.Arguments)})
+	if err != nil {
+		return nil, fmt.Errorf("proposed MCP call: %w", err)
+	}
+	r = r.WithContext(context.WithValue(r.Context(), mcpEndpointKey{}, q.Endpoint))
+	r.SetPathValue("name", q.Server)
+	r.SetPathValue("tool", q.Tool)
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	affects(r.Context(), "mcp-server/"+q.Server, "tool/"+q.Tool)
+	return r, nil
+}
+
+// toolAnswer bounds the part of a tool's answer an approval tells the
+// agent: a reply holds at most maxAsk characters.
+const toolAnswer = 3500
+
+// mcpDone tells the agent the tool's answer, as the tool's, not as the
+// words of the person who approved the call.
+// ponytail: cuts a longer answer; the agent reads more with a read-only tool.
+func mcpDone(_ context.Context, _ *Server, answer []byte) (string, error) {
+	var out struct {
+		IsError bool `json:"isError"`
+	}
+	_ = json.Unmarshal(answer, &out)
+	what := "the tool ran"
+	if out.IsError {
+		what = "the tool ran and reported an error"
+	}
+	a := []rune(strings.TrimSpace(string(answer)))
+	if len(a) > toolAnswer {
+		a = append(a[:toolAnswer], []rune(" [cut]")...)
+	}
+	return what + "; it answered: " + string(a), nil
 }
 
 type mcpToolDef struct {

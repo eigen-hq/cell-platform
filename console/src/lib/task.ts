@@ -170,7 +170,8 @@ export function stages(t: Task, changes: Change[]): Stage[] {
   const d = c?.approval.decision;
   const by = c?.approval.by ? ` by ${c.approval.by}` : "";
   const approval: Stage = { key: "approval", label: "Approval", state: "todo", note: "" };
-  if (d === "Approved") Object.assign(approval, { state: "done", note: `Approved${by}` });
+  if (d === "Approved" && c?.approval.by === "policy:autonomy") Object.assign(approval, { state: "done", note: "Automatic, undoable" });
+  else if (d === "Approved") Object.assign(approval, { state: "done", note: `Approved${by}` });
   else if (d === "Rejected" || c?.phase === "Rejected") Object.assign(approval, { state: "done", note: `Declined${by}` });
   else if (c && !c.approval.required) Object.assign(approval, { state: "skipped", note: "Not needed" });
   else if (c?.phase === "WaitingForApproval") Object.assign(approval, { state: "current", note: "Waiting for you" });

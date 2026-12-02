@@ -116,8 +116,9 @@ func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRe
 		why = "task " + cr.Spec.Task + " is gone"
 	case rep != nil && rep.By == cr.Spec.Approval.By && rep.Text == text:
 		// The task heard it before the change recorded that.
-	case t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending || t.Status.Phase == cellv1.RunRunning:
-		// A reply that waits for the agent is never replaced.
+	case t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending || t.Status.Phase == cellv1.RunRunning || t.Status.Approving(r.now()):
+		// A reply that waits for the agent is never replaced, nor a
+		// person's approval that runs (E-202).
 		return ctrl.Result{RequeueAfter: followWait}, nil
 	case t.Status.Stopped != nil:
 		why = "task " + t.Name + " was stopped"
@@ -172,7 +173,7 @@ func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeReques
 		}
 		paused = a.Spec.Paused
 	}
-	busy := t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending || t.Status.Phase == cellv1.RunRunning
+	busy := t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending || t.Status.Phase == cellv1.RunRunning || t.Status.Approving(r.now())
 	// A deploy's packer may ask its person on the way; the deploy shows the
 	// question and the news waits for the answer (E-187).
 	deploy := cr.Labels[cellv1.LabelDeploy] != ""

@@ -95,7 +95,7 @@
         return;
       }
       const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(app ? { app } : {}), input: input.trim(), effort } }));
-      note = { text: "Ops is on it. What it wants changed waits for your approval.", task: t.name };
+      note = { text: "Ops is on it. Restarts and updates of only version, tag, digest, title or resources can apply themselves when an admin asked; the rest waits for approval.", task: t.name };
       input = "";
     } catch (err) {
       note = { text: err instanceof Error ? err.message : String(err), bad: true };
@@ -265,10 +265,10 @@
   {:else}
     <Icon name="shield" size={13} stroke={2} />
     {reply
-      ? "Ops goes on from this conversation. Every change it proposes waits for your approval. No keys or passwords here."
+      ? "Ops goes on from this conversation. Restarts and updates of only version, tag, digest, title or resources can apply themselves for admins; the rest waits for approval. No keys or passwords here."
       : app
-      ? `Ops reads ${title ?? app}: its state, pods, logs and changes. Every change it proposes waits for your approval. No keys or passwords here.`
-      : "Ops reads the cell through the platform: apps, machines and changes. Every change it proposes waits for your approval. No keys or passwords here."}
+      ? `Ops reads ${title ?? app}: its state, pods, logs and changes. Restarts and updates of only version, tag, digest, title or resources can apply themselves for admins; the rest waits for approval. No keys or passwords here.`
+      : "Ops reads the cell through the platform: apps, machines and changes. Restarts and updates of only version, tag, digest, title or resources can apply themselves for admins; the rest waits for approval. No keys or passwords here."}
   {/if}
 </p>
 

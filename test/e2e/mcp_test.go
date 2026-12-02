@@ -126,7 +126,8 @@ func TestMCPGateway(t *testing.T) {
 
 	// An agent reaches app tools only through the API, in a task and for
 	// the person who opened it (E-143); its own token gets none of them at
-	// the gateway.
+	// the gateway. The cell's own agent would claim the same task.
+	tc.pauseAgent(t, "ops")
 	worker := tc.agentAccount(t, "e2e-tools", cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"notes"},
 		Tools: []string{"listAppTools", "callAppTool"}, Paused: true})
 	agentToken := worker.login(t, "cell-mcp")

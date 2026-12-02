@@ -78,7 +78,7 @@ test-pkg: ## One package with envtest: make test-pkg PKG=./internal/controller [
 	$(ENVTEST_ASSETS) go test -count=1 -timeout 20m -run '$(RUN)' $(PKG)
 
 e2e: console-browser ## End-to-end tests against the local cell; RUN=TestName runs one
-	go test -tags e2e -count=1 -timeout 60m -run '$(RUN)' ./test/e2e/...
+	go test -tags e2e -count=1 -timeout 90m -run '$(RUN)' ./test/e2e/...
 
 demo: cell-up ## Target demo on the local cell, step by step (docs/status.md)
 	test/demo.sh

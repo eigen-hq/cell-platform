@@ -25,8 +25,9 @@ func TestSetModels(t *testing.T) {
 	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false || field(body, "budgetReached") != "" {
 		t.Fatalf("before: %d %v", code, body)
 	}
-	if code, _ := h.do("PUT", "/v0/models", "agent", map[string]any{"apiKey": "k1"}); code != 403 {
-		t.Errorf("agent sets: %d", code)
+	// An agent only proposes it, without the key (E-202).
+	if code, _ := h.do("PUT", "/v0/models", "agent", map[string]any{"apiKey": "k1"}); code != 400 {
+		t.Errorf("agent sends the key: %d", code)
 	}
 	h.server.CheckModels = func(context.Context, cell.ModelProvider) error { return errors.New("refused the key (401)") }
 	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"apiKey": "k1"}); code != 400 {

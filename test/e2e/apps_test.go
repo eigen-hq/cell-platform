@@ -164,6 +164,14 @@ func TestReferenceApps(t *testing.T) {
 
 			admin.installed(t, ra.name, ra.timeout)
 			b = tc.browser(t)
+			// The router loads the new certificate a moment after it is issued.
+			waitFor(t, time.Minute, func() error {
+				resp, err := b.Get(base + "/")
+				if err == nil {
+					resp.Body.Close()
+				}
+				return err
+			})
 			readBody(t, tc.login(t, b, base+ra.loginPath, user, password))
 			if got := ra.whoAmI(t, b, base); got != user {
 				t.Fatalf("after reinstall: logged in as %q", got)
@@ -247,7 +255,7 @@ func isolated(t *testing.T, tc *testCell, app string) {
 				t.Errorf("helm-deployer of %s can %v: %s", app, q, out)
 			}
 		}
-		if args := kubectl(t, "-n", "flux-system", "get", "deploy", "helm-controller", "-o", "jsonpath={.spec.template.spec.containers[0].args}"); !strings.Contains(args, "--default-service-account=helm-deployer") || !strings.Contains(args, "--no-cross-namespace-refs=true") {
+		if args := kubectl(t, "-n", "flux-system", "get", "deployment", "helm-controller", "-o", "jsonpath={.spec.template.spec.containers[0].args}"); !strings.Contains(args, "--default-service-account=helm-deployer") || !strings.Contains(args, "--no-cross-namespace-refs=true") {
 			t.Errorf("helm-controller args %s", args)
 		}
 	}
