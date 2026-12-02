@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -147,9 +149,11 @@ type modelsKey struct {
 	key     []byte
 }
 
-// modelsConfig renders the gateway's configuration: every model name goes
-// to the configured model, only a known key gets through, and its tokens
-// count for its account. Without a provider the gateway serves no model.
+// modelsConfig renders the gateway's configuration: the alias and every
+// name an app asks for go to the configured model, an agent's model of its
+// own (E-201) goes by its name to the same provider; only a known key gets
+// through, and its tokens count for its account. Without a provider the
+// gateway serves no model.
 func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) ([]byte, error) {
 	keys := []any{}
 	for _, a := range accounts {
@@ -194,7 +198,17 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) (
 		}
 		// The defaults cache system prompt and messages where the provider
 		// needs it asked (Anthropic, Bedrock); the agent sends none of it (E-94).
-		models = append(models, map[string]any{"name": "*", "provider": provider, "params": params, "promptCaching": map[string]any{}})
+		// The gateway takes the first entry that matches and the key may
+		// use. An agent asks for the alias or for the model the API names
+		// for it at each call; that name goes through as it is, so a new
+		// one needs no new configuration and no reload.
+		own := maps.Clone(params)
+		delete(own, "model")
+		models = append(models,
+			map[string]any{"name": cell.ModelAlias, "provider": provider, "params": params, "promptCaching": map[string]any{}},
+			map[string]any{"name": "*", "provider": provider, "params": own, "promptCaching": map[string]any{},
+				"authorization": map[string]any{"rules": []any{map[string]any{"allow": fmt.Sprintf("apiKey.account.startsWith(%q)", cell.AgentPrefix)}}}},
+			map[string]any{"name": "*", "provider": provider, "params": params, "promptCaching": map[string]any{}})
 	}
 	return yaml.Marshal(map[string]any{
 		// Token usage per account, read by the API (GET /v0/models/usage).

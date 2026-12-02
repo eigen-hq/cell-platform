@@ -1603,10 +1603,12 @@ paths:
     parameters:
       - {$ref: "#/components/parameters/name"}
     patch:
-      operationId: pauseAgent
+      operationId: updateAgent
       description: >-
-        Pauses an agent or lets it work again (E-160). A paused agent runs no pod; its
-        tasks wait for another agent that takes them.
+        Changes what admins may change of an agent: pauses it or lets it work again
+        (E-160), and sets its model, instructions and task limit (E-201). A paused agent
+        runs no pod; its tasks wait for another agent that takes them. A change counts
+        from the agent's next task.
       requestBody:
         required: true
         content:
@@ -1614,9 +1616,16 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [paused]
+              minProperties: 1
               properties:
                 paused: {type: boolean}
+                model:
+                  type: string
+                  maxLength: 128
+                  pattern: "^[A-Za-z0-9._:/@-]*$"
+                  description: "A model of the cell's provider, such as claude-sonnet-5-5; empty for the cell's model. Under a budget it needs a price."
+                instructions: {type: string, maxLength: 8192, description: "Added to the agent's system prompt."}
+                maxTasks: {type: integer, minimum: 1, maximum: 20}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -2146,7 +2155,8 @@ components:
             For an agent's account, its Agent (E-97): the kinds of tasks it
             takes, the apps whose tasks it takes (* for all and for tasks
             about the whole cell), the tools it may call (* for all
-            operations marked x-agent) and its added instructions.
+            operations marked x-agent), its added instructions, how many
+            tasks it works on at once and its own model (E-201).
           additionalProperties: false
           required: [name, kinds, apps, tools, instructions]
           properties:
@@ -2155,6 +2165,8 @@ components:
             apps: {type: array, items: {type: string}}
             tools: {type: array, items: {type: string}}
             instructions: {type: string}
+            maxTasks: {type: integer}
+            model: {type: string, description: "None for the cell's model."}
     CatalogEntry:
       type: object
       additionalProperties: false
@@ -3089,6 +3101,7 @@ components:
         model: {type: string}
         tokensPerHour: {type: integer, format: int64, description: "Tokens each agent and app may use per hour; absent means no limit."}
         budgetReached: {type: string, description: "Only to an agent, always: why it may make no model call now, or empty (E-169)."}
+        agentModel: {type: string, description: "Only to an agent: its model of its own, which it asks the gateway for at its next call; absent for the cell's model (E-201)."}
     ModelsBudget:
       type: object
       additionalProperties: false
@@ -3244,6 +3257,7 @@ components:
         instructions: {type: string}
         paused: {type: boolean, description: "It runs no pod; its tasks wait for another agent."}
         maxTasks: {type: integer, description: "How many tasks it works on at once (E-164)."}
+        model: {type: string, description: "Its own model of the cell's provider; none for the cell's model (E-201)."}
         card: {type: string, description: "Its A2A card, when it answers over A2A."}
     RemoteAgent:
       type: object

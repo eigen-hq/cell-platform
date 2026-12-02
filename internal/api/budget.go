@@ -110,9 +110,9 @@ type tokens struct {
 
 var currency = regexp.MustCompile(`^[A-Z]{3}$`)
 
-// check refuses a budget that does not add up, or one that bounds spend
-// without a price for model, the model the cell uses.
-func (b Budget) check(model string) error {
+// check refuses a budget that does not add up, or one without a price for
+// a model an agent it bounds calls.
+func (b Budget) check(models ...string) error {
 	if !currency.MatchString(b.Currency) {
 		return fmt.Errorf("currency: a three-letter code such as USD or EUR")
 	}
@@ -134,10 +134,29 @@ func (b Budget) check(model string) error {
 			return fmt.Errorf("prices.%s: 0 or more", m)
 		}
 	}
-	if _, ok := b.Prices[model]; (b.Monthly > 0 || len(b.Agents) > 0) && model != "" && !ok {
-		return fmt.Errorf("prices: no price for model %s, which the cell uses", model)
+	for _, m := range models {
+		if _, ok := b.price(m); m != "" && !ok {
+			return fmt.Errorf("prices: no price for model %s, which the agents use", m)
+		}
 	}
 	return nil
+}
+
+// bounds says whether b bounds agent's spend: a shared bound counts every
+// agent, a cap of its own only that agent. A bounded agent's model needs a
+// price.
+func (b Budget) bounds(agent string) bool { return b.Monthly > 0 || b.Agents[agent] > 0 }
+
+// checkFor checks b against agents on cellModel: each agent it bounds needs
+// a price for the model it calls.
+func (b Budget) checkFor(agents []cellv1.Agent, cellModel string) error {
+	var used []string
+	for i := range agents {
+		if b.bounds(agents[i].Name) {
+			used = append(used, modelOf(&agents[i], cellModel))
+		}
+	}
+	return b.check(used...)
 }
 
 // budget reads the budget; a cell without one has no bound.
@@ -241,7 +260,7 @@ func (s *Server) budgetReached(ctx context.Context, agent, model string) (string
 	if b.Monthly == 0 {
 		missing = sp.unpricedOf[agent]
 	}
-	if _, ok := b.Prices[model]; !ok && !slices.Contains(missing, model) {
+	if _, ok := b.price(model); !ok && !slices.Contains(missing, model) {
 		missing = append(missing, model)
 	}
 	switch {
@@ -288,7 +307,15 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err != nil {
 		return err
 	}
-	if err := b.check(v.Model); err != nil {
+	var l cellv1.AgentList
+	if err := s.Kube.List(r.Context(), &l); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(l.Items))
+	for i := range l.Items {
+		names = append(names, l.Items[i].Name)
+	}
+	if err := b.checkFor(l.Items, v.Model); err != nil {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
 	// A cap needs an agent of the cell, else it bounds nobody; one kept as
@@ -296,14 +323,6 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	before, err := s.budget(r.Context())
 	if err != nil {
 		return err
-	}
-	var l cellv1.AgentList
-	if err := s.Kube.List(r.Context(), &l); err != nil {
-		return err
-	}
-	names := make([]string, 0, len(l.Items))
-	for _, a := range l.Items {
-		names = append(names, a.Name)
 	}
 	for name, v := range b.Agents {
 		if !slices.Contains(names, name) && before.Agents[name] != v {

@@ -160,7 +160,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.wg.Wait() // the tasks being worked on end with ctx
 	waiting := ""
 	for {
-		why, _, err := a.ready(ctx, true)
+		why, _, _, err := a.ready(ctx, true)
 		if err == nil && why != waiting {
 			if waiting = why; why != "" {
 				a.Log.Warn(why + ": tasks wait")
@@ -223,22 +223,25 @@ func poke(wake chan<- struct{}) {
 // model may be another gateway, as the scripted one of the e2e tests.
 // counts tells whether the API counts usage: one older than the agent,
 // while a cell updates, refuses it in a transcript post.
-func (a *Agent) ready(ctx context.Context, provider bool) (why string, counts bool, err error) {
+// own is the agent's model of its own, "" for the cell's (E-201).
+func (a *Agent) ready(ctx context.Context, provider bool) (why string, counts bool, own string, err error) {
 	var v struct {
 		Configured    bool    `json:"configured"`
 		BudgetReached *string `json:"budgetReached"`
+		AgentModel    string  `json:"agentModel"`
 	}
 	if err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v); err != nil {
-		return "", false, err
+		return "", false, "", err
 	}
+	own = v.AgentModel
 	counts = v.BudgetReached != nil
 	switch {
 	case provider && !v.Configured:
-		return "no model provider set (PUT /v0/models)", counts, nil
+		return "no model provider set (PUT /v0/models)", counts, own, nil
 	case counts && *v.BudgetReached != "":
-		return "budget reached: " + *v.BudgetReached, counts, nil
+		return "budget reached: " + *v.BudgetReached, counts, own, nil
 	}
-	return "", counts, nil
+	return "", counts, own, nil
 }
 
 // resume takes up again the tasks of this agent that are still running
@@ -523,6 +526,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	if err != nil {
 		return failed("tools: " + err.Error())
 	}
+	model := *a.Model
 	level := t.Effort
 	if _, ok := efforts[level]; !ok {
 		level = "high"
@@ -570,19 +574,34 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	if cuts >= 2 {
 		return failed("stopped before an answer (cut off twice in a row)")
 	}
-	for range effort.turns - made {
+	for i := range effort.turns - made {
 		// Asked before each call: the budget may run out mid-task (E-169).
 		// ponytail: each running task may spend one call past the budget;
 		// a gateway that prices calls would stop it exactly.
-		why, counts, err := a.ready(ctx, false)
+		why, counts, own, err := a.ready(ctx, false)
 		if err != nil {
 			return failed("models: " + err.Error())
+		}
+		// The gateway routes a model of the agent's own to the provider (E-201).
+		model.Name = a.Model.Name
+		if own != "" {
+			model.Name = own
 		}
 		tr.counts = counts
 		if why != "" {
 			return failed(why)
 		}
-		reply, stop, used, err := a.Model.complete(ctx, msgs, tools, level)
+		reply, stop, used, err := model.complete(ctx, msgs, tools, level)
+		// A reply, and a run taken up again after a restart, go on under the
+		// system prompt and tools of now: other notes, other instructions,
+		// another release. Claude refuses reasoning made under another one
+		// (preserved thinking), while older Claude models need a tool call's
+		// reasoning back: the first call sends it, and on a refusal the run
+		// goes on without any, which is allowed, and keeps it out.
+		var refused *statusError
+		if i == 0 && errors.As(err, &refused) && refused.Code == http.StatusBadRequest && unreason(msgs) {
+			reply, stop, used, err = model.complete(ctx, msgs, tools, level)
+		}
 		if err != nil {
 			return failed("model: " + modelError(err))
 		}
@@ -747,6 +766,15 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 	}
 	more = append(more, message{Role: "user", Name: t.Reply.By, Text: text})
 	return append(msgs, more...), 0, tr.add(ctx, more...)
+}
+
+// unreason leaves the reasoning out of msgs and tells whether there was any.
+func unreason(msgs []message) (had bool) {
+	for i := range msgs {
+		had = had || msgs[i].Reasoning != "" || msgs[i].Signature != ""
+		msgs[i].Reasoning, msgs[i].Signature = "", ""
+	}
+	return had
 }
 
 // cut tells the note of a turn cut off.

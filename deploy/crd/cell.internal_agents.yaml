@@ -84,6 +84,13 @@ spec:
                 maximum: 20
                 minimum: 1
                 type: integer
+              model:
+                description: |-
+                  Model is the model of the cell's provider the agent uses, such as
+                  claude-sonnet-5-5; empty for the cell's model (E-201).
+                maxLength: 128
+                pattern: ^[A-Za-z0-9._:/@-]+$
+                type: string
               paused:
                 description: |-
                   Paused stops the agent: its Deployment runs no pod, and its tasks

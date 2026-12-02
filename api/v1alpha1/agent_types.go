@@ -52,6 +52,11 @@ type AgentSpec struct {
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=20
 	MaxTasks int32 `json:"maxTasks,omitempty"`
+	// Model is the model of the cell's provider the agent uses, such as
+	// claude-sonnet-5-5; empty for the cell's model (E-201).
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._:/@-]+$`
+	Model string `json:"model,omitempty"`
 }
 
 // Takes tells whether the agent takes a task of this kind about app (""

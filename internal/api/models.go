@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
 	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
@@ -40,14 +41,17 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	// field, empty or not, tells it that this API counts usage.
 	reached := ""
 	if v.Configured {
-		if reached, err = s.budgetReached(r.Context(), a.Name, v.Model); err != nil {
+		if reached, err = s.budgetReached(r.Context(), a.Name, modelOf(a, v.Model)); err != nil {
 			return err
 		}
 	}
+	// Its model of its own, asked for at each call (E-201): a change counts
+	// in running tasks too, and no task asks for a model nobody names.
 	writeJSON(w, http.StatusOK, struct {
 		cell.ModelsView
 		BudgetReached string `json:"budgetReached"`
-	}{v, reached})
+		AgentModel    string `json:"agentModel,omitempty"`
+	}{v, reached, modelOf(a, "")})
 	return nil
 }
 
@@ -101,7 +105,11 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err != nil {
 		return err
 	}
-	if err := b.check(p.Model); err != nil {
+	var agents cellv1.AgentList
+	if err := s.Kube.List(r.Context(), &agents); err != nil {
+		return err
+	}
+	if err := b.checkFor(agents.Items, p.Model); err != nil {
 		return errorf(http.StatusBadRequest, "budget: %v; set its price under Budget first", err)
 	}
 	if p.Provider == cell.ProviderOpenAI && p.BaseURL == "" {
@@ -111,10 +119,6 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err != nil {
 		return err
 	}
-	// A key stays only with its provider and address: a key that follows a
-	// new address would go wherever an admin points it. The status may lag
-	// behind the settings, so the key is kept only on top of the version the
-	// status was made from.
 	// No address is Anthropic's own.
 	address := func(u string) string {
 		if u == "" && p.Provider == cell.ProviderAnthropic {
@@ -122,6 +126,23 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		}
 		return u
 	}
+	// An agent's own model is one of the provider's (E-201): another
+	// provider, or another server behind the same API, may not know it.
+	if before.Configured && (before.Provider != p.Provider || address(before.BaseURL) != address(p.BaseURL)) {
+		var own []string
+		for i := range agents.Items {
+			if modelOf(&agents.Items[i], "") != "" {
+				own = append(own, agents.Items[i].Name)
+			}
+		}
+		if len(own) > 0 {
+			return errorf(http.StatusBadRequest, "provider: agents %s use models of the current provider; give them the cell's model under Agents first", strings.Join(own, ", "))
+		}
+	}
+	// A key stays only with its provider and address: a key that follows a
+	// new address would go wherever an admin points it. The status may lag
+	// behind the settings, so the key is kept only on top of the version the
+	// status was made from.
 	keep := p.APIKey == "" && before.Provider == p.Provider && address(before.BaseURL) == address(p.BaseURL) && version != ""
 	if p.APIKey == "" && p.Provider == cell.ProviderAnthropic && (!keep || !before.Configured) {
 		return errorf(http.StatusBadRequest, "apiKey: the provider's key")

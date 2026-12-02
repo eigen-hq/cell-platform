@@ -199,11 +199,18 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET agents":
       return c.agents;
     case "PATCH agents/:name": {
-      const { paused } = body as { paused?: unknown };
-      if (typeof paused !== "boolean") throw new Refused(400, "paused: true or false");
+      const { paused, model, instructions, maxTasks } = body as { paused?: unknown; model?: unknown; instructions?: unknown; maxTasks?: unknown };
+      if ((paused ?? model ?? instructions ?? maxTasks) === undefined) throw new Refused(400, "send paused, model, instructions or maxTasks");
+      if ((paused !== undefined && typeof paused !== "boolean") || (model !== undefined && typeof model !== "string") ||
+        (instructions !== undefined && typeof instructions !== "string") || (maxTasks !== undefined && (!Number.isInteger(maxTasks) || (maxTasks as number) < 1 || (maxTasks as number) > 20)))
+        throw new Refused(400, "paused true or false, model and instructions text, maxTasks 1 to 20");
       const a = find(c.agents, b!, "agent");
-      if (paused) a.paused = true;
-      else delete a.paused;
+      if (paused === true) a.paused = true;
+      else if (paused === false) delete a.paused;
+      if (model === "") delete a.model;
+      else if (typeof model === "string") a.model = model;
+      if (typeof instructions === "string") a.instructions = instructions;
+      if (typeof maxTasks === "number") a.maxTasks = maxTasks;
       return a;
     }
     case "GET remote-agents":

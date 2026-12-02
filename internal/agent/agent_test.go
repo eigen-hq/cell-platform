@@ -952,8 +952,8 @@ func TestResume(t *testing.T) {
 		if calls.Add(1) > 1 {
 			return agenttest.Turn{}, errors.New("a second model call")
 		}
-		if err := want(conv.Turn == 1 && len(conv.Results) == 1 && strings.HasPrefix(conv.Results[0], "ERROR HTTP 409: ") &&
-			strings.Contains(conv.Results[0], "already ran as step 1 (HTTP 202)"), "turn %d, results %q", conv.Turn, conv.Results); err != nil {
+		if err := want(conv.Turn == 1 && conv.Reasoned == 1 && len(conv.Results) == 1 && strings.HasPrefix(conv.Results[0], "ERROR HTTP 409: ") &&
+			strings.Contains(conv.Results[0], "already ran as step 1 (HTTP 202)"), "turn %d, reasoned %d, results %q", conv.Turn, conv.Reasoned, conv.Results); err != nil {
 			return agenttest.Turn{}, err
 		}
 		return agenttest.Turn{Text: "Done."}, nil
@@ -1031,6 +1031,53 @@ func TestResume(t *testing.T) {
 	}
 	if got := c.transcript(t, "board-ask-2"); !slices.Equal(got[4:], []string{"function_call_output:call_a", "function_call_output:call_b"}) {
 		t.Errorf("transcript of the task that asked %q", got)
+	}
+}
+
+// A reply's run taken up again after a restart sends its reasoning back as
+// recorded; under instructions an admin edited meanwhile, Claude refuses
+// thinking made under another system prompt, and the run goes on without
+// any (E-201).
+func TestResumeAReply(t *testing.T) {
+	tk := askTask("Which version runs?")
+	from := int32(3)
+	tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, From: &from}
+	var refused atomic.Int32
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		if conv.Reasoned > 0 {
+			refused.Add(1)
+			return agenttest.Turn{}, fmt.Errorf("thinking bound to a different conversation: %w", agenttest.ErrRefused)
+		}
+		if err := want(conv.Turn == 2 && len(conv.Results) == 1 && strings.Contains(conv.System, "Answer in one line."),
+			"turn %d, results %q", conv.Turn, conv.Results); err != nil {
+			return agenttest.Turn{}, err
+		}
+		return agenttest.Turn{Text: "Port 8080."}, nil
+	}, board.DeepCopy(), tk, &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}, MaxTasks: 2, Instructions: "Answer in one line."}})
+	text := func(role, s string) item {
+		return item{Type: "message", Role: role, Parts: []part{{MediaType: "text/plain", Text: s}}}
+	}
+	// The first run answered; the reply's run called a tool and stopped.
+	var raw []json.RawMessage
+	for _, it := range []item{text("user", "Task board-ask-1: which version runs?"), {Type: "reasoning", Text: "thinking on turn 0", Signature: "sig-0"}, text("assistant", "2.0."),
+		text("user", "And its port?"), {Type: "reasoning", Text: "thinking on turn 1", Signature: "sig-1"},
+		{Type: "function_call", CallID: "call_y", Name: "getApp", Arguments: `{"name":"board"}`}} {
+		b, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b)
+	}
+	if err := c.items.Append(context.Background(), "uid-board-ask-1", 0, raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.agent.resume(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.wg.Wait()
+	if got, _ := c.task(t, "board-ask-1"); got.Status.Phase != cellv1.RunSucceeded || got.Status.Result != "Port 8080." || refused.Load() != 1 {
+		t.Errorf("task %+v, refused %d", got.Status, refused.Load())
 	}
 }
 

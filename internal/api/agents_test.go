@@ -7,10 +7,12 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
+	"github.com/eigen-hq/cell-platform/internal/cell"
 )
 
 // An agent's calls end at its Agent (E-97): it sees, claims and works in
@@ -135,5 +137,103 @@ func TestAgentRoster(t *testing.T) {
 	}
 	if code, _ := h.do("PATCH", "/v0/agents/ops", "viewer", map[string]any{"paused": true}); code != 403 {
 		t.Errorf("viewer pauses: %d", code)
+	}
+}
+
+// A cell's first provider is no switch: an agent's model set before it
+// does not hold it up (E-201).
+func TestFirstProviderWithAgentModel(t *testing.T) {
+	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
+		Data: map[string]string{cell.ModelsStatusKey: `{"configured":false,"provider":"anthropic","model":"m1"}`}}
+	packer := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "packer", UID: "packer-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"package"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: "m9"}}
+	h := newHarness(t, status, packer)
+	h.server.CheckModels = func(context.Context, cell.ModelProvider) error { return nil }
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "http://llm.test/v1", "model": "qwen3"}); code != 200 {
+		t.Errorf("first provider: %d %v", code, body)
+	}
+}
+
+// Admins change an agent's model, instructions and task limit (E-201); a
+// model needs a price while a budget bounds spend.
+func TestUpdateAgent(t *testing.T) {
+	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
+		Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","model":"m1"}`}}
+	budget := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.Budget}}
+	packer := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "packer", UID: "packer-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"package"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: "m9"}}
+	h := newHarness(t, status, budget, packer)
+	if code, _ := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{}); code != 400 {
+		t.Errorf("nothing to change: %d", code)
+	}
+	code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "m2", "instructions": "Be brief.", "maxTasks": 5})
+	if code != 200 || field(body, "model") != "m2" || field(body, "instructions") != "Be brief." || field(body, "maxTasks") != 5.0 {
+		t.Fatalf("update: %d %v", code, body)
+	}
+	var a cellv1.Agent
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "ops"}, &a); err != nil || a.Spec.Model != "m2" || a.Spec.MaxTasks != 5 || len(a.Spec.Kinds) == 0 {
+		t.Errorf("updated agent: %v %+v", err, a.Spec)
+	}
+	if code, body := h.do("GET", "/v0/whoami", "agent", nil); code != 200 || field(body, "agent", "model") != "m2" {
+		t.Errorf("whoami: %d %v", code, body)
+	}
+	// Another provider would not know the agents' models.
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "https://llm.test/v1", "model": "m1", "apiKey": "k"}); code != 400 || !strings.Contains(field(body, "error").(string), "agents ops, packer") {
+		t.Errorf("provider change with agents' models: %d %v", code, body)
+	}
+	// Nor would another server behind the same API.
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "anthropic", "baseUrl": "https://proxy.test", "model": "m1", "apiKey": "k"}); code != 400 || !strings.Contains(field(body, "error").(string), "agents ops, packer") {
+		t.Errorf("address change with agents' models: %d %v", code, body)
+	}
+	// A shared bound needs a price for every model an agent uses.
+	m1 := map[string]any{"input": 1, "output": 1}
+	if code, body := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "monthly": 10,
+		"prices": map[string]any{"m1": m1}}); code != 400 || !strings.Contains(field(body, "error").(string), "m2") {
+		t.Errorf("budget without the agent's model: %d %v", code, body)
+	}
+	// A cap of its own needs one only for the capped agent's model.
+	if code, body := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "agents": map[string]any{"ops": 5},
+		"prices": map[string]any{"m1": m1, "m2": m1}}); code != 200 {
+		t.Fatalf("budget of ops alone: %d %v", code, body)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"model": "m8"}); code != 200 {
+		t.Errorf("unpriced model of an unbounded agent: %d %v", code, body)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "m3"}); code != 400 || !strings.Contains(field(body, "error").(string), "m3") {
+		t.Errorf("unpriced model of a capped agent: %d %v", code, body)
+	}
+	if code, body := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "monthly": 10,
+		"prices": map[string]any{"m1": m1, "m2": m1}}); code != 400 || !strings.Contains(field(body, "error").(string), "m8") {
+		t.Errorf("shared bound without packer's model: %d %v", code, body)
+	}
+	// A cap of an agent on its own model needs no price for the cell's,
+	// until the agent goes back to it.
+	if code, body := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "agents": map[string]any{"packer": 5},
+		"prices": map[string]any{"m8": m1}}); code != 200 {
+		t.Fatalf("cap on an own model, cell's unpriced: %d %v", code, body)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"model": ""}); code != 400 || !strings.Contains(field(body, "error").(string), "m1") {
+		t.Errorf("capped agent back to the unpriced cell's model: %d %v", code, body)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"model": "default"}); code != 400 || !strings.Contains(field(body, "error").(string), "reserved") {
+		t.Errorf("the gateway's alias as an agent's model: %d %v", code, body)
+	}
+	// A dated version of a priced model has its price, also before its
+	// first call.
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"model": "m8-20261201"}); code != 200 {
+		t.Errorf("dated version of a priced model: %d %v", code, body)
+	}
+	if code, body := h.do("GET", "/v0/models", "agent-packer", nil); code != 200 || field(body, "budgetReached") != "" {
+		t.Errorf("capped agent on a dated version of a priced model: %d %v", code, body)
+	}
+	h.server.CheckModels = func(context.Context, cell.ModelProvider) error { return nil }
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"model": "m7", "apiKey": "k"}); code != 200 {
+		t.Errorf("cell to an unpriced model no capped agent uses: %d %v", code, body)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": ""}); code != 200 || field(body, "model") != nil {
+		t.Errorf("back to the cell's model: %d %v", code, body)
+	}
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "ops"}, &a); err != nil || a.Spec.Model != "" || a.Spec.Instructions != "Be brief." {
+		t.Errorf("agent on the cell's model: %v %+v", err, a.Spec)
 	}
 }
