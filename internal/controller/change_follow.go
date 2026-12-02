@@ -78,8 +78,8 @@ func news(cr *cellv1.ChangeRequest) string {
 }
 
 // tellRejected wakes the task that proposed cr, which a person rejected, once
-// (E-178): the rejection comes as that person's reply, with their reason if
-// they gave one, when the task's agent is done with what it does now. A task
+// (E-178): the rejection comes as that person's reply, with an admin's reason
+// if they gave one, when the task's agent is done with what it does now. A task
 // that cannot go on (gone, stopped, full, its agent gone) does not hear it.
 func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRequest) (ctrl.Result, error) {
 	action := cr.Spec.Action
@@ -87,7 +87,9 @@ func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRe
 		action = actionUpdate
 	}
 	text := fmt.Sprintf("Rejected your change %s (%s of %s).", cr.Name, action, cr.Spec.App)
-	if reason := cr.Spec.Approval.Reason; reason != "" {
+	// Only admins may reply to tasks: a manager (a decider with a scope,
+	// E-119) wakes the task, but their reason stays on the change.
+	if reason := cr.Spec.Approval.Reason; reason != "" && cr.Spec.Approval.Scope == nil {
 		text = strings.TrimSuffix(text, ".") + ": " + reason
 	}
 	told := cell.NewsID(text)

@@ -585,7 +585,8 @@ func TestInstallConflictsAndRejection(t *testing.T) {
 }
 
 // A rejection may say why in a few sentences (E-178). An admin reads the
-// reason on the change; viewers, auditors, managers and agents do not: the task that
+// reason on the change; viewers, auditors, managers, agents and a person's
+// assistant do not: the task that
 // proposed the change hears it as the person's reply.
 func TestRejectReason(t *testing.T) {
 	waiting := func(name string) client.Object {
@@ -604,7 +605,7 @@ func TestRejectReason(t *testing.T) {
 	if code, body := h.do("POST", "/v0/changes/silent/reject", "admin", nil); code != 200 || field(body, "approval", "decision") != "Rejected" || field(body, "approval", "reason") != nil {
 		t.Errorf("reject without a body: %d %v", code, body)
 	}
-	for _, token := range []string{"viewer", "auditor", "manager:sales", "agent"} {
+	for _, token := range []string{"viewer", "auditor", "manager:sales", "agent", "assistant"} {
 		if _, body := h.do("GET", "/v0/changes/said", token, nil); field(body, "approval", "decision") != "Rejected" || field(body, "approval", "reason") != nil {
 			t.Errorf("%s reads the reason: %v", token, body)
 		}

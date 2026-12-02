@@ -232,8 +232,9 @@ func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, mine bool) changeView {
 	v := viewChange(cr)
 	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
 	// A rejection's reason is a person's words to the task (E-178): admins
-	// read it here, an agent hears it only as that person's reply.
-	if c.Role != RoleAdmin {
+	// read it here, a model (an agent, a person's assistant) hears it only
+	// as that person's reply.
+	if c.Role != RoleAdmin || c.Via != "" {
 		v.Approval.Reason = ""
 	}
 	if v.MayDecide || !forViewer(c) {

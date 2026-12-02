@@ -82,7 +82,7 @@
     <Button kind="plain" aria-expanded={plan} onclick={() => (plan = !plan)}>{plan ? "Hide the plan" : "See the plan"}</Button>
   </div>
   {#if c.mayDecide && declining}
-    <label class="field reason">Why, optional{c.task ? ": the agent that proposed it hears it" : ""}
+    <label class="field reason">Why, optional{c.task && admin ? ": the agent that proposed it hears it" : ""}
       <textarea bind:value={reason} maxlength={1000} rows="2" disabled={busy} placeholder="e.g. Not during office hours; try after 18:00."></textarea>
     </label>
   {/if}
