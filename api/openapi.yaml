@@ -1494,6 +1494,36 @@ paths:
         "200": {description: Event stream., content: {text/event-stream: {schema: {type: string}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/health:
+    get:
+      operationId: cellHealth
+      x-assistant: true
+      x-agent: true
+      description: |
+        What the operator found in the layers under the apps (E-212): the
+        machines, Kubernetes and the platform's own services. It checks
+        once a minute; a failure counts (confirmed) once it outlasted its
+        grace, so a rollout or a reboot does not degrade the cell. A status
+        older than 3 minutes is a finding of its own (health-checks): the
+        operator stopped checking.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The cell's health.
+          content: {application/json: {schema: {$ref: "#/components/schemas/CellHealth"}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/health/public:
+    get:
+      operationId: publicHealth
+      security: []
+      description: |
+        The cell's state in one word for an outside uptime check, without
+        any detail: ok or degraded, or down (503) when the operator stopped
+        checking. No answer at all is down as well.
+      responses:
+        "200": {description: "ok or degraded, one line.", content: {text/plain: {schema: {type: string}}}}
+        "503": {description: down., content: {text/plain: {schema: {type: string}}}}
   /v0/nodes:
     get:
       operationId: listNodes
@@ -3195,6 +3225,28 @@ components:
                   operation: {type: string}
                   params: {type: object, additionalProperties: {type: string}}
                   at: {type: string, format: date-time}
+    CellHealth:
+      type: object
+      additionalProperties: false
+      required: [state, checked, findings]
+      properties:
+        state: {type: string, enum: [ok, degraded], description: "degraded once a failure outlasted its grace."}
+        checked: {type: string, format: date-time, description: When the operator last checked; the zero time if it never did.}
+        findings:
+          type: array
+          description: What is not ok, in the order of the checks.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, layer, component, severity, detail, since, confirmed]
+            properties:
+              id: {type: string, description: "What was checked, for example machine/<name>, runtime/<name>, workloads/<namespace> or workloads/<namespace>/<name>, volumes; stable while the detail changes."}
+              layer: {type: string, enum: [machine, kubernetes, platform]}
+              component: {type: string}
+              severity: {type: string, enum: [warn, fail], description: "warn: worth knowing, never degrades the cell."}
+              detail: {type: string}
+              since: {type: string, format: date-time, description: Found since.}
+              confirmed: {type: boolean, description: A failure that outlasted its grace.}
     Node:
       type: object
       additionalProperties: false

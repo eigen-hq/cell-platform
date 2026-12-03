@@ -115,6 +115,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Trends: what shifted in the cell over a period, next to the changes around it | open | Impact of every change |
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |
+| Cell health, rest: a confirmed finding opens a diagnose task for the cell and mails IT once per incident (E-212) | open | Warnings and notifications |
 | Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82); other events and channels open | System mail |
 | Default warnings with no setup: out-of-memory kills, restart loops, memory near its limit, disk, certificate expiry; each with its own level to raise and to clear, one mail per incident, and a diagnose task where it helps (today only failed changes, restores and health checks reach the agent). Learned from: Netdata (stock alerts), HolmesGPT (alert investigation) | open | Warnings and notifications, metrics |
 | Capacity: when the cell needs to grow | open | Metrics |
@@ -278,6 +279,8 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 - Hardware load per machine and app
 - Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves
+- Machine watchdog (E-212): a timer on every machine checks k3s, the kubelet and the container runtime and heals in steps (restart k3s with a hard stop, then reboot, at most 1 reboot per hour and 3 per day, a mail each time); also on the operator's mark from cell health; systemd's hardware watchdog
+- Fencing (E-212): on a cell with two or more machines, once the watchdog confirmed a reboot or power-off of a broken machine, the `out-of-service` taint moves its apps and volumes; removed when the machine is healthy again
 - Latency per site
 - Connection between the machines (WireGuard, E-42)
 - Access for people through the mesh (running, E-56); console shows how a device joins; apps reachable only in the mesh; connection to the company network

@@ -315,6 +315,8 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v0/notes/{id}", RoleAgent, s.deleteNote},
 		{"POST", "/v0/notes/{id}/restore", RoleAdmin, s.restoreNote},
 		{"POST", "/v0/notes/{id}/purge", RoleAdmin, s.purgeNote},
+		{"GET", "/v0/health", RoleViewer, s.cellHealth},
+		{"GET", "/v0/health/public", "", s.publicHealth},
 		{"GET", "/v0/nodes", RoleViewer, s.listNodes},
 		{"GET", "/v0/nodes/{name}/usage", RoleViewer, s.nodeHistory},
 		{"POST", "/v0/nodes/joins", RoleAdmin, s.createJoin},

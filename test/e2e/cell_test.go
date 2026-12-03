@@ -22,6 +22,7 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/health"
 )
 
 func repoRoot() string {
@@ -116,7 +117,8 @@ func desiredState(t *testing.T, c client.Client) map[string]string {
 			t.Fatalf("list %s: %v", k.gvk.Kind, err)
 		}
 		for _, o := range list.Items {
-			if len(o.GetOwnerReferences()) > 0 {
+			// The operator writes its health checks every minute (E-212).
+			if len(o.GetOwnerReferences()) > 0 || k.gvk.Kind == "ConfigMap" && o.GetName() == health.ConfigMap {
 				continue
 			}
 			v := o.GetResourceVersion()

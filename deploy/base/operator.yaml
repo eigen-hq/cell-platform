@@ -56,6 +56,26 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [list]
+  # Cell health (E-212): what runs on each machine, the platform's
+  # workloads, storage and certificates, read once a minute.
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [list]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [list]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    verbs: [list]
+  - apiGroups: [longhorn.io]
+    resources: [volumes]
+    verbs: [list]
+  - apiGroups: [cert-manager.io]
+    resources: [clusterissuers, certificates]
+    verbs: [get]
   # Only app-* namespaces and their RoleBindings (policy cell-operator-scope
   # below). No delete for RoleBindings: they go with the namespace.
   - apiGroups: [""]
