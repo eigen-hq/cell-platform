@@ -654,7 +654,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		if why != "" {
 			return failed(why)
 		}
-		reply, stop, used, err := model.complete(ctx, msgs, tools, level)
+		reply, stop, used, err := model.complete(ctx, trim(msgs, window), tools, level)
 		// A reply, and a run taken up again after a restart, go on under the
 		// system prompt and tools of now: other notes, other instructions,
 		// another release. Claude refuses reasoning made under another one
@@ -664,7 +664,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		var refused *statusError
 		if i == 0 && errors.As(err, &refused) && refused.Code == http.StatusBadRequest && unreason(msgs) {
 			if model.Name, err = model.Wait(ctx); err == nil {
-				reply, stop, used, err = model.complete(ctx, msgs, tools, level)
+				reply, stop, used, err = model.complete(ctx, trim(msgs, window), tools, level)
 			}
 		}
 		if err != nil {
@@ -890,6 +890,45 @@ func unreason(msgs []message) (had bool) {
 		msgs[i].Reasoning, msgs[i].Signature = "", ""
 	}
 	return had
+}
+
+// window is how many characters of a conversation go to the model, about
+// 100k tokens: most models take 128k or more (E-219).
+// ponytail: one size for every model; a window per model when one with
+// less context runs agents.
+var window = 400_000
+
+// trimmed replaces a tool output that no longer fits the window.
+const trimmed = "[output trimmed to fit the context; call the tool again if you need it]"
+
+// trim fits msgs into the window (E-219): the oldest tool outputs go
+// first, the system prompt, people's messages, the agent's own turns and
+// the outputs of its last turn stay word for word. The transcript keeps
+// everything; only what goes to the model is shorter.
+func trim(msgs []message, window int) []message {
+	size := 0
+	for _, m := range msgs {
+		size += len(m.Text) + len(m.Reasoning)
+		for _, c := range m.Calls {
+			size += len(c.Args)
+		}
+	}
+	last := len(msgs)
+	for last > 0 && msgs[last-1].Role == "tool" {
+		last--
+	}
+	out := msgs
+	for i := 0; i < last && size > window; i++ {
+		if msgs[i].Role != "tool" || len(msgs[i].Text) <= len(trimmed) {
+			continue
+		}
+		if &out[0] == &msgs[0] {
+			out = slices.Clone(msgs)
+		}
+		size -= len(msgs[i].Text) - len(trimmed)
+		out[i].Text = trimmed
+	}
+	return out
 }
 
 // cut tells the note of a turn cut off.
