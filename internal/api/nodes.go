@@ -2,6 +2,7 @@ package api
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
@@ -60,6 +62,9 @@ type nodeView struct {
 	OS      string    `json:"os"`
 	Version string    `json:"version"`
 	Joined  time.Time `json:"joined"`
+	// Gone: an admin declared the machine gone; the operator moves its apps
+	// off it (E-216).
+	Gone bool `json:"gone,omitempty"`
 }
 
 func viewNode(n *corev1.Node) nodeView {
@@ -129,6 +134,15 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			}
 		} else if p.Namespace == cell.SystemNamespace {
 			v.System = true
+		}
+	}
+	var gone corev1.ConfigMap
+	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MachinesGone}, &gone); client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	for name := range gone.Data {
+		if v := byName[name]; v != nil {
+			v.Gone = true
 		}
 	}
 	s.nodeUsage(r, byName)
@@ -213,6 +227,57 @@ func number(v any) int64 {
 		return int64(n)
 	}
 	return 0
+}
+
+// goneAfter is how long a machine must be away before it may be declared
+// gone: a reboot or a short outage is not a dead machine.
+const goneAfter = 30 * time.Minute
+
+// declareGone takes an admin's word that a machine is dead and will not come
+// back (E-216). The operator then moves its apps to the other machines and
+// restores from the last backup what was on it alone; what no backup holds
+// starts empty. Declaring it again retries a move that failed.
+func (s *Server) declareGone(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	ctx := r.Context()
+	name := r.PathValue("name")
+	var nodes corev1.NodeList
+	if err := s.Kube.List(ctx, &nodes); err != nil {
+		return err
+	}
+	var node *nodeView
+	others := false
+	for i := range nodes.Items {
+		v := viewNode(&nodes.Items[i])
+		if v.Name == name {
+			node = &v
+		} else if v.Ready {
+			others = true
+		}
+	}
+	switch {
+	case node == nil:
+		return errorf(http.StatusNotFound, "no machine %q", name)
+	case node.Role == "server":
+		return errorf(http.StatusConflict, "%s is the cell's server: the cell does not run without it", name)
+	case node.Ready:
+		return errorf(http.StatusConflict, "%s is ready: only a machine that is away can be declared gone", name)
+	case s.now().Sub(node.Since) < goneAfter:
+		return errorf(http.StatusConflict, "%s is away only since %s: wait until it is away for %s", name,
+			node.Since.Format(time.RFC3339), goneAfter)
+	case !others:
+		return errorf(http.StatusConflict, "no other machine is ready to take the apps of %s", name)
+	}
+	patch, err := json.Marshal(map[string]any{"data": map[string]string{name: fmt.Sprintf("%d %s", s.now().Unix(), c.Username)}})
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MachinesGone}}
+	if err := s.Kube.Patch(ctx, cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return err
+	}
+	node.Gone = true
+	writeJSON(w, http.StatusAccepted, node)
+	return nil
 }
 
 // createJoin makes a join key, valid for an hour (policy cell-api-join-keys

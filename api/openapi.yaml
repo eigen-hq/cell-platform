@@ -1582,6 +1582,28 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/nodes/{name}/gone:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: declareGone
+      description: |
+        Declares a machine dead for good, after it has been away for 30
+        minutes. The cell then marks it out of service, so its pods start
+        on the other machines, and restores every app that had a volume on
+        it alone from the app's newest completed backup (Restore
+        `moved-<app>-<time>`).
+        A volume with a copy on another machine stays as it is; one without
+        a backup starts empty. A machine that comes back takes work again
+        and leaves the list. Declaring it again retries a move that failed.
+        409: the cell's server, a ready machine, one away for less than 30
+        minutes, or no other machine ready.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {description: The machine as declared gone., content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/nodes/joins:
     post:
       operationId: createJoin
@@ -3321,6 +3343,7 @@ components:
         os: {type: string}
         version: {type: string, description: Kubernetes version of the machine.}
         joined: {type: string, format: date-time}
+        gone: {type: boolean, description: "An admin declared the machine gone: the cell moves its apps off it (E-216)."}
     Usage:
       type: object
       additionalProperties: false

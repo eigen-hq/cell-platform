@@ -63,6 +63,24 @@
     }
   }
 
+  // A machine away for good: the cell moves its apps off it and restores
+  // from the last backup what was on it alone (E-216). Irreversible for
+  // what no backup holds, so it asks first.
+  let confirming = $state("");
+  let goneError = $state("");
+  const AWAY = 30 * 60_000;
+  const canDeclare = (m: Node) => admin && m.role !== "server" && !m.ready && Date.now() - Date.parse(m.since) >= AWAY;
+  async function declareGone(name: string) {
+    confirming = "";
+    goneError = "";
+    try {
+      must(await api.POST("/v0/nodes/{name}/gone", { params: { path: { name } } }));
+      await load();
+    } catch (e) {
+      goneError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   // One copy button per value; the label says which value it copied.
   let copied = $state<{ label: string; text: string } | null>(null);
   async function copy(value: string, label: string) {
@@ -192,6 +210,7 @@
 
 {#if failed}<p class="fail" role="alert">{failed}</p>{/if}
 {#if joinError}<p class="fail" role="alert">{joinError}</p>{/if}
+{#if goneError}<p class="fail" role="alert">{goneError}</p>{/if}
 
 {#if nodes && figures}
   <section class="sec" aria-labelledby="h-where">
@@ -211,7 +230,7 @@
                 <strong id="m-{m.name}">{short(m.name)}</strong>
                 <small>{m.role === "server" ? "runs the cell" : "runs apps"}, {plural(m.apps.length, "app")}</small>
               </span>
-              {#if !m.ready}<Tag tone="warn">not ready</Tag>{:else if hot}<Tag tone="warn">needs a look</Tag>{:else}<span class="okdot pulse-ok" role="img" aria-label="ready"></span>{/if}
+              {#if m.gone}<Tag tone="warn">gone</Tag>{:else if !m.ready}<Tag tone="warn">not ready</Tag>{:else if hot}<Tag tone="warn">needs a look</Tag>{:else}<span class="okdot pulse-ok" role="img" aria-label="ready"></span>{/if}
             </header>
 
             <div class="meters">
@@ -241,6 +260,31 @@
               {:else}
                 <p class="quiet-note">No history: {h.failed}</p>
               {/if}
+            {/if}
+
+            {#if m.gone}
+              <p class="hint">
+                Declared gone. Its apps start on the other machines; what was on it alone comes back from the last backup, and what no backup holds starts empty. Should it come back, it takes work again.
+              </p>
+            {/if}
+            {#if canDeclare(m)}
+              <div class="hint gone">
+                <p>
+                  {#if m.gone}
+                    If moving an app off it failed, declare it gone again to retry.
+                  {:else}
+                    If this machine is dead for good, declare it gone: its apps move to the other machines, and what was on it alone comes back from the last backup. What no backup holds is lost.
+                  {/if}
+                </p>
+                {#if confirming === m.name}
+                  <span class="sure">
+                    <Button kind="warn" size="sm" onclick={() => declareGone(m.name)}>Yes, it is gone</Button>
+                    <Button kind="plain" size="sm" onclick={() => (confirming = "")}>Cancel</Button>
+                  </span>
+                {:else}
+                  <Button kind="warn" size="sm" onclick={() => (confirming = m.name)}>{m.gone ? "Declare gone again" : "Machine is gone"}</Button>
+                {/if}
+              </div>
             {/if}
 
             {#if m.unmeasured}
@@ -463,6 +507,18 @@
     margin: 0;
     font-size: 12.5px;
     color: var(--color-muted);
+  }
+  .hint.gone {
+    display: grid;
+    gap: 10px;
+    justify-items: start;
+  }
+  .hint.gone p {
+    margin: 0;
+  }
+  .sure {
+    display: inline-flex;
+    gap: 6px;
   }
   .hint {
     margin: 0;

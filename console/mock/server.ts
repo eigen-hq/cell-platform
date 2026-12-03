@@ -301,6 +301,12 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.nodes;
     case "GET health":
       return c.health;
+    case "POST nodes/:name/gone": {
+      const n = find(c.nodes, b!, "machine");
+      if (n.role === "server" || n.ready) throw new Refused(409, `${b} is not a machine that can be declared gone`);
+      n.gone = true;
+      return n;
+    }
     case "GET nodes/:name/usage": {
       const n = find(c.nodes, b!, "machine");
       return usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);

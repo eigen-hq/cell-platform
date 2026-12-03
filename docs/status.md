@@ -114,6 +114,7 @@ Status 2026-11-19: backups through barman-cloud and restic (E-23 to E-28), local
 | Cell incident to the ops agent and IT: a degraded cell opens one diagnose task about the cell (no app) per incident and mails the admins once; a failure that comes back within the hour is the same incident, and apps it takes down mail nobody while it lasts (E-212) | `go test ./internal/health -run TestTrack ./internal/controller -run 'TestHealthChecker|TestWarnings'`; `npm run check` | passed locally (2026-12-03); not yet: on a live cell |
 | Platform update to the joined machines: the DaemonSet `cell-node` runs this release's `node.sh` on every machine but the server, one after the other, with the settings of its join; a failed run shows in the health checks (E-213) | `deploy/lib_test.sh` (`join_settings`); test cell (2026-12-03): busybox `nsenter` + `systemd-run` on `slider-1` (arm64) runs on the host and hands back output and exit code; a DaemonSet created with waiting pods, then changed, rolls one machine after the other | not yet: a full update of `slider-1` with the next deploy of main |
 | Machine watchdog: a timer on every machine restarts k3s that does not run or whose kubelet or container runtime does not answer, and on the operator's mark for pods that do not stop; then it reboots, at most once an hour and 3 times a day, and the operator mails each reboot and the stop at its limits (E-212) | `deploy/lib_test.sh` (`watchdog_`); `go test ./internal/health -run TestRuntimeOfAMachine ./internal/controller -run TestHealthCheckerTalksToWatchdogs` | passed locally (2026-12-03); not yet: on a live cell (a real reboot) |
+| Move apps off a dead machine: an admin declares a machine gone after 30 minutes away; the operator marks it out of service and restores each app that had a volume on it alone from its last backup, what no backup holds starts empty; declaring it again retries a move that failed (E-216) | `go test ./internal/controller -run "TestLostVolumes|TestHealthCheckerMovesAppsOff|TestRestoreMove|TestRestoreRetriesFailedMove|TestMoveEndsOnlyItsHold|TestChangeGivesWayToMove|TestRestoreGivesWayToMove|TestRestoreKeepsScaledDownClaims|TestRestoreMoveWaitsOnlyForWhatCanCome|TestFailedMoveSkipsMovesThatRecordedNothing"`; `go test ./internal/api -run TestDeclareGone`; `make console-mock` (Machines, m4) | passed locally (2026-12-03); not yet on a cell |
 
 ### Platform API
 
@@ -252,7 +253,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 ## Risks
 
 - Every app needs its own manual steps for login: three deliberately different reference apps; move the pattern into the manifest.
-- Volumes live on one machine (one replica, E-14): the app is gone until it returns; backups are outside the cell; replicas are a separate step.
+- Volumes live on one machine (one replica, E-14): the app is gone until it returns, or until an admin declares the machine gone and the app comes back from its last backup (E-216); what no backup holds is lost.
 - Ports between the machines open without a firewall: machines talk only on the shared network (E-57); the firewall blocks 6443, 10250, 5001 and 51820 from outside.
 - Base services need too much memory for a small VM: measured (see Cell by command); swap components if needed.
 - "Runs" is not "integrated": show two levels in the catalog, generic and integrated.
