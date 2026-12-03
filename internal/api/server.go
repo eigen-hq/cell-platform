@@ -212,6 +212,18 @@ type Server struct {
 	warnMu  sync.Mutex
 	// warnWaits is set while one warning waits for warnMu.
 	warnWaits atomic.Bool
+	// saved is the model provider an admin saved, told as pending until the
+	// operator tells the settings it wrote (E-211): an agent never reads the
+	// provider before after its switch.
+	// ponytail: in memory, in the one API replica.
+	savedMu sync.Mutex
+	saved   *savedModels
+}
+
+type savedModels struct {
+	// at is the settings version the save wrote.
+	at   string
+	view cell.ModelsView
 }
 
 // route is one operation of the API; the tests check the table against
@@ -315,6 +327,8 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v0/notes/{id}", RoleAgent, s.deleteNote},
 		{"POST", "/v0/notes/{id}/restore", RoleAdmin, s.restoreNote},
 		{"POST", "/v0/notes/{id}/purge", RoleAdmin, s.purgeNote},
+		{"GET", "/v0/health", RoleViewer, s.cellHealth},
+		{"GET", "/v0/health/public", "", s.publicHealth},
 		{"GET", "/v0/nodes", RoleViewer, s.listNodes},
 		{"GET", "/v0/nodes/{name}/usage", RoleViewer, s.nodeHistory},
 		{"POST", "/v0/nodes/joins", RoleAdmin, s.createJoin},

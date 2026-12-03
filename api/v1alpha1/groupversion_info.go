@@ -52,4 +52,9 @@ var (
 	// without it predates the mark. Only "false" lets its agent's changes
 	// apply themselves (E-205).
 	AnnotationAssistant = GroupVersion.Group + "/assistant"
+	// AnnotationCredentialsVersion on an app's pod template carries the
+	// version of its credentials, so its pods restart when people enter a
+	// credential anew; the API treats a pod with it as one that may print
+	// credentials.
+	AnnotationCredentialsVersion = GroupVersion.Group + "/credentials-version"
 )

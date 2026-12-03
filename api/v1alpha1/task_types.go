@@ -6,8 +6,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// Task is work for an agent that no rule covers: find out why an app needs
-// attention, turn a Compose file into a manifest, or do what a person asked. An agent claims it,
+// Task is work for an agent that no rule covers: find out why an app or the
+// cell needs attention, turn a Compose file into a manifest, or do what a person asked. An agent claims it,
 // works only through the platform API, and the API records every call it
 // makes as a step, so the task is the agent's part of the change log. What
 // the agent wants changed it proposes as ChangeRequests that name the task.
@@ -29,15 +29,16 @@ type Task struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="a task is immutable; create a new one"
-// +kubebuilder:validation:XValidation:rule="self.kind == 'ask' || has(self.app)",message="diagnose and package tasks name an app"
+// +kubebuilder:validation:XValidation:rule="self.kind != 'package' || has(self.app)",message="a package task names its app"
 type TaskSpec struct {
-	// Kind: diagnose (find the cause of an app's trouble and propose the
-	// repair), package (make a manifest from Input and propose installing
+	// Kind: diagnose (find the cause of an app's trouble, or without App
+	// the cell's, and propose the repair), package (make a manifest from Input and propose installing
 	// it as App) or ask (do what a person asked in Input, about App if set).
 	// +kubebuilder:validation:Enum=diagnose;package;ask
 	Kind string `json:"kind"`
 	// App to diagnose, the name the packaged app gets, or the app an ask is
-	// about. An ask without one sees the cell, not the inside of an app.
+	// about. A task without one is about the cell: it sees the cell, not
+	// the inside of an app.
 	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`
 	App string `json:"app,omitempty"`
 	// Input: what the operator saw (diagnose), the Compose file (package)

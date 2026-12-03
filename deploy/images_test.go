@@ -149,11 +149,12 @@ func TestCatalogImagesArePinned(t *testing.T) {
 	}
 }
 
-// A version a manifest names must be exported by bootstrap.sh: render (lib.sh)
-// sees only the environment, and an unset variable stops the install.
+// A version a manifest names must be exported by the script that applies
+// it (bootstrap.sh, install.sh): render (lib.sh) sees only the environment,
+// and an unset variable stops the install.
 func TestManifestVersionsAreExported(t *testing.T) {
 	exported := map[string]bool{}
-	for _, l := range strings.Split(read(t, "bootstrap.sh"), "\n") {
+	for _, l := range strings.Split(read(t, "bootstrap.sh")+read(t, "install.sh"), "\n") {
 		if f := strings.Fields(l); len(f) > 1 && f[0] == "export" {
 			for _, v := range f[1:] {
 				k, _, _ := strings.Cut(v, "=")
@@ -169,7 +170,7 @@ func TestManifestVersionsAreExported(t *testing.T) {
 	for _, f := range files {
 		for _, m := range regexp.MustCompile(`\$\{([A-Z_]+)\}`).FindAllStringSubmatch(read(t, f), -1) {
 			if _, ok := env[m[1]]; ok && !exported[m[1]] {
-				t.Errorf("%s: bootstrap.sh does not export %s", f, m[1])
+				t.Errorf("%s: no script exports %s", f, m[1])
 			}
 		}
 	}

@@ -51,6 +51,11 @@ type DeploySpec struct {
 	CancelledBy string `json:"cancelledBy,omitempty"`
 }
 
+// MaxDeployRevisions is how many manifests a deploy takes (E-187). The
+// spec.revision Maximum marker must match it: markers cannot name a
+// constant.
+const MaxDeployRevisions = 5
+
 // DeployInput is what the person gave: a link, a file or a name.
 // +kubebuilder:validation:XValidation:rule="self.kind in ['git', 'image'] ? has(self.url) : true",message="git and image need a url"
 // +kubebuilder:validation:XValidation:rule="self.kind in ['compose', 'manifest'] ? has(self.text) : true",message="compose and manifest need the text"

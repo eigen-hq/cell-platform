@@ -26,6 +26,7 @@ export type Cell = {
   modelsBudget: S["ModelsBudgetView"];
   modelPrices: S["ModelPriceList"];
   backupTarget: S["BackupTarget"];
+  health: S["CellHealth"];
   backupSettings: S["BackupSettings"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
@@ -244,6 +245,11 @@ export function cell(now: number, domain: string): Cell {
     ...more,
   });
   const tasks = [
+    task("diagnose-cell-1764756000", "diagnose", "", "Running", 4 * MIN, {
+      requester: { kind: "Operator", name: "cell-operator" },
+      input: "Cause: the cell is degraded since 2026-12-03T10:00:00Z: m3: app-paperless/paperless-7d9f4 does not stop\n\nThe findings of the cell's health checks then (cellHealth has them as they are now):\nfail runtime/m3 (machine, m3 since 2026-12-03T09:50:00Z): app-paperless/paperless-7d9f4 does not stop",
+      steps: [{ at: at(3 * MIN), call: "GET /v0/health" }],
+    }),
     task("ask-m3-disk-p9wn", "ask", "", "Running", 2 * MIN, {
       input: "What fills m3?",
       steps: [
@@ -670,6 +676,23 @@ export function cell(now: number, domain: string): Cell {
       spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [], nearly: false, agentsNearly: ["packer"] },
     },
     backupSettings: { retentionDays: 30 },
+    health: {
+      state: "degraded",
+      checked: at(20_000),
+      since: at(4 * MIN),
+      findings: [
+        {
+          id: "runtime/m3",
+          layer: "machine",
+          component: "m3",
+          severity: "fail",
+          detail: "app-paperless/paperless-7d9f4 does not stop",
+          since: at(14 * MIN),
+          confirmed: true,
+        },
+        { id: "workloads/longhorn-system/longhorn-manager", layer: "platform", component: "longhorn-system", severity: "fail", detail: "longhorn-manager 2/3 available", since: at(3 * MIN), confirmed: false },
+      ],
+    },
     backupTarget: {
       configured: true,
       kind: "s3",

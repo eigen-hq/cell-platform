@@ -312,7 +312,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-models-status, cell-mail-dns, cell-budget, cell-mailboxes]
+    resourceNames: [cell-models-status, cell-mail-dns, cell-budget, cell-mailboxes, cell-health]
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]

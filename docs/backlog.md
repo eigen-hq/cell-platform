@@ -278,6 +278,7 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 - Hardware load per machine and app
 - Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves
+- Fencing (E-212): on a cell with two or more machines, once the watchdog confirmed a reboot or power-off of a broken machine, the `out-of-service` taint moves its apps and volumes; removed when the machine is healthy again
 - Latency per site
 - Connection between the machines (WireGuard, E-42)
 - Access for people through the mesh (running, E-56); console shows how a device joins; apps reachable only in the mesh; connection to the company network
@@ -299,7 +300,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Machines of mixed CPU architecture: place apps only where their images run | built: `architectures` in the manifest (E-112); found out from the image itself open | |
 | Update of the platform to a release tag | running (E-59) | |
 | Install and join check free disk, memory and the OS before they start; today they check only ports and architecture | open | |
-| A platform update reaches every machine: a changed `node.sh` (k3s config, registry mirror, kubelet drop-ins such as the image GC of E-104) runs on the joined machines too, not only on the server | open: a joined machine gets it only when the join command runs again on it (`slider-1` got E-104 by hand, 2026-11-29) | Update of the platform, add a machine |
 | Short install address `get.eigen-platform.com` | running (E-59) | |
 | Prebuilt platform images from a public registry instead of building on the server | open; until then the server keeps the build images (2.3 GB in Docker on the test cell) and builds with Docker's legacy builder, which Docker deprecates for BuildKit | Image registry in the cell |
 
