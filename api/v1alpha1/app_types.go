@@ -239,7 +239,7 @@ type Volume struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.groups) || size(self.groups) == 0 || self.auth.mode != 'none'",message="groups need a login (auth mode oidc or proxy)"
-// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'console'])",message="subdomains auth, api, mcp and console belong to the cell (identity, platform API, MCP gateway and console)"
+// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console'])",message="subdomains auth, api, mcp, models and console belong to the cell (identity, platform API, MCP gateway, model gateway and console)"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain && self.hosts.exists_one(g, g.subdomain == h.subdomain))",message="each host has a subdomain of its own, not the app's"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || size(self.hosts) == 0 || self.auth.mode != 'proxy'",message="an app behind the cell login (auth proxy) serves only its subdomain: another host would skip the login"
 type Access struct {
@@ -278,7 +278,7 @@ type Access struct {
 // the app's certificate. An http host is a web address like the app's
 // subdomain; on a tcp host the TLS ends at the cell's ingress (port 443)
 // and the app gets the plain TCP stream, for any protocol over TLS.
-// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'console'])",message="subdomains auth, api, mcp and console belong to the cell (identity, platform API, MCP gateway and console)"
+// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console'])",message="subdomains auth, api, mcp, models and console belong to the cell (identity, platform API, MCP gateway, model gateway and console)"
 type Host struct {
 	// Name of the host in templates: letters and digits only.
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9]{0,14}$`

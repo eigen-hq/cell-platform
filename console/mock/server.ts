@@ -216,8 +216,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
   const [, , a, b, d, e, f] = parts.map(decodeURIComponent); // /v0/<a>/<b>/<d>/<e>/<f>
   const now = new Date().toISOString();
   // models/usage and mail/revoking are the paths whose second part is no name.
-  // models/cell/<name> is the one models path with a name in it.
-  const key = `${method} ${[a, b && (a === "models" || a === "mail" ? b : ":name"), d && (a === "models" && b === "cell" ? ":name" : d), e, f && ":id"].filter(Boolean).join("/")}`;
+  // models/cell/<name> and models/keys/<name> are the models paths with a name in them.
+  const key = `${method} ${[a, b && (a === "models" || a === "mail" ? b : ":name"), d && (a === "models" && (b === "cell" || b === "keys") ? ":name" : d), e, f && ":id"].filter(Boolean).join("/")}`;
   if (role === "none" && !openToAll.includes(key)) throw new Refused(403, noRole);
   switch (key) {
     case "GET whoami":
@@ -363,6 +363,22 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "DELETE models/cell/:name": {
       if (!c.cellModels.some((m) => m.name === d)) throw new Refused(404, `No model ${d}.`);
       c.cellModels = c.cellModels.filter((m) => m.name !== d);
+      return undefined;
+    }
+    case "GET models/keys":
+      return c.modelKeys;
+    case "POST models/keys": {
+      const { name } = body as { name: string };
+      if (!/^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/.test(name)) throw new Refused(400, `name "${name}": lowercase letters, digits and dashes, starting with a letter, at most 40`);
+      if (c.modelKeys.some((k) => k.name === name)) throw new Refused(409, `a key "${name}" exists: remove it first to make a new one`);
+      const k = { name, created: now, by: me.username };
+      c.modelKeys = [...c.modelKeys, k].sort((x, y) => x.name.localeCompare(y.name));
+      const host = `https://models.${c.mailboxes.domain}`;
+      return { ...k, key: `cell-${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`, anthropicUrl: host, openaiUrl: `${host}/v1` };
+    }
+    case "DELETE models/keys/:name": {
+      if (!c.modelKeys.some((k) => k.name === d)) throw new Refused(404, `no key "${d}"`);
+      c.modelKeys = c.modelKeys.filter((k) => k.name !== d);
       return undefined;
     }
     case "GET models/usage":
@@ -802,7 +818,7 @@ export function mock(): Plugin {
             res.writeHead(204).end();
             return;
           }
-          const created = method === "POST" && /^\/v0\/(tasks|context$|users\/[^/]+\/mailbox|deploys(\/upload|\/[^/]+\/again)?$)/.test(path);
+          const created = method === "POST" && /^\/v0\/(tasks|context$|users\/[^/]+\/mailbox|deploys(\/upload|\/[^/]+\/again)?$|models\/keys$)/.test(path);
           send(created ? 201 : method === "POST" && path.startsWith("/v0/deploys/") ? 202 : 200, out);
         } catch (e) {
           if (!(e instanceof Refused)) server.config.logger.error(String(e));

@@ -31,6 +31,8 @@
   type Mail = components["schemas"]["Mail"];
   type Models = components["schemas"]["Models"];
   type CellModel = components["schemas"]["CellModel"];
+  type ModelKey = components["schemas"]["ModelKey"];
+  type ModelKeyMade = components["schemas"]["ModelKeyMade"];
   type Usage = components["schemas"]["ModelsUsage"]["accounts"];
   type Budget = components["schemas"]["ModelsBudgetView"];
   type Security = components["schemas"]["Security"];
@@ -146,6 +148,53 @@
       cellModelsFailed = e instanceof Error ? e.message : String(e);
     }
   }
+  // Keys from outside to the cell's models (E-231): the cell keeps only
+  // their hashes, so a new key shows once.
+  let modelKeys = $state<ModelKey[] | null>(null);
+  let modelKeysFailed = $state("");
+  async function loadModelKeys() {
+    try {
+      modelKeys = must(await api.GET("/v0/models/keys"));
+      modelKeysFailed = "";
+    } catch (e) {
+      modelKeysFailed = e instanceof Error ? e.message : String(e);
+    }
+  }
+  let keyName = $state<string | null>(null);
+  let keyMade = $state<ModelKeyMade | null>(null);
+  let keyNote = $state<{ text: string; bad?: boolean } | null>(null);
+  let keyBusy = $state(false);
+  let confirmKey = $state("");
+  async function addModelKey(e: SubmitEvent) {
+    e.preventDefault();
+    if (keyName === null || keyBusy) return;
+    keyBusy = true;
+    keyNote = null;
+    try {
+      keyMade = must(await api.POST("/v0/models/keys", { body: { name: keyName.trim() } }));
+      keyName = null;
+      loadModelKeys();
+    } catch (err) {
+      keyNote = { text: msg(err), bad: true };
+    } finally {
+      keyBusy = false;
+    }
+  }
+  async function removeModelKey(name: string) {
+    if (keyBusy) return;
+    keyBusy = true;
+    try {
+      must(await api.DELETE("/v0/models/keys/{name}", { params: { path: { name } } }));
+      confirmKey = "";
+      if (keyMade?.name === name) keyMade = null;
+      keyNote = { text: `Removed the key for ${name}; the gateway refuses it within a minute.` };
+      loadModelKeys();
+    } catch (err) {
+      keyNote = { text: msg(err), bad: true };
+    } finally {
+      keyBusy = false;
+    }
+  }
   const usedBy = (m: CellModel) => [...m.apps.map((a) => `app ${a}`), ...m.agents.map((a) => `${a} agent`)];
   // Tokens per agent and app since the gateway last started.
   let usage = $state<Usage | null>(null);
@@ -161,7 +210,7 @@
       usageFailed = e instanceof Error ? e.message : String(e);
     }
   }
-  const accountName = (a: string) => (a.startsWith("cell-agent-") ? `${a.slice("cell-agent-".length)} agent` : a.replace(/^app-/, ""));
+  const accountName = (a: string) => (a.startsWith("cell-agent-") ? `${a.slice("cell-agent-".length)} agent` : a.startsWith("client-") ? `${a.slice("client-".length)} key` : a.replace(/^app-/, ""));
   const tokens = (n: number) => n.toLocaleString("en");
   let usageMax = $derived(Math.max(1, ...(usage ?? []).map((a) => a.inputTokens + a.outputTokens)));
 
@@ -207,6 +256,7 @@
       loadWaiting();
       loadModels();
       loadCellModels();
+      loadModelKeys();
       loadUsage();
       loadBudget();
     }
@@ -1165,6 +1215,48 @@
     {/if}
   </section>
 
+  <section class="sec" aria-labelledby="h-model-keys">
+    <div class="sec-head">
+      <h2 id="h-model-keys">Keys from outside</h2>
+      <span>for clients beyond the cell, such as an editor on a laptop</span>
+      <span class="end"><Button kind="outline" size="sm" onclick={() => { keyName = ""; keyNote = null; }}>Make a key</Button></span>
+    </div>
+    {#if keyNote && keyName === null}<p class="note" class:fail={keyNote.bad} role="status">{keyNote.text}</p>{/if}
+    {#if keyMade}
+      {@const k = keyMade}
+      <div class="token" role="status">
+        <p><strong>Key for {k.name}</strong>, shown only now. {#if k.anthropicUrl}Anthropic clients take <span class="mono">{k.anthropicUrl}</span>, OpenAI-compatible ones <span class="mono">{k.openaiUrl}</span>.{/if}{" "}It reaches default, the cell's models as cell- and their name, and the provider's models, on the cell's provider key.</p>
+        <div class="copy">
+          <code class="mono">{k.key}</code>
+          <Button kind="outline" size="sm" onclick={() => copy(k.key)}>{copied || "Copy"}</Button>
+          <Button kind="plain" size="sm" onclick={() => (keyMade = null)}>Done</Button>
+        </div>
+      </div>
+    {/if}
+    {#if modelKeysFailed}<p class="fail" role="alert">{modelKeysFailed}</p>{/if}
+    {#if modelKeys}
+      <ul class="list">
+        {#each modelKeys as k (k.name)}
+          <li>
+            <div class="person row">
+              <Tile icon="key" tone="neutral" size={30} />
+              <span class="who"><strong>{k.name}</strong><small>made by {k.by} on {new Date(k.created).toLocaleDateString("en", { month: "long", day: "numeric" })}</small></span>
+              <span class="acts">
+                {#if confirmKey === k.name}
+                  <Button kind="warn" size="sm" disabled={keyBusy} onclick={() => removeModelKey(k.name)}>Remove</Button><Button kind="plain" size="sm" onclick={() => (confirmKey = "")}>Keep</Button>
+                {:else}
+                  <Button kind="plain" size="sm" onclick={() => (confirmKey = k.name)}>Remove</Button>
+                {/if}
+              </span>
+            </div>
+          </li>
+        {:else}
+          <li class="empty">No key from outside. Each key calls the models on the cell's provider key, bounded by its tokens per hour.</li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
   <section class="sec" aria-labelledby="h-budget">
     <div class="sec-head">
       <h2 id="h-budget">Budget</h2>
@@ -1359,6 +1451,19 @@
           <div class="buttons"><Button kind="warn" size="sm" onclick={() => (confirmRemove = true)}>Remove the model</Button></div>
         {/if}
       {/if}
+    </Drawer>
+  {/if}
+
+  {#if keyName !== null}
+    <Drawer title="Make a key" subtitle="A client outside the cell calls its models with it. The cell keeps only its hash: copy it when it shows." onclose={() => (keyName = null)}>
+      <form class="form" onsubmit={addModelKey}>
+        {#if keyNote?.bad}<p class="fail" role="alert">{keyNote.text}</p>{/if}
+        <label class="field">What it is for<input bind:value={keyName} required pattern="[a-z]([a-z0-9\-]{'{0,38}'}[a-z0-9])?" maxlength="40" autocomplete="off" placeholder="laptop" /><small>its tokens show as {keyName || "<name>"} key</small></label>
+        <div class="buttons">
+          <Button type="submit" disabled={keyBusy}>{keyBusy ? "Making" : "Make"}</Button>
+          <Button kind="plain" onclick={() => (keyName = null)}>Cancel</Button>
+        </div>
+      </form>
     </Drawer>
   {/if}
 

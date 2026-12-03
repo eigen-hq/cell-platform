@@ -148,6 +148,7 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 	}
 	defer db.Close()
 	cellCfg := cell.Config{Domain: domain}
+	platform.ModelsHost = cellCfg.Host(cell.ModelsSubdomain)
 	authOrigin := "https://" + cellCfg.Host("auth")
 	consoleURL := "https://" + cellCfg.Host("console") + "/"
 	authURL := env("AUTHENTIK_URL", "http://authentik-server.cell-system.svc.cluster.local")

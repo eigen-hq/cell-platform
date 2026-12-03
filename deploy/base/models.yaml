@@ -3,7 +3,8 @@
 # every request to the provider an admin set, with the provider's key, which
 # stays here. Only keys it knows get through: each agent has its own. The
 # operator writes its configuration (Secret cell-models); the gateway
-# reloads it when it changes. No Ingress: it serves the cell's agents only.
+# reloads it when it changes. Clients outside the cell reach it at
+# models.<domain> with a key an admin made for them (E-231).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -70,7 +71,32 @@ spec:
       port: 15020
       targetPort: metrics
 ---
-# Apps and agents reach the model API, which checks each key. The metrics
+# Clients outside the cell (E-231). The gateway checks every key, so it
+# also takes an agent's or app's key from outside.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cell-models
+  namespace: cell-system
+  annotations:
+    cert-manager.io/cluster-issuer: cell
+spec:
+  ingressClassName: traefik
+  tls:
+    - secretName: models-tls
+      hosts: [models.${CELL_DOMAIN}]
+  rules:
+    - host: models.${CELL_DOMAIN}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: cell-models
+                port: {name: http}
+---
+# Apps, agents and clients outside reach the model API, which checks each key. The metrics
 # tell every account's tokens: only the API reads them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

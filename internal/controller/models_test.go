@@ -125,7 +125,7 @@ func TestModelsConfig(t *testing.T) {
 			t.Errorf("model %d: %+v", i, m[i])
 		}
 	}
-	if r := m[1].Authorization.Rules; len(r) != 1 || r[0].Allow != `apiKey.account.startsWith("cell-agent-")` || len(m[0].Authorization.Rules) != 0 {
+	if r := m[1].Authorization.Rules; len(r) != 1 || r[0].Allow != `apiKey.account.startsWith("cell-agent-") || apiKey.account.startsWith("client-")` || len(m[0].Authorization.Rules) != 0 {
 		t.Errorf("authorization %+v", m)
 	}
 	var cm corev1.ConfigMap
@@ -396,6 +396,7 @@ func TestModelsConfigPinsApps(t *testing.T) {
 		{account: "app-local", key: []byte("l"), model: "cell-qwen"},
 		{account: "app-gone", key: []byte("g"), model: "cell-gone"},
 		{account: "app-nokey", model: "m-small"},
+		{account: "client-laptop", hash: "sha256:abc"},
 	}
 	raw, err := modelsConfig(p, true, keys, []string{"qwen"})
 	if err != nil {
@@ -432,10 +433,14 @@ func TestModelsConfigPinsApps(t *testing.T) {
 		{"*", "m-small", "", `apiKey.account == "app-chat"`},
 		{"*", "cell-qwen", cell.ModelURL("qwen"), `apiKey.account == "app-local"`},
 		{"*", "", nowhere, `apiKey.account == "app-gone"`},
-		{"*", "", "", `apiKey.account.startsWith("cell-agent-")`},
+		{"*", "", "", `apiKey.account.startsWith("cell-agent-") || apiKey.account.startsWith("client-")`},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("models\n got %v\nwant %v", got, want)
+	}
+	// A key from outside counts by its hash alone (E-231).
+	if !strings.Contains(string(raw), "keyHash: sha256:abc") {
+		t.Errorf("no hash of the outside key:\n%s", raw)
 	}
 	// Without a provider an app on a model of the cell still gets it.
 	raw, err = modelsConfig(cell.ModelProvider{}, false, keys, []string{"qwen"})

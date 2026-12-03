@@ -50,6 +50,10 @@ func (r *ModelsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Secret{}, one, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 			return o.GetNamespace() == cell.SystemNamespace && (slices.Contains(names, o.GetName()) || strings.HasPrefix(o.GetName(), cell.AgentPrefix))
 		}))).
+		// By name: the reconcile writes another ConfigMap there.
+		Watches(&corev1.ConfigMap{}, one, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+			return o.GetNamespace() == cell.SystemNamespace && o.GetName() == cell.ModelKeys
+		}))).
 		Watches(&cellv1.App{}, one, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&cellv1.Agent{}, one).
 		Watches(&cellv1.Model{}, one, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
@@ -130,6 +134,15 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 			wait.RequeueAfter = time.Minute
 		}
 		keys = append(keys, modelsKey{account: Namespace(app.Name), key: s.Data[cell.AppModelsKey], model: app.Spec.Needs.Models})
+	}
+	// Keys from outside (E-231): the API keeps only their hashes.
+	var outside corev1.ConfigMap
+	if err := r.Get(ctx, system(cell.ModelKeys), &outside); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(outside.Data)) {
+		hash, _, _ := strings.Cut(outside.Data[name], " ")
+		keys = append(keys, modelsKey{account: cell.ClientPrefix + name, hash: hash})
 	}
 	var own cellv1.ModelList
 	if err := r.List(ctx, &own); err != nil {
@@ -226,7 +239,9 @@ const nowhere = "http://127.0.0.1:1/v1"
 type modelsKey struct {
 	account string
 	key     []byte
-	model   string
+	// hash stands in for key where only it is kept: sha256:<hex>.
+	hash  string
+	model string
 }
 
 // modelsConfig renders the gateway's configuration: the name of a model
@@ -239,11 +254,15 @@ type modelsKey struct {
 func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, own []string) ([]byte, error) {
 	keys := []any{}
 	for _, a := range accounts {
-		if len(a.key) == 0 {
-			continue
+		hash := a.hash
+		if hash == "" {
+			if len(a.key) == 0 {
+				continue
+			}
+			sum := sha256.Sum256(a.key)
+			hash = "sha256:" + hex.EncodeToString(sum[:])
 		}
-		sum := sha256.Sum256(a.key)
-		keys = append(keys, map[string]any{"keyHash": "sha256:" + hex.EncodeToString(sum[:]), "metadata": map[string]string{"account": a.account}})
+		keys = append(keys, map[string]any{"keyHash": hash, "metadata": map[string]string{"account": a.account}})
 	}
 	policies := map[string]any{"apiKey": map[string]any{
 		// Bearer in Authorization, as the OpenAI SDKs send it and the
@@ -337,12 +356,13 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, o
 		models = append(models, e)
 	}
 	// An agent's own model (E-201) goes by its name, so a new one needs no
-	// new configuration and no reload.
+	// new configuration and no reload; so does any model a key from outside
+	// asks for (E-231).
 	if configured {
 		own := maps.Clone(params)
 		delete(own, "model")
 		models = append(models, map[string]any{"name": "*", "provider": provider, "params": own, "promptCaching": map[string]any{},
-			"authorization": map[string]any{"rules": []any{map[string]any{"allow": fmt.Sprintf("apiKey.account.startsWith(%q)", cell.AgentPrefix)}}}})
+			"authorization": map[string]any{"rules": []any{map[string]any{"allow": fmt.Sprintf("apiKey.account.startsWith(%q) || apiKey.account.startsWith(%q)", cell.AgentPrefix, cell.ClientPrefix)}}}})
 	}
 	return yaml.Marshal(map[string]any{
 		// Token usage per account, read by the API (GET /v0/models/usage).

@@ -939,6 +939,54 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/models/keys:
+    get:
+      operationId: listModelKeys
+      description: The keys clients outside the cell reach its models with (E-231), without the keys.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The keys.
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/ModelKey"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    post:
+      operationId: addModelKey
+      description: |
+        Makes a key for a client outside the cell, such as an editor on a
+        laptop (E-231). It calls the cell's models at models.<domain> with
+        it: default, cell-<name> or any model of the provider, on the
+        provider's key and bounded by the tokens per hour of each account.
+        The answer holds the key once; the cell keeps only its hash.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: {type: string, maxLength: 40, pattern: "^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$", description: What the key is for; it names its account in the token use as client-<name>.}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: "The key, shown once.", content: {application/json: {schema: {$ref: "#/components/schemas/ModelKeyMade"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/models/keys/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    delete:
+      operationId: removeModelKey
+      description: Removes a key from outside; the gateway refuses it within a minute.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /v0/models/usage:
     get:
       operationId: getModelsUsage
@@ -3560,6 +3608,25 @@ components:
         waiting: {type: string, description: "Why a copy does not run, such as no machine having the memory it asks for."}
         apps: {type: array, items: {type: string}, description: The apps whose needs.models names it.}
         agents: {type: array, items: {type: string}, description: The agents that run on it.}
+    ModelKey:
+      type: object
+      additionalProperties: false
+      required: [name, created, by]
+      properties:
+        name: {type: string}
+        created: {type: string, format: date-time}
+        by: {type: string, description: Who made it.}
+    ModelKeyMade:
+      type: object
+      additionalProperties: false
+      required: [name, created, by, key]
+      properties:
+        name: {type: string}
+        created: {type: string, format: date-time}
+        by: {type: string}
+        key: {type: string, description: The key; the cell keeps only its hash.}
+        anthropicUrl: {type: string, description: The address an Anthropic client takes.}
+        openaiUrl: {type: string, description: The address an OpenAI-compatible client takes.}
     ModelsBudget:
       type: object
       additionalProperties: false

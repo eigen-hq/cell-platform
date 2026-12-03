@@ -143,9 +143,11 @@ spec:
                       - subdomain
                       type: object
                       x-kubernetes-validations:
-                      - message: subdomains auth, api, mcp and console belong to the
-                          cell (identity, platform API, MCP gateway and console)
-                        rule: '!(self.subdomain in [''auth'', ''api'', ''mcp'', ''console''])'
+                      - message: subdomains auth, api, mcp, models and console belong
+                          to the cell (identity, platform API, MCP gateway, model
+                          gateway and console)
+                        rule: '!(self.subdomain in [''auth'', ''api'', ''mcp'', ''models'',
+                          ''console''])'
                     maxItems: 4
                     type: array
                     x-kubernetes-list-map-keys:
@@ -247,9 +249,11 @@ spec:
                 - message: groups need a login (auth mode oidc or proxy)
                   rule: '!has(self.groups) || size(self.groups) == 0 || self.auth.mode
                     != ''none'''
-                - message: subdomains auth, api, mcp and console belong to the cell
-                    (identity, platform API, MCP gateway and console)
-                  rule: '!(self.subdomain in [''auth'', ''api'', ''mcp'', ''console''])'
+                - message: subdomains auth, api, mcp, models and console belong to
+                    the cell (identity, platform API, MCP gateway, model gateway and
+                    console)
+                  rule: '!(self.subdomain in [''auth'', ''api'', ''mcp'', ''models'',
+                    ''console''])'
                 - message: each host has a subdomain of its own, not the app's
                   rule: '!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain
                     && self.hosts.exists_one(g, g.subdomain == h.subdomain))'
