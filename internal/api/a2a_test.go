@@ -119,7 +119,7 @@ func TestA2A(t *testing.T) {
 		if code, _ := h.do("POST", "/v0/tasks/"+ctx+"/claim", "agent", nil); code != 200 {
 			t.Fatalf("claim: %d", code)
 		}
-		h.agentTask = ctx
+		h.agentTask, h.attempt = ctx, "0"
 		item := map[string]any{"type": "message", "role": "assistant", "parts": []any{map[string]any{"mediaType": "text/plain", "text": finish["result"]}}}
 		if code, _ := h.do("POST", "/v0/tasks/"+ctx+"/items", "agent", map[string]any{"from": turn, "items": []any{item}}); code != 204 {
 			t.Fatalf("transcript: %d", code)

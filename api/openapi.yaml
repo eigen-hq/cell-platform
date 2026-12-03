@@ -1113,7 +1113,6 @@ paths:
     post:
       operationId: claimTask
       parameters:
-        - {name: resumable, in: query, schema: {type: boolean}, description: "The agent sends the header X-Cell-Call with each call, so its run can be taken up again after a restart (E-184); without it, a restart fails the run."}
         - {name: resume, in: query, schema: {type: integer}, description: "Take up again the run of a task that runs for this agent, at the attempt the agent read (E-184); 409 if another process took it up since. Without it, only a pending task is claimed."}
       description: "An agent takes a pending task, with the notes the task reads (E-105), or after a restart takes up again the run of a task that runs for it (E-184); 409 if it is not pending (any more), a reply waits for the agent that holds its conversation, or the run cannot be taken up again. 503 when the notes cannot be read: the task stays pending."
       responses:

@@ -526,7 +526,7 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	case resume && r.URL.Query().Get("resume") != strconv.Itoa(int(t.Status.Attempts)):
 		return errorf(http.StatusConflict, "task %s was taken up again by another process of its agent", t.Name)
 	case resume && t.Status.From == nil:
-		return errorf(http.StatusConflict, "task %s ran before the platform kept where its run starts", t.Name)
+		return errorf(http.StatusConflict, "task %s has no transcript to go on from", t.Name)
 	case resume && t.Status.Attempts >= maxResumes:
 		return errorf(http.StatusConflict, "task %s was taken up again %d times already", t.Name, t.Status.Attempts)
 	case !resume && t.Status.Phase != "" && t.Status.Phase != cellv1.RunPending:
@@ -569,12 +569,11 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	} else {
 		t.Status.Phase, t.Status.Assignee, t.Status.StartedAt = cellv1.RunRunning, c.Username, &now
 		// The run starts where the transcript ends. It goes on after a
-		// restart only with a database and an agent that keys its calls:
-		// one from before, while a cell updates, does not.
+		// restart only with a database.
 		// Attempts go on counting: a follow-up keeps fencing a process of
 		// an earlier run, and the limit holds for the task's life.
 		t.Status.From = nil
-		if s.Transcripts != nil && r.URL.Query().Get("resumable") == "true" {
+		if s.Transcripts != nil {
 			key, err := transcriptOf(t)
 			if err != nil {
 				return err

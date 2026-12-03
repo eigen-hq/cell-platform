@@ -227,9 +227,7 @@ func poke(wake chan<- struct{}) {
 // its budget (E-169). A running task waits for a pending provider; else
 // only the budget counts: a task's model may be another gateway, as the
 // scripted one of the e2e tests.
-// v tells the provider: BudgetReached set tells that the API counts usage
-// (one older than the agent, while a cell updates, refuses it in a
-// transcript post), AgentModel is the agent's model of its own (E-201).
+// v tells the provider; AgentModel is the agent's model of its own (E-201).
 func (a *Agent) ready(ctx context.Context, running string) (why string, v modelsStatus, err error) {
 	v, err = a.models(ctx, running)
 	if err != nil {
@@ -240,18 +238,18 @@ func (a *Agent) ready(ctx context.Context, running string) (why string, v models
 		return "the model provider starts", v, nil
 	case running == "" && !v.Configured:
 		return "no model provider set (PUT /v0/models)", v, nil
-	case v.BudgetReached != nil && *v.BudgetReached != "":
-		return "budget reached: " + *v.BudgetReached, v, nil
+	case v.BudgetReached != "":
+		return "budget reached: " + v.BudgetReached, v, nil
 	}
 	return "", v, nil
 }
 
 type modelsStatus struct {
-	Configured    bool    `json:"configured"`
-	Pending       bool    `json:"pending"`
-	Model         string  `json:"model"`
-	BudgetReached *string `json:"budgetReached"`
-	AgentModel    string  `json:"agentModel"`
+	Configured    bool   `json:"configured"`
+	Pending       bool   `json:"pending"`
+	Model         string `json:"model"`
+	BudgetReached string `json:"budgetReached"`
+	AgentModel    string `json:"agentModel"`
 }
 
 // models reads the cell's model provider. While a provider is pending, the
@@ -462,9 +460,9 @@ func (a *Agent) Take(ctx context.Context, name string) error {
 // the run that runs for this agent at that attempt.
 func (a *Agent) claim(ctx context.Context, name string, resume int) (task, error) {
 	var t task
-	path := "/v0/tasks/" + url.PathEscape(name) + "/claim?resumable=true"
+	path := "/v0/tasks/" + url.PathEscape(name) + "/claim"
 	if resume >= 0 {
-		path += "&resume=" + strconv.Itoa(resume)
+		path += "?resume=" + strconv.Itoa(resume)
 	}
 	code, body, err := a.API.Do(ctx, http.MethodPost, path, "", nil)
 	if err != nil || code != http.StatusOK && code != http.StatusConflict {
@@ -651,7 +649,6 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		// The gateway routes a model of the agent's own to the provider (E-201).
 		model.Name = cmp.Or(v.AgentModel, a.Model.Name)
 		billed = cmp.Or(v.AgentModel, v.Model)
-		tr.counts = v.BudgetReached != nil
 		if why != "" {
 			return failed(why)
 		}
@@ -671,9 +668,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		if err != nil {
 			return failed("model: " + modelError(err))
 		}
-		// Only an API that keeps where a run starts knows call names: an
-		// older one, while a cell updates, refuses the field.
-		if tr.used.Call == "" && t.From != nil {
+		if tr.used.Call == "" {
 			tr.used.Call = rand.Text()
 		}
 		tr.used.Model = cmp.Or(used.Model, billed)
