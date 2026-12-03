@@ -125,6 +125,22 @@ type RestoreSpec struct {
 	// under that change's hold on the app.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="change is immutable"
 	Change string `json:"change,omitempty"`
+	// Machine names a machine declared gone: the restore brings back only
+	// the volumes whose only copy was on it, and the database only if its
+	// volume was there. The app keeps all else as it is.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="machine is immutable"
+	Machine string `json:"machine,omitempty"`
+}
+
+// LostClaim is a volume claim of the app whose only copy was on a machine
+// declared gone, as it was: the restore makes it again from this.
+type LostClaim struct {
+	Name            string                           `json:"name"`
+	UID             string                           `json:"uid"`
+	Labels          map[string]string                `json:"labels,omitempty"`
+	Annotations     map[string]string                `json:"annotations,omitempty"`
+	OwnerReferences []metav1.OwnerReference          `json:"ownerReferences,omitempty"`
+	Spec            corev1.PersistentVolumeClaimSpec `json:"spec"`
 }
 
 type RestoreStatus struct {
@@ -140,6 +156,10 @@ type RestoreStatus struct {
 	Replicas map[string]int32 `json:"replicas,omitempty"`
 	// AppUID binds the restore to the app it started on.
 	AppUID string `json:"appUID,omitempty"`
+	// Lost and LostDatabase are what a restore for a machine declared gone
+	// brings back: volume claims, and whether the database's volume.
+	Lost         []LostClaim `json:"lost,omitempty"`
+	LostDatabase bool        `json:"lostDatabase,omitempty"`
 }
 
 type ResolvedBackup struct {

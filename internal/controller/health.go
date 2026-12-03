@@ -105,7 +105,7 @@ func (h *HealthChecker) Check(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	err = h.machines(ctx, st, now)
+	err = errors.Join(h.machines(ctx, st, now), h.moveOff(ctx, cfg))
 	if st.State == health.StateDegraded {
 		err = errors.Join(err, h.askAgent(ctx, st))
 	}

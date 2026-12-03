@@ -77,8 +77,9 @@ rules:
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshotclasses]
     verbs: [list]
+  # Replicas: which volumes a machine declared gone took with it (E-229).
   - apiGroups: [longhorn.io]
-    resources: [volumes]
+    resources: [volumes, replicas]
     verbs: [list]
   - apiGroups: [cert-manager.io]
     resources: [clusterissuers, certificates]

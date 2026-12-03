@@ -274,7 +274,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 - Hardware load per machine and app
 - Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves
-- Fencing (E-212): on a cell with two or more machines, once the watchdog confirmed a reboot of a broken machine, the `out-of-service` taint moves its apps and volumes; removed when the machine is healthy again. Needs a second Longhorn replica per volume on such cells first (E-14 keeps one)
 - Latency per site
 - Connection between the machines (WireGuard, E-42)
 - Access for people through the mesh (running, E-56); console shows how a device joins; apps reachable only in the mesh; connection to the company network

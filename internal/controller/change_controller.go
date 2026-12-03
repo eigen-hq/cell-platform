@@ -371,6 +371,18 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)
 	}
 	if cr.Status.PreviousSpec == nil && cr.Status.Backup != "none" {
+		// The backup can wait forever for a volume lost with a machine: the
+		// app's move (E-229) goes first. Checked before the backup is made,
+		// so ending (which cancels it) never makes it again, and only until
+		// the change's restore starts (a restore change keeps no previous spec).
+		if cr.Status.Restore == "" {
+			if machine, err := moveWaiting(ctx, apiReader(r.Reader, r), app.Name); err != nil || machine != "" {
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				return end(cellv1.RunFailed, "app "+app.Name+" moves off "+machine+", which is gone; nothing changed")
+			}
+		}
 		// Bound to this change's UID: a backup left by an earlier change of
 		// the same name is replaced, never taken as this change's.
 		b := &cellv1.Backup{
@@ -528,6 +540,14 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	if appReadyAt(&app, app.Generation) && app.Spec.Version == app.Status.Version {
 		return end(cellv1.RunRolledBack, cr.Status.Message+"; back on "+app.Status.Version)
+	}
+	// A move of the app off a gone machine waits for its lock (E-229):
+	// the rollback is done, the app's health comes with the move.
+	if machine, err := moveWaiting(ctx, apiReader(r.Reader, r), app.Name); err != nil || machine != "" {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return end(cellv1.RunFailed, cr.Status.Message+"; app "+app.Name+" moves off "+machine+", which is gone")
 	}
 	// Without a restore the previous spec may not run on what the change
 	// left: after Flux's grace and its window, as a change gets them
