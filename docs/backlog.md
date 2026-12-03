@@ -146,7 +146,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Retention for database archives a restore retired: barman prunes only the archive the database writes to now, so base backups and WAL of earlier archives stay in the bucket (E-174) | open | |
 | Backup health: the target is checked again on a schedule, not only when it is set, and IT is warned when an app's scheduled backup did not arrive in time. Learned from: Velero (location check every minute), Coolify | open | Warnings and notifications |
 | Apps without a working backup in one view: no backup yet, the last one failed, or older than its schedule | open | Backup health |
-| A Storage Box as backup target: SFTP with password or SSH key, WebDAV and SMB, set in the console and the API and switched to on a live cell (E-121) | built, not yet verified on a cell: a backup and a restore through a real Storage Box (A-13) | |
 | Backup of the whole cell or selected apps at once | open | |
 | Include app-own backups (hooks in the manifest: app export, maintenance mode): before and after, fail or continue on error, a timeout, the result kept on the backup. Learned from: Velero (backup hooks) | open | E-52 |
 | Restore test: the latest backup restored on a schedule as a copy, checked and removed again. Learned from: Cloudron | open | Restore as a copy |
@@ -181,7 +180,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | A target set again by the installer goes through the operator's checked switch under the gateway lock | running, not yet verified (E-69) | |
 | Join keys: the joining machine reads the key without the command line, the key expires on join, the policy bounds its lifetime | running, not yet verified on a real cell (E-64) | |
 | Namespaced permissions for operator and API instead of cluster-wide ones | running, not yet verified (E-70) | |
-| Signed releases: the installer checks the release and its downloads against a signature | running, release key committed; not yet verified (E-65) | |
 | Identity without open-core code (E-207): Keycloak replaces authentik, oauth2-proxy signs people in to apps without their own OIDC; the adapter `internal/authentik` becomes one for Keycloak with the same API: accounts, groups, departments and teams, login clients per app, login proxy, login policy and second factor, invitations, account help, events; the owner records in `cell-mailboxes` (E-208) name authentik's fixed user ids and move to Keycloak's | open | |
 
 ### Identity
