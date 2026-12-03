@@ -59,6 +59,8 @@ const rota = new TextEncoder().encode("Week 49: Dana (backup: Sam)\nWeek 50: Sam
 /** The cell as it stands at `now`, for the domain the console was opened on. */
 export function cell(now: number, domain: string): Cell {
   const at = (ago: number) => new Date(now - ago).toISOString();
+  // A day from today, as a review-by date.
+  const day = (n: number) => new Date(now + n * DAY).toISOString().slice(0, 10);
   const ready: S["Condition"][] = [{ type: "Ready", status: "True", reason: "Healthy" }];
 
   const app = (name: string, title: string, version: string, source: object, groups: string[] = [], more: Partial<S["App"]> = {}): S["App"] => ({
@@ -526,8 +528,8 @@ export function cell(now: number, domain: string): Cell {
   // What people shared (E-147), newest first; anna is the one signed in.
   const context: Cell["context"] = [
     { id: "7", title: "Restarting Nextcloud during work hours", app: "nextcloud", owner: "anna", readers: ["*"], body: "Restarts only after 18:00: the team edits documents in Nextcloud all day.\nIf it must restart earlier, say so in the team chat ten minutes before.", createdAt: at(2 * HOUR), updatedAt: at(2 * HOUR) },
-    { id: "6", title: "Onboarding a new colleague", owner: "jonas", readers: ["*"], body: "Create the account in Organization, add the department, then send the welcome mail from the template.", ref: `https://outline.${domain}/doc/onboarding`, createdAt: at(3 * DAY), updatedAt: at(DAY) },
-    { id: "5", title: "Release checklist for Forgejo", app: "forgejo", owner: "mira", readers: ["group:engineering"], body: "Tag from main only. Wait for the backup of the night before. Announce the release in #engineering.", createdAt: at(4 * DAY), updatedAt: at(4 * DAY) },
+    { id: "6", title: "Onboarding a new colleague", owner: "jonas", readers: ["*"], reviewBy: day(60), body: "Create the account in Organization, add the department, then send the welcome mail from the template.", ref: `https://outline.${domain}/doc/onboarding`, createdAt: at(3 * DAY), updatedAt: at(DAY) },
+    { id: "5", title: "Release checklist for Forgejo", app: "forgejo", owner: "mira", readers: ["group:engineering"], reviewBy: day(-3), body: "Tag from main only. Wait for the backup of the night before. Announce the release in #engineering.", createdAt: at(4 * DAY), updatedAt: at(4 * DAY) },
     { id: "4", title: "Restoring a Paperless document", app: "paperless", owner: "anna", readers: ["group:cell-admins", "user:id-jonas"], body: "Restore the nightly backup next to the app, copy the one document over, then delete the copy.", createdAt: at(6 * DAY), updatedAt: at(6 * DAY) },
     { id: "3", title: "Brand guidelines", owner: "lea", readers: ["*"], ref: `https://outline.${domain}/doc/brand`, createdAt: at(12 * DAY), updatedAt: at(12 * DAY) },
     { id: "2", title: "My notes on the office VPN", owner: "anna", readers: [], body: "The VPN profile lives in Vaultwarden under Office VPN.", createdAt: at(20 * DAY), updatedAt: at(20 * DAY) },

@@ -19,7 +19,7 @@
   type Entry = components["schemas"]["ContextEntry"];
   type App = components["schemas"]["App"];
   // updatedAt: the version a change starts from, so a stale one is refused.
-  type Form = { id: string; title: string; body: string; ref: string; app: string; readers: string[]; updatedAt: string };
+  type Form = { id: string; title: string; body: string; ref: string; app: string; readers: string[]; reviewBy: string; updatedAt: string };
 
   // seesApps: whether the caller may list the apps (a console role).
   let { me, seesApps }: { me: Caller; seesApps: boolean } = $props();
@@ -118,13 +118,16 @@
   // Characters, as the API counts them: code points, not UTF-16 units.
   const titleLength = $derived(form ? [...trimSpace(form.title)].length : 0);
   const refBytes = $derived(form ? bytes(trimSpace(form.ref)) : 0);
+  // Past its review-by day: worth a look before anyone relies on it.
+  const today = new Date().toISOString().slice(0, 10);
+  const due = (e: { reviewBy?: string }) => !!e.reviewBy && e.reviewBy <= today;
   function edit(e?: Entry) {
     actFailed = "";
     shown = null;
     sharedWith = (e?.readers ?? []).filter((r) => r.startsWith("group:")).map((r) => r.slice(6));
     known = e?.names ?? {};
     people = (e?.readers ?? []).filter((r) => known[r]).map((r) => known[r]).join(", ");
-    form = e ? { id: e.id, title: e.title, body: e.body ?? "", ref: e.ref ?? "", app: e.app ?? "", readers: [...e.readers], updatedAt: e.updatedAt } : { id: "", title: "", body: "", ref: "", app: "", readers: ["*"], updatedAt: "" };
+    form = e ? { id: e.id, title: e.title, body: e.body ?? "", ref: e.ref ?? "", app: e.app ?? "", readers: [...e.readers], reviewBy: e.reviewBy ?? "", updatedAt: e.updatedAt } : { id: "", title: "", body: "", ref: "", app: "", readers: ["*"], reviewBy: "", updatedAt: "" };
   }
   const close = () => {
     if (!busy) form = null;
@@ -206,7 +209,7 @@
               <small>{e.snippet || (e.app ? `About ${title(e.app)}` : "About the whole cell")}{#if e.ref}<Icon name="external" size={12} />{/if}</small>
             </span>
             <span class="tags">{@render readers(e)}</span>
-            <small class="by">{mine(e) ? "You" : e.owner}, {ago(e.updatedAt)}</small>
+            <small class="by">{#if due(e)}<span class="due">Review due</span>{:else}{mine(e) ? "You" : e.owner}, {ago(e.updatedAt)}{/if}</small>
           </button>
         </li>
       {/each}
@@ -220,7 +223,7 @@
 
 {#if shown}
   {@const e = shown.entry}
-  <Drawer title={e?.title ?? "Reading the entry"} subtitle={e ? `${mine(e) ? "You" : e.owner} shared it ${ago(e.createdAt)}${e.updatedAt !== e.createdAt ? `, changed ${ago(e.updatedAt)}` : ""}` : ""} onclose={() => !busy && (shown = null)}>
+  <Drawer title={e?.title ?? "Reading the entry"} subtitle={e ? `${mine(e) ? "You" : e.owner} shared it ${ago(e.createdAt)}${e.updatedAt !== e.createdAt ? `, changed ${ago(e.updatedAt)}` : ""}${e.reviewBy ? `; review ${due(e) ? "due since" : "by"} ${e.reviewBy}` : ""}` : ""} onclose={() => !busy && (shown = null)}>
     {#if shown.failed}<p class="fail" role="alert">{shown.failed}</p>{/if}
     {#if e}
       <div class="read">
@@ -276,6 +279,10 @@
       <label class="field">Link
         <input inputmode="url" bind:value={form.ref} placeholder="https://..." />
         {#if refBytes > 2048}<small class="over">At most 2,048 bytes; this has {refBytes.toLocaleString("en")}.</small>{/if}
+      </label>
+      <label class="field">Review by
+        <input type="date" bind:value={form.reviewBy} />
+        <small>Optional. From that day the entry shows as due for a look, to you and its readers.</small>
       </label>
       <fieldset class="who">
         <legend>Who reads it besides you</legend>
@@ -370,6 +377,10 @@
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
+  }
+  .due {
+    color: var(--color-warn-text);
+    font-weight: 600;
   }
   .by {
     flex: none;
