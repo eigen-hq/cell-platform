@@ -61,7 +61,7 @@ A cell is a k3s cluster with everything a customer needs, on one or more machine
 |---|---|---|
 | Base | Run containers, self-healing, rollouts | k3s (assumption) |
 | Network between machines | Pods on different machines talk to each other encrypted | WireGuard from k3s (`wireguard-native`, E-42) |
-| Images between machines | Platform image on every machine without a registry | built-in mirror of k3s (Spegel, E-42) |
+| Images between machines | Machines share the images they pulled; the platform image comes from ghcr.io (E-212) | built-in mirror of k3s (Spegel, E-42) |
 | Network for people | Access to the cell, connection to the company network | Headscale in the cell (E-43, E-56) |
 | Ingress and TLS | Every app on its own subdomain | Traefik from k3s, cert-manager |
 | App operator | Read the manifest, create and keep the state | Own development, Go with Kubebuilder (assumption) |

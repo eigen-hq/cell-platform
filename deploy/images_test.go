@@ -11,8 +11,8 @@ import (
 )
 
 // Every third-party image the platform deploys is pinned by digest (E-52,
-// E-76). Our own image (OPERATOR_IMAGE, BRIDGE_IMAGE) is built on the server
-// and has no digest.
+// E-76). Our own image (OPERATOR_IMAGE, BRIDGE_IMAGE) is named by the
+// installer, a release's by digest (E-212), and is not in images.lock.
 
 var (
 	pinnedRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)

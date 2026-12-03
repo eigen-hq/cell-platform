@@ -408,7 +408,8 @@ spec:
         app.kubernetes.io/name: cell-operator
     spec:
       serviceAccountName: cell-operator
-      # The platform image is built on the first machine, for its architecture.
+      # On the first machine (E-61): an image imported from an archive is there
+      # only, for its architecture.
       nodeSelector:
         node-role.kubernetes.io/control-plane: "true"
       containers:

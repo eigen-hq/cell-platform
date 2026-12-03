@@ -49,8 +49,8 @@ legacy() {
 sha256() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | awk '{print $1}'; }
 
 # release <version> <download dir> <dir> unpacks the release into dir once
-# its signature and checksum match, then removes the download dir; dir stays
-# empty otherwise.
+# its signature and checksums match, with the platform image it names in
+# dir/IMAGE, then removes the download dir; dir stays empty otherwise.
 release() {
   local v=$1 dl=$2 to=$3 commit file=cell-$1.tar.gz sum a
   if commit=$(legacy "$v"); then
@@ -71,7 +71,15 @@ release() {
   sum=$(awk -v f="$file" '$2 == f {print $1}' "$dl/SHA256SUMS")
   [ -n "$sum" ] && [ "$(sha256 "$dl/$file")" = "$sum" ] ||
     fail "$file does not match the signed checksums of release $v: refusing it"
+  # The platform image by digest (E-212); the releases before it build their own.
+  sum=$(awk -v f="cell-$v.image" '$2 == f {print $1}' "$dl/SHA256SUMS")
+  if [ -n "$sum" ]; then
+    curl -fsSL -o "$dl/image" "https://github.com/$repo/releases/download/$v/cell-$v.image" ||
+      fail "could not download cell-$v.image of release $v"
+    [ "$(sha256 "$dl/image")" = "$sum" ] || fail "cell-$v.image does not match the signed checksums of release $v: refusing it"
+  fi
   tar xzf "$dl/$file" -C "$to" --strip-components=1 || fail "could not unpack release $v"
+  [ -z "$sum" ] || cp "$dl/image" "$to/IMAGE"
   rm -rf "$dl"
 }
 
@@ -121,9 +129,9 @@ update() {
   mv "$dir.old" "$dir"
   rm -rf "$new"
   # It runs as a plain update, with the settings it ran with, not this run's
-  # (a rejected backup target, say).
+  # (a rejected backup target, say), and the image of its release.
   [ ! -f "$dir/.install.env" ] || mv "$dir/.install.env" "$settings"
-  (unset "${!CELL_@}"; run_install) || {
+  (unset "${!CELL_@}" OPERATOR_IMAGE OPERATOR_IMAGE_TAR; run_install) || {
     say "error: the update to $version failed, and going back to $back failed too; $dir holds $back (log: $log)"
     exit 1
   }

@@ -13,9 +13,10 @@
 # (default: CELL_INGRESS_IP; with a private network, its address there,
 # E-57). All other settings as in bootstrap.sh and node.sh.
 #
-# It builds the platform image here from the release (E-42, no registry).
-# OPERATOR_IMAGE with OPERATOR_IMAGE_TAR (an image archive, docker save)
-# uses a built one instead. Idempotent: a second run changes nothing.
+# The platform image comes from ghcr.io (E-212): a release names it with its
+# digest in IMAGE, a clone uses the image of its commit. OPERATOR_IMAGE
+# names another one by digest; with OPERATOR_IMAGE_TAR (an image archive, docker save)
+# it is imported instead of pulled. Idempotent: a second run changes nothing.
 #
 # The settings above (not the secrets) are kept in /etc/cell/install.env: a
 # later run, as an update, needs none of them again. Command output goes to
@@ -102,14 +103,30 @@ if [ "$CELL_TLS" = acme ] && [ -n "$CELL_DOMAIN" ]; then
     note "points to $got, not $CELL_INGRESS_IP: fine only if $got forwards ports 80 and 443 here"
 fi
 
-build=1
-[ -z "${OPERATOR_IMAGE_TAR:-}" ] || build=0
+# The image of this release or commit (E-212). Only main and release tags
+# are built by themselves; another commit needs the workflow run by hand.
+if [ -n "${OPERATOR_IMAGE:-}" ]; then
+  # A tag may name another image later, which a rerun would not roll out.
+  [ -n "${OPERATOR_IMAGE_TAR:-}" ] || [[ $OPERATOR_IMAGE == *@sha256:* ]] ||
+    die "OPERATOR_IMAGE needs a digest (name@sha256:...), as a pulled tag may change"
+else
+  [ -z "${OPERATOR_IMAGE_TAR:-}" ] || die "OPERATOR_IMAGE_TAR needs OPERATOR_IMAGE, the name of the image in it"
+  if [ -f "$repo/IMAGE" ]; then
+    OPERATOR_IMAGE=$(cat "$repo/IMAGE")
+  else
+    commit=$(git -c safe.directory="$repo" -C "$repo" rev-parse HEAD 2>/dev/null) ||
+      die "$repo is neither a release (no IMAGE file) nor a git clone: install with get.sh, or set OPERATOR_IMAGE"
+    [ -z "$(git -c safe.directory="$repo" -C "$repo" status --porcelain)" ] ||
+      die "the clone has uncommitted changes, which the image of commit ${commit:0:12} does not hold: commit and push them, or set OPERATOR_IMAGE"
+    OPERATOR_IMAGE=$PLATFORM_IMAGE:$commit
+  fi
+fi
+export OPERATOR_IMAGE
+
 step "Installer tools"
 export DEBIAN_FRONTEND=noninteractive
 missing=()
 for p in curl git openssl perl python3; do dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p"); done
-# Docker only builds the platform image; the cell runs on k3s.
-[ "$build" = 0 ] || command -v docker >/dev/null || missing+=(docker.io)
 if [ "${#missing[@]}" -gt 0 ]; then
   progress "installing ${missing[*]}"
   apt-get update -q
@@ -127,25 +144,6 @@ if [ "$(flux version --client 2>/dev/null | awk '{print $2}')" != "v$FLUX_VERSIO
     tar xz -C /usr/local/bin flux
 fi
 
-if [ "$build" = 1 ]; then
-  export OPERATOR_IMAGE=registry.cell.internal/cell-operator:$version
-  step "Platform image $version"
-  OPERATOR_IMAGE_TAR=/var/lib/cell/cell-operator.tar
-  mkdir -p /var/lib/cell
-  progress "compiling Go and the console"
-  docker build -q -t "$OPERATOR_IMAGE" "$repo"
-  progress "saving the image"
-  docker save "$OPERATOR_IMAGE" -o "$OPERATOR_IMAGE_TAR"
-  # Every build leaves the image of the release before and an untagged
-  # image per build stage (about 2 GB); without this the disk fills.
-  # The next build then starts without cache (about 4 min on 4 cores);
-  # BuildKit (docker-buildx) with a cache limit once that is too slow.
-  progress "removing older builds"
-  docker images --format '{{.Repository}}:{{.Tag}}' "${OPERATOR_IMAGE%:*}" |
-    awk -v keep="$OPERATOR_IMAGE" '$0 != keep' | xargs -r docker rmi >/dev/null
-  docker image prune -f >/dev/null
-fi
-: "${OPERATOR_IMAGE:?OPERATOR_IMAGE must be set with OPERATOR_IMAGE_TAR}"
 
 # An address from the naming service (E-55): registered once, kept in
 # /etc/cell/names.env (root only); every run points it at this machine.
@@ -186,27 +184,58 @@ progress "waiting for the machine"
 retry kubectl wait node --all --for=condition=Ready --timeout=10s >/dev/null
 
 step "Platform image in the cluster"
-# k3s imports archives from its images folder, also while it runs, and
-# shares them with the other machines of the cell (E-42); an image loaded
-# with ctr import alone is not shared.
 images=/var/lib/rancher/k3s/agent/images
-mkdir -p "$images"
-cmp -s "$OPERATOR_IMAGE_TAR" "$images/cell-operator.tar" || cp "$OPERATOR_IMAGE_TAR" "$images/cell-operator.tar"
-# containerd lists short names in full (cell-operator:x is
-# docker.io/library/cell-operator:x).
-full=$OPERATOR_IMAGE
-first=${full%%/*}
-if [ "$first" = "$full" ]; then full=docker.io/library/$full
-elif [[ $first != *[.:]* && $first != localhost ]]; then full=docker.io/$full; fi
-has_image() { k3s ctr -n k8s.io images ls -q | grep -qxF "$full"; }
-retry has_image
+if [ -n "${OPERATOR_IMAGE_TAR:-}" ]; then
+  # k3s imports archives from its images folder, also while it runs, and
+  # shares them with the other machines of the cell (E-42); an image loaded
+  # with ctr import alone is not shared.
+  mkdir -p "$images"
+  cmp -s "$OPERATOR_IMAGE_TAR" "$images/cell-operator.tar" || cp "$OPERATOR_IMAGE_TAR" "$images/cell-operator.tar"
+  # containerd lists short names in full (cell-operator:x is
+  # docker.io/library/cell-operator:x).
+  full=$OPERATOR_IMAGE
+  first=${full%%/*}
+  if [ "$first" = "$full" ]; then full=docker.io/library/$full
+  elif [[ $first != *[.:]* && $first != localhost ]]; then full=docker.io/$full; fi
+  has_image() { k3s ctr -n k8s.io images ls -q | grep -qxF "$full"; }
+  retry has_image
+else
+  # An archive of the image an earlier release built here (E-42) would be
+  # imported, and pinned, again at every start of k3s.
+  rm -f "$images/cell-operator.tar" /var/lib/cell/cell-operator.tar
+  # Here already (a rerun, going back to the release before): no registry
+  # needed. Else the workflow builds a new commit of main in a few minutes:
+  # wait for it, 30 minutes at most, the pulls included.
+  if ! k3s crictl inspecti "$OPERATOR_IMAGE" >/dev/null 2>&1; then
+    progress "pulling ${OPERATOR_IMAGE%@*}"
+    pull_until=$((SECONDS + 1800))
+    # crictl ends with 1 on Ctrl-C: the trap makes it a stop, no new attempt.
+    trap 'exit 130' INT
+    until k3s crictl pull --pull-timeout "$((pull_until - SECONDS))s" "$OPERATOR_IMAGE" >/dev/null; do
+      # A last attempt gets 30 s at least (0 s would mean no limit).
+      [ "$((pull_until - SECONDS))" -gt 60 ] ||
+        die "could not pull $OPERATOR_IMAGE for 30 minutes. Is the commit pushed, and did the workflow platform-image build it (the repository's Actions on GitHub)?"
+      sleep 30
+    done
+    trap - INT
+  fi
+fi
 
 # The ingress takes the cell's address, which node.sh checked.
 CELL_JOIN_SERVER=$CELL_NODE_IP "$here/bootstrap.sh"
 # k3s pins the images it imports, so the kubelet never removes the platform
-# images of earlier releases (E-104). Only now: until the bootstrap rolled
-# out this one, the pods of the release before ran on theirs.
-k3s crictl images --no-trunc | old_images "${full%:*}" "${full##*:}" | xargs -r k3s crictl rmi >/dev/null
+# images of earlier releases (E-104); pulled ones it removes once unused.
+# Only now: until the bootstrap rolled out this one, the pods of the release
+# before ran on theirs.
+if [ -n "${OPERATOR_IMAGE_TAR:-}" ]; then
+  k3s crictl images --no-trunc | old_images "${full%:*}" "${full##*:}" | xargs -r k3s crictl rmi >/dev/null
+elif [[ $OPERATOR_IMAGE != registry.cell.internal/cell-operator:* ]]; then
+  # Images an earlier release built and imported here, and Docker's copies.
+  k3s crictl images --no-trunc | awk '$1 == "registry.cell.internal/cell-operator" {print $3}' | sort -u | xargs -r k3s crictl rmi >/dev/null
+  if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+    docker images --format '{{.Repository}}:{{.Tag}}' registry.cell.internal/cell-operator | awk '!/:<none>$/' | xargs -r docker rmi >/dev/null
+  fi
+fi
 step_end
 
 ui '\n  %s%s✓ Cell ready%s %sin %s%s\n\n' "$ui_bold" "$ui_ok" "$ui_off" "$ui_dim" "$(duration $(($(date +%s) - start)))" "$ui_off"

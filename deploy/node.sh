@@ -130,9 +130,11 @@ name_k3s_runc() {
 if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_unconfined 2>/dev/null)" = 1 ] && [ -f /etc/apparmor.d/runc ]; then
   name_k3s_runc /etc/apparmor.d
 fi
-# Apps the cell builds come from its own registry at a fixed address
-# (deploy/base/build.yaml, A-28), in plain HTTP inside the cell.
-mirrors=$(printf 'mirrors:\n  registry.cell.internal:\n  apps.cell.internal:\n    endpoint:\n      - http://10.43.0.50:5000\n')
+# The machines share the images of these registries (Spegel, E-42); ghcr.io
+# holds the platform image (E-212). Apps the cell builds come from its own
+# registry at a fixed address (deploy/base/build.yaml, A-28), in plain HTTP
+# inside the cell.
+mirrors=$(printf 'mirrors:\n  ghcr.io:\n  registry.cell.internal:\n  apps.cell.internal:\n    endpoint:\n      - http://10.43.0.50:5000\n')
 if [ "$(cat /etc/rancher/k3s/registries.yaml 2>/dev/null)" != "$mirrors" ]; then
   printf '%s\n' "$mirrors" >/etc/rancher/k3s/registries.yaml
   changed=1
