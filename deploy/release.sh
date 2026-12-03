@@ -24,9 +24,8 @@ build() {
   local v=$1 out=$2 file=cell-$1.tar.gz commit image digest
   [[ $v =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || fail "VERSION=$v is no version (vX.Y.Z)"
   commit=$(git -C "$root" rev-parse -q --verify "refs/tags/$v^{commit}") || fail "tag $v is missing: tag the commit to release"
-  # The key as the release carries it: a placeholder signs nothing.
+  # The key as the release carries it.
   git -C "$root" show "$commit:deploy/release-signers" >"$out/signers" || fail "$v has no deploy/release-signers"
-  ! grep -q PLACEHOLDER "$out/signers" || fail "deploy/release-signers at $v holds no key yet: commit the public key first"
   [ -f "$key" ] || fail "no signing key at $key (CELL_RELEASE_KEY)"
   git -C "$root" archive --format=tar.gz --prefix="cell-$v/" -o "$out/$file" "$commit"
   # The image by digest: the signature then covers what the cell runs.
@@ -69,9 +68,6 @@ publish() {
   live=$(sed -n "s/^signers='\(.*\)'$/\1/p" <<<"$installer")
   [ "$live" = "$(git -C "$root" show "$commit:deploy/release-signers" | grep -v '^#')" ] ||
     fail "get.eigen-platform.com has another release key: update its copy of get.sh (branch pages) first"
-  # Without the image file the release would not install (E-216).
-  [[ $installer == *"cell-\$v.image"* ]] ||
-    fail "get.eigen-platform.com does not install the platform image of a release: update its copy of get.sh (branch pages) first"
   gh release create "$v" --verify-tag --generate-notes "$out/cell-$v.tar.gz" "$out/cell-$v.image" "$out/SHA256SUMS" "$out/SHA256SUMS.sig"
 }
 

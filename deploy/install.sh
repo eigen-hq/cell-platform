@@ -203,9 +203,6 @@ if [ -n "${OPERATOR_IMAGE_TAR:-}" ]; then
   has_image() { k3s ctr -n k8s.io images ls -q | grep -qxF "$full"; }
   retry has_image
 else
-  # An archive of the image an earlier release built here (E-42) would be
-  # imported, and pinned, again at every start of k3s.
-  rm -f "$images/cell-operator.tar" /var/lib/cell/cell-operator.tar
   # Here already (a rerun, going back to the release before): no registry
   # needed. Else the workflow builds a new commit of main in a few minutes:
   # wait for it, 30 minutes at most, the pulls included.
@@ -232,12 +229,6 @@ CELL_JOIN_SERVER=$CELL_NODE_IP "$here/bootstrap.sh"
 # before ran on theirs.
 if [ -n "${OPERATOR_IMAGE_TAR:-}" ]; then
   k3s crictl images --no-trunc | old_images "${full%:*}" "${full##*:}" | xargs -r k3s crictl rmi >/dev/null
-elif [[ $OPERATOR_IMAGE != registry.cell.internal/cell-operator:* ]]; then
-  # Images an earlier release built and imported here, and Docker's copies.
-  k3s crictl images --no-trunc | awk '$1 == "registry.cell.internal/cell-operator" {print $3}' | sort -u | xargs -r k3s crictl rmi >/dev/null
-  if command -v docker >/dev/null && docker info >/dev/null 2>&1; then
-    docker images --format '{{.Repository}}:{{.Tag}}' registry.cell.internal/cell-operator | awk '!/:<none>$/' | xargs -r docker rmi >/dev/null
-  fi
 fi
 step_end
 

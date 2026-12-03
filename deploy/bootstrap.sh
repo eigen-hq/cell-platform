@@ -60,11 +60,9 @@ CELL_STORAGE=${CELL_STORAGE:-local-path}
 BASE_DIR="$here/base"
 # shellcheck source=lib.sh
 source "$here/lib.sh"
-# A target named here is checked before anything changes; a stored one,
-# also one from before the gateway, stays as it is (E-68).
+# A target named here is checked before anything changes; a stored one stays
+# as it is (E-68).
 [ -z "${CELL_BACKUP_S3_ENDPOINT:-}" ] || s3_env_ok
-[ -z "${CELL_BACKUP_PATH:-}${CELL_BACKUP_RCLONE_CONFIG:-}" ] ||
-  die "CELL_BACKUP_PATH and CELL_BACKUP_RCLONE_CONFIG are gone (E-123): name an S3 bucket with CELL_BACKUP_S3_*, or set the target in the console under Backups"
 
 # Namespaces first, with a label owned by our own field manager. Without an
 # owned field, the next server-side apply would rewrite their managed fields.
@@ -134,9 +132,8 @@ data:
 EOF
 
 # The backup target: an S3 bucket from the environment, or any kind from the
-# console (the operator writes it here). A cell installed with a directory
-# or an rclone remote keeps it until the console replaces it (E-123). Only the backup gateway holds it (E-47); apps get keys of their
-# own. Without a target the secret still holds the password and the gateway
+# console (the operator writes it here). Only the backup gateway holds it
+# (E-47); apps get keys of their own. Without a target the secret still holds the password and the gateway
 # key, and the gateway runs: setting a target then changes nothing else.
 step "Backups"
 s3_vars=(CELL_BACKUP_S3_ENDPOINT CELL_BACKUP_S3_BUCKET CELL_BACKUP_S3_ACCESS_KEY CELL_BACKUP_S3_SECRET_KEY)
@@ -234,8 +231,7 @@ ensure_secret cell-system identity Opaque \
   AUTHENTIK_BOOTSTRAP_TOKEN="$(rand)" \
   AUTHENTIK_BOOTSTRAP_EMAIL="admin@$CELL_DOMAIN" \
   AUTHENTIK_ERROR_REPORTING__ENABLED=false
-# The platform's own token (E-77); created when missing, so a rerun moves an
-# older cell off the bootstrap token.
+# The platform's own token (E-77), created once.
 ensure_secret cell-system identity-platform Opaque token="$(rand)"
 retry apply identity.yaml
 progress "starting its database"
@@ -402,16 +398,13 @@ else
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   # Its public ports (25, 465, 993) are on the address its mail leaves with.
   export CELL_MAIL_IP=$mail_ip
-  drain_old_mail
   apply mail.yaml
   kubectl -n cell-system rollout status deployment/mail --timeout=5m >/dev/null
 fi
 
 # Every machine sends its load to the store; nothing dials the machines
-# (E-87). node.sh turns off the metrics server k3s brings; a cell from
-# before may still hold its API registration.
+# (E-87). node.sh turns off the metrics server k3s brings.
 step "Metrics (VictoriaMetrics $VICTORIAMETRICS_VERSION)"
-kubectl delete apiservice v1beta1.metrics.k8s.io --ignore-not-found >/dev/null
 apply metrics.yaml
 kubectl -n cell-system rollout status deployment/cell-metrics --timeout=5m >/dev/null
 kubectl -n cell-system rollout status ds/cell-metrics-collector --timeout=5m >/dev/null

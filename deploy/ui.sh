@@ -160,7 +160,7 @@ ui_log_tail() {
 ui_start() {
   [ -z "${CELL_UI_LOG:-}" ] || return 0
   mkdir -p "$(dirname "$1")"
-  # Root's log, never someone's link; an older one gets its mode fixed.
+  # Root's log, never someone's link, readable by root only.
   [ ! -L "$1" ] || die "$1 is a symbolic link: remove it and run again"
   (umask 077 && touch "$1")
   chmod 600 "$1"

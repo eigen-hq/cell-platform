@@ -6,10 +6,12 @@ Instructions for coding agents in this repo.
 
 A platform that runs any self-hostable software per customer in a "cell" of its own (a k3s cluster). Its own operator does everything deterministic (install, restart, back up, update, roll back). AI agents take over only what rules cannot cover, and they act only through the platform API.
 
-## Stage: ship features (read this first)
+## Stage: pre-alpha, ship features (read this first)
 
-**We are at the very start. There are no users and no paying customers.** Nothing breaks for anyone when something is unstable, so stability does not matter yet. What matters is progress: build features, fast.
+**We are pre-alpha: the product does not really work yet, and there are no users and no paying customers.** Nothing breaks for anyone when something is unstable, so stability does not matter yet. What matters is progress: build features, fast.
 
+- No backward compatibility (E-226). Nothing keeps old releases, old settings, old data formats or what an earlier install left behind working: no migrations, no code paths for older releases, no cleanup of leftovers, no refusal of retired settings. Remove such code when you meet it. The test cell (the VPS) is moved by hand or reinstalled when a change breaks it; say in your report what to run there.
+- Pre-alpha ends with the first user. From then on every change keeps existing cells working and moves them itself.
 - Speed beats polish. Ship the working slice, then the next feature.
 - Quality assurance is secondary and happens now and then, not on every change: the daily review (security, bugs, cleanups) runs every night and fixes what it finds on main, and the user tests `main` on the VPS by deploying it.
 - You decide when a test run is worth its time. Run the least that proves the change works (see Testing). When a feature is fully done, test it once completely.
