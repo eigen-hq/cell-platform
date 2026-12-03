@@ -268,10 +268,10 @@ func (op operation) request(args json.RawMessage) (string, any, error) {
 }
 
 // tools are the agent's tools in task, the ones its Agent names (* for
-// all, E-97): each is one call of the platform API, which records it as a
+// all, E-97) but those an admin took away (E-224): each is one call of the platform API, which records it as a
 // step of the task and decides whether the agent may make it. answer and
 // ask come last, for every agent.
-func (a *Agent) tools(task string, names []string) ([]tool, error) {
+func (a *Agent) tools(task string, names, without []string) ([]tool, error) {
 	ops, err := operations()
 	if err != nil {
 		return nil, err
@@ -287,7 +287,7 @@ func (a *Agent) tools(task string, names []string) ([]tool, error) {
 	}
 	var tools []tool
 	for _, op := range ops {
-		if !slices.Contains(names, "*") && !slices.Contains(names, op.Name) {
+		if !slices.Contains(names, "*") && !slices.Contains(names, op.Name) || slices.Contains(without, op.Name) {
 			continue
 		}
 		tools = append(tools, tool{Name: op.Name, Description: op.Description, Params: op.Params,

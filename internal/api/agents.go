@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
@@ -127,6 +128,31 @@ type agentView struct {
 	AskFirst []string `json:"askFirst,omitempty"`
 	// Card is the agent's A2A card, for one that answers over A2A (E-145).
 	Card string `json:"card,omitempty"`
+	// WithoutKinds and WithoutTools are what an admin took from the agent
+	// (E-224).
+	WithoutKinds []string `json:"withoutKinds,omitempty"`
+	WithoutTools []string `json:"withoutTools,omitempty"`
+	// AllTools are the tools its Tools name, * spelled out, for the
+	// console to take some away.
+	AllTools []string `json:"allTools,omitempty"`
+	// Version changes with every change of the agent.
+	Version string `json:"version,omitempty"`
+}
+
+// toolsOf spells out the tools named, * as every x-agent operation.
+func toolsOf(names []string) []string {
+	ops, err := operations()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, op := range ops {
+		if op.Agent && op.ID != "" && (slices.Contains(names, "*") || slices.Contains(names, op.ID)) {
+			out = append(out, op.ID)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // The cell's agents for admins (E-160): what each takes and may call,
@@ -147,7 +173,7 @@ func (s *Server) listAgents(w http.ResponseWriter, r *http.Request, _ *Caller) e
 }
 
 func (s *Server) rosterView(a *cellv1.Agent) agentView {
-	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model, AskFirst: a.Spec.AskFirst}
+	v := agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, Paused: a.Spec.Paused, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model, AskFirst: a.Spec.AskFirst, WithoutKinds: a.Spec.WithoutKinds, WithoutTools: a.Spec.WithoutTools, AllTools: toolsOf(a.Spec.Tools), Version: a.ResourceVersion}
 	if s.A2A != nil && a.Spec.Takes("ask", "") {
 		v.Card = s.A2A.URL + "/v0/agents/" + a.Name + "/a2a/.well-known/agent-card.json"
 	}
@@ -156,8 +182,9 @@ func (s *Server) rosterView(a *cellv1.Agent) agentView {
 
 // updateAgent changes what admins may change of an agent: whether it is
 // paused (E-160), its model, instructions and task limit (E-201), and the
-// kinds of change it asks a person for first (E-205). Kinds,
-// apps and tools of the built-in agents come with each release.
+// kinds of change it asks a person for first (E-205). Kinds, apps and
+// tools come with each release; an admin takes kinds and tools away
+// (E-224).
 func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	var req struct {
 		Paused       *bool    `json:"paused"`
@@ -165,6 +192,11 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		Instructions *string  `json:"instructions"`
 		MaxTasks     *int32   `json:"maxTasks"`
 		AskFirst     []string `json:"askFirst"`
+		WithoutKinds []string `json:"withoutKinds"`
+		WithoutTools []string `json:"withoutTools"`
+		// Version is the agent's version the lists were made from; a save
+		// over a newer one is refused, so no switch is lost.
+		Version string `json:"version"`
 	}
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -182,6 +214,15 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if req.AskFirst != nil {
 		spec["askFirst"] = req.AskFirst
 	}
+	if (req.WithoutKinds != nil || req.WithoutTools != nil) && req.Version == "" {
+		return errorf(http.StatusBadRequest, "withoutKinds and withoutTools need the version they were made from")
+	}
+	if req.WithoutKinds != nil {
+		spec["withoutKinds"] = req.WithoutKinds
+	}
+	if req.WithoutTools != nil {
+		spec["withoutTools"] = req.WithoutTools
+	}
 	if req.Model != nil {
 		// The alias names the cell's model to the gateway, not one of the
 		// provider's.
@@ -194,13 +235,21 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		}
 	}
 	if len(spec) == 0 {
-		return errorf(http.StatusBadRequest, "send paused, model, instructions, maxTasks or askFirst")
+		return errorf(http.StatusBadRequest, "send paused, model, instructions, maxTasks, askFirst, withoutKinds or withoutTools")
 	}
 	var a cellv1.Agent
 	if err := s.Kube.Get(r.Context(), client.ObjectKey{Name: r.PathValue("name")}, &a); apierrors.IsNotFound(err) || err == nil && !a.DeletionTimestamp.IsZero() {
 		return errorf(http.StatusNotFound, "there is no agent %s", r.PathValue("name"))
 	} else if err != nil {
 		return err
+	}
+	// A tool a release dropped may stay switched off, in case a later one
+	// brings it back.
+	all := toolsOf([]string{"*"})
+	for _, t := range req.WithoutTools {
+		if !slices.Contains(all, t) && !slices.Contains(a.Spec.WithoutTools, t) {
+			return errorf(http.StatusBadRequest, "withoutTools: %s is no tool of the API", t)
+		}
 	}
 	if req.Model != nil {
 		// Spend under a budget is known only for a priced model, the cell's
@@ -223,11 +272,18 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 			return errorf(http.StatusBadRequest, "%v", err)
 		}
 	}
-	patch, err := json.Marshal(map[string]any{"spec": spec})
+	body := map[string]any{"spec": spec}
+	if req.Version != "" {
+		body["metadata"] = map[string]any{"resourceVersion": req.Version}
+	}
+	patch, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
 	if err := s.Kube.Patch(r.Context(), &a, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		if apierrors.IsConflict(err) {
+			return errorf(http.StatusConflict, "agent %s changed meanwhile; open it again", a.Name)
+		}
 		if apierrors.IsInvalid(err) {
 			return errorf(http.StatusBadRequest, "%v", err)
 		}
@@ -276,7 +332,7 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request, c *Caller) error
 		Agent *agentView `json:"agent,omitempty"`
 	}{Caller: c}
 	if a := agentOf(r.Context()); a != nil {
-		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model}
+		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model, WithoutTools: a.Spec.WithoutTools}
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil

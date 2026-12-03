@@ -547,6 +547,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	var me struct {
 		Agent *struct {
 			Tools        []string `json:"tools"`
+			WithoutTools []string `json:"withoutTools"`
 			Instructions string   `json:"instructions"`
 		} `json:"agent"`
 	}
@@ -556,7 +557,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	if me.Agent == nil {
 		return failed("whoami: the API names no Agent for this account")
 	}
-	tools, err := a.tools(t.Name, me.Agent.Tools)
+	tools, err := a.tools(t.Name, me.Agent.Tools, me.Agent.WithoutTools)
 	if err != nil {
 		return failed("tools: " + err.Error())
 	}

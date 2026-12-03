@@ -116,6 +116,26 @@ spec:
                   type: string
                 minItems: 1
                 type: array
+              withoutKinds:
+                description: |-
+                  WithoutKinds are kinds an admin took from the agent: it takes no task
+                  of them, whatever Kinds says. A release's manifest never sets them, so
+                  they outlast each release (E-224).
+                items:
+                  enum:
+                  - diagnose
+                  - package
+                  - ask
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
+              withoutTools:
+                description: WithoutTools are tools an admin took from the agent (E-224).
+                items:
+                  pattern: ^[a-zA-Z]+$
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
             required:
             - apps
             - kinds
