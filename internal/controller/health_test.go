@@ -6,9 +6,18 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
@@ -19,11 +28,9 @@ import (
 // its start from one check to the next.
 func TestHealthChecker(t *testing.T) {
 	ctx := context.Background()
-	c := fake.NewClientBuilder().WithObjects(
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: "cell-config"}, Data: map[string]string{"domain": "example.com"}},
+	c := fakeClient(healthScheme(), append(healthyCell(),
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "slider-1"}, Status: corev1.NodeStatus{
-			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}}},
-	).Build()
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}}})...)
 	h := &HealthChecker{Client: c, Reader: c}
 	t0 := time.Now()
 	for _, at := range []time.Time{t0, t0.Add(3 * time.Minute)} {
@@ -52,9 +59,14 @@ func TestHealthCheckerAsksAgent(t *testing.T) {
 	ctx := context.Background()
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "slider-1"}, Status: corev1.NodeStatus{
 		Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}}}
-	c := fakeClient(k8s.Scheme(),
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: "cell-config"}, Data: map[string]string{"domain": "example.com"}},
-		node)
+	c := fake.NewClientBuilder().WithScheme(healthScheme()).WithObjects(append(healthyCell(), node)...).
+		// The API server stamps what it creates, the fake does not.
+		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetCreationTimestamp().Time.IsZero() {
+				obj.SetCreationTimestamp(metav1.Now())
+			}
+			return c.Create(ctx, obj, opts...)
+		}}).Build()
 	h := &HealthChecker{Client: c, Reader: c}
 	t0 := time.Now()
 	ready := func(s corev1.ConditionStatus) {
@@ -107,4 +119,41 @@ func TestHealthCheckerAsksAgent(t *testing.T) {
 	if got := tasks(11*time.Minute, 14*time.Minute); len(got) != 2 {
 		t.Fatalf("a new incident: %+v", got)
 	}
+}
+
+// healthyCell is a cell every check passes but those of its machines.
+func healthyCell() []client.Object {
+	objs := []client.Object{
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: "cell-config"}, Data: map[string]string{"domain": "example.com", "storage": "local-path"}},
+		&storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "local-path", Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": "true"}}},
+	}
+	for _, d := range [][2]string{{"kube-system", "coredns"}, {"cert-manager", "cert-manager"}, {"cnpg-system", "cnpg"},
+		{"flux-system", "source-controller"}, {"flux-system", "helm-controller"}, {cell.SystemNamespace, "api"}, {"cell-build", "registry"}} {
+		objs = append(objs, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: d[0], Name: d[1]},
+			Status: appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}})
+	}
+	for _, r := range []struct{ group, kind, ns, name string }{
+		{"cert-manager.io", "ClusterIssuer", "", cell.Issuer},
+		{"postgresql.cnpg.io", "Cluster", cell.SystemNamespace, "identity-db"},
+		{"postgresql.cnpg.io", "Cluster", cell.SystemNamespace, "cell-db"},
+		{"cert-manager.io", "Certificate", cell.SystemNamespace, "auth-tls"},
+	} {
+		u := &unstructured.Unstructured{Object: map[string]any{"status": map[string]any{
+			"conditions": []any{map[string]any{"type": "Ready", "status": "True"}}}}}
+		u.SetGroupVersionKind(schema.GroupVersionKind{Group: r.group, Version: "v1", Kind: r.kind})
+		u.SetNamespace(r.ns)
+		u.SetName(r.name)
+		objs = append(objs, u)
+	}
+	return objs
+}
+
+// healthScheme is a scheme of its own: the fake client registers the
+// unstructured kinds of healthyCell in it, which must not race with the
+// envtest manager reading the shared one.
+func healthScheme() *runtime.Scheme {
+	s := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(s))
+	utilruntime.Must(cellv1.AddToScheme(s))
+	return s
 }
