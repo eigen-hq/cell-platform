@@ -230,8 +230,9 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET agents":
       return c.agents;
     case "PATCH agents/:name": {
-      const { paused, model, instructions, maxTasks, askFirst } = body as { paused?: unknown; model?: unknown; instructions?: unknown; maxTasks?: unknown; askFirst?: unknown };
-      if ((paused ?? model ?? instructions ?? maxTasks ?? askFirst) === undefined) throw new Refused(400, "send paused, model, instructions, maxTasks or askFirst");
+      const { paused, model, instructions, maxTasks, askFirst, withoutKinds, withoutTools } = body as { paused?: unknown; model?: unknown; instructions?: unknown; maxTasks?: unknown; askFirst?: unknown; withoutKinds?: unknown; withoutTools?: unknown };
+      if ((paused ?? model ?? instructions ?? maxTasks ?? askFirst ?? withoutKinds ?? withoutTools) === undefined) throw new Refused(400, "send paused, model, instructions, maxTasks, askFirst, withoutKinds or withoutTools");
+      if ((withoutKinds !== undefined && !Array.isArray(withoutKinds)) || (withoutTools !== undefined && !Array.isArray(withoutTools))) throw new Refused(400, "withoutKinds and withoutTools are lists");
       if (askFirst !== undefined && (!Array.isArray(askFirst) || askFirst.some((k) => k !== "update" && k !== "restart"))) throw new Refused(400, "askFirst holds update or restart");
       if ((paused !== undefined && typeof paused !== "boolean") || (model !== undefined && typeof model !== "string") ||
         (instructions !== undefined && typeof instructions !== "string") || (maxTasks !== undefined && (!Number.isInteger(maxTasks) || (maxTasks as number) < 1 || (maxTasks as number) > 20)))
@@ -244,6 +245,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       if (typeof instructions === "string") a.instructions = instructions;
       if (typeof maxTasks === "number") a.maxTasks = maxTasks;
       if (Array.isArray(askFirst)) a.askFirst = [...new Set(askFirst as string[])];
+      if (Array.isArray(withoutKinds)) a.withoutKinds = [...new Set(withoutKinds as string[])];
+      if (Array.isArray(withoutTools)) a.withoutTools = [...new Set(withoutTools as string[])];
       return a;
     }
     case "GET remote-agents":

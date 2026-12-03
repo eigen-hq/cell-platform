@@ -284,14 +284,21 @@
       .sort((x, y) => Number(asking(y)) - Number(asking(x)) || (y.finishedAt ?? y.createdAt).localeCompare(x.finishedAt ?? x.createdAt)),
   );
   let questions = $derived(finished.filter(asking).length);
+  // The kinds an agent takes: an admin may have taken some away (E-224).
+  const takes = (a: { kinds: string[]; withoutKinds?: string[] }) => a.kinds.filter((k) => !a.withoutKinds?.includes(k));
+  const does = (a: { name: string; kinds: string[]; withoutKinds?: string[] }) => {
+    const k = takes(a);
+    if (!k.length) return "takes no tasks";
+    return (k.length === a.kinds.length && crew.find((c) => c.name.toLowerCase() === a.name)?.does) || `takes ${k.join(", ")} tasks`;
+  };
   // Each agent once: the cell's when the API lists them, else the fixed crew.
   const shown = $derived(
     roster
       ? roster.map((a) => ({
           id: a.name,
           name: a.name.charAt(0).toUpperCase() + a.name.slice(1),
-          does: crew.find((c) => c.name.toLowerCase() === a.name)?.does ?? `takes ${a.kinds.join(", ")} tasks`,
-          kinds: a.kinds,
+          does: does(a),
+          kinds: takes(a),
           paused: !!a.paused,
           most: a.maxTasks,
           model: a.model,

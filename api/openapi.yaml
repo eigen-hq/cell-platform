@@ -1820,9 +1820,12 @@ paths:
       description: >-
         Changes what admins may change of an agent: pauses it or lets it work again
         (E-160), and sets its model, instructions and task limit (E-201) and the kinds of
-        change it asks a person for first (E-205). A paused agent
-        runs no pod; its tasks wait for another agent that takes them. A change counts
-        from the agent's next task.
+        change it asks a person for first (E-205), and takes kinds of task and tools
+        from it (E-224). A paused agent
+        runs no pod; its tasks wait for another agent that takes them. A kind or tool
+        taken away is refused from its next call, also in a running task, and the agent
+        is offered its tools anew from its next task. A model counts from the agent's
+        next model call, the other changes from its next task.
       requestBody:
         required: true
         content:
@@ -1841,6 +1844,9 @@ paths:
                 instructions: {type: string, maxLength: 8192, description: "Added to the agent's system prompt."}
                 maxTasks: {type: integer, minimum: 1, maximum: 20}
                 askFirst: {type: array, uniqueItems: true, items: {type: string, enum: [update, restart]}, description: "Kinds of its change that wait for a person even where they would apply themselves; empty for none."}
+                withoutKinds: {type: array, uniqueItems: true, items: {type: string, enum: [diagnose, package, ask]}, description: "Kinds of task taken from the agent; they outlast each release (E-224). Empty for none."}
+                withoutTools: {type: array, uniqueItems: true, items: {type: string, pattern: "^[a-zA-Z]+$"}, description: "Tools taken from the agent, operationIds marked x-agent; they outlast each release (E-224). Empty for none."}
+                version: {type: string, description: "The agent's version the change was made from; needed with withoutKinds or withoutTools. A change over a newer version is refused with 409."}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -1850,6 +1856,7 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/agents/{name}/a2a/.well-known/agent-card.json:
     get:
       operationId: getAgentCard
@@ -3606,6 +3613,10 @@ components:
         maxTasks: {type: integer, description: "How many tasks it works on at once (E-164)."}
         model: {type: string, description: "Its own model of the cell's provider; none for the cell's model (E-201)."}
         askFirst: {type: array, items: {type: string}, description: "Kinds of its change (update, restart) that wait for a person even where they would apply themselves (E-205)."}
+        withoutKinds: {type: array, items: {type: string}, description: "Kinds of task an admin took from it (E-224)."}
+        withoutTools: {type: array, items: {type: string}, description: "Tools an admin took from it (E-224)."}
+        allTools: {type: array, items: {type: string}, description: "The tools its tools name, * spelled out."}
+        version: {type: string, description: "Changes with every change of the agent."}
         card: {type: string, description: "Its A2A card, when it answers over A2A."}
     RemoteAgent:
       type: object
