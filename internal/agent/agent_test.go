@@ -1780,3 +1780,33 @@ func TestPlainAnswerToNewsFails(t *testing.T) {
 		t.Errorf("task %+v", got.Status)
 	}
 }
+
+// TestTrim keeps people's messages and the last turn's outputs and trims the
+// oldest tool outputs first (E-219).
+func TestTrim(t *testing.T) {
+	big := strings.Repeat("x", 1000)
+	msgs := []message{
+		{Role: "system", Text: "sys"},
+		{Role: "user", Text: big},
+		{Role: "assistant", Calls: []toolCall{{ID: "1", Name: "a"}}},
+		{Role: "tool", CallID: "1", Text: big},
+		{Role: "assistant", Calls: []toolCall{{ID: "2", Name: "a"}}},
+		{Role: "tool", CallID: "2", Text: big},
+		{Role: "assistant", Calls: []toolCall{{ID: "3", Name: "a"}}},
+		{Role: "tool", CallID: "3", Text: big},
+	}
+	if got := trim(msgs, 10_000); &got[0] != &msgs[0] {
+		t.Fatal("a conversation that fits is copied")
+	}
+	got := trim(msgs, 3200)
+	if got[3].Text != trimmed || got[5].Text == trimmed || got[7].Text == trimmed {
+		t.Fatalf("want only the oldest output trimmed, got %q %q %q", got[3].Text[:10], got[5].Text[:10], got[7].Text[:10])
+	}
+	got = trim(msgs, 100)
+	if got[1].Text != big || got[5].Text != trimmed || got[7].Text != big {
+		t.Fatal("the person's message and the last turn's output stay word for word")
+	}
+	if msgs[3].Text != big {
+		t.Fatal("trim changed the conversation it was given")
+	}
+}
