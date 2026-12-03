@@ -233,7 +233,7 @@ func TestModelAdmission(t *testing.T) {
 		name, file string
 		res        corev1.ResourceRequirements
 	}{{"Big", "https://x/m.gguf", mem}, {"plain", "http://x/m.gguf", mem},
-		{"query", "https://x/m.gguf?download=1", mem}, {"nomemory", "https://x/m.gguf", corev1.ResourceRequirements{}},
+		{"query", "https://x/m.gguf?download=1", mem}, {"user", "https://someone@x/m.gguf", mem}, {"nomemory", "https://x/m.gguf", corev1.ResourceRequirements{}},
 		{"zeromemory", "https://x/m.gguf", corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}}}} {
 		if err := k8s.Create(ctx, &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: bad.name}, Spec: cellv1.ModelSpec{File: bad.file, Resources: bad.res}}); err == nil {
 			t.Errorf("%+v: admitted", bad)

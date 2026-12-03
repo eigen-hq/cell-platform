@@ -33,8 +33,9 @@ type Model struct {
 type ModelSpec struct {
 	// File is the https address of the model's GGUF file. Pin it to a
 	// commit, such as https://huggingface.co/<repo>/resolve/<commit>/<file>.gguf,
-	// so every copy runs the file that was tried.
-	// +kubebuilder:validation:Pattern=`^https://[^\s?#]+\.gguf$`
+	// so every copy runs the file that was tried. No user or token in it:
+	// agents read the address.
+	// +kubebuilder:validation:Pattern=`^https://[^\s?#@/]+/[^\s?#]*\.gguf$`
 	// +kubebuilder:validation:MaxLength=2048
 	File string `json:"file"`
 	// Replicas is how many copies run; each answers one request at a time
