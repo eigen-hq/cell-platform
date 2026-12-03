@@ -42,6 +42,14 @@ func (c *Client) LockUser(ctx context.Context, username string) (User, error) {
 	return userFrom(out)
 }
 
+// CheckPerson changes nothing. It refuses an account as LockUser,
+// ResetSecondFactor and RemoveUser do, so a caller can stop before it does
+// anything else for that person.
+func (c *Client) CheckPerson(ctx context.Context, username string) error {
+	_, err := c.person(ctx, username)
+	return err
+}
+
 // UnlockUser lets a locked person sign in again.
 func (c *Client) UnlockUser(ctx context.Context, username string) (User, error) {
 	u, err := c.person(ctx, username)

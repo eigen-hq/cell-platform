@@ -46,7 +46,7 @@ func TestAuditor(t *testing.T) {
 			t.Errorf("auditor reads %s: %d %v", path, code, body)
 		}
 	}
-	for _, path := range []string{"/v0/tasks", "/v0/notes", "/v0/mail", "/v0/models", "/v0/models/usage", "/v0/apps/notes/logs", "/v0/apps/notes/pods"} {
+	for _, path := range []string{"/v0/tasks", "/v0/notes", "/v0/mail", "/v0/mail/revoking", "/v0/models", "/v0/models/usage", "/v0/apps/notes/logs", "/v0/apps/notes/pods"} {
 		if code, _ := h.do("GET", path, "auditor", nil); code != 403 {
 			t.Errorf("auditor reads %s: %d", path, code)
 		}

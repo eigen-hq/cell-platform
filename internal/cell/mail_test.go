@@ -3,11 +3,55 @@ package cell
 import (
 	"bufio"
 	"context"
+	"errors"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
+
+// The own mail server opens to mail apps only when the read says that
+// nobody waits for their mail passwords to be revoked (E-215).
+func TestMailClosed(t *testing.T) {
+	held := func(names string) *corev1.Secret {
+		return &corev1.Secret{Data: map[string][]byte{MailRevokeNames: []byte(names)}}
+	}
+	for _, c := range []struct {
+		what   string
+		sec    *corev1.Secret
+		err    error
+		closed bool
+		fails  bool
+	}{
+		{"gone", &corev1.Secret{}, apierrors.NewNotFound(schema.GroupResource{Resource: "secrets"}, MailRevoke), false, false},
+		{"emptied", &corev1.Secret{}, nil, false, false},
+		{"nobody", held("[]"), nil, false, false},
+		{"one", held(`["bob"]`), nil, true, false},
+		{"a name with a space", held(`["eve carol"]`), nil, true, false},
+		{"not JSON", held("bob\ncarol"), nil, true, true},
+		{"null", held("null"), nil, true, true},
+		{"empty value", held(""), nil, true, true},
+		{"not an array", held(`"bob"`), nil, true, true},
+		{"an object", held(`{"bob":true}`), nil, true, true},
+		{"not strings", held(`[1]`), nil, true, true},
+		{"a null name", held(`["bob",null]`), nil, true, true},
+		{"an empty name", held(`[""]`), nil, true, true},
+		{"unreadable", &corev1.Secret{}, errors.New("connection refused"), true, true},
+		{"forbidden", &corev1.Secret{}, apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, MailRevoke, errors.New("no")), true, true},
+	} {
+		closed, err := MailClosed(c.sec, c.err)
+		if closed != c.closed || (err != nil) != c.fails {
+			t.Errorf("%s: closed %v, error %v", c.what, closed, err)
+		}
+	}
+	if names, err := MailRevokeHeld(held(`["eve carol","bob"]`)); err != nil || len(names) != 2 || names[0] != "eve carol" {
+		t.Errorf("held: %q %v", names, err)
+	}
+}
 
 // TestMailGreeting: the client greets with the sender's domain.
 func TestMailGreeting(t *testing.T) {

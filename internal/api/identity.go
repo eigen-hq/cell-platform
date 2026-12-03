@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"slices"
@@ -48,6 +49,9 @@ type userView struct {
 	Groups    []string   `json:"groups"`
 	Active    bool       `json:"active"`
 	LastLogin *time.Time `json:"lastLogin,omitempty"`
+	// MailRevoking: a lock whose mail passwords wait for a mail server
+	// that is gone (E-215).
+	MailRevoking bool `json:"mailRevoking,omitempty"`
 }
 
 func viewUser(u authentik.User) userView {
@@ -140,18 +144,32 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if err := notYourself(name, c, "remove"); err != nil {
 		return err
 	}
-	// The mail passwords go first: a removed person is no retry target.
+	// The mail passwords go first: a removed person is no retry target. The
+	// name is held before anything changes (E-215).
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
-	if err := s.revokeMail(r.Context(), name, "nothing is removed"); err != nil {
+	if err := s.mayChange(r, name); err != nil {
 		return err
 	}
-	err := s.Identity.RemoveUser(r.Context(), name)
+	hctx, cancel := detached(r.Context())
+	defer cancel()
+	if err := s.holdMail(hctx, name); err != nil {
+		return err
+	}
+	waits, err := s.revokeMail(r.Context(), name, "nothing is removed")
+	if err != nil {
+		return err
+	}
+	err = s.Identity.RemoveUser(r.Context(), name)
 	if errors.Is(err, authentik.ErrServiceAccount) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
 	if err != nil {
 		return identityError(err)
+	}
+	if waits {
+		writeJSON(w, http.StatusOK, map[string]bool{"mailRevoking": true})
+		return nil
 	}
 	w.WriteHeader(http.StatusNoContent)
 	return nil
@@ -189,6 +207,20 @@ func notYourself(name string, c *Caller, what string) error {
 	return nil
 }
 
+// mayChange runs under mailMu, before a lock, second-factor reset or
+// removal holds the mail passwords (E-215). A request that ended while it
+// waited, or a person the identity refuses (missing, a machine account, a
+// superuser), changes nothing and holds nothing.
+func (s *Server) mayChange(r *http.Request, name string) error {
+	if err := r.Context().Err(); err != nil {
+		return fmt.Errorf("nothing is changed for %s: the request ended while it waited: %w", name, err)
+	}
+	if err := s.Identity.CheckPerson(r.Context(), name); err != nil {
+		return identityError(err)
+	}
+	return nil
+}
+
 func (s *Server) lockUser(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	name := r.PathValue("name")
 	if err := notYourself(name, c, "lock"); err != nil {
@@ -196,14 +228,27 @@ func (s *Server) lockUser(w http.ResponseWriter, r *http.Request, c *Caller) err
 	}
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
-	u, err := s.Identity.LockUser(r.Context(), name)
+	if err := s.mayChange(r, name); err != nil {
+		return err
+	}
+	// Neither a client that goes away nor an API that ends after the lock
+	// may leave the mail passwords valid (E-215).
+	ctx, cancel := detached(r.Context())
+	defer cancel()
+	if err := s.holdMail(ctx, name); err != nil {
+		return err
+	}
+	u, err := s.Identity.LockUser(ctx, name)
 	if err != nil {
 		return identityError(err)
 	}
-	if err := s.revokeMail(r.Context(), name, name+" is locked"); err != nil {
+	waits, err := s.revokeMail(ctx, name, name+" is locked")
+	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, viewUser(u))
+	v := viewUser(u)
+	v.MailRevoking = waits
+	writeJSON(w, http.StatusOK, v)
 	return nil
 }
 
@@ -236,14 +281,26 @@ func (s *Server) resetSecondFactor(w http.ResponseWriter, r *http.Request, c *Ca
 	}
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
-	n, err := s.Identity.ResetSecondFactor(r.Context(), name)
+	if err := s.mayChange(r, name); err != nil {
+		return err
+	}
+	ctx, cancel := detached(r.Context())
+	defer cancel()
+	if err := s.holdMail(ctx, name); err != nil {
+		return err
+	}
+	n, err := s.Identity.ResetSecondFactor(ctx, name)
 	if err != nil {
 		return identityError(err)
 	}
-	if err := s.revokeMail(r.Context(), name, "the second factor is reset"); err != nil {
+	waits, err := s.revokeMail(ctx, name, "the second factor is reset")
+	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"removed": n})
+	writeJSON(w, http.StatusOK, struct {
+		Removed      int  `json:"removed"`
+		MailRevoking bool `json:"mailRevoking,omitempty"`
+	}{n, waits})
 	return nil
 }
 

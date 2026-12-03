@@ -268,8 +268,8 @@ spec:
     - name: api
       expression: "request.userInfo.username == 'system:serviceaccount:cell-system:cell-api'"
   validations:
-    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail', 'cell-remote-agents', 'cell-mcp-servers'] && object.type == 'Opaque'"
-      message: "in cell-system the platform API only creates the request for a new backup target, the model provider, the mail server and the tokens of remote agents and MCP servers"
+    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail', 'cell-mail-revoke', 'cell-remote-agents', 'cell-mcp-servers'] && object.type == 'Opaque'"
+      message: "in cell-system the platform API only creates the request for a new backup target, the model provider, the mail server, the mail passwords to revoke and the tokens of remote agents and MCP servers"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -327,6 +327,12 @@ rules:
     resources: [secrets]
     resourceNames: [cell-mail]
     verbs: [get]
+  # Mail passwords the mail server has not revoked yet (E-215); while it
+  # holds any, the server starts closed to mail apps.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [cell-mail-revoke]
+    verbs: [get, update]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -456,7 +462,7 @@ spec:
             - name: http
               containerPort: 8080
           readinessProbe:
-            httpGet: {path: /healthz, port: http}
+            httpGet: {path: /readyz, port: http}
           livenessProbe:
             httpGet: {path: /healthz, port: http}
           # Keep serving while the ingress stops sending requests to this

@@ -163,6 +163,22 @@ func (s *Server) getMail(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 	return nil
 }
 
+// getRevoking names the people whose mail passwords wait to be revoked
+// (E-215), apart from the mail settings: a relay the identity provider
+// cannot answer for hides no one, and a list it cannot read hides no
+// settings. The own mail server starts closed to mail apps while they wait;
+// one that already runs may still take the passwords.
+func (s *Server) getRevoking(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	ctx, cancel := context.WithTimeout(r.Context(), heldFor)
+	defer cancel()
+	_, names, err := s.heldMail(ctx)
+	if err != nil {
+		return errorf(http.StatusBadGateway, "whose mail passwords wait to be revoked is unknown: %v", err)
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"revoking": append([]string{}, names...)})
+	return nil
+}
+
 type mailRequest struct {
 	Host     string `json:"host"`
 	Port     int    `json:"port"`

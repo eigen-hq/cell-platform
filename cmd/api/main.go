@@ -7,17 +7,22 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
+	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -73,6 +78,47 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	ln, err := net.Listen("tcp", ":8080")
+	if err != nil {
+		return err
+	}
+	return serve(ctx, log, cfg, kube, clientset.CoreV1(), ln)
+}
+
+// serve starts the API on the cluster. The mail passwords that wait to be
+// revoked (E-215) need only the cluster and the mail server, so their passes
+// start before the database and the identity, which may still be starting.
+// Meanwhile the API answers only its liveness (/healthz), so the kubelet does
+// not restart it while it waits; its readiness (/readyz) and every other
+// route come with the setup.
+func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.WithWatch, pods corev1client.PodsGetter, ln net.Listener) error {
+	var ready atomic.Pointer[http.Handler]
+	srv := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if h := ready.Load(); h != nil {
+				(*h).ServeHTTP(w, r)
+			} else if r.URL.Path == "/healthz" {
+				w.Header().Set("Content-Type", "text/plain")
+				_, _ = io.WriteString(w, "ok\n")
+			} else {
+				http.Error(w, "the API is starting", http.StatusServiceUnavailable)
+			}
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+	// A setup that fails stops the server; after a shutdown this does nothing.
+	defer func() { _ = srv.Close() }()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdown)
+	}()
+	log.Info("api listening", "addr", ln.Addr().String())
 	token := os.Getenv("AUTHENTIK_TOKEN")
 	if token == "" {
 		return fmt.Errorf("AUTHENTIK_TOKEN is not set")
@@ -85,6 +131,17 @@ func run(log *slog.Logger) error {
 	if dbURI == "" {
 		return fmt.Errorf("CELL_DB_URI is not set")
 	}
+	hc := &http.Client{Timeout: 20 * time.Second}
+	// The drain and the handlers share this server and so its mail lock; the
+	// drain reads only Kube and Mailboxes, the rest is set further down.
+	platform := &cellapi.Server{Kube: kube, Pods: pods, Log: log}
+	// The own mail server (E-120): the API sets it up and keeps it so; its
+	// certificate comes later and renews in place.
+	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {
+		mail := &stalwart.Client{URL: env("MAIL_URL", "http://mail.cell-system.svc.cluster.local:8080"), Password: pw, Domain: domain, HTTP: hc}
+		platform.Mailboxes = mail
+		go keepMail(ctx, log, mail.Setup, platform.DrainMail, 30*time.Second)
+	}
 	db, err := store.Open(ctx, dbURI)
 	if err != nil {
 		return fmt.Errorf("platform database: %w", err)
@@ -94,7 +151,6 @@ func run(log *slog.Logger) error {
 	authOrigin := "https://" + cellCfg.Host("auth")
 	consoleURL := "https://" + cellCfg.Host("console") + "/"
 	authURL := env("AUTHENTIK_URL", "http://authentik-server.cell-system.svc.cluster.local")
-	hc := &http.Client{Timeout: 20 * time.Second}
 	identity := &authentik.Client{BaseURL: authURL, Token: token, HTTP: hc, PublicURL: authOrigin}
 
 	// The identity side of the API: its login client and the role groups.
@@ -175,17 +231,10 @@ func run(log *slog.Logger) error {
 		join = &cellapi.Join{Server: server, APIHost: cellCfg.Host("api"), CAHash: hex.EncodeToString(sum[:]), Script: deploy.NodeScript}
 	}
 
-	platform := &cellapi.Server{
-		Kube: kube, Pods: clientset.CoreV1(), Identity: identity, Authenticate: tokens.Check,
-		Catalog: catalog.FS, OpenAPI: api.OpenAPI, Login: login, Console: console, Join: join,
-		A2A: &cellapi.A2A{URL: "https://" + cellCfg.Host("api"), OpenIDConfig: authOrigin + "/application/o/" + apiClient + "/.well-known/openid-configuration"}, Log: log,
-		Transcripts:  db,
-		Notes:        db,
-		Usage:        db,
-		Actions:      db,
-		ContextIndex: db,
-		Attachments:  db,
-	}
+	platform.Identity, platform.Authenticate = identity, tokens.Check
+	platform.Catalog, platform.OpenAPI, platform.Login, platform.Console, platform.Join = catalog.FS, api.OpenAPI, login, console, join
+	platform.A2A = &cellapi.A2A{URL: "https://" + cellCfg.Host("api"), OpenIDConfig: authOrigin + "/application/o/" + apiClient + "/.well-known/openid-configuration"}
+	platform.Transcripts, platform.Notes, platform.Usage, platform.Actions, platform.ContextIndex, platform.Attachments = db, db, db, db, db, db
 	if pw := os.Getenv("REGISTRY_PASSWORD"); pw != "" {
 		platform.Registry = &oci.Registry{Password: pw}
 	}
@@ -204,28 +253,14 @@ func run(log *slog.Logger) error {
 			}
 		}
 	}()
-	// The own mail server (E-120): the API sets it up and keeps it so; its
-	// certificate comes later and renews in place.
-	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {
-		mail := &stalwart.Client{URL: env("MAIL_URL", "http://mail.cell-system.svc.cluster.local:8080"), Password: pw, Domain: domain, HTTP: hc}
-		platform.Mailboxes = mail
-		go keepMail(ctx, log, mail)
-	}
-	srv := &http.Server{
-		Addr:              ":8080",
-		Handler:           platform.Handler(),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdown)
-	}()
-	log.Info("api listening", "addr", srv.Addr)
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	handler := platform.Handler()
+	ready.Store(&handler)
+	log.Info("api ready")
+	if err := <-served; !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	// Running requests get the shutdown's 10 seconds before the API ends.
+	<-stopped
 	return nil
 }
 
@@ -246,14 +281,28 @@ func retry(ctx context.Context, log *slog.Logger, what string, f func() error) e
 	}
 }
 
-// keepMail sets the mail server up every 30 seconds until it is, then
-// every 10 minutes.
-func keepMail(ctx context.Context, log *slog.Logger, mail *stalwart.Client) {
+// keepMail sets the mail server up every 10 minutes, every 30 seconds
+// until it is, and apart from that revokes the mail passwords that wait for
+// it every 30 seconds (E-215), so a setup that does not answer holds up no
+// revocation.
+func keepMail(ctx context.Context, log *slog.Logger, setup, drain func(context.Context) error, every time.Duration) {
+	go func() {
+		for {
+			if err := drain(ctx); err != nil {
+				log.Error("mail passwords not revoked", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(every):
+			}
+		}
+	}()
 	for {
 		wait := 10 * time.Minute
-		if err := mail.Setup(ctx); err != nil {
+		if err := setup(ctx); err != nil {
 			log.Info("mail server setup", "error", err)
-			wait = 30 * time.Second
+			wait = every
 		}
 		select {
 		case <-ctx.Done():
