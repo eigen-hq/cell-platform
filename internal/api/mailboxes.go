@@ -133,13 +133,11 @@ func (s *Server) mailboxOwners(ctx context.Context) (map[string]string, error) {
 }
 
 // owner is the person a mailbox was made for: the account of its username
-// and the fixed id its record names, or for a mailbox upstream's image made,
-// the one it keeps itself. A later account of the same username, or another
+// and the fixed id its record names. A later account of the same username, or another
 // one renamed to it, is not: the mail is the earlier person's.
 func owner(users []authentik.User, owners map[string]string, m stalwart.Mailbox) (authentik.User, bool) {
 	i := slices.IndexFunc(users, func(u authentik.User) bool {
-		return u.Username == m.Name && u.UID != "" &&
-			(!m.Created.IsZero() && owners[m.Name] == ownerRecord(m, u.UID) || u.UID == m.Owner)
+		return u.Username == m.Name && u.UID != "" && !m.Created.IsZero() && owners[m.Name] == ownerRecord(m, u.UID)
 	})
 	if i < 0 {
 		return authentik.User{}, false
