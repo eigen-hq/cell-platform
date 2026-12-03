@@ -1059,7 +1059,8 @@ paths:
         Asks an agent for work: diagnose an installed app, package a
         Compose file as a new app, or do what a person asks (ask), about one
         app or the cell. The operator creates diagnose tasks by itself when
-        an app needs attention. What an agent wants changed it proposes as a
+        an app needs attention, and one about the cell (no app) per
+        incident of the cell's health (E-212). What an agent wants changed it proposes as a
         change, which an admin approves.
       requestBody:
         required: true
@@ -1207,6 +1208,50 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/tasks/{name}/attachments/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/task"}
+      - {name: id, in: path, required: true, schema: {type: string, maxLength: 64}}
+    get:
+      operationId: getTaskAttachment
+      description: "A file a person sent with the task or a reply (E-209), for its agent and for people. 404 once it is no longer kept: 30 days after its upload."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The file, as it was sent.
+          content: {image/*: {}, application/pdf: {}, text/plain: {}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+  /v0/speech:
+    post:
+      operationId: speak
+      description: |
+        Reads a text aloud with the voice in the cell (E-210): German text
+        with a German voice, any other with an English one. The text goes to
+        no model provider and is not kept. 502 when the voice does not
+        answer or fails; its first use downloads it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              additionalProperties: false
+              properties:
+                text: {type: string, description: "What to read aloud, as plain text: at most 5000 characters."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The text, spoken.
+          content: {audio/wav: {}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
   /v0/transcriptions:
     post:
       operationId: transcribe
@@ -1248,6 +1293,34 @@ paths:
         "413": {$ref: "#/components/responses/Error"}
         "415": {$ref: "#/components/responses/Error"}
         "502": {$ref: "#/components/responses/Error"}
+  /v0/attachments:
+    post:
+      operationId: uploadAttachment
+      description: |
+        Keeps a file a person sends to an agent with a new task or a reply
+        (E-209): name its ID in the request's attachments. The type comes
+        from the content: PNG, JPEG, GIF and WebP images and PDFs up to
+        5 MiB, UTF-8 text up to 32 KiB, which the model reads whole. A file
+        no task names goes after a day, any file after 30 days. 507 when the
+        files of the cell take their room, 256 MiB.
+      parameters:
+        - {name: name, in: query, schema: {type: string}, description: "The file's name on the person's device; the base name stays, at most 200 characters."}
+      requestBody:
+        required: true
+        description: The file's bytes.
+        content: {"*/*": {}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201":
+          description: Kept.
+          content: {application/json: {schema: {$ref: "#/components/schemas/TaskAttachment"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "413": {$ref: "#/components/responses/Error"}
+        "415": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
+        "507": {$ref: "#/components/responses/Error"}
   /v0/notes:
     get:
       operationId: listNotes
@@ -1422,6 +1495,36 @@ paths:
         "200": {description: Event stream., content: {text/event-stream: {schema: {type: string}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/health:
+    get:
+      operationId: cellHealth
+      x-assistant: true
+      x-agent: true
+      description: |
+        What the operator found in the layers under the apps (E-212): the
+        machines, Kubernetes and the platform's own services. It checks
+        once a minute; a failure counts (confirmed) once it outlasted its
+        grace, so a rollout or a reboot does not degrade the cell. A status
+        older than 3 minutes is a finding of its own (health-checks): the
+        operator stopped checking.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The cell's health.
+          content: {application/json: {schema: {$ref: "#/components/schemas/CellHealth"}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/health/public:
+    get:
+      operationId: publicHealth
+      security: []
+      description: |
+        The cell's state in one word for an outside uptime check, without
+        any detail: ok or degraded, or down (503) when the operator stopped
+        checking. No answer at all is down as well.
+      responses:
+        "200": {description: "ok or degraded, one line.", content: {text/plain: {schema: {type: string}}}}
+        "503": {description: down., content: {text/plain: {schema: {type: string}}}}
   /v0/nodes:
     get:
       operationId: listNodes
@@ -2663,7 +2766,7 @@ components:
         created: {type: string, format: date-time}
         used: {type: integer, description: "Bytes of mail."}
         passwords: {type: array, items: {$ref: "#/components/schemas/MailPassword"}}
-        person: {type: string, enum: [active, locked, removed], description: "removed: the person is gone, the mail is left; also when a later person took over the username."}
+        person: {type: string, enum: [active, locked, removed], description: "removed: the person is gone, the mail is left; also when a later person or a renamed account took over the username."}
     MailPassword:
       type: object
       additionalProperties: false
@@ -2809,7 +2912,7 @@ components:
       properties:
         name: {type: string}
         kind: {type: string, enum: [diagnose, package, ask]}
-        app: {type: string, description: "The app the task is about; empty for an ask about the cell."}
+        app: {type: string, description: "The app the task is about; empty for a task about the cell."}
         input: {type: string, description: "What the operator saw (diagnose), the Compose file (package) or the person's request (ask)."}
         requester:
           type: object
@@ -2823,6 +2926,7 @@ components:
         agent: {type: string, description: "The only agent that may take the task: the one an A2A caller addressed (E-145)."}
         parent: {type: string, description: "The task whose agent asked for this one (E-165)."}
         effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167); absent is high."}
+        attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}, description: "The files the person sent with the task (E-209)."}
         createdAt: {type: string, format: date-time}
         startedAt: {type: string, format: date-time, nullable: true}
         finishedAt: {type: string, format: date-time, nullable: true}
@@ -2842,6 +2946,7 @@ components:
             at: {type: string, format: date-time}
             text: {type: string}
             change: {type: string, description: "The reply is the platform's news of this change: the answer to it carries a receipt for it."}
+            attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}, description: "The files the person sent with the reply (E-209)."}
         proposal:
           allOf: [{$ref: "#/components/schemas/TaskProposal"}]
           nullable: true
@@ -2881,6 +2986,22 @@ components:
         app: {type: string, description: "The app to diagnose, the name of the app to package, or the app an ask is about (optional for ask)."}
         input: {type: string, maxLength: 65536, description: "package: the Compose file. ask: the request in plain words, at most 4000 characters; an ask without an app sees the cell (apps, machines, changes) but not the inside of an app; it proposes no app change, only a setting of the cell (backup target, mail, model provider; E-202)."}
         effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167): how long the model reasons, how many model calls it gets (15, 25, 40) and how much it checks before it answers. Default high. A task an agent asks for gets its parent's."}
+        attachments: {$ref: "#/components/schemas/AttachmentIDs"}
+    AttachmentIDs:
+      type: array
+      maxItems: 4
+      items: {type: string, maxLength: 64}
+      description: "Files the person uploaded with uploadAttachment for the agent to read (E-209), at most 4; a task holds at most 20 files and 10 MiB. The model reads every file again on each turn."
+    TaskAttachment:
+      type: object
+      additionalProperties: false
+      description: "A file a person sent to an agent (E-209); getTaskAttachment reads it."
+      required: [id, name, mediaType, size]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        mediaType: {type: string, enum: [image/png, image/jpeg, image/gif, image/webp, application/pdf, text/plain]}
+        size: {type: integer, description: Bytes.}
     TaskProposal:
       type: object
       additionalProperties: false
@@ -2908,6 +3029,7 @@ components:
       properties:
         text: {type: string, description: "The reply in plain words, at most 4000 characters."}
         proposal: {type: integer, description: "The step of the proposal this reply rejects (E-202); refused when the task holds no proposal of that step."}
+        attachments: {$ref: "#/components/schemas/AttachmentIDs"}
     TranscriptItem:
       type: object
       additionalProperties: false
@@ -2923,9 +3045,12 @@ components:
             type: object
             additionalProperties: false
             required: [mediaType, text]
+            description: "Text, or a file a person sent (E-209): its attachment and name, without text."
             properties:
-              mediaType: {type: string, enum: [text/plain]}
+              mediaType: {type: string, enum: [text/plain, image/png, image/jpeg, image/gif, image/webp, application/pdf]}
               text: {type: string}
+              attachment: {type: string, description: "The file's ID: getTaskAttachment reads it."}
+              name: {type: string, description: "The file's name."}
         callId: {type: string, description: Of a function_call and its output.}
         name: {type: string, description: "The tool of a function_call; the person who wrote a user message after the task (a reply)."}
         arguments: {type: string, description: "A function_call's arguments as the model sent them, JSON unless it erred."}
@@ -3116,6 +3241,29 @@ components:
                   operation: {type: string}
                   params: {type: object, additionalProperties: {type: string}}
                   at: {type: string, format: date-time}
+    CellHealth:
+      type: object
+      additionalProperties: false
+      required: [state, checked, findings]
+      properties:
+        state: {type: string, enum: [ok, degraded], description: "degraded once a failure outlasted its grace."}
+        checked: {type: string, format: date-time, description: When the operator last checked; the zero time if it never did.}
+        since: {type: string, format: date-time, description: "While degraded: since when, the start of the incident."}
+        findings:
+          type: array
+          description: What is not ok, in the order of the checks.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, layer, component, severity, detail, since, confirmed]
+            properties:
+              id: {type: string, description: "What was checked, for example machine/<name>, runtime/<name>, workloads/<namespace> or workloads/<namespace>/<name>, volumes; stable while the detail changes."}
+              layer: {type: string, enum: [machine, kubernetes, platform]}
+              component: {type: string}
+              severity: {type: string, enum: [warn, fail], description: "warn: worth knowing, never degrades the cell."}
+              detail: {type: string}
+              since: {type: string, format: date-time, description: Found since.}
+              confirmed: {type: boolean, description: A failure that outlasted its grace.}
     Node:
       type: object
       additionalProperties: false
@@ -3220,7 +3368,8 @@ components:
       required: [configured]
       properties:
         configured: {type: boolean, description: Agents have a model.}
-        provider: {type: string, enum: [anthropic, openai]}
+        pending: {type: boolean, description: "A provider is set that the model gateway does not run yet (E-211): agents take no task, and running tasks wait."}
+        provider: {type: string, enum: [anthropic, openai, cell]}
         baseUrl: {type: string}
         model: {type: string}
         tokensPerHour: {type: integer, format: int64, description: "Tokens each agent and app may use per hour; absent means no limit."}
@@ -3310,7 +3459,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        provider: {type: string, enum: [anthropic, openai], description: "Default: anthropic. openai means any OpenAI-compatible API (baseUrl required)."}
+        provider: {type: string, enum: [anthropic, openai, cell], description: "Default: anthropic. openai means any OpenAI-compatible API (baseUrl required). cell runs the open model cell-qwen3-4b-instruct-2507 in the cell, without baseUrl or apiKey (E-211); agents get it once it runs."}
         baseUrl: {type: string, description: "Default for anthropic: https://api.anthropic.com. For anthropic the address without /v1 (a trailing /v1 is dropped); for openai the address the API answers under, such as https://api.openai.com/v1."}
         model: {type: string, description: "The provider's model name; default for anthropic: claude-opus-5-5."}
         apiKey: {type: string, x-credential: true, description: "Stays in the model gateway; no answer holds it. Empty keeps the key set before for the same provider and address."}

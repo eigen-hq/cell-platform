@@ -22,8 +22,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // AgentIdentity sets up an agent's account; implemented by
@@ -289,7 +289,10 @@ func agentDeployment(name, image string, paused bool, owner metav1.OwnerReferenc
 						Env: []corev1.EnvVar{secret("CELL_AGENT_USERNAME", "username"), secret("CELL_AGENT_PASSWORD", "password"), secret("CELL_MODELS_KEY", cell.AgentModelKey)},
 						Resources: corev1.ResourceRequirements{
 							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("10m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
-							Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+							// A task holds its files while it runs (E-209), up
+							// to 40 MiB at a model call.
+							// ponytail: 512Mi fits about ten such tasks at once.
+							Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("512Mi")},
 						},
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: ptr(false), ReadOnlyRootFilesystem: ptr(true),
@@ -355,8 +358,14 @@ func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activ
 func openDiagnose(ctx context.Context, c client.Client, app, cause, detail, warned string) error {
 	id := fnv.New32a()
 	_, _ = id.Write([]byte(cause))
+	return createDiagnose(ctx, c, fmt.Sprintf("%s-diagnose-%08x", app, id.Sum32()), app, cause, detail, warned)
+}
+
+// createDiagnose creates the diagnose task name unless it exists; without
+// an app it is about the cell.
+func createDiagnose(ctx context.Context, c client.Client, name, app, cause, detail, warned string) error {
 	task := &cellv1.Task{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-diagnose-%08x", app, id.Sum32())},
+		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: cellv1.TaskSpec{Kind: "diagnose", App: app, Input: "Cause: " + cause + "\n\n" + detail,
 			Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
 	}

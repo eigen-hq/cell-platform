@@ -16,8 +16,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 func TestRender(t *testing.T) {
@@ -298,7 +298,7 @@ func TestExtraContainers(t *testing.T) {
 				t.Errorf("%s: credential A not from its secret: %v", c.Name, c.Env)
 			}
 		}
-		if v := d.Spec.Template.Annotations[cellv1.GroupVersion.Group+"/credentials-version"]; v != "7" {
+		if v := d.Spec.Template.Annotations[cellv1.AnnotationCredentialsVersion]; v != "7" {
 			t.Errorf("credentials version %q", v)
 		}
 	}

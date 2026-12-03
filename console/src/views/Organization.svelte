@@ -169,6 +169,8 @@
       if (admin) {
         loadUsage();
         loadBudget();
+        // The open model shows when it runs.
+        loadModels();
       }
     }, 15000);
     return () => clearInterval(t);
@@ -478,12 +480,13 @@
   // The model provider: every agent of the cell reaches it through the
   // model gateway; its key stays there.
   let editingModels = $state(false);
-  let modelsForm = $state({ provider: "anthropic" as "anthropic" | "openai", baseUrl: "", model: "", apiKey: "", tokensPerHour: null as number | null });
+  let modelsForm = $state({ provider: "anthropic" as "anthropic" | "openai" | "cell", baseUrl: "", model: "", apiKey: "", tokensPerHour: null as number | null });
   let modelsNote = $state<{ text: string; bad?: boolean } | null>(null);
   let savingModels = $state(false);
   function editModels() {
     const m = models;
-    modelsForm = { provider: m?.provider ?? "anthropic", baseUrl: m?.baseUrl ?? "", model: m?.model ?? "", apiKey: "", tokensPerHour: m?.tokensPerHour ?? null };
+    // The open model's name is no provider's: a switch away starts empty.
+    modelsForm = { provider: m?.provider ?? "anthropic", baseUrl: m?.baseUrl ?? "", model: m?.provider === "cell" ? "" : (m?.model ?? ""), apiKey: "", tokensPerHour: m?.tokensPerHour ?? null };
     modelsNote = null;
     editingModels = true;
   }
@@ -494,10 +497,12 @@
     modelsNote = null;
     try {
       const f = modelsForm;
-      const body = { provider: f.provider, baseUrl: f.baseUrl.trim() || undefined, model: f.model.trim() || undefined, apiKey: f.apiKey || undefined, tokensPerHour: f.tokensPerHour || undefined };
+      // The open model in the cell (E-211) takes no address, model or key.
+      const own = f.provider !== "cell";
+      const body = { provider: f.provider, baseUrl: (own && f.baseUrl.trim()) || undefined, model: (own && f.model.trim()) || undefined, apiKey: (own && f.apiKey) || undefined, tokensPerHour: f.tokensPerHour || undefined };
       models = applied(await api.PUT("/v0/models", { body }));
       editingModels = false;
-      modelsNote = { text: `The provider took the key. Agents use ${models.model} within a minute.` };
+      modelsNote = { text: own ? `The provider took the key. The switch runs in the background and takes about a minute: agents wait for ${models.model}, app calls may still go to the provider before, or fail, until it shows as running.` : `The cell starts ${models.model}. Its first start downloads it (2.5 GB); agents use it once it runs.` };
     } catch (err) {
       modelsNote = { text: msg(err), bad: true };
     } finally {
@@ -542,7 +547,8 @@
   async function editBudget() {
     const b = budget;
     const prices: Record<string, PriceField> = {};
-    for (const m of [models?.model ?? "", ...Object.keys(b?.prices ?? {}), ...(b?.spent.unpriced ?? [])].filter(Boolean)) {
+    // The open model in the cell costs no tokens (E-211).
+    for (const m of [models?.provider === "cell" ? "" : (models?.model ?? ""), ...Object.keys(b?.prices ?? {}), ...(b?.spent.unpriced ?? [])].filter(Boolean)) {
       prices[m] = { input: b?.prices[m]?.input ?? null, output: b?.prices[m]?.output ?? null };
     }
     budgetForm = { currency: b?.currency ?? "USD", monthly: b?.monthly || null, agents: { ...(b?.agents ?? {}) }, prices };
@@ -991,13 +997,15 @@
     <div class="sec-head">
       <h2 id="h-models">Models</h2>
       <span>the provider every agent and app of the cell uses</span>
-      <span class="end"><Button kind="outline" size="sm" onclick={editModels}>{models?.configured ? "Change" : "Set up"}</Button></span>
+      <span class="end"><Button kind="outline" size="sm" onclick={editModels}>{models?.configured || models?.pending ? "Change" : "Set up"}</Button></span>
     </div>
     {#if modelsNote && !editingModels}<p class="note" class:fail={modelsNote.bad} role="status">{modelsNote.text}</p>{/if}
     {#if modelsFailed}<p class="fail" role="alert">{modelsFailed}</p>{/if}
     <div class="panel">
       {#if models?.configured}
-        <p class="line"><Tile icon="spark" tone="agent" size={28} /><span><Tag mono>{models.model}</Tag> from {models.provider === "openai" ? models.baseUrl : "Anthropic"}, for every agent and app of the cell, {models.tokensPerHour ? `at most ${tokens(models.tokensPerHour)} tokens an hour each` : "without a limit"}.</span></p>
+        <p class="line"><Tile icon="spark" tone="agent" size={28} /><span><Tag mono>{models.model}</Tag> {models.provider === "cell" ? "running in the cell" : `from ${models.provider === "openai" ? models.baseUrl : "Anthropic"}`}, for every agent and app of the cell, {models.tokensPerHour ? `at most ${tokens(models.tokensPerHour)} tokens an hour each` : "without a limit"}.</span></p>
+      {:else if models?.pending}
+        <p class="line"><Tile icon="spark" size={28} /><span><Tag mono>{models.model}</Tag> {models.provider === "cell" ? "is starting in the cell; its first start downloads it" : `from ${models.provider === "openai" ? models.baseUrl : "Anthropic"} is starting in the model gateway`}. The switch runs in the background: agent tasks wait until it runs; app calls may reach the provider before, or fail, until then.</span></p>
       {:else}
         <p class="line"><Tile icon="spark" size={28} /><span>No model provider yet. Agent tasks wait until one is set.</span></p>
       {/if}
@@ -1171,13 +1179,19 @@
     <Drawer title="Models" onclose={() => { editingModels = false; modelsNote = null; }}>
       <form class="form" onsubmit={saveModels}>
         {#if modelsNote?.bad}<p class="fail" role="alert">{modelsNote.text}</p>{/if}
-        <label class="field">Provider<select bind:value={modelsForm.provider}><option value="anthropic">Anthropic</option><option value="openai">OpenAI-compatible</option></select></label>
+        <label class="field">Provider<select bind:value={modelsForm.provider}><option value="anthropic">Anthropic</option><option value="openai">OpenAI-compatible</option><option value="cell">Open model in the cell</option></select></label>
+        {#if modelsForm.provider === "cell"}
+          <p class="note">Runs {models?.provider === "cell" ? models.model : "an open model"} on the cell's own processors: no key, no provider, nothing leaves the cell. It answers slower than a provider, one task at a time, and its first start downloads 2.5 GB.</p>
+        {:else}
         <label class="field">Address<input type="url" bind:value={modelsForm.baseUrl} required={modelsForm.provider === "openai"} placeholder={modelsForm.provider === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com"} autocomplete="off" /></label>
         <label class="field">Model<input bind:value={modelsForm.model} required={modelsForm.provider === "openai"} placeholder={modelsForm.provider === "openai" ? "gpt-5" : "claude-opus-5-5"} autocomplete="off" /></label>
+        {/if}
         <label class="field">Tokens per hour<input type="number" min="1" step="1" bind:value={modelsForm.tokensPerHour} placeholder="no limit" /><small>for each agent and app on its own</small></label>
-        <label class="field">Key<input type="password" bind:value={modelsForm.apiKey} autocomplete="new-password" placeholder={models?.configured && models.provider === modelsForm.provider && (models.baseUrl ?? "") === modelsForm.baseUrl.trim().replace(/\/$/, "") ? "empty keeps the key" : ""} /></label>
+        {#if modelsForm.provider !== "cell"}
+        <label class="field">Key<input type="password" bind:value={modelsForm.apiKey} autocomplete="new-password" placeholder={(models?.configured || models?.pending) && models.provider === modelsForm.provider && (models.baseUrl ?? "") === modelsForm.baseUrl.trim().replace(/\/$/, "") ? "empty keeps the key" : ""} /></label>
+        {/if}
         <div class="buttons">
-          <Button type="submit" disabled={savingModels}>{savingModels ? "Checking the key" : "Check and save"}</Button>
+          <Button type="submit" disabled={savingModels}>{modelsForm.provider === "cell" ? (savingModels ? "Saving" : "Save") : savingModels ? "Checking the key" : "Check and save"}</Button>
           <Button kind="plain" onclick={() => { editingModels = false; modelsNote = null; }}>Cancel</Button>
         </div>
       </form>

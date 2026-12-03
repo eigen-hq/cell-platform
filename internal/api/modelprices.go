@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/eigen-hq/cell-platform/internal/modelprices"
+	"github.com/eigen-hq/eigen-platform/internal/modelprices"
 )
 
 // getModelPrices is the price list of this release (E-177): the console

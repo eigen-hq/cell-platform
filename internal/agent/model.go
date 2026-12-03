@@ -28,6 +28,10 @@ type Model struct {
 	// Retries are the attempts after the first while the gateway is busy or
 	// unreachable.
 	Retries int
+	// Wait, if set, runs before each retry and tells the model to ask for
+	// then: a gateway that restarts for another provider cuts calls (E-211),
+	// and the agent's own model may change meanwhile (E-201).
+	Wait func(context.Context) (string, error)
 }
 
 // message is one turn of a conversation.
@@ -45,6 +49,17 @@ type message struct {
 	// Reasoning and Signature are the provider's reasoning on an assistant
 	// turn; they go back unchanged, since a provider may need them to go on.
 	Reasoning, Signature string
+	// Files are the files a person sent with a user message (E-209).
+	Files []file
+}
+
+// file is a file a person sent to the agent (E-209). data is its text, or
+// its content as a data URL, once loaded; empty when it is no longer kept.
+type file struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	MediaType string `json:"mediaType"`
+	data      string
 }
 
 type toolCall struct {
@@ -54,7 +69,7 @@ type toolCall struct {
 
 type wireMessage struct {
 	Role               string     `json:"role"`
-	Content            string     `json:"content"`
+	Content            any        `json:"content"`
 	ToolCalls          []wireCall `json:"tool_calls,omitempty"`
 	ToolCallID         string     `json:"tool_call_id,omitempty"`
 	ReasoningContent   string     `json:"reasoning_content,omitempty"`
@@ -92,6 +107,39 @@ type usage struct {
 	Output int64  `json:"outputTokens"`
 }
 
+// content is what the model reads of msg: its text, then each file a
+// person sent under its name (E-209), in the parts the gateway translates
+// for every provider. A file in sent went with an earlier message of the
+// request: it goes once, so a task's files stay within its bounds.
+func content(msg message, sent map[string]bool) any {
+	if len(msg.Files) == 0 {
+		return msg.Text
+	}
+	var parts []map[string]any
+	text := func(s string) { parts = append(parts, map[string]any{"type": "text", "text": s}) }
+	if msg.Text != "" {
+		text(msg.Text)
+	}
+	for _, f := range msg.Files {
+		switch {
+		case f.data == "":
+			text(fmt.Sprintf("[file %s is no longer kept]", f.Name))
+		case sent[f.ID]:
+			text(fmt.Sprintf("[file %s, as sent above]", f.Name))
+		case f.MediaType == "text/plain":
+			text(fmt.Sprintf("File %s:\n\n%s", f.Name, f.data))
+		case f.MediaType == "application/pdf":
+			text(fmt.Sprintf("File %s:", f.Name))
+			parts = append(parts, map[string]any{"type": "file", "file": map[string]any{"filename": f.Name, "file_data": f.data}})
+		default:
+			text(fmt.Sprintf("File %s:", f.Name))
+			parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": f.data}})
+		}
+		sent[f.ID] = true
+	}
+	return parts
+}
+
 // complete asks the model for its next turn at an effort (low, medium,
 // high). stop is why the model ended it: "stop", "tool_calls", "length" or
 // "content_filter"; used is what the call used.
@@ -103,8 +151,9 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 		MaxTokens int           `json:"max_completion_tokens"`
 		Effort    string        `json:"reasoning_effort"`
 	}{Model: m.Name, MaxTokens: 16000, Effort: effort}
+	sent := map[string]bool{}
 	for _, msg := range msgs {
-		w := wireMessage{Role: msg.Role, Content: msg.Text, ToolCallID: msg.CallID,
+		w := wireMessage{Role: msg.Role, Content: content(msg, sent), ToolCallID: msg.CallID,
 			ReasoningContent: msg.Reasoning, ReasoningSignature: msg.Signature}
 		for _, c := range msg.Calls {
 			wc := wireCall{ID: c.ID, Type: "function"}
@@ -118,11 +167,12 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 		wt.Function.Name, wt.Function.Description, wt.Function.Parameters = t.Name, t.Description, t.Params
 		req.Tools = append(req.Tools, wt)
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return message{}, "", usage{}, err
-	}
-	out, err := m.post(ctx, body)
+	var body []byte
+	out, err := m.post(ctx, func() ([]byte, error) {
+		req.Model = m.Name
+		body, err = json.Marshal(req)
+		return body, err
+	})
 	if err != nil {
 		return message{}, "", usage{}, err
 	}
@@ -147,7 +197,11 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 		return message{}, "", usage{}, errors.New("answer of the gateway without a choice")
 	}
 	w := res.Choices[0].Message
-	reply = message{Role: "assistant", Text: w.Content, Reasoning: w.ReasoningContent, Signature: w.ReasoningSignature}
+	text, ok := w.Content.(string)
+	if !ok && w.Content != nil {
+		return message{}, "", usage{}, fmt.Errorf("answer of the gateway with content of type %T", w.Content)
+	}
+	reply = message{Role: "assistant", Text: text, Reasoning: w.ReasoningContent, Signature: w.ReasoningSignature}
 	for _, c := range w.ToolCalls {
 		args := json.RawMessage(c.Function.Arguments)
 		if strings.TrimSpace(c.Function.Arguments) == "" {
@@ -170,9 +224,13 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 // post sends one request, again while the gateway is busy or unreachable.
 // It does not wait on the cell's token limit: the gateway's 429 asks to
 // wait until the hour refills (E-81), which would hold the task that long.
-func (m *Model) post(ctx context.Context, body []byte) ([]byte, error) {
+func (m *Model) post(ctx context.Context, body func() ([]byte, error)) ([]byte, error) {
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.URL, "/")+"/v1/chat/completions", bytes.NewReader(body))
+		b, err := body()
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.URL, "/")+"/v1/chat/completions", bytes.NewReader(b))
 		if err != nil {
 			return nil, err
 		}
@@ -204,6 +262,13 @@ func (m *Model) post(ctx context.Context, body []byte) ([]byte, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(wait):
+		}
+		if m.Wait != nil {
+			name, err := m.Wait(ctx)
+			if err != nil {
+				return nil, err
+			}
+			m.Name = name
 		}
 	}
 }

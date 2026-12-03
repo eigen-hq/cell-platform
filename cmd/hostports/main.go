@@ -22,8 +22,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/hostports"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/hostports"
 )
 
 func main() {

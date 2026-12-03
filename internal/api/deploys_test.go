@@ -20,11 +20,11 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/oci"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/oci"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 func understoodDeploy(name string) *cellv1.Deploy {

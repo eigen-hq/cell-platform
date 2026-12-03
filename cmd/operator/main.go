@@ -16,11 +16,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/controller"
-	"github.com/eigen-hq/cell-platform/internal/oci"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/controller"
+	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
 func main() {
@@ -156,7 +156,7 @@ func run() error {
 	if err := (&controller.ExpiryReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), LastUse: identity.LastUse, Email: email}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.ModelsReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.ModelsReconciler{Client: mgr.GetClient(), OpenModelImage: os.Getenv("LLM_IMAGE")}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.JoinKeyReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
@@ -170,6 +170,9 @@ func run() error {
 		return fmt.Errorf("RCLONE_IMAGE is not set")
 	}
 	if err := (&controller.BackupTargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), RcloneImage: rclone}).SetupWithManager(mgr); err != nil {
+		return err
+	}
+	if err := mgr.Add(&controller.HealthChecker{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recipients: admins}); err != nil {
 		return err
 	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {

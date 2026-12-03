@@ -18,8 +18,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/health"
 )
 
 // WarnedAnnotation marks a task whose warning went out, with the time, and
@@ -31,8 +32,8 @@ const WarnedAnnotation = "cell.internal/warned"
 // only later.
 const warnFor = time.Hour
 
-// WarningReconciler mails the cell's admins when an app needs attention
-// (E-82): once per diagnose task the operator opens, and for a change a
+// WarningReconciler mails the cell's admins when an app or the cell needs
+// attention (E-82, E-212): once per diagnose task the operator opens, and for a change a
 // task proposed (E-109) once for each failure of it, through the cell's
 // mail server. Without one set there is no mail; the console shows it all.
 type WarningReconciler struct {
@@ -84,6 +85,17 @@ func (r *WarningReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if t.Spec.Kind != "diagnose" || t.Spec.Requester.Kind != "Operator" || t.Annotations[WarnedAnnotation] != "" ||
 		now.Sub(t.CreationTimestamp.Time) > warnFor {
 		return ctrl.Result{}, nil
+	}
+	if t.Spec.App != "" {
+		// IT heard of the cell's incident in its own mail: the apps it
+		// takes down mail nobody (E-212).
+		st, err := health.Load(ctx, r.Reader, now)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if st.State == health.StateDegraded && !st.Stale() {
+			return ctrl.Result{}, mark(ctx, r, &t, "with the cell's incident since "+st.Since.UTC().Format(time.RFC3339))
+		}
 	}
 	cause, _, _ := strings.Cut(strings.TrimPrefix(t.Spec.Input, "Cause: "), "\n")
 	warned, err := r.mail(ctx, t.Spec.App, cause, "The ops agent", now)
@@ -198,6 +210,14 @@ func (r *WarningReconciler) mail(ctx context.Context, app, cause, who string, no
 		"%s is looking into it; what it proposes waits for your approval.\n\n"+
 		"Open the app in the console: https://%s/apps/%s\n",
 		app, cfg.Domain, cause, who, cfg.Host("console"), app)
+	if app == "" {
+		app = "the cell"
+		subject = fmt.Sprintf("The cell needs attention (%s)", cfg.Domain)
+		body = fmt.Sprintf("The cell %s needs attention.\n\nCause: %s\n\n"+
+			"%s is looking into it and says in the console what it finds and what needs you.\n\n"+
+			"Open the console: https://%s/\n",
+			cfg.Domain, cause, who, cfg.Host("console"))
+	}
 	// Sent before it is marked: a mark that fails sends it again, a mail
 	// that fails is tried again.
 	if err := sender(r.Send)(ctx, *m, to, subject, body); err != nil {

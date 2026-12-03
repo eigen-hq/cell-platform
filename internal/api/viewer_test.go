@@ -11,8 +11,8 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // What viewers may read (E-63). A new route stays closed to them unless it
@@ -20,7 +20,7 @@ import (
 var viewerRoutes = []string{
 	"GET /v0/catalog", "GET /v0/catalog/{name}", "GET /v0/apps", "GET /v0/apps/{name}",
 	"GET /v0/apps/{name}/backups", "GET /v0/apps/{name}/access", "GET /v0/changes", "GET /v0/changes/{name}",
-	"GET /v0/events", "GET /v0/nodes", "GET /v0/nodes/{name}/usage", "GET /v0/backup-target",
+	"GET /v0/events", "GET /v0/health", "GET /v0/nodes", "GET /v0/nodes/{name}/usage", "GET /v0/backup-target",
 	"GET /v0/backup-settings",
 }
 

@@ -10,7 +10,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
 
-	"github.com/eigen-hq/cell-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
 )
 
 // docs returns the documents of a manifest in base/ of the given kind, with

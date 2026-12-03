@@ -60,6 +60,26 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [list]
+  # Cell health (E-212): what runs on each machine, the platform's
+  # workloads, storage and certificates, read once a minute.
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [list]
+  - apiGroups: [apps]
+    resources: [daemonsets]
+    verbs: [list]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [list]
+  - apiGroups: [snapshot.storage.k8s.io]
+    resources: [volumesnapshotclasses]
+    verbs: [list]
+  - apiGroups: [longhorn.io]
+    resources: [volumes]
+    verbs: [list]
+  - apiGroups: [cert-manager.io]
+    resources: [clusterissuers, certificates]
+    verbs: [get]
   # Only app-* namespaces and their RoleBindings (policy cell-operator-scope
   # below). No delete for RoleBindings: they go with the namespace.
   - apiGroups: [""]
@@ -168,6 +188,11 @@ rules:
     resources: [deployments]
     resourceNames: [backup-gateway]
     verbs: [patch]
+  # The open model in the cell (E-211), removed when another provider is set.
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [cell-llm]
+    verbs: [delete]
   # cell-agent-<name>, applied server-side: RBAC cannot match a name
   # prefix. It opens nothing new: the Jobs above can already run any
   # service account of the namespace.
@@ -307,7 +332,8 @@ spec:
 ---
 # Join keys: once a machine has joined, the operator deletes every join key
 # made before it (E-64). It lists the k3s join tokens in kube-system and
-# deletes nothing else there (policy cell-operator-join-keys).
+# deletes nothing else there (policy cell-operator-join-keys). On a Node it
+# sets the annotations the machine's watchdog reads and it reads (E-212).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -315,7 +341,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [get, list, watch]
+    verbs: [get, list, watch, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -467,6 +493,9 @@ spec:
             # The cache of every app that declares needs.cache.
             - name: VALKEY_IMAGE
               value: valkey/valkey:${VALKEY_VERSION}
+            # The open model in the cell (E-211), while it is the provider.
+            - name: LLM_IMAGE
+              value: ghcr.io/ggml-org/llama.cpp:server-${LLAMA_CPP_VERSION}
             # Fetch and build Jobs (E-188): git and BuildKit, Railpack's
             # planner and frontend, the platform image for moving sources
             # and images, and the builder's account in the cell's registry.

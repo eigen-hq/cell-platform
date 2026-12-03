@@ -25,7 +25,7 @@ import (
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // An SFTP target (a Storage Box): the operator reads the host keys once,

@@ -224,7 +224,7 @@ func TestChangeChecks(t *testing.T) {
 	admin := tc.adminAPI(t)
 	admin.removed(t, "checked")
 	t.Cleanup(func() { admin.removed(t, "checked") })
-	install := admin.propose(t, admin, http.MethodPost, "/v0/apps", map[string]any{"catalog": "whoami", "name": "checked", "subdomain": "checked"})
+	install := admin.propose(t, admin, http.MethodPost, "/v0/apps", refApp(t, "whoami", map[string]any{"name": "checked", "subdomain": "checked"}))
 	admin.waitChange(t, install, 10*time.Minute, "Succeeded")
 
 	restart := admin.propose(t, admin, http.MethodPost, "/v0/apps/checked/restart", map[string]any{

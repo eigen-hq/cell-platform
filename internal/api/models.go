@@ -17,10 +17,11 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/resourceversion"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // The model provider (E-80): an admin sets it, the API checks the key
@@ -40,7 +41,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	// An agent asks before each model call whether it may (E-169); the
 	// field, empty or not, tells it that this API counts usage.
 	reached := ""
-	if v.Configured {
+	if v.Configured || v.Pending {
 		if reached, err = s.budgetReached(r.Context(), a.Name, modelOf(a, v.Model)); err != nil {
 			return err
 		}
@@ -55,9 +56,28 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	return nil
 }
 
-// models reads what the operator tells about the provider, and the version
-// of the settings it told it from; until it told anything, there is none.
+// models is the provider, and the version of the settings it is of: the
+// one an admin saved until the operator tells it or a later version (one
+// bootstrap wrote, say), then what the operator tells.
 func (s *Server) models(ctx context.Context) (cell.ModelsView, string, error) {
+	v, version, err := s.told(ctx)
+	if err != nil {
+		return v, version, err
+	}
+	s.savedMu.Lock()
+	defer s.savedMu.Unlock()
+	if s.saved != nil {
+		if c, cerr := resourceversion.CompareResourceVersion(version, s.saved.at); version != s.saved.at && (cerr != nil || c < 0) {
+			return s.saved.view, s.saved.at, nil
+		}
+		s.saved = nil
+	}
+	return v, version, nil
+}
+
+// told reads what the operator tells about the provider, and the version
+// of the settings it told it from; until it told anything, there is none.
+func (s *Server) told(ctx context.Context) (cell.ModelsView, string, error) {
 	var v cell.ModelsView
 	var cm corev1.ConfigMap
 	err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus}, &cm)
@@ -127,10 +147,14 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err := b.checkFor(agents.Items, p.Model); err != nil {
 		return errorf(http.StatusBadRequest, "budget: %v; set its price under Budget first", err)
 	}
+	// A saved provider counts before the operator tells it: an admin sees it
+	// and keeps its key.
 	before, version, err := s.models(r.Context())
 	if err != nil {
 		return err
 	}
+	// A provider is set once the gateway runs it, and while it starts.
+	set := before.Configured || before.Pending
 	// No address is Anthropic's own.
 	address := func(u string) string {
 		if u == "" && p.Provider == cell.ProviderAnthropic {
@@ -139,8 +163,9 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		return u
 	}
 	// An agent's own model is one of the provider's (E-201): another
-	// provider, or another server behind the same API, may not know it.
-	if before.Configured && (before.Provider != p.Provider || address(before.BaseURL) != address(p.BaseURL)) {
+	// provider, or another server behind the same API, may not know it. The
+	// open model in the cell serves only itself, also on a first setup.
+	if p.Provider == cell.ProviderCell || set && (before.Provider != p.Provider || address(before.BaseURL) != address(p.BaseURL)) {
 		var own []string
 		for i := range agents.Items {
 			if modelOf(&agents.Items[i], "") != "" {
@@ -148,7 +173,7 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			}
 		}
 		if len(own) > 0 {
-			return errorf(http.StatusBadRequest, "provider: agents %s use models of the current provider; give them the cell's model under Agents first", strings.Join(own, ", "))
+			return errorf(http.StatusBadRequest, "provider: agents %s use models of their own; give them the cell's model under Agents first", strings.Join(own, ", "))
 		}
 	}
 	// A key stays only with its provider and address: a key that follows a
@@ -156,11 +181,12 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	// behind the settings, so the key is kept only on top of the version the
 	// status was made from.
 	keep := p.APIKey == "" && before.Provider == p.Provider && address(before.BaseURL) == address(p.BaseURL) && version != ""
-	if p.APIKey == "" && p.Provider == cell.ProviderAnthropic && (!keep || !before.Configured) {
+	if p.APIKey == "" && p.Provider == cell.ProviderAnthropic && (!keep || !set) {
 		return errorf(http.StatusBadRequest, "apiKey: the provider's key")
 	}
-	// A kept key was checked when it was set; a new one is checked now.
-	if !keep {
+	// A kept key was checked when it was set; a new one is checked now. The
+	// open model in the cell has none and starts once it is set.
+	if !keep && p.Provider != cell.ProviderCell {
 		check := s.CheckModels
 		if check == nil {
 			check = checkModels
@@ -192,6 +218,9 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		return err
 	}
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelSettings}}
+	// One save at a time: the saved view is of the last write.
+	s.savedMu.Lock()
+	defer s.savedMu.Unlock()
 	err = s.Kube.Patch(r.Context(), secret, client.RawPatch(types.MergePatchType, patch))
 	if keep && (apierrors.IsConflict(err) || apierrors.IsNotFound(err)) {
 		return errorf(http.StatusConflict, "the provider changed meanwhile: give the key again")
@@ -209,10 +238,16 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err != nil {
 		return err
 	}
-	if keep {
-		p.APIKey = "kept"
+	// Unchanged settings run as the operator tells. Changed ones are pending
+	// until the operator tells them (E-211): agents take no task and running
+	// tasks wait, also when another save got to the gateway in between.
+	v := before
+	if secret.ResourceVersion != version {
+		v = p.View()
+		v.Configured, v.Pending = false, true
+		s.saved = &savedModels{at: secret.ResourceVersion, view: v}
 	}
-	writeJSON(w, http.StatusOK, p.View())
+	writeJSON(w, http.StatusOK, v)
 	return nil
 }
 

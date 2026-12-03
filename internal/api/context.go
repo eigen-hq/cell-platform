@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/eigen-hq/cell-platform/internal/store"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // ContextIndex keeps what people share with the cell's people and the

@@ -14,7 +14,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // An admin sets the provider; a kept key stays, another provider's goes.
@@ -96,6 +97,98 @@ func TestSetModels(t *testing.T) {
 	}
 	if d := settings(); d["apiKey"] != nil || string(d["baseUrl"]) != "http://llm.app-models.svc/v1" {
 		t.Errorf("another provider's key stays: %v", d)
+	}
+	// A key given to the saved provider, before the operator tells it, stays
+	// with a limit alone: the saved provider counts, not the one told.
+	checks = 0
+	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "http://llm.app-models.svc/v1/", "model": "qwen3", "apiKey": "k4"}); code != 200 || checks != 1 {
+		t.Errorf("key to the saved provider: %d, %d checks", code, checks)
+	}
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "http://llm.app-models.svc/v1/", "model": "qwen3", "tokensPerHour": 30}); code != 200 || checks != 1 || string(settings()["apiKey"]) != "k4" {
+		t.Errorf("limit on the saved provider: %d %v, %d checks, %v", code, body, checks, settings())
+	}
+
+	// The open model in the cell (E-211) takes no address, key or other
+	// model, and nothing to check.
+	for _, req := range []map[string]any{{"provider": "cell", "apiKey": "k"}, {"provider": "cell", "baseUrl": "http://x/v1"}, {"provider": "cell", "model": "qwen3"}} {
+		if code, _ := h.do("PUT", "/v0/models", "admin", req); code != 400 {
+			t.Errorf("%v: %d", req, code)
+		}
+	}
+	// An agent's model of its own refuses it, also on a first setup.
+	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":false}`}
+	if err := h.kube.Update(ctx, status); err != nil {
+		t.Fatal(err)
+	}
+	var ops cellv1.Agent
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "ops"}, &ops); err != nil {
+		t.Fatal(err)
+	}
+	ops.Spec.Model = "gpt-6"
+	if err := h.kube.Update(ctx, &ops); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 400 {
+		t.Errorf("cell with an agent's own model: %d", code)
+	}
+	ops.Spec.Model = ""
+	if err := h.kube.Update(ctx, &ops); err != nil {
+		t.Fatal(err)
+	}
+	checks = 0
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 200 || checks != 0 || field(body, "model") != cell.OpenModel || field(body, "configured") != false || field(body, "pending") != true {
+		t.Errorf("cell: %d %v, %d checks", code, body, checks)
+	}
+	// Until the operator tells it, the cell tells the saved provider, not
+	// yet configured: an agent waits for it instead of reaching the one
+	// before.
+	if code, body := h.do("GET", "/v0/models", "admin", nil); code != 200 || field(body, "provider") != "cell" || field(body, "configured") != false || field(body, "pending") != true {
+		t.Errorf("saved, not told: %d %v", code, body)
+	}
+	// The operator tells an earlier save meanwhile: still the saved one.
+	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","model":"claude-opus-5-5"}`, cell.ModelsVersionKey: "1"}
+	if err := h.kube.Update(ctx, status); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("GET", "/v0/models", "admin", nil); code != 200 || field(body, "provider") != "cell" || field(body, "pending") != true {
+		t.Errorf("saved, an earlier one told: %d %v", code, body)
+	}
+	if d := settings(); string(d["provider"]) != "cell" || d["apiKey"] != nil || d["baseUrl"] != nil {
+		t.Errorf("cell settings %v", d)
+	}
+	// Another write replaces the save (the installer's, say) and the
+	// operator tells it: that one counts, no longer pending.
+	boot := secret()
+	boot.Data = map[string][]byte{"provider": []byte("anthropic"), "apiKey": []byte("k5"), "model": []byte("claude-opus-5-5")}
+	if err := h.kube.Update(ctx, &boot); err != nil {
+		t.Fatal(err)
+	}
+	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","model":"claude-opus-5-5"}`, cell.ModelsVersionKey: secret().ResourceVersion}
+	if err := h.kube.Update(ctx, status); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("GET", "/v0/models", "admin", nil); code != 200 || field(body, "provider") != "anthropic" || field(body, "pending") == true {
+		t.Errorf("a later write told: %d %v", code, body)
+	}
+	// Its agents take no model of their own.
+	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}`, cell.ModelsVersionKey: secret().ResourceVersion}
+	if err := h.kube.Update(ctx, status); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "qwen3"}); code != 400 || !strings.Contains(field(body, "error").(string), "open model") {
+		t.Errorf("own model under cell: %d %v", code, body)
+	}
+	// Saved again while it runs: not a kept key, and pending until the
+	// operator tells the save, since the gateway may run another provider
+	// saved in between (the fake client writes even an unchanged save).
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 200 || field(body, "configured") != false || field(body, "pending") != true {
+		t.Errorf("cell again: %d %v", code, body)
+	}
+	if p, ok := (Budget{Prices: map[string]Price{cell.OpenModel: {Input: 1}}}).price(cell.OpenModel); !ok || p != (Price{}) {
+		t.Errorf("the open model costs %v %v", p, ok)
+	}
+	if p, ok := (Budget{}).price(cell.OpenModelBefore); !ok || p != (Price{}) {
+		t.Errorf("the open model's name before costs %v %v", p, ok)
 	}
 }
 

@@ -4,6 +4,7 @@
   // the API delivers.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
+  import { healthOf, known, onMachine, what, type Health } from "../lib/health";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
@@ -27,6 +28,7 @@
   let { cell, admin }: { cell: string; admin: boolean } = $props();
   let nodes = $state<Node[] | null>(null);
   let apps = $state<Map<string, App>>(new Map());
+  let health = $state<Health | null>(null);
   let failed = $state("");
   let join = $state<Join | null>(null);
   let joinError = $state("");
@@ -35,11 +37,13 @@
   const guard = newest();
   async function load() {
     try {
-      const answer = await guard(Promise.all([api.GET("/v0/nodes"), api.GET("/v0/apps")]));
+      const answer = await guard(Promise.all([api.GET("/v0/nodes"), api.GET("/v0/apps"), healthOf()]));
       if (answer === STALE) return;
-      const [n, a] = answer;
+      const [n, a, h] = answer;
       nodes = must(n);
       apps = new Map(must(a).map((x) => [x.name, x]));
+      // The machines show without the findings when those fail.
+      health = h;
       failed = "";
     } catch (e) {
       failed = e instanceof Error ? e.message : String(e);
@@ -133,7 +137,7 @@
   const short = machineName;
   const title = (name: string) => apps.get(name)?.title || name;
   // The same rule as the overview: not ready, or a disk at 85% or more.
-  const look = (m: Node) => !m.ready || (pct(m.diskUsed, m.disk) ?? 0) >= 85;
+  const look = (m: Node) => !m.ready || (pct(m.diskUsed, m.disk) ?? 0) >= 85 || onMachine(health, m.name).some((f) => f.confirmed);
 
   type Meter = { label: string; icon: IconName; p?: number; used: string; all: string };
   const meters = (m: Node): Meter[] => [
@@ -244,6 +248,13 @@
                 No load from this machine: its collector sends nothing to the cell's store. It starts with the machine; if it does not run, the machine lacks room or cannot reach {server ? short(server.name) : "the server"}.
               </p>
             {/if}
+
+            {#each onMachine(health, m.name) as f (f.id)}
+              <p class="hint">
+                <strong>{what(f)}</strong>{f.detail ? `: ${f.detail}` : ""}.
+                {#if known(f)}Found <time datetime={f.since}>{ago(f.since)}</time>{f.confirmed ? "" : ", the platform waits whether it passes"}.{/if}
+              </p>
+            {/each}
 
             <div class="apps">
               {#if m.apps.length}

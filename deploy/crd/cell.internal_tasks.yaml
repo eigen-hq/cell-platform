@@ -34,8 +34,8 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          Task is work for an agent that no rule covers: find out why an app needs
-          attention, turn a Compose file into a manifest, or do what a person asked. An agent claims it,
+          Task is work for an agent that no rule covers: find out why an app or the
+          cell needs attention, turn a Compose file into a manifest, or do what a person asked. An agent claims it,
           works only through the platform API, and the API records every call it
           makes as a step, so the task is the agent's part of the change log. What
           the agent wants changed it proposes as ChangeRequests that name the task.
@@ -78,9 +78,45 @@ spec:
               app:
                 description: |-
                   App to diagnose, the name the packaged app gets, or the app an ask is
-                  about. An ask without one sees the cell, not the inside of an app.
+                  about. A task without one is about the cell: it sees the cell, not
+                  the inside of an app.
                 pattern: ^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$
                 type: string
+              attachments:
+                description: Attachments are the files the person sent with an ask
+                  (E-209).
+                items:
+                  description: |-
+                    TaskAttachment is a file a person sent with a task or a reply (E-209);
+                    its data is in the platform database, where it stays 30 days.
+                  properties:
+                    id:
+                      maxLength: 64
+                      type: string
+                    mediaType:
+                      enum:
+                      - image/png
+                      - image/jpeg
+                      - image/gif
+                      - image/webp
+                      - application/pdf
+                      - text/plain
+                      type: string
+                    name:
+                      maxLength: 256
+                      type: string
+                    size:
+                      format: int64
+                      minimum: 0
+                      type: integer
+                  required:
+                  - id
+                  - mediaType
+                  - name
+                  - size
+                  type: object
+                maxItems: 4
+                type: array
               effort:
                 description: |-
                   Effort is how hard the agent works on the task: how long the model
@@ -99,8 +135,8 @@ spec:
                 type: string
               kind:
                 description: |-
-                  Kind: diagnose (find the cause of an app's trouble and propose the
-                  repair), package (make a manifest from Input and propose installing
+                  Kind: diagnose (find the cause of an app's trouble, or without App
+                  the cell's, and propose the repair), package (make a manifest from Input and propose installing
                   it as App) or ask (do what a person asked in Input, about App if set).
                 enum:
                 - diagnose
@@ -132,8 +168,8 @@ spec:
             x-kubernetes-validations:
             - message: a task is immutable; create a new one
               rule: self == oldSelf
-            - message: diagnose and package tasks name an app
-              rule: self.kind == 'ask' || has(self.app)
+            - message: a package task names its app
+              rule: self.kind != 'package' || has(self.app)
           status:
             properties:
               answer:
@@ -436,6 +472,41 @@ spec:
                   at:
                     format: date-time
                     type: string
+                  attachments:
+                    description: Attachments are the files the person sent with the
+                      reply (E-209).
+                    items:
+                      description: |-
+                        TaskAttachment is a file a person sent with a task or a reply (E-209);
+                        its data is in the platform database, where it stays 30 days.
+                      properties:
+                        id:
+                          maxLength: 64
+                          type: string
+                        mediaType:
+                          enum:
+                          - image/png
+                          - image/jpeg
+                          - image/gif
+                          - image/webp
+                          - application/pdf
+                          - text/plain
+                          type: string
+                        name:
+                          maxLength: 256
+                          type: string
+                        size:
+                          format: int64
+                          minimum: 0
+                          type: integer
+                      required:
+                      - id
+                      - mediaType
+                      - name
+                      - size
+                      type: object
+                    maxItems: 4
+                    type: array
                   by:
                     type: string
                   change:

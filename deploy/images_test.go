@@ -20,7 +20,7 @@ var (
 	// An image field, or the value that follows an env var named *_IMAGE.
 	imageRe = regexp.MustCompile(`(?m)^\s*(?:-\s+)?image(?:Name)?:[ \t]+"?([^"\s#]+)|^\s*-?\s*name:\s+[A-Z_]*_IMAGE[ \t]*\n\s*value:[ \t]+"?([^"\s#]+)`)
 	varRe   = regexp.MustCompile(`\$\{([A-Z_]+)\}`)
-	fromRe  = regexp.MustCompile(`(?m)^FROM\s+(\S+)`)
+	fromRe  = regexp.MustCompile(`(?m)^FROM\s+(?:--\S+\s+)*(\S+)`)
 	ours    = "registry.cell.internal/cell-operator:test"
 )
 
@@ -91,21 +91,25 @@ func TestBaseImagesAreLocked(t *testing.T) {
 }
 
 func TestDockerfileBasesArePinned(t *testing.T) {
-	froms := fromRe.FindAllStringSubmatch(read(t, "../Dockerfile"), -1)
-	if len(froms) == 0 {
-		t.Fatal("no FROM lines in Dockerfile")
-	}
-	for _, m := range froms {
-		if !pinnedRe.MatchString(m[1]) {
-			t.Errorf("Dockerfile: base image %s has no digest", m[1])
+	for _, f := range []string{"../Dockerfile", "mail.Dockerfile"} {
+		froms := fromRe.FindAllStringSubmatch(read(t, f), -1)
+		if len(froms) == 0 {
+			t.Fatalf("no FROM lines in %s", f)
+		}
+		for _, m := range froms {
+			if !pinnedRe.MatchString(m[1]) {
+				t.Errorf("%s: base image %s has no digest", f, m[1])
+			}
 		}
 	}
 }
 
 func TestCatalogImagesArePinned(t *testing.T) {
 	files, _ := filepath.Glob("../catalog/*/manifest.yaml")
+	refs, _ := filepath.Glob("../test/apps/*/manifest.yaml")
+	files = append(files, refs...)
 	if len(files) == 0 {
-		t.Fatal("no catalog manifests found")
+		t.Fatal("no app manifests found")
 	}
 	for _, f := range files {
 		var m struct {
@@ -141,6 +145,33 @@ func TestCatalogImagesArePinned(t *testing.T) {
 			}
 		default:
 			t.Errorf("%s: neither an image nor a chart source", f)
+		}
+	}
+}
+
+// A version a manifest names must be exported by the script that applies
+// it (bootstrap.sh, install.sh): render (lib.sh) sees only the environment,
+// and an unset variable stops the install.
+func TestManifestVersionsAreExported(t *testing.T) {
+	exported := map[string]bool{}
+	for _, l := range strings.Split(read(t, "bootstrap.sh")+read(t, "install.sh"), "\n") {
+		if f := strings.Fields(l); len(f) > 1 && f[0] == "export" {
+			for _, v := range f[1:] {
+				k, _, _ := strings.Cut(v, "=")
+				exported[k] = true
+			}
+		}
+	}
+	env := versionEnv(t)
+	files, err := filepath.Glob("base/*.yaml")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no manifests: %v", err)
+	}
+	for _, f := range files {
+		for _, m := range regexp.MustCompile(`\$\{([A-Z_]+)\}`).FindAllStringSubmatch(read(t, f), -1) {
+			if _, ok := env[m[1]]; ok && !exported[m[1]] {
+				t.Errorf("%s: no script exports %s", f, m[1])
+			}
 		}
 	}
 }

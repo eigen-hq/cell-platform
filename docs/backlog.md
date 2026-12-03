@@ -169,6 +169,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Join keys: the joining machine reads the key without the command line, the key expires on join, the policy bounds its lifetime | running, not yet verified on a real cell (E-64) | |
 | Namespaced permissions for operator and API instead of cluster-wide ones | running, not yet verified (E-70) | |
 | Signed releases: the installer checks the release and its downloads against a signature | running, release key committed; not yet verified (E-65) | |
+| Identity without open-core code (E-207): Keycloak replaces authentik, oauth2-proxy signs people in to apps without their own OIDC; the adapter `internal/authentik` becomes one for Keycloak with the same API: accounts, groups, departments and teams, login clients per app, login proxy, login policy and second factor, invitations, account help, events; the owner records in `cell-mailboxes` (E-208) name authentik's fixed user ids and move to Keycloak's | open | |
 
 ### Identity
 
@@ -244,11 +245,8 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | Model per task: several providers in the gateway at once (today one entry for all models), which model an agent uses, fallback to another provider: an ordered list, a pause for a provider after repeated failures, another model when the context is too long. Learned from: LiteLLM (router) | built: a model of the cell's one provider per agent (E-201); open: several providers, fallback, a model per task | Neutral model API, providers and keys |
 | Usage and costs, budget and limits per agent, app or department | built: tokens per account and one hourly token limit for each (E-81); a money budget a month for all agents and per agent, with usage kept in the platform database (E-169); open: budgets per app or department (E-102) | Model gateway, platform database |
 | Soft budget, the line in the task: a task says in its answer that its budget is nearly used (the mail to the admins is built, E-176). Learned from: LiteLLM | open | Usage and costs |
-| Run open models in the cell | open | Model gateway |
 | System 1 decision models: a small, fast model answers a typed question (pick 1 of K, yes or no, a score) with probabilities in one pass and hands over to the full agent below a calibrated threshold. Only where fuzzy input must become a typed answer; a decision a rule can make stays a rule (guardrail 1). First candidate: a gate before the operator's diagnose task (transient, known cause, or needs the full agent); then sorting asks to agent, kind and app; screening logs and manifests for prompt injection only as an extra layer. Why not now: no volume, so nothing to save, and measured savings are small (arXiv 2610.02267: a claimed 23.9 % saving was 4.3 % once the gate's own tokens counted, a strict threshold cost 4.7 % more); confidence needs calibration per decision from real runs (26 % of an open model's answers at 0.9 or more were wrong, a 5 % miss target became up to 17 % on new data, about 50 runs per workflow, arXiv 2611.23751); not a safety gate (the open model missed about half of the injections hidden in documents); the wire API is unknown, an endpoint of its own would be a second adapter (guardrail 9, E-88, E-94); the strongest model is hosted only, against own models and EU hosting (E-48); its confidence is never a platform number (`agents.md`) and never decides an irreversible step (E-95). Meanwhile Model per task gives a simple task a smaller chat model through the same API, and the transcripts (E-98) already keep the typed steps a calibration needs. Revisit when paying cells make model cost or latency measurable: an open model behind the gateway as one more provider, judged by its miss rate on held-out runs and its full cost | deliberately not now | Model per task, Run open models in the cell, Evals with real models |
-| Images and files in a task: attachments as parts of a message, shown in the thread and sent to models that read them | open | Conversations |
-| Speech out: an answer can be read aloud, by a speech model in the cell next to `cell-speech` (speech in runs, E-162) | open | Images and files in a task |
-| Live voice: speech to speech on its own realtime connection; the transcript lands in the task | open | Speech out |
+| Live voice: speech to speech on its own realtime connection; the transcript lands in the task | open | |
 
 ### Cell
 
@@ -280,6 +278,7 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 - Hardware load per machine and app
 - Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves
+- Fencing (E-212): on a cell with two or more machines, once the watchdog confirmed a reboot or power-off of a broken machine, the `out-of-service` taint moves its apps and volumes; removed when the machine is healthy again
 - Latency per site
 - Connection between the machines (WireGuard, E-42)
 - Access for people through the mesh (running, E-56); console shows how a device joins; apps reachable only in the mesh; connection to the company network
@@ -301,7 +300,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Machines of mixed CPU architecture: place apps only where their images run | built: `architectures` in the manifest (E-112); found out from the image itself open | |
 | Update of the platform to a release tag | running (E-59) | |
 | Install and join check free disk, memory and the OS before they start; today they check only ports and architecture | open | |
-| A platform update reaches every machine: a changed `node.sh` (k3s config, registry mirror, kubelet drop-ins such as the image GC of E-104) runs on the joined machines too, not only on the server | open: a joined machine gets it only when the join command runs again on it (`slider-1` got E-104 by hand, 2026-11-29) | Update of the platform, add a machine |
 | Short install address `get.eigen-platform.com` | running (E-59) | |
 | Prebuilt platform images from a public registry instead of building on the server | open; until then the server keeps the build images (2.3 GB in Docker on the test cell) and builds with Docker's legacy builder, which Docker deprecates for BuildKit | Image registry in the cell |
 

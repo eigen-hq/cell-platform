@@ -13,9 +13,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
-	apidoc "github.com/eigen-hq/cell-platform/api"
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	apidoc "github.com/eigen-hq/eigen-platform/api"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // operation is one operation of api/openapi.yaml. Those marked x-agent are
@@ -212,6 +212,10 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		v, _, err := s.models(r.Context())
 		if err != nil {
 			return err
+		}
+		// The cell runs one open model (E-211), under its own name.
+		if v.Provider == cell.ProviderCell && *req.Model != "" {
+			return errorf(http.StatusBadRequest, "model: the cell runs only its open model %s; leave it empty", cell.OpenModel)
 		}
 		next := a.DeepCopy()
 		next.Spec.Model = *req.Model

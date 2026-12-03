@@ -19,8 +19,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // PostgresImage is the operand image of every app database, set once at
@@ -354,7 +354,7 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credent
 	selector := map[string]string{cellv1.LabelApp: app.Name}
 	annotations := map[string]string{cellv1.GroupVersion.Group + "/files-hash": hex.EncodeToString(hash.Sum(nil))[:16]}
 	if credentials != "" {
-		annotations[cellv1.GroupVersion.Group+"/credentials-version"] = credentials
+		annotations[cellv1.AnnotationCredentialsVersion] = credentials
 	}
 	objs = append(objs,
 		&appsv1.Deployment{
@@ -543,7 +543,7 @@ func helmWorkload(app *cellv1.App, src cellv1.HelmSource, credentials string) ([
 		for _, kind := range []string{"Deployment", "StatefulSet", "DaemonSet"} {
 			patches = append(patches, map[string]any{
 				"target": map[string]any{"kind": kind},
-				"patch":  fmt.Sprintf("apiVersion: apps/v1\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    metadata:\n      annotations:\n        %s/credentials-version: %q\n", kind, cellv1.GroupVersion.Group, credentials),
+				"patch":  fmt.Sprintf("apiVersion: apps/v1\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    metadata:\n      annotations:\n        %s: %q\n", kind, cellv1.AnnotationCredentialsVersion, credentials),
 			})
 		}
 	}

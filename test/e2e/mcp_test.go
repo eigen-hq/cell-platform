@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // An MCP client sees the tools of two installed apps through the one
@@ -28,9 +28,9 @@ func TestMCPGateway(t *testing.T) {
 	admin := tc.adminAPI(t)
 	member := admin.account(t, "e2e-mcp-member", "e2e-Mcp-member-1", "e2e-mcp-team", "cell-viewers")
 	outsider := admin.account(t, "e2e-mcp-outsider", "e2e-Mcp-outsider-1")
-	admin.installedAs(t, "notes", map[string]any{"catalog": "memos", "name": "notes", "subdomain": "notes"}, 10*time.Minute)
-	admin.installedAs(t, "journal", map[string]any{"catalog": "memos", "name": "journal", "subdomain": "journal",
-		"groups": []string{"e2e-mcp-team"}}, 10*time.Minute)
+	admin.installedAs(t, "notes", refApp(t, "memos", map[string]any{"name": "notes", "subdomain": "notes"}), 10*time.Minute)
+	admin.installedAs(t, "journal", refApp(t, "memos", map[string]any{"name": "journal", "subdomain": "journal",
+		"groups": []string{"e2e-mcp-team"}}), 10*time.Minute)
 
 	memberToken, outsiderToken := member.login(t, "cell-mcp"), outsider.login(t, "cell-mcp")
 	// Tokens for the gateway are short-lived (E-74).

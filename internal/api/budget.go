@@ -18,9 +18,9 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // The money budget of the cell's agents (E-169). An admin sets what all
@@ -191,6 +191,11 @@ var dated = regexp.MustCompile(`^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$`)
 // price is the price of a model a provider named: its own, or that of the
 // name without the date of its version.
 func (b Budget) price(model string) (Price, bool) {
+	// The open model in the cell (E-211) costs no tokens, whatever a
+	// provider's model of the name cost.
+	if model == cell.OpenModel {
+		return Price{}, true
+	}
 	if p, ok := b.Prices[model]; ok {
 		return p, true
 	}
@@ -198,7 +203,8 @@ func (b Budget) price(model string) (Price, bool) {
 		p, ok := b.Prices[m[1]]
 		return p, ok
 	}
-	return Price{}, false
+	// Usage recorded under the open model's name before (E-211).
+	return Price{}, model == cell.OpenModelBefore
 }
 
 // spent is what the agents spent of b this month.
@@ -246,6 +252,11 @@ func (s *Server) budgetReached(ctx context.Context, agent, model string) (string
 	b, err := s.budget(ctx)
 	if err != nil {
 		return "", err
+	}
+	// A model that costs nothing passes no cap: an agent whose money ran
+	// out goes on with the cell's open model (E-211).
+	if p, ok := b.price(model); ok && p.Input == 0 && p.Output == 0 {
+		return "", nil
 	}
 	own := b.Agents[agent]
 	if b.Monthly == 0 && own == 0 {

@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // Transcripts keeps the items of task transcripts in the platform database
@@ -49,9 +50,12 @@ type item struct {
 	Signature string `json:"signature,omitempty"`
 }
 
+// part is text, or a file a person sent (E-209): its ID and name.
 type part struct {
-	MediaType string `json:"mediaType"`
-	Text      string `json:"text"`
+	MediaType  string `json:"mediaType"`
+	Text       string `json:"text"`
+	Attachment string `json:"attachment,omitempty"`
+	Name       string `json:"name,omitempty"`
 }
 
 // clean replaces NUL, which Postgres refuses in jsonb: a tool output that
@@ -61,8 +65,10 @@ func (it *item) clean() {
 		*s = strings.ReplaceAll(*s, "\x00", "\uFFFD")
 	}
 	for i := range it.Parts {
-		it.Parts[i].MediaType = strings.ReplaceAll(it.Parts[i].MediaType, "\x00", "\uFFFD")
-		it.Parts[i].Text = strings.ReplaceAll(it.Parts[i].Text, "\x00", "\uFFFD")
+		p := &it.Parts[i]
+		for _, s := range []*string{&p.MediaType, &p.Text, &p.Attachment, &p.Name} {
+			*s = strings.ReplaceAll(*s, "\x00", "\uFFFD")
+		}
 	}
 }
 
@@ -78,8 +84,9 @@ func (it item) check() error {
 			return errors.New("a message has parts")
 		}
 		for _, p := range it.Parts {
-			if p.MediaType != "text/plain" || p.Text == "" {
-				return errors.New("a part is text/plain with text")
+			file := p.Attachment != "" && p.Name != "" && p.Text == "" && (p.MediaType == "text/plain" || slices.Contains(sniffed, p.MediaType))
+			if !file && (p.MediaType != "text/plain" || p.Text == "" || p.Attachment != "") {
+				return errors.New("a part is text/plain with text, or a file with its attachment, name and media type")
 			}
 		}
 	case "function_call":

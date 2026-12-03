@@ -80,7 +80,7 @@
     ["agents", "By agents"],
     ["not", "Not applied"],
   ] as const;
-  let shown = $derived(
+  let filtered = $derived(
     log.filter((c) =>
       filter === "people" ? c.requester.kind === "Human"
       : filter === "agents" ? c.requester.kind === "Agent"
@@ -88,8 +88,38 @@
       : true,
     ),
   );
+  // A day picked in the chart narrows the log to that day; the chart keeps the month.
+  let picked = $state("");
+  let shown = $derived(picked ? filtered.filter((c) => new Date(c.createdAt).toDateString() === picked) : filtered);
 
-  let recent = $derived(shown.filter((c) => Date.now() - new Date(c.createdAt).getTime() < MONTH * 86400_000));
+  // The month as stacked bars, one per day, scaled to the busiest day; bottom up: applied, failed, declined, under way.
+  const TONES = [
+    ["ok", "applied"],
+    ["bad", "failed or rolled back"],
+    ["none", "declined"],
+    ["wait", "under way"],
+  ] as const;
+  type Tone = (typeof TONES)[number][0];
+  const tally = (list: Change[]) => {
+    const n: Record<Tone, number> = { ok: 0, bad: 0, none: 0, wait: 0 };
+    for (const c of list) n[ended(c).tone]++;
+    return n;
+  };
+  let month = $derived(lastDays(filtered, (c) => c.createdAt, MONTH).map((d) => ({ ...d, n: tally(d.items) })));
+  // The totals count the chart's days, so every change counted has its bar.
+  let recent = $derived(month.flatMap((d) => d.items));
+  let totals = $derived(tally(recent));
+  let peak = $derived(Math.max(1, ...month.map((d) => d.items.length)));
+  let hover = $state("");
+  const spell = (d: (typeof month)[number]) =>
+    d.items.length ? `${d.day}: ${plural(d.items.length, "change")}, ${TONES.filter(([t]) => d.n[t]).map(([t, l]) => `${d.n[t]} ${l}`).join(", ")}` : `${d.day}: no change`;
+  let readout = $derived.by(() => {
+    const d = month.find((x) => x.key === (hover || picked));
+    if (d) return spell(d);
+    const done = recent.length - totals.wait;
+    return recent.length ? `${plural(recent.length, "change")} in ${MONTH} days${done ? `, ${Math.round((totals.ok / done) * 100)}% applied` : ""}` : `No change in ${MONTH} days`;
+  });
+  const tick = (key: string) => new Date(key).toLocaleDateString([], { day: "numeric", month: "short" });
 
   let lede = $derived.by(() => {
     if (!changes) return "";
@@ -228,18 +258,50 @@
           <button role="tab" aria-selected={filter === key} onclick={() => (filter = key)}>{label}</button>
         {/each}
       </div>
+      {#if picked}
+        <button class="chip" onclick={() => (picked = "")} title="Show every day">{month.find((d) => d.key === picked)?.day ?? tick(picked)}<Icon name="x" size={12} stroke={2.2} /></button>
+      {/if}
+      <span class="fill"></span>
       <Button kind="outline" size="sm" onclick={exportCsv} disabled={!shown.length}><Icon name="download" size={14} stroke={2} />Export</Button>
     </div>
-    {#if shown.length}
-      <!-- One square per change, a column per day: when the cell changed and how each one ended. -->
-      <div class="month" role="img" aria-label="The last {MONTH} days: {recent.length} of the shown changes">
-        {#each lastDays(recent, (c) => c.createdAt, MONTH) as d (d.day)}
-          <span class="col" title="{d.day}: {d.items.length ? plural(d.items.length, 'change') : 'no change'}">
-            {#each d.items as c (c.name)}<span class={ended(c).tone}></span>{/each}
-          </span>
-        {/each}
-        <span class="ends"><span>{MONTH} days ago</span><span>today</span></span>
+    {#if filtered.length}
+      <!-- The month at a glance: how many changes ended how, then a bar per day; a bar picks its day for the log. -->
+      <div class="pulse">
+        <div class="sum">
+          {#each TONES as [t, l] (t)}
+            <div class="fig {t}" class:zero={!totals[t]}><b>{totals[t]}</b><span><i></i>{l}</span></div>
+          {/each}
+          <p class="read" aria-live="polite">{readout}</p>
+        </div>
+        <div class="plot" style="--peak: {peak}">
+          <span class="top" aria-hidden="true">{peak}</span>
+          {#each month as d (d.key)}
+            <button
+              class="day"
+              class:on={picked === d.key}
+              class:dim={picked && picked !== d.key}
+              style="--n: {d.items.length}"
+              aria-pressed={picked === d.key}
+              aria-label={spell(d)}
+              disabled={!d.items.length}
+              onclick={() => (picked = picked === d.key ? "" : d.key)}
+              onpointerenter={() => (hover = d.key)}
+              onpointerleave={() => (hover = "")}
+              onfocus={() => (hover = d.key)}
+              onblur={() => (hover = "")}
+            >
+              <span class="stack">
+                {#each TONES as [t] (t)}{#if d.n[t]}<span class={t} style="flex-grow: {d.n[t]}"></span>{/if}{/each}
+              </span>
+            </button>
+          {/each}
+        </div>
+        <div class="axis" aria-hidden="true">
+          {#each month as d, i (d.key)}<span>{i === MONTH - 1 ? "Today" : (MONTH - 1 - i) % 7 === 0 ? tick(d.key) : ""}</span>{/each}
+        </div>
       </div>
+    {/if}
+    {#if shown.length}
       <ul class="log" aria-labelledby="h-log">
         {#each byDay(shown, (c) => c.createdAt) as g (g.key)}
           {#each g.items as c, i (c.name)}
@@ -334,52 +396,174 @@
     justify-content: flex-end;
     width: 96px;
   }
-  /* The month as a ledger: green applied, sonne failed or rolled back, an
-     outline still open, plain declined. */
-  .month {
-    position: relative;
-    display: flex;
-    align-items: flex-end;
-    gap: 3px;
-    min-height: 64px;
-    margin: 4px 0 6px;
-    padding: 14px 16px 30px;
+  .fill {
+    flex: 1;
+  }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 8px 0 11px;
+    border: 1px solid var(--color-chip-line);
+    border-radius: 999px;
+    background: var(--color-surface);
+    color: var(--color-ink);
+    font-size: 12.5px;
+  }
+  .chip :global(svg) {
+    color: var(--color-muted);
+  }
+  /* The month: four figures with one color each, then a bar per day scaled
+     to the busiest day, stacked bottom up in the same colors. */
+  .pulse {
+    display: grid;
+    gap: 14px;
+    margin: 6px 0 14px;
+    padding: 18px 20px 14px;
     border-radius: var(--radius-box);
     background: var(--color-surface-2);
     border: 1px solid var(--color-line);
+    --ok: var(--color-ok-dot);
+    --bad: var(--color-warn);
+    --none: var(--color-operator);
   }
-  .col {
-    flex: 1;
+  .sum {
     display: flex;
-    flex-direction: column-reverse;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px 36px;
+  }
+  .fig {
+    display: grid;
+    gap: 2px;
+  }
+  .fig b {
+    font-size: 26px;
+    font-weight: 600;
+    line-height: 1.1;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink);
+  }
+  .fig.zero b {
+    color: var(--color-muted);
+  }
+  .fig span {
+    display: inline-flex;
     align-items: center;
-    gap: 3px;
-    padding-bottom: 5px;
-    border-bottom: 2px solid var(--color-track);
+    gap: 7px;
+    font-size: 12px;
+    color: var(--color-muted);
   }
-  .col span {
-    width: min(100%, 14px);
-    height: 10px;
-    border-radius: 3px;
-    background: var(--color-operator);
+  .fig i,
+  .stack span {
+    background: var(--c);
   }
-  .col .ok {
-    background: var(--color-ok-dot);
+  .fig i {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
   }
-  .col .bad {
-    background: var(--color-warn);
+  .ok {
+    --c: var(--ok);
   }
-  .col .wait {
-    background: none;
+  .bad {
+    --c: var(--bad);
+  }
+  .none {
+    --c: var(--none);
+  }
+  .wait {
+    --c: transparent;
+  }
+  .fig.wait i,
+  .stack .wait {
     box-shadow: inset 0 0 0 1.5px var(--color-line-strong);
   }
-  .ends {
+  .read {
+    flex: 1 1 220px;
+    margin: 0;
+    text-align: right;
+    font-size: 12.5px;
+    color: var(--color-text);
+    font-variant-numeric: tabular-nums;
+  }
+  .plot {
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(30, 1fr);
+    align-items: end;
+    gap: 3px;
+    height: 112px;
+    padding-top: 14px;
+    border-top: 1px dashed var(--color-hairline);
+    border-bottom: 1px solid var(--color-line);
+  }
+  .top {
     position: absolute;
-    inset: auto 16px 9px;
-    display: flex;
-    justify-content: space-between;
-    font-size: 11.5px;
+    top: 2px;
+    right: 0;
+    font-size: 10.5px;
     color: var(--color-muted);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    transform: translateY(-100%);
+  }
+  .day {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    height: 100%;
+    padding: 0;
+    border: 0;
+    border-radius: 4px 4px 0 0;
+    background: none;
+    cursor: pointer;
+  }
+  .day:hover:not(:disabled),
+  .day:focus-visible {
+    background: var(--color-hairline);
+  }
+  .day:disabled {
+    cursor: default;
+  }
+  .stack {
+    display: flex;
+    flex-direction: column-reverse;
+    gap: 1px;
+    width: min(100%, 18px);
+    height: max(6px, calc(var(--n) / var(--peak) * 100%));
+    border-radius: 3px 3px 1px 1px;
+    overflow: hidden;
+    transition: opacity 0.15s;
+  }
+  .day:disabled .stack {
+    height: 3px;
+    background: var(--color-track);
+    border-radius: 2px;
+  }
+  .stack span {
+    flex-basis: 0;
+    min-height: 2px;
+  }
+  .day.dim .stack {
+    opacity: 0.3;
+  }
+  .day.on {
+    background: var(--color-hairline);
+  }
+  .axis {
+    display: grid;
+    grid-template-columns: repeat(30, 1fr);
+    gap: 3px;
+    margin-top: -8px;
+    font-size: 11px;
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+  .axis span:last-child {
+    direction: rtl;
   }
   .log a {
     display: flex;

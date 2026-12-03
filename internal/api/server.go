@@ -23,9 +23,9 @@ import (
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/oci"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
 // Roles, from identity groups. An account in none of the groups logs in
@@ -151,6 +151,9 @@ type Server struct {
 	// Usage keeps the tokens of agents' model calls for their budget
 	// (E-169); nil records nothing and bounds nothing priced.
 	Usage Usage
+	// Attachments keeps the files people send to agents (E-209); nil
+	// answers 503.
+	Attachments Attachments
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -192,6 +195,8 @@ type Server struct {
 	// Speech is the speech model's address (E-162); empty means the one in
 	// the cell.
 	Speech string
+	// TTS is the voice's address (E-210); empty means the one in the cell.
+	TTS string
 
 	grown  grown
 	rights rights
@@ -207,6 +212,18 @@ type Server struct {
 	warnMu  sync.Mutex
 	// warnWaits is set while one warning waits for warnMu.
 	warnWaits atomic.Bool
+	// saved is the model provider an admin saved, told as pending until the
+	// operator tells the settings it wrote (E-211): an agent never reads the
+	// provider before after its switch.
+	// ponytail: in memory, in the one API replica.
+	savedMu sync.Mutex
+	saved   *savedModels
+}
+
+type savedModels struct {
+	// at is the settings version the save wrote.
+	at   string
+	view cell.ModelsView
 }
 
 // route is one operation of the API; the tests check the table against
@@ -293,6 +310,8 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/tasks", RoleAgent, s.listTasks},
 		{"POST", "/v0/tasks", RoleAdmin, s.createTask},
 		{"POST", "/v0/transcriptions", RoleAdmin, s.transcribe},
+		{"POST", "/v0/speech", RoleAdmin, s.speak},
+		{"POST", "/v0/attachments", RoleAdmin, s.uploadAttachment},
 		{"GET", "/v0/tasks/{name}", RoleAgent, s.getTask},
 		{"POST", "/v0/tasks/{name}/claim", RoleAgent, s.claimTask},
 		{"POST", "/v0/tasks/{name}/finish", RoleAgent, s.finishTask},
@@ -300,6 +319,7 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/tasks/{name}/stop", RoleAdmin, s.stopTask},
 		{"POST", "/v0/tasks/{name}/proposal/approve", RoleAdmin, s.approveProposal},
 		{"GET", "/v0/tasks/{name}/items", RoleAgent, s.listItems},
+		{"GET", "/v0/tasks/{name}/attachments/{id}", RoleAgent, s.getAttachment},
 		{"POST", "/v0/tasks/{name}/items", RoleAgent, s.appendItems},
 		{"GET", "/v0/notes", RoleAdmin, s.listNotes},
 		{"POST", "/v0/notes", RoleAgent, s.createNote},
@@ -307,6 +327,8 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v0/notes/{id}", RoleAgent, s.deleteNote},
 		{"POST", "/v0/notes/{id}/restore", RoleAdmin, s.restoreNote},
 		{"POST", "/v0/notes/{id}/purge", RoleAdmin, s.purgeNote},
+		{"GET", "/v0/health", RoleViewer, s.cellHealth},
+		{"GET", "/v0/health/public", "", s.publicHealth},
 		{"GET", "/v0/nodes", RoleViewer, s.listNodes},
 		{"GET", "/v0/nodes/{name}/usage", RoleViewer, s.nodeHistory},
 		{"POST", "/v0/nodes/joins", RoleAdmin, s.createJoin},

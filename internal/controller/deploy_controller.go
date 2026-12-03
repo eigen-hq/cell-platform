@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,9 +28,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/oci"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
 // DeployReconciler carries a deploy from what a person dropped in the box
@@ -57,8 +58,6 @@ type DeployReconciler struct {
 const (
 	// maxDeployHistory is how many stage changes a deploy keeps.
 	maxDeployHistory = 50
-	// maxDeployRevisions is how many manifests a deploy takes (E-187).
-	maxDeployRevisions = 5
 	// registryPatience is how long a registry may fail before the deploy
 	// does.
 	registryPatience = 5 * time.Minute
@@ -84,7 +83,7 @@ func (r *DeployReconciler) resolve(ctx context.Context, ref string) (*oci.Image,
 	res := &oci.Resolver{}
 	if r.Builder != nil && r.Builder.Registry != nil {
 		// An image the cell built is read where nodes pull it from.
-		res.Mirrors = map[string]string{appRegistry: or(r.Builder.Registry.URL, oci.RegistryURL)}
+		res.Mirrors = map[string]string{appRegistry: cmp.Or(r.Builder.Registry.URL, oci.RegistryURL)}
 	}
 	return res.Resolve(ctx, ref)
 }
@@ -193,10 +192,7 @@ func (r *DeployReconciler) step(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 	if d.Status.Stage == cellv1.DeployWaitingForYou && d.Spec.Revision > d.Status.Revision && d.Spec.Manifest != nil {
 		var spec cellv1.AppSpec
 		if json.Unmarshal(d.Spec.Manifest.Raw, &spec) == nil {
-			d.Status.Credentials = nil
-			for _, c := range spec.Needs.Credentials {
-				d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
-			}
+			d.Status.Credentials = asked(spec.Needs.Credentials, false)
 		}
 	}
 	if d.Status.Stage == cellv1.DeployWaitingForYou && slices.ContainsFunc(d.Status.Credentials, func(c cellv1.DeployCredential) bool { return !c.Set }) {
@@ -327,9 +323,9 @@ func (r *DeployReconciler) read(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 		}
 		spec, name = s, metaName
 		det.Port = s.Access.Port
-		summary = fmt.Sprintf("An App manifest for %s, version %s.", or(s.Title, metaName), s.Version)
+		summary = fmt.Sprintf("An App manifest for %s, version %s.", cmp.Or(s.Title, metaName), s.Version)
 		if in.Kind == "catalog" {
-			summary = fmt.Sprintf("%s %s from the catalog.", or(s.Title, in.Catalog), s.Version)
+			summary = fmt.Sprintf("%s %s from the catalog.", cmp.Or(s.Title, in.Catalog), s.Version)
 		}
 	case "compose":
 		services, project, err := composeServices(in.Text)
@@ -411,7 +407,7 @@ func (r *DeployReconciler) digest(ctx context.Context, name string, s *cellv1.Ap
 		}
 		return out, nil
 	}
-	tag, err := fill(or(img.Tag, s.Version))
+	tag, err := fill(cmp.Or(img.Tag, s.Version))
 	if err != nil {
 		return err
 	}
@@ -452,7 +448,7 @@ func (r *DeployReconciler) digest(ctx context.Context, name string, s *cellv1.Ap
 			c.Tag = tag
 			continue
 		}
-		repo, err := fill(or(c.Repository, img.Repository))
+		repo, err := fill(cmp.Or(c.Repository, img.Repository))
 		if err != nil {
 			return err
 		}
@@ -557,7 +553,7 @@ func unpinned(s *cellv1.AppSpec) string {
 	}
 	for _, c := range img.Containers {
 		if c.Tag != "" && !pinnedTag.MatchString(c.Tag) {
-			return or(c.Repository, img.Repository) + ":" + c.Tag
+			return cmp.Or(c.Repository, img.Repository) + ":" + c.Tag
 		}
 	}
 	return ""
@@ -603,7 +599,7 @@ func (r *DeployReconciler) architectures(ctx context.Context, platforms []string
 	if len(nodes.Items) == 0 {
 		return runs, "", nil
 	}
-	return nil, fmt.Sprintf("The image runs on %s; the cell's machines are %s.", or(strings.Join(platforms, ", "), "no known platform"), strings.Join(machines, ", ")), nil
+	return nil, fmt.Sprintf("The image runs on %s; the cell's machines are %s.", cmp.Or(strings.Join(platforms, ", "), "no known platform"), strings.Join(machines, ", ")), nil
 }
 
 // start runs what the person started: the packer for a Compose file, the
@@ -618,7 +614,7 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	if builds(d) {
 		return r.build(ctx, d)
 	}
-	if d.Status.Detected == nil || d.Status.Detected.Kind != "compose" {
+	if !compose(d) {
 		if d.Status.Manifest == nil {
 			return r.fail(d, "Nothing to install.")
 		}
@@ -697,7 +693,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	st.Settle(&spec)
 	// The port the start names goes into the first manifest: the found
 	// one, or for a Compose file the packer's first.
-	if st.Port != 0 && (rev == 0 || rev == 1 && d.Status.Detected != nil && d.Status.Detected.Kind == "compose") {
+	if st.Port != 0 && (rev == 0 || rev == 1 && compose(d)) {
 		spec.Access.Port = st.Port
 	}
 	if spec.Access.Port == 0 && st.AppUID != "" {
@@ -718,10 +714,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		return ctrl.Result{}, err
 	}
 	// Credentials only the person knows come before the change (E-199).
-	d.Status.Credentials = nil
-	for _, c := range spec.Needs.Credentials {
-		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
-	}
+	d.Status.Credentials = asked(spec.Needs.Credentials, false)
 	if wait, err := r.askCredentials(ctx, d); err != nil || wait {
 		return ctrl.Result{RequeueAfter: credentialsWait}, err
 	}
@@ -739,7 +732,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		Spec: cellv1.ChangeRequestSpec{
 			App: st.Name, Action: actionInstall, Patch: &apiextensionsv1.JSON{Raw: desired},
 			Requester: cellv1.Requester{Kind: "Human", Name: st.By},
-			Reason:    fmt.Sprintf("Deploy %s (%s): %s", d.Name, d.Spec.Input.Kind, or(d.Status.Summary, "install")),
+			Reason:    fmt.Sprintf("Deploy %s (%s): %s", d.Name, d.Spec.Input.Kind, cmp.Or(d.Status.Summary, "install")),
 			Risk:      "high",
 			Approval:  cellv1.Approval{Required: true},
 		},
@@ -800,7 +793,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 			return r.fail(d, "App "+st.Name+" exists already, and this deploy did not install it.")
 		}
 		if app.Spec.Owner != st.Owner {
-			return r.fail(d, "App "+st.Name+" belongs to "+or(app.Spec.Owner, "the company")+" now.")
+			return r.fail(d, "App "+st.Name+" belongs to "+cmp.Or(app.Spec.Owner, "the company")+" now.")
 		}
 		live, err := json.Marshal(app.Spec)
 		if err != nil {
@@ -943,6 +936,16 @@ func compose(d *cellv1.Deploy) bool {
 	return d.Status.Detected != nil && d.Status.Detected.Kind == "compose"
 }
 
+// asked is the deploy status entry for each credential of cs, set or not;
+// nil for none.
+func asked(cs []cellv1.Credential, set bool) []cellv1.DeployCredential {
+	var out []cellv1.DeployCredential
+	for _, c := range cs {
+		out = append(out, cellv1.DeployCredential{Name: c.Name, Description: c.Description, Set: set})
+	}
+	return out
+}
+
 // does is what change cr of a deploy does to its app.
 func does(cr *cellv1.ChangeRequest) string {
 	if cr.Spec.Action == actionUpdate {
@@ -1026,10 +1029,7 @@ func (r *DeployReconciler) unchanged(ctx context.Context, d *cellv1.Deploy, why 
 	}
 	// It takes the app's credentials as an install would, so its page can
 	// enter them anew.
-	d.Status.Credentials = nil
-	for _, c := range app.Spec.Needs.Credentials {
-		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
-	}
+	d.Status.Credentials = asked(app.Spec.Needs.Credentials, false)
 	if wait, err := r.askCredentials(ctx, d); err != nil || wait {
 		return ctrl.Result{RequeueAfter: credentialsWait}, err
 	}
@@ -1553,7 +1553,7 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 	}
 	switch cr.Status.Phase {
 	case "", cellv1.RunPending:
-		r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" waits to run: "+or(cr.Status.Message, "it starts soon")+".")
+		r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" waits to run: "+cmp.Or(cr.Status.Message, "it starts soon")+".")
 	case cellv1.RunWaitingForApproval:
 		r.to(d, cellv1.DeployWaitingForApproval, "An admin decides on change "+cr.Name+".")
 	case cellv1.RunRunning:
@@ -1573,7 +1573,7 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 		if cr.Status.Phase == cellv1.RunFailed && cr.Status.PreviousSpec == nil && cr.Status.AppliedAt == nil {
 			return r.fail(d, failure+" Run the deploy again.")
 		}
-		if d.Status.Revision >= maxDeployRevisions {
+		if d.Status.Revision >= cellv1.MaxDeployRevisions {
 			return r.fail(d, failure+" That was the last of five manifests.")
 		}
 		if d.Status.Task == "" {
@@ -1620,10 +1620,7 @@ func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cell
 	d.Status.AppUID, d.Status.URL = string(app.UID), app.Status.URL
 	// Its page changes what the app reads now, also a credential an earlier
 	// manifest added and the update kept (E-199); the app runs, so each is set.
-	d.Status.Credentials = nil
-	for _, c := range app.Spec.Needs.Credentials {
-		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description, Set: true})
-	}
+	d.Status.Credentials = asked(app.Spec.Needs.Credentials, true)
 	r.to(d, cellv1.DeployReady, "App "+app.Name+" runs.")
 	return ctrl.Result{}, nil
 }
@@ -1632,7 +1629,7 @@ func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cell
 // asked.
 func (r *DeployReconciler) probe(ctx context.Context, app *cellv1.App) (string, error) {
 	host := strings.TrimPrefix(app.Status.URL, "https://")
-	path := or(app.Spec.Health.Path, "/")
+	path := cmp.Or(app.Spec.Health.Path, "/")
 	svc := app.Name
 	var err error
 	if app.Spec.Access.Service != "" {
@@ -1791,7 +1788,7 @@ func (r *DeployReconciler) stopPacker(ctx context.Context, d *cellv1.Deploy) err
 	default:
 		return nil
 	}
-	by := or(d.Spec.CancelledBy, "the operator")
+	by := cmp.Or(d.Spec.CancelledBy, "the operator")
 	now := metav1.NewTime(r.now())
 	t.Status.Phase, t.Status.FinishedAt, t.Status.Answer = cellv1.RunFailed, &now, nil
 	t.Status.Result = "Stopped by " + by + ": deploy " + d.Name + " was cancelled."
@@ -1840,7 +1837,7 @@ func parseManifest(text string) (*cellv1.AppSpec, string, error) {
 		return nil, "", err
 	}
 	spec.Owner = ""
-	return &spec, or(doc.Metadata.Name, spec.Title), nil
+	return &spec, cmp.Or(doc.Metadata.Name, spec.Title), nil
 }
 
 // composeServices lists a Compose file's services and its project name:
@@ -1861,7 +1858,7 @@ func composeServices(text string) ([]string, string, error) {
 		services = append(services, s)
 	}
 	sort.Strings(services)
-	return services, or(doc.Name, services[0]), nil
+	return services, cmp.Or(doc.Name, services[0]), nil
 }
 
 var notName = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -1885,7 +1882,7 @@ func imageOf(s *cellv1.AppSpec) string {
 	if s.Source.Image == nil || s.Source.Image.Repository == "" {
 		return ""
 	}
-	img := s.Source.Image.Repository + ":" + or(s.Source.Image.Tag, s.Version)
+	img := s.Source.Image.Repository + ":" + cmp.Or(s.Source.Image.Tag, s.Version)
 	if dg := s.Digests[s.Version]; dg != "" {
 		img += "@" + string(dg)
 	}
@@ -1924,7 +1921,7 @@ func portsNote(app string, before, after cellv1.Access) string {
 		if p.Target() != p.Port {
 			to += fmt.Sprintf(" to port %d", p.Target())
 		}
-		if svc := or(p.Service, after.Service); svc != "" {
+		if svc := cmp.Or(p.Service, after.Service); svc != "" {
 			if name, err := cellv1.ServiceName(svc, app); err == nil {
 				svc = name
 			}
@@ -1939,14 +1936,7 @@ func portsNote(app string, before, after cellv1.Access) string {
 }
 
 func portKey(p cellv1.Port) string {
-	return fmt.Sprintf("%s %d", or(string(p.Protocol), "TCP"), p.Port)
-}
-
-func or(s, otherwise string) string {
-	if s != "" {
-		return s
-	}
-	return otherwise
+	return fmt.Sprintf("%s %d", cmp.Or(string(p.Protocol), "TCP"), p.Port)
 }
 
 func firstLine(s string) string {

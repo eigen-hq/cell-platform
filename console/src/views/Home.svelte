@@ -6,6 +6,7 @@
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { deciders, type Change } from "../lib/change";
+  import { healthOf, known, onMachine, what, type Health } from "../lib/health";
   import { doneLately, hero, isDown, isUp, lastBackup } from "../lib/home";
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
@@ -34,6 +35,8 @@
   let backups = $state<Backup[]>([]);
   let titles = $state<Map<string, string>>(new Map());
   let target = $state<components["schemas"]["BackupTarget"] | null>(null);
+  let health = $state<Health | null>(null);
+  let healthFailed = $state(false);
   let failed = $state("");
 
   const guard = newest();
@@ -41,13 +44,13 @@
     try {
       const answer = await guard(
         (async () => {
-          const [a, c, t, n, k, bt] = await Promise.all([
+          const [a, c, t, n, k, bt, h] = await Promise.all([
             api.GET("/v0/apps"), api.GET("/v0/changes"), admin ? api.GET("/v0/tasks") : null, api.GET("/v0/nodes"),
-            api.GET("/v0/catalog"), api.GET("/v0/backup-target"),
+            api.GET("/v0/catalog"), api.GET("/v0/backup-target"), healthOf(),
           ]);
           const list = must(a);
           const b = await Promise.all(list.map((x) => api.GET("/v0/apps/{name}/backups", { params: { path: { name: x.name } } })));
-          return { list, c: must(c), t: t ? must(t) : [], n: must(n), k: must(k), bt: must(bt), b: b.flatMap((r) => must(r)) };
+          return { list, c: must(c), t: t ? must(t) : [], n: must(n), k: must(k), bt: must(bt), h, b: b.flatMap((r) => must(r)) };
         })(),
       );
       if (answer === STALE) return;
@@ -57,6 +60,8 @@
       nodes = answer.n.sort((x, y) => x.name.localeCompare(y.name));
       backups = answer.b;
       target = answer.bt;
+      health = answer.h;
+      healthFailed = !answer.h;
       titles = new Map([...answer.k.map((e) => [e.name, e.title] as const), ...answer.list.map((x) => [x.name, x.title || x.name] as const)]);
       failed = "";
     } catch (e) {
@@ -96,7 +101,8 @@
   const byName = $derived(new Map((apps ?? []).map((a) => [a.name, a])));
   const who = (c: Change) => (c.requester.kind === "Agent" ? `${c.requester.name.replace(/^./, (x) => x.toUpperCase())} agent` : c.requester.kind === "Operator" ? "Operator" : c.requester.name);
   let waiting = $derived(changes.filter((c) => c.phase === "WaitingForApproval").sort((x, y) => y.createdAt.localeCompare(x.createdAt)));
-  let top = $derived(hero(apps ?? [], changes, title));
+  let problems = $derived(health?.findings.filter((f) => f.confirmed) ?? []);
+  let top = $derived(hero(apps ?? [], changes, title, problems.length));
   let running = $derived(apps?.filter(isUp).length ?? 0);
   let down = $derived(apps?.filter(isDown).length ?? 0);
   let backup = $derived(lastBackup(backups));
@@ -105,6 +111,8 @@
   // Agents' questions to an admin (E-99).
   let asking = $derived(tasks.filter((t) => t.phase === "WaitingForInput" && !asksAgent(t, tasks)).sort((x, y) => (y.finishedAt ?? y.createdAt).localeCompare(x.finishedAt ?? x.createdAt)));
   // Apps an agent works on right now: their tile gets the moving ring.
+  // What the operator confirmed under the apps (E-212): a failure that
+  // outlasted its grace.
   let busyApps = $derived(new Set(working.flatMap((t) => (t.app ? [t.app] : []))));
   let noTarget = $derived(target?.configured === false);
   let month = $derived(changes.filter((c) => Date.now() - new Date(c.createdAt).getTime() < 30 * 86400_000));
@@ -234,11 +242,26 @@
       <span>{plural(apps.length, "app")} on {plural(nodes.length, "machine")}.{admin && busyApps.size ? " A moving ring shows where an agent works right now." : ""}</span>
       <span class="end">{#if admin}<a href="/machines">Add a machine</a>{/if}</span>
     </div>
+    {#if problems.length || healthFailed}
+      <ul class="problems" aria-label="What the platform found under the apps">
+        {#if healthFailed}
+          <li><Icon name="alert" size={14} stroke={2} /><strong>Cell health</strong><span class="pd">The platform's findings could not be read.</span></li>
+        {/if}
+        {#each problems as f (f.id)}
+          <li>
+            <Icon name="alert" size={14} stroke={2} />
+            <strong>{what(f)}</strong>
+            {#if f.detail}<span class="pd">{f.detail}</span>{/if}
+            {#if known(f)}<small>found <time datetime={f.since}>{ago(f.since)}</time></small>{/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
     <div class="board">
       <div class="map">
         {#each nodes as n (n.name)}
           {@const disk = pct(n.diskUsed, n.disk)}
-          {@const look = !n.ready || (disk ?? 0) >= 85}
+          {@const look = !n.ready || (disk ?? 0) >= 85 || onMachine(health, n.name).some((f) => f.confirmed)}
           <a class="plate" class:look href="/machines">
             <span class="ph">
               <Tile icon="server" size={30} />
@@ -427,6 +450,33 @@
   }
   .now .mono {
     color: var(--color-agent-ink);
+  }
+  .problems {
+    list-style: none;
+    margin: 0 0 12px;
+    padding: 0;
+    display: grid;
+    gap: 6px;
+  }
+  .problems li {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-control);
+    background: var(--color-warn-bg);
+    color: var(--color-warn-text);
+    font-size: 13px;
+  }
+  .problems .pd {
+    flex: 1 1 24ch;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .problems small {
+    margin-left: auto;
+    opacity: 0.8;
   }
   .board {
     border-radius: var(--radius-hero);

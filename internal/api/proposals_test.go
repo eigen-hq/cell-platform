@@ -19,10 +19,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // An agent proposes a setting of the cell instead of setting it (E-202).
@@ -340,5 +340,12 @@ func TestBackupProposal(t *testing.T) {
 	checked(cell.CheckRunning, cell.CheckSwitching+"switching once 1 running backups, restores or changes are done")
 	if code, body := approve(); code != 200 || !strings.Contains(fmt.Sprint(field(body, "reply", "text")), "check passed; switching once 1") || proposal() != nil {
 		t.Errorf("passed, switching: %d %v", code, body)
+	}
+}
+
+// A proposal of the cell's own model asks for no key.
+func TestProposeCellModel(t *testing.T) {
+	if _, need, err := proposeModels([]byte(`{"provider":"cell"}`)); err != nil || len(need) != 0 {
+		t.Errorf("cell model proposal: %v, %v", need, err)
 	}
 }

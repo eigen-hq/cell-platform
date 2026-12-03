@@ -205,6 +205,16 @@ All settings and data are kept. You install a specific release with `CELL_VERSIO
 curl -fsSL https://get.eigen-platform.com | CELL_VERSION=v0.2.0 bash
 ```
 
+## Watch the cell from outside
+
+The cell checks itself every minute: its machines, Kubernetes and its own services (console: *Overview* and *Machines*). Point any uptime check at this address to hear when the cell cannot tell you itself:
+
+```
+https://api.cell.example.com/v0/health/public
+```
+
+It answers `ok` or `degraded` with HTTP 200, and `down` with HTTP 503 when the cell stopped checking itself; no answer is down as well. It says nothing more, so it can stay public.
+
 ## If something goes wrong
 
 If an error occurs, the installation shows the failed step, the reason and the last lines of the log. The full log is in `/var/log/cell-install.log`.

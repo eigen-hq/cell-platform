@@ -1,4 +1,4 @@
-module github.com/eigen-hq/cell-platform
+module github.com/eigen-hq/eigen-platform
 
 go 1.27.4
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -23,8 +24,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/yaml"
 
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/internal/cell"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // ModelsReconciler writes the model gateway's configuration (E-80) from the
@@ -32,9 +33,11 @@ import (
 // Secret (E-97) and the keys of the apps that need models (E-81), and tells
 // what is set in ConfigMap cell.ModelsStatus. The
 // configuration holds the provider's key, so it is a Secret too; the
-// gateway reloads it when it changes.
+// gateway reloads it when it changes. With the cell's own provider it runs
+// the open model (E-211) from OpenModelImage.
 type ModelsReconciler struct {
 	client.Client
+	OpenModelImage string
 }
 
 func (r *ModelsReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -49,6 +52,9 @@ func (r *ModelsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}))).
 		Watches(&cellv1.App{}, one, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&cellv1.Agent{}, one).
+		Watches(&appsv1.Deployment{}, one, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+			return o.GetNamespace() == cell.SystemNamespace && (o.GetName() == cell.OpenModelName || o.GetName() == modelGateway)
+		}))).
 		Complete(r)
 }
 
@@ -62,6 +68,13 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	if p.Check() != nil {
 		view = cell.ModelsView{}
 	}
+	answers, err := r.openModel(ctx, view.Provider == cell.ProviderCell)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	// The gateway gets the open model's route at once; agents start once
+	// the model answers and the gateway runs the route (E-211).
+	routed := view.Configured || view.Provider == cell.ProviderCell
 	var agents cellv1.AgentList
 	if err := r.List(ctx, &agents); err != nil {
 		return ctrl.Result{}, err
@@ -117,30 +130,79 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		}
 		keys = append(keys, modelsKey{account: Namespace(app.Name), key: s.Data[cell.AppModelsKey]})
 	}
-	conf, err := modelsConfig(p, view.Configured, keys)
+	conf, err := modelsConfig(p, routed, keys)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	s := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsSecret}}
 	err = r.Get(ctx, client.ObjectKeyFromObject(s), s)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	changed := string(s.Data["config.yaml"]) != string(conf)
+	s.Data = map[string][]byte{"config.yaml": conf}
 	switch {
 	case apierrors.IsNotFound(err):
 		s.Type = corev1.SecretTypeOpaque
-		s.Data = map[string][]byte{"config.yaml": conf}
 		err = r.Create(ctx, s)
-	case err == nil && string(s.Data["config.yaml"]) != string(conf):
-		s.Data = map[string][]byte{"config.yaml": conf}
+	case changed:
 		err = r.Update(ctx, s)
 	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// The key is part of the route: a running gateway may hold the key
+	// before, which the provider no longer takes after a rotation.
+	route := ""
+	if routed {
+		route = strings.Join([]string{p.Provider, p.BaseURL, p.Model, p.APIKey}, " ")
+	}
+	rolled, err := r.rollGateway(ctx, route)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	// A provider counts once the gateway runs its route: no agent takes a
+	// task before. The open model also once it answers.
+	view.Configured = view.Configured && rolled
+	if view.Provider == cell.ProviderCell {
+		view.Configured = answers && rolled
+	}
+	view.Pending = routed && !view.Configured
 	raw, err := json.Marshal(view)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	// Nothing changes when the reload time is up: look again.
+	if view.Pending && (wait.RequeueAfter == 0 || wait.RequeueAfter > 15*time.Second) {
+		wait.RequeueAfter = 15 * time.Second
+	}
 	cm := corev1ac.ConfigMap(cell.ModelsStatus, cell.SystemNamespace).WithData(map[string]string{cell.ModelsStatusKey: string(raw), cell.ModelsVersionKey: settings.ResourceVersion})
 	return wait, r.Apply(ctx, cm, client.FieldOwner(fieldOwner), client.ForceOwnership)
+}
+
+// modelGateway is the model gateway's Deployment; annotationRoute on its
+// pods is a hash of the route they were started with.
+var (
+	modelGateway    = cell.ModelsSecret
+	annotationRoute = cellv1.GroupVersion.Group + "/route"
+)
+
+// rollGateway restarts the model gateway when its route changed: a mounted
+// Secret reaches a running pod only within the kubelet's sync period, a new
+// pod reads it at its start. It tells whether every pod runs the route.
+func (r *ModelsReconciler) rollGateway(ctx context.Context, route string) (bool, error) {
+	var gw appsv1.Deployment
+	if err := r.Get(ctx, system(modelGateway), &gw); err != nil {
+		return false, client.IgnoreNotFound(err) // not there yet: it reads the Secret at its start
+	}
+	h := sha256.Sum256([]byte(route))
+	sum := hex.EncodeToString(h[:])[:16]
+	if gw.Spec.Template.Annotations[annotationRoute] != sum {
+		patch := client.MergeFrom(gw.DeepCopy())
+		metav1.SetMetaDataAnnotation(&gw.Spec.Template.ObjectMeta, annotationRoute, sum)
+		return false, r.Patch(ctx, &gw, patch)
+	}
+	return rolledOut(&gw), nil
 }
 
 // modelsKey is a key to the gateway and the account it counts for.
@@ -196,6 +258,9 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) (
 				params["baseUrl"] = p.BaseURL
 			}
 		}
+		if p.Provider == cell.ProviderCell {
+			provider, params["baseUrl"] = "openAI", cell.OpenModelURL
+		}
 		// The defaults cache system prompt and messages where the provider
 		// needs it asked (Anthropic, Bedrock); the agent sends none of it (E-94).
 		// The gateway takes the first entry that matches and the key may
@@ -213,8 +278,9 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) (
 	return yaml.Marshal(map[string]any{
 		// Token usage per account, read by the API (GET /v0/models/usage).
 		"config": map[string]any{"metrics": map[string]any{"fields": map[string]any{"add": map[string]any{"account": "apiKey.account"}}}},
-		// Agent conversations grow; the default buffer is too small for them.
-		"frontendPolicies": map[string]any{"http": map[string]any{"maxBufferSize": 20 << 20}},
+		// Agent conversations grow, and a task's files go along on each call
+		// (up to 13 MiB, E-209); the default buffer is too small for them.
+		"frontendPolicies": map[string]any{"http": map[string]any{"maxBufferSize": 32 << 20}},
 		"llm": map[string]any{
 			"port":     3000,
 			"models":   models,

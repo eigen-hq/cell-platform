@@ -72,7 +72,7 @@ func parse(s string) (ref, error) {
 	var r ref
 	if name, d, ok := strings.Cut(s, "@"); ok {
 		s, r.digest = name, d
-		if !validDigest(d) {
+		if !ValidDigest(d) {
 			return r, fmt.Errorf("%w: digest %q is not sha256:<64 hex>", ErrPermanent, d)
 		}
 	}
@@ -127,7 +127,8 @@ func Digest(b []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func validDigest(d string) bool {
+// ValidDigest reports whether d is sha256:<64 lowercase hex>.
+func ValidDigest(d string) bool {
 	h, ok := strings.CutPrefix(d, "sha256:")
 	if !ok || len(h) != 64 {
 		return false
@@ -186,7 +187,7 @@ func (r *Resolver) Resolve(ctx context.Context, s string) (*Image, error) {
 			if !slices.Contains(img.Platforms, p) {
 				img.Platforms = append(img.Platforms, p)
 			}
-			if child == "" && m.Platform.OS == "linux" && validDigest(m.Digest) {
+			if child == "" && m.Platform.OS == "linux" && ValidDigest(m.Digest) {
 				child = m.Digest
 			}
 		}
@@ -205,7 +206,7 @@ func (r *Resolver) Resolve(ctx context.Context, s string) (*Image, error) {
 			Digest string `json:"digest"`
 		} `json:"config"`
 	}
-	if err := json.Unmarshal(body, &m); err != nil || !validDigest(m.Config.Digest) {
+	if err := json.Unmarshal(body, &m); err != nil || !ValidDigest(m.Config.Digest) {
 		return nil, fmt.Errorf("%w: manifest without a config", ErrPermanent)
 	}
 	blob, err := c.get(ctx, "blobs/"+m.Config.Digest, "")

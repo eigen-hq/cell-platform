@@ -21,16 +21,16 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/cell-platform/api"
-	cellv1 "github.com/eigen-hq/cell-platform/api/v1alpha1"
-	"github.com/eigen-hq/cell-platform/catalog"
-	"github.com/eigen-hq/cell-platform/deploy"
-	cellapi "github.com/eigen-hq/cell-platform/internal/api"
-	"github.com/eigen-hq/cell-platform/internal/authentik"
-	"github.com/eigen-hq/cell-platform/internal/cell"
-	"github.com/eigen-hq/cell-platform/internal/oci"
-	"github.com/eigen-hq/cell-platform/internal/stalwart"
-	"github.com/eigen-hq/cell-platform/internal/store"
+	"github.com/eigen-hq/eigen-platform/api"
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/catalog"
+	"github.com/eigen-hq/eigen-platform/deploy"
+	cellapi "github.com/eigen-hq/eigen-platform/internal/api"
+	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/oci"
+	"github.com/eigen-hq/eigen-platform/internal/stalwart"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // The identity's OAuth2 clients (and their slugs): cell-api for logins with
@@ -184,12 +184,26 @@ func run(log *slog.Logger) error {
 		Usage:        db,
 		Actions:      db,
 		ContextIndex: db,
+		Attachments:  db,
 	}
 	if pw := os.Getenv("REGISTRY_PASSWORD"); pw != "" {
 		platform.Registry = &oci.Registry{Password: pw}
 	}
 	go platform.RecordRuns(ctx, 30*time.Second)
 	go platform.WatchCommits(ctx, 5*time.Minute)
+	// Files whose time is over go within the hour, sent or read or not (E-209).
+	go func() {
+		for tick := time.NewTicker(time.Hour); ; {
+			if err := db.PruneAttachments(ctx); err != nil && ctx.Err() == nil {
+				log.Error("pruning files", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+		}
+	}()
 	// The own mail server (E-120): the API sets it up and keeps it so; its
 	// certificate comes later and renews in place.
 	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {
