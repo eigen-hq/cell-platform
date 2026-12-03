@@ -13,7 +13,7 @@
 # (default: CELL_INGRESS_IP; with a private network, its address there,
 # E-57). All other settings as in bootstrap.sh and node.sh.
 #
-# The platform image comes from ghcr.io (E-212): a release names it with its
+# The platform image comes from ghcr.io (E-215): a release names it with its
 # digest in IMAGE, a clone uses the image of its commit. OPERATOR_IMAGE
 # names another one by digest; with OPERATOR_IMAGE_TAR (an image archive, docker save)
 # it is imported instead of pulled. Idempotent: a second run changes nothing.
@@ -103,7 +103,7 @@ if [ "$CELL_TLS" = acme ] && [ -n "$CELL_DOMAIN" ]; then
     note "points to $got, not $CELL_INGRESS_IP: fine only if $got forwards ports 80 and 443 here"
 fi
 
-# The image of this release or commit (E-212). Only main and release tags
+# The image of this release or commit (E-215). Only main and release tags
 # are built by themselves; another commit needs the workflow run by hand.
 if [ -n "${OPERATOR_IMAGE:-}" ]; then
   # A tag may name another image later, which a rerun would not roll out.

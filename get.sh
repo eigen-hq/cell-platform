@@ -71,7 +71,7 @@ release() {
   sum=$(awk -v f="$file" '$2 == f {print $1}' "$dl/SHA256SUMS")
   [ -n "$sum" ] && [ "$(sha256 "$dl/$file")" = "$sum" ] ||
     fail "$file does not match the signed checksums of release $v: refusing it"
-  # The platform image by digest (E-212); the releases before it build their own.
+  # The platform image by digest (E-215); the releases before it build their own.
   sum=$(awk -v f="cell-$v.image" '$2 == f {print $1}' "$dl/SHA256SUMS")
   if [ -n "$sum" ]; then
     curl -fsSL -o "$dl/image" "https://github.com/$repo/releases/download/$v/cell-$v.image" ||
