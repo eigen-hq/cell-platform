@@ -202,7 +202,7 @@ curl -fsSL https://get.eigen-platform.com | bash
 All settings and data are kept. You install a specific release with `CELL_VERSION`:
 
 ```bash
-curl -fsSL https://get.eigen-platform.com | CELL_VERSION=v0.2.0 bash
+curl -fsSL https://get.eigen-platform.com | CELL_VERSION=v1.2.3 bash
 ```
 
 ## Watch the cell from outside

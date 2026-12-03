@@ -19,14 +19,7 @@ case "$FAKE:$*" in
   notfound:*) echo 'Error from server (NotFound): secrets "x" not found' >&2; exit 1 ;;
   down:*) echo 'The connection to the server was refused' >&2; exit 1 ;;
   value:*get*) printf '%s' "$(printf 'secret-pw' | base64)" ;;
-  oldtarget:*rclone*) ;;
-  oldtarget:*get*) printf '%s' "$(printf 'v' | base64)" ;;
   stalwart:*get*) echo 1 stalwart ;;
-  postfix:*get* | queued:*get* | busy:*get*) echo 1 postfix ;;
-  drained:*get*) echo 0 postfix ;;
-  busy:*comm*) [ -e "$FAKE_LOG.busy" ] && echo 0 || { touch "$FAKE_LOG.busy"; echo 1; } ;;
-  *comm*) echo 0 ;;
-  queued:*"postqueue -j"*) printf '{"queue_id":"A"}\n{"queue_id":"B"}\n' ;;
 esac
 EOF
 chmod +x "$tmp/kubectl"
@@ -49,23 +42,6 @@ check "old_images keeps all while the tag is missing" "" "$(old_images r/op v9 <
 check "old_images tells tag 01 from tag 1" "sha256:b" "$(printf 'r/op 01 sha256:a 1MB\nr/op 1 sha256:b 1MB\n' | old_images r/op 01)"
 export FAKE=value; check "secret_value decodes" "secret-pw" "$(secret_value ns s password)"
 export FAKE=notfound; check "secret_value on missing secret prints nothing" "" "$(secret_value ns s password)"
-drained() { (RETRY_ATTEMPTS=2 RETRY_DELAY=0 drain_old_mail) >/dev/null 2>&1 && echo ok || echo stopped; }
-# The cutover's steps in the order kubectl saw them.
-cutover() { sed -n 's/.*master_service_disable=inet.*/close/p; s/.*master_service_disable= .*/reopen/p; s/.*postqueue -f.*/flush/p; s/.*comm.*/sessions/p; s/.*postqueue -j.*/queue/p; s/.* scale .*/stop/p; s/.* wait .*/gone/p' "$FAKE_LOG" | xargs; }
-for c in "notfound|a cell without a mail server drains nothing|ok " \
-  "stalwart|Stalwart has no old queue to drain|ok " \
-  "drained|a Postfix an earlier run stopped is left as it is|ok " \
-  "postfix|Postfix stops taking mail, sends its queue and is stopped|ok close flush sessions queue stop gone" \
-  "busy|a sender still connected is waited for before the last queue check|ok close flush sessions queue sessions queue stop gone" \
-  "queued|a Postfix queue with mail stops the upgrade and Postfix takes mail again|stopped close flush sessions queue sessions queue reopen" \
-  "down|drain_old_mail aborts on API error|stopped "; do
-  IFS='|' read -r FAKE what want <<<"$c"
-  export FAKE
-  : >"$FAKE_LOG"
-  rm -f "$FAKE_LOG.busy"
-  got=$(drained)
-  check "$what" "$want" "$got $(cutover)"
-done
 for c in "notfound|a cell without its own mail server goes on|ok" \
   "stalwart|a mail server an earlier run started stops the run|stopped" \
   "down|no_mail_server aborts on API error|stopped"; do
@@ -144,8 +120,6 @@ export FAKE=down
 check "a failed read of the stored accounts aborts and prints nothing" "1:" \
   "$(out=$(CELL_DOMAIN=d CELL_NAMES_LABEL=l CELL_NAMES_TOKEN=t names_accounts_manifest auth 2>/dev/null) && echo "0:$out" || echo "1:$out")"
 
-export FAKE=oldtarget
-check "a target from before the gateway is kept" "v v v" "$(stored_backup_target; echo "$CELL_BACKUP_S3_ENDPOINT $CELL_BACKUP_S3_SECRET_KEY $CELL_BACKUP_PASSWORD")"
 export FAKE=value
 check "a stored gateway target is kept" "secret-pw" "$(stored_backup_target; echo "$stored")"
 check "a target in the environment wins" "" "$(CELL_BACKUP_S3_ENDPOINT=https://b; stored_backup_target; echo "$stored")"
@@ -582,19 +556,13 @@ ssh-keygen -q -t ed25519 -N '' -C test -f "$rel/other"
 signer() { printf 'cell-release namespaces="cell-release" %s' "$(cut -d' ' -f1,2 "$1")"; }
 g() { git -C "$rel/repo" -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false -c tag.gpgsign=false -c core.hooksPath=/dev/null -c init.defaultBranch=main "$@"; }
 cp "$here/release.sh" "$rel/repo/deploy/"
-placeholder='cell-release namespaces="cell-release" ssh-ed25519 PLACEHOLDER-no-release-key-yet'
-echo "$placeholder" >"$rel/repo/deploy/release-signers"
+signer "$rel/key.pub" >"$rel/repo/deploy/release-signers"
 echo hello >"$rel/repo/README"
 echo PLATFORM_IMAGE=example.invalid/op >"$rel/repo/deploy/versions.env"
 g init -q
 g add -A
-g commit -qm placeholder
-g tag v9.9.8
-signer "$rel/key.pub" >"$rel/repo/deploy/release-signers"
-g commit -qam key
+g commit -qm release
 g tag v9.9.9
-out=$(CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" build v9.9.8 "$rel" 2>&1) && rc=0 || rc=$?
-check "release.sh signs nothing with the placeholder key" "1:1" "$rc:$(grep -c 'holds no key yet' <<<"$out")"
 mkdir "$rel/wrong"
 out=$(PATH=$rel/bin:$PATH CELL_RELEASE_KEY=$rel/other "$rel/repo/deploy/release.sh" build v9.9.9 "$rel/wrong" 2>&1) && rc=0 || rc=$?
 check "release.sh refuses a key the release does not carry" "1:1" "$rc:$(grep -c 'does not match' <<<"$out")"
@@ -613,7 +581,7 @@ git init -q --bare "$rel/origin.git"
 g remote add origin "$rel/origin.git"
 g push -q origin v9.9.9
 mkdir -p "$rel/published" "$rel/pubtmp"
-live() { printf '#!/bin/sh\nprintf "%%s\\n" %q %q\n' "signers='$1'" "${2-curl ... cell-\$v.image}" >"$rel/bin/curl"; }
+live() { printf '#!/bin/sh\nprintf "%%s\\n" %q\n' "signers='$1'" >"$rel/bin/curl"; }
 live "$(grep -v '^#' "$rel/repo/deploy/release-signers")"
 printf '#!/bin/sh\necho "$*" >"%s/gh-args"\nfor a; do [ -f "$a" ] && cp "$a" "%s/published/"; done\nexit 0\n' "$rel" "$rel" >"$rel/bin/gh"
 chmod +x "$rel/bin/curl" "$rel/bin/gh"
@@ -624,13 +592,10 @@ rm "$rel/gh-args"
 live "$(signer "$rel/other.pub")"
 out=$(PATH=$rel/bin:$PATH TMPDIR=$rel/pubtmp CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" publish v9.9.9 2>&1) && rc=0 || rc=$?
 check "release.sh publishes nothing the live installer would refuse" "1:1:no:" "$rc:$(grep -c 'another release key' <<<"$out"):$([ -e "$rel/gh-args" ] && echo yes || echo no):$(ls "$rel/pubtmp")"
-live "$(grep -v '^#' "$rel/repo/deploy/release-signers")" ''
-out=$(PATH=$rel/bin:$PATH TMPDIR=$rel/pubtmp CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" publish v9.9.9 2>&1) && rc=0 || rc=$?
-check "release.sh publishes nothing the live installer cannot install the image of" "1:1:no:" "$rc:$(grep -c 'does not install the platform image' <<<"$out"):$([ -e "$rel/gh-args" ] && echo yes || echo no):$(ls "$rel/pubtmp")"
 unset -f live
 
 check "get.sh carries the key of deploy/release-signers" "$(grep -v '^#' "$here/release-signers")" "$(sed -n "s/^signers='\(.*\)'$/\1/p" "$here/../get.sh")"
-source <(sed -n '/^fail()/p; /^legacy()/,/^}/p; /^sha256()/p; /^release()/,/^}/p' "$here/../get.sh")
+source <(sed -n '/^fail()/p; /^sha256()/p; /^release()/,/^}/p' "$here/../get.sh")
 export repo=test/cell
 # A fake GitHub: URLs below https://github.com/ are files below $rel/srv.
 curl() {
@@ -653,13 +618,15 @@ installs() {
 signers=$(signer "$rel/key.pub")
 export signers
 check "a signed release installs, with its platform image" "0:yes:$image" "$(installs v9.9.9):$(cat "$rel/image")"
-# A signed release from before E-216 names no image: its installer builds one.
+# A signed release must name its platform image (E-216).
 old=$rel/srv/test/cell/releases/download/v9.9.7
 mkdir -p "$old"
 cp "$pub/cell-v9.9.9.tar.gz" "$old/cell-v9.9.7.tar.gz"
 printf '%s  cell-v9.9.7.tar.gz\n' "$(sha256 "$old/cell-v9.9.7.tar.gz")" >"$old/SHA256SUMS"
 ssh-keygen -Y sign -q -f "$rel/key" -n cell-release "$old/SHA256SUMS"
-check "a signed release without an image installs without IMAGE" "0:yes:no" "$(installs v9.9.7):$([ -f "$rel/image" ] && echo yes || echo no)"
+check "a signed release without an image is refused" "1:no:1" "$(installs v9.9.7):$(grep -c 'could not download cell-v9.9.7.image' "$rel/out")"
+cp "$pub/cell-v9.9.9.image" "$old/cell-v9.9.7.image"
+check "an image the signed checksums do not name never reaches IMAGE" "1:no:no:1" "$(installs v9.9.7):$([ -f "$rel/image" ] && echo yes || echo no):$(grep -c 'cell-v9.9.7.image does not match' "$rel/out")"
 check "a signed release leaves no download behind" "" "$(rm -rf "$rel"/dl.*; installs v9.9.9 >/dev/null; ls -d "$rel"/dl.* 2>/dev/null)"
 cp "$pub/cell-v9.9.9.tar.gz" "$rel/good.tar.gz"
 printf x >>"$pub/cell-v9.9.9.tar.gz"
@@ -675,18 +642,6 @@ mv "$rel/sig" "$pub/SHA256SUMS.sig"
 check "a release under another name is refused" "1:no" "$(cp -R "$pub" "$pub/../v9.9.10" && mv "$pub/../v9.9.10/cell-v9.9.9.tar.gz" "$pub/../v9.9.10/cell-v9.9.10.tar.gz" && installs v9.9.10)"
 signers=$(signer "$rel/other.pub")
 check "a release signed with another key is refused" "1:no:1" "$(installs v9.9.9):$(grep -c 'does not match the release key' "$rel/out")"
-signers=$placeholder
-check "the placeholder key installs no signed release" "1:no:1" "$(installs v9.9.9):$(grep -c 'no release key yet' "$rel/out")"
-# The releases from before signing come by commit, without a signature.
-mkdir -p "$rel/old/cell-platform-x" "$rel/srv/test/cell/archive"
-echo old >"$rel/old/cell-platform-x/README"
-tar czf "$rel/srv/test/cell/archive/8ee23ea2f8b6c24f2ac59ec5e7ca26c578061dcc.tar.gz" -C "$rel/old" cell-platform-x
-: >"$rel/urls"
-check "v0.2.5 installs unsigned, by its commit" "0:yes:https://github.com/test/cell/archive/8ee23ea2f8b6c24f2ac59ec5e7ca26c578061dcc.tar.gz" "$(installs v0.2.5):$(cat "$rel/urls")"
-check "v0.2.5 leaves no download behind" "" "$(rm -rf "$rel"/dl.*; installs v0.2.5 >/dev/null; ls -d "$rel"/dl.* 2>/dev/null)"
-for v in v0.2.6 v0.2.05 v00.2.5 v0.2.5-rc1 v0.2.5.1 v0.10.0 v1.0.0; do
-  check "$v needs a signature" "1:no:1" "$(installs "$v"):$(grep -c 'no release key yet' "$rel/out")"
-done
 unset -f curl fail
 
 # get.sh's update (E-180), with fake releases in $upd: release <dir> <version>

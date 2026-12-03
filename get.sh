@@ -10,10 +10,11 @@
 # stops it for good). "| sudo bash" works too, without the questions there.
 #
 # That address serves a copy of this file (GitHub Pages, branch pages):
-# update the copy whenever this file changes.
+# update the copy whenever this file changes, but only once the latest
+# release is one this file installs (publish that release first).
 #
 # CELL_VERSION picks a release (default: the latest), for example
-# ... | CELL_VERSION=v0.2.0 bash. Other settings (CELL_*, NO_COLOR) pass
+# ... | CELL_VERSION=v1.2.3 bash. Other settings (CELL_*, NO_COLOR) pass
 # through to deploy/install.sh the same way. The release lands in /opt/cell; settings
 # and data live elsewhere, so an update only replaces that folder. The
 # release before waits in /opt/cell.old until the new one is healthy and
@@ -28,58 +29,32 @@ log=/var/log/cell-install.log
 settings=/etc/cell/install.env
 fail() { printf '\n  error: %s\n\n' "$*" >&2; exit 1; }
 
-# The key that signs the releases (deploy/release-signers, E-65). Every
-# release after v0.2.5 carries SHA256SUMS and its signature; this script
-# installs one only when both match.
+# The key that signs the releases (deploy/release-signers, E-65): a release
+# carries SHA256SUMS and its signature, and this script installs it only when
+# both match its archive and its platform image (E-216).
 signers='cell-release namespaces="cell-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJAf1fP9JzJsAF+OgS11THHJw7VAEQjk/07XFARsAQ22'
-# The releases from before signing, each by its commit: a moved tag changes
-# nothing.
-legacy() {
-  case $1 in
-    v0.1.0) echo 2217f8cad299de5a8eb5abf39f65cdbf07b2da15 ;;
-    v0.2.0) echo 5eac9cec0a9703bf5975b09b8eb1e81ea01b02d0 ;;
-    v0.2.1) echo bf7694e3b90d7e677fa5885af76813a211f7ff14 ;;
-    v0.2.2) echo c9505385d58911a77837104d2cb8327aae7a0a4c ;;
-    v0.2.3) echo aff97de61d32f2f6080f3d2eae300cdce2c9a528 ;;
-    v0.2.4) echo 18640548d9c9bb949bc47708d3667d522b40900a ;;
-    v0.2.5) echo 8ee23ea2f8b6c24f2ac59ec5e7ca26c578061dcc ;;
-    *) return 1 ;;
-  esac
-}
 sha256() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | awk '{print $1}'; }
 
 # release <version> <download dir> <dir> unpacks the release into dir once
 # its signature and checksums match, with the platform image it names in
 # dir/IMAGE, then removes the download dir; dir stays empty otherwise.
 release() {
-  local v=$1 dl=$2 to=$3 commit file=cell-$1.tar.gz sum a
-  if commit=$(legacy "$v"); then
-    curl -fsSL "https://github.com/$repo/archive/$commit.tar.gz" | tar xz -C "$to" --strip-components=1 ||
-      fail "could not download release $v"
-    rm -rf "$dl"
-    return
-  fi
-  [[ $signers != *PLACEHOLDER* ]] || fail "this installer has no release key yet and installs only v0.2.5 or older (CELL_VERSION=v0.2.5)"
+  local v=$1 dl=$2 to=$3 file=cell-$1.tar.gz image=cell-$1.image sum a
   command -v ssh-keygen >/dev/null || fail "ssh-keygen is missing, it checks the release (apt-get install openssh-client)"
-  for a in SHA256SUMS SHA256SUMS.sig "$file"; do
+  for a in SHA256SUMS SHA256SUMS.sig "$file" "$image"; do
     curl -fsSL -o "$dl/$a" "https://github.com/$repo/releases/download/$v/$a" ||
-      fail "could not download $a of release $v (every release after v0.2.5 is signed)"
+      fail "could not download $a of release $v"
   done
   printf '%s\n' "$signers" >"$dl/signers"
   ssh-keygen -Y verify -f "$dl/signers" -I cell-release -n cell-release -s "$dl/SHA256SUMS.sig" <"$dl/SHA256SUMS" >/dev/null 2>&1 ||
     fail "the signature of release $v does not match the release key: refusing it"
-  sum=$(awk -v f="$file" '$2 == f {print $1}' "$dl/SHA256SUMS")
-  [ -n "$sum" ] && [ "$(sha256 "$dl/$file")" = "$sum" ] ||
-    fail "$file does not match the signed checksums of release $v: refusing it"
-  # The platform image by digest (E-216); the releases before it build their own.
-  sum=$(awk -v f="cell-$v.image" '$2 == f {print $1}' "$dl/SHA256SUMS")
-  if [ -n "$sum" ]; then
-    curl -fsSL -o "$dl/image" "https://github.com/$repo/releases/download/$v/cell-$v.image" ||
-      fail "could not download cell-$v.image of release $v"
-    [ "$(sha256 "$dl/image")" = "$sum" ] || fail "cell-$v.image does not match the signed checksums of release $v: refusing it"
-  fi
+  for a in "$file" "$image"; do
+    sum=$(awk -v f="$a" '$2 == f {print $1}' "$dl/SHA256SUMS")
+    [ -n "$sum" ] && [ "$(sha256 "$dl/$a")" = "$sum" ] ||
+      fail "$a does not match the signed checksums of release $v: refusing it"
+  done
   tar xzf "$dl/$file" -C "$to" --strip-components=1 || fail "could not unpack release $v"
-  [ -z "$sum" ] || cp "$dl/image" "$to/IMAGE"
+  cp "$dl/$image" "$to/IMAGE"
   rm -rf "$dl"
 }
 
