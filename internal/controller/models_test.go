@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,9 +108,8 @@ func TestModelsConfig(t *testing.T) {
 	if strings.Contains(string(s.Data["config.yaml"]), agentKey) {
 		t.Error("the agent's key is in the gateway's configuration")
 	}
-	// The alias goes to the provider's model, any other name by itself to
-	// the same provider, for agents (E-201) and apps (E-230) alike.
-	// A name of the cell's own models stays in the cell, even with no
+	// The alias goes to the provider's model, an agent's own model by its
+	// name, on an agent's key only (E-201). A name of the cell's own models stays in the cell, even with no
 	// model of that name (E-230).
 	m := conf.LLM.Models
 	if len(m) != 3 || m[0].Name != cell.LocalModelPrefix+"*" || m[0].Provider != "openAI" || m[0].Params["baseUrl"] != nowhere || m[0].Params["model"] != "" ||
@@ -121,9 +121,12 @@ func TestModelsConfig(t *testing.T) {
 		t.Fatalf("models %+v", m)
 	}
 	for i, want := range []string{cell.DefaultModel, ""} {
-		if m[i].Provider != "anthropic" || m[i].Params["model"] != want || m[i].Params["apiKey"] != providerKey || m[i].PromptCaching == nil || len(m[i].Authorization.Rules) != 0 {
+		if m[i].Provider != "anthropic" || m[i].Params["model"] != want || m[i].Params["apiKey"] != providerKey || m[i].PromptCaching == nil {
 			t.Errorf("model %d: %+v", i, m[i])
 		}
+	}
+	if r := m[1].Authorization.Rules; len(r) != 1 || r[0].Allow != `apiKey.account.startsWith("cell-agent-")` || len(m[0].Authorization.Rules) != 0 {
+		t.Errorf("authorization %+v", m)
 	}
 	var cm corev1.ConfigMap
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-models-status"}, &cm); err != nil {
@@ -155,7 +158,7 @@ func TestModelsConfig(t *testing.T) {
 		if err := yaml.Unmarshal(s.Data["config.yaml"], &conf); err != nil {
 			t.Fatal(err)
 		}
-		if len(conf.LLM.Models) != 3 {
+		if len(conf.LLM.Models) < 3 {
 			t.Fatalf("models %+v", conf.LLM.Models)
 		}
 		return conf.LLM.Models[1].Params
@@ -378,5 +381,68 @@ func TestOpenModel(t *testing.T) {
 	}
 	if route() == toCell {
 		t.Error("the gateway was not restarted for the new route")
+	}
+}
+
+// An app gets the model it declared for any name past the alias and the
+// cell's own: software that sends a name of its own still works, and its
+// key reaches no other hosted model (E-230).
+func TestModelsConfigPinsApps(t *testing.T) {
+	p := cell.ModelProvider{Provider: cell.ProviderAnthropic, Model: "m-default", APIKey: "pk"}
+	keys := []modelsKey{
+		{account: "cell-agent-ops", key: []byte("a")},
+		{account: "app-wiki", key: []byte("w"), model: cell.ModelAlias},
+		{account: "app-chat", key: []byte("c"), model: "m-small"},
+		{account: "app-local", key: []byte("l"), model: "cell-qwen"},
+		{account: "app-gone", key: []byte("g"), model: "cell-gone"},
+		{account: "app-nokey", model: "m-small"},
+	}
+	raw, err := modelsConfig(p, true, keys, []string{"qwen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var conf struct {
+		LLM struct {
+			Models []struct {
+				Name          string            `json:"name"`
+				Params        map[string]string `json:"params"`
+				Authorization struct {
+					Rules []struct{ Allow string } `json:"rules"`
+				} `json:"authorization"`
+			} `json:"models"`
+		} `json:"llm"`
+	}
+	if err := yaml.Unmarshal(raw, &conf); err != nil {
+		t.Fatal(err)
+	}
+	type entry struct{ name, model, baseURL, allow string }
+	got := []entry{}
+	for _, m := range conf.LLM.Models {
+		e := entry{m.Name, m.Params["model"], m.Params["baseUrl"], ""}
+		if len(m.Authorization.Rules) == 1 {
+			e.allow = m.Authorization.Rules[0].Allow
+		}
+		got = append(got, e)
+	}
+	want := []entry{
+		{"cell-qwen", "cell-qwen", cell.ModelURL("qwen"), ""},
+		{"cell-*", "", nowhere, `request.method == "POST"`},
+		{cell.ModelAlias, "m-default", "", ""},
+		{"*", "m-default", "", `apiKey.account == "app-wiki"`},
+		{"*", "m-small", "", `apiKey.account == "app-chat"`},
+		{"*", "cell-qwen", cell.ModelURL("qwen"), `apiKey.account == "app-local"`},
+		{"*", "", nowhere, `apiKey.account == "app-gone"`},
+		{"*", "", "", `apiKey.account.startsWith("cell-agent-")`},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("models\n got %v\nwant %v", got, want)
+	}
+	// Without a provider an app on a model of the cell still gets it.
+	raw, err = modelsConfig(cell.ModelProvider{}, false, keys, []string{"qwen"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(raw), "name: '*'"); n != 2 {
+		t.Errorf("without a provider %d pinned entries:\n%s", n, raw)
 	}
 }
