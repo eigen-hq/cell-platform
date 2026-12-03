@@ -86,7 +86,6 @@ spec:
             - {name: target, mountPath: /target, readOnly: true}
             - {name: ssh, mountPath: /ssh, readOnly: true}
             - {name: proxy, mountPath: /proxy, readOnly: true}
-            - {name: local, mountPath: /backup}
           resources:
             requests: {cpu: 20m, memory: 64Mi}
             limits: {memory: 512Mi}
@@ -111,8 +110,6 @@ spec:
               - {key: privateKey, path: key}
         - name: proxy
           configMap: {name: backup-gateway, defaultMode: 0555}
-        - name: local
-          ${BACKUP_LOCAL_VOLUME}
 ---
 apiVersion: v1
 kind: Service

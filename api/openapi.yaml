@@ -3551,7 +3551,7 @@ components:
       required: [configured]
       properties:
         configured: {type: boolean, description: Backups have somewhere to go.}
-        kind: {type: string, enum: [s3, sftp, webdav, smb, local, other], description: "s3: a bucket; sftp: an SFTP server; webdav: a WebDAV folder; smb: an SMB share; local: a directory on the first machine; other: another rclone remote."}
+        kind: {type: string, enum: [s3, sftp, webdav, smb], description: "s3: a bucket; sftp: an SFTP server; webdav: a WebDAV folder; smb: an SMB share."}
         where: {type: string, description: The target in words.}
         endpoint: {type: string, description: "s3: the endpoint; webdav: the folder's URL."}
         region: {type: string, description: s3 only.}

@@ -133,7 +133,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Set and change the backup target (console, API) | running | |
 | Backup retention by count and per app; the cell's retention in days runs (E-174). Learned from: Cloudron, Velero, Coolify | open | |
 | Keep a single backup beyond retention (Cloudron). To solve first: a keep confirmed on the old target after a target switch (E-60), and keeps a replacement cell inherits from the bucket but cannot list or release | open | |
-| Retention for database archives a restore or the switch to encryption retired: barman prunes only the archive the database writes to now, so base backups and WAL of earlier archives stay in the bucket (E-174, E-67) | open | |
+| Retention for database archives a restore retired: barman prunes only the archive the database writes to now, so base backups and WAL of earlier archives stay in the bucket (E-174) | open | |
 | Backup health: the target is checked again on a schedule, not only when it is set, and IT is warned when an app's scheduled backup did not arrive in time. Learned from: Velero (location check every minute), Coolify | open | Warnings and notifications |
 | Apps without a working backup in one view: no backup yet, the last one failed, or older than its schedule | open | Backup health |
 | A Storage Box as backup target: SFTP with password or SSH key, WebDAV and SMB, set in the console and the API and switched to on a live cell (E-121); a folder or another rclone remote no longer, also not at installation (E-123) | built, not yet verified on a cell: a backup and a restore through a real Storage Box (A-13) | |
