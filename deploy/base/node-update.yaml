@@ -1,0 +1,82 @@
+# A platform update reaches the machines that joined (E-213): on each of
+# them, one after the other, cell-node runs node.sh as root on the machine,
+# in a systemd unit of its own, so a k3s restart leaves it alone. The
+# server runs node.sh in install.sh. node.sh is idempotent: a pod that starts
+# again (a reboot) only checks the machine. A failed run keeps the pod from
+# getting ready, which the cell's health checks report (E-212), and stops the
+# rollout to the next machine. install.sh puts node.sh into the immutable
+# ConfigMap cell-node-<checksum>: a changed node.sh rolls the pods, and each
+# pod runs the script of its own revision. A new DaemonSet starts its pods on
+# all machines at once, so install.sh creates it with NODE_SCRIPT_RUN=no
+# (its pods only wait) and rolls it to the real one once all are ready.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: cell-node
+  namespace: cell-system
+  annotations:
+    cell.internal/node-script-run: "${NODE_SCRIPT_RUN}"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cell-node
+  updateStrategy:
+    rollingUpdate: {maxUnavailable: 1}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cell-node
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}
+      tolerations:
+        - operator: Exists
+      # Host PID 1 is systemd: nsenter enters its mount namespace to start
+      # the unit there.
+      hostPID: true
+      initContainers:
+        - name: update
+          image: busybox:${BUSYBOX_VERSION}
+          command:
+            - sh
+            - -ec
+            - |
+              [ "${NODE_SCRIPT_RUN}" = yes ] || exit 0
+              cp /script/node.sh /host/node.sh.new
+              mv /host/node.sh.new /host/node.sh
+              exec nsenter -t 1 -m -- systemd-run --quiet --wait --pipe --collect --unit=cell-node-update \
+                bash /var/lib/cell/node.sh </dev/null
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: script
+              mountPath: /script
+              readOnly: true
+            - name: host
+              mountPath: /host
+      containers:
+        - name: wait
+          image: busybox:${BUSYBOX_VERSION}
+          command: [sh, -c, 'trap "exit 0" TERM; sleep 2147483647 & wait']
+          resources:
+            requests: {cpu: 1m, memory: 4Mi}
+            limits: {memory: 16Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65534
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: script
+          configMap:
+            name: cell-node-${NODE_SCRIPT_CHECKSUM}
+        - name: host
+          hostPath:
+            path: /var/lib/cell
+            type: DirectoryOrCreate

@@ -94,6 +94,17 @@ addrs=$'2: eth0    inet 192.0.2.10/32 scope global dynamic eth0\n3: enp7s0    in
 check "flannel takes the private interface" enp7s0 "$(node_iface 10.0.0.2 <<<"$addrs")"
 check "flannel takes the public one on a single address" eth0 "$(node_iface 192.0.2.10 <<<"$addrs")"
 check "an address of another machine has no interface" "" "$(node_iface 10.0.0.20 <<<"$addrs")"
+# An update keeps the server, key and address a machine joined with (E-213),
+# as k3s' install script quotes them.
+source <(sed -n '/^join_settings()/,/^}/p' "$here/node.sh")
+printf "K3S_TOKEN='K10abc::id.secret'\nK3S_URL='https://10.0.0.2:6443'\n" >"$tmp/k3s-agent.env"
+printf 'node-ip: 100.64.0.7\nflannel-iface: tailscale0\n' >"$tmp/k3s-config.yaml"
+check "a joined machine keeps its join" "10.0.0.2 K10abc::id.secret 100.64.0.7" "$(join_settings "$tmp/k3s-agent.env" "$tmp/k3s-config.yaml")"
+check "a missing config keeps no address" "10.0.0.2 K10abc::id.secret " "$(join_settings "$tmp/k3s-agent.env" "$tmp/none.yaml")"
+printf "K3S_URL='https://10.0.0.2:6443'\n" >"$tmp/k3s-agent.env"
+check "a join without token stops the update" stopped "$(join_settings "$tmp/k3s-agent.env" "$tmp/k3s-config.yaml" >/dev/null && echo ok || echo stopped)"
+printf "K3S_TOKEN='K10abc::id.secret'\n" >"$tmp/k3s-agent.env"
+check "a join without server stops the update" stopped "$(join_settings "$tmp/k3s-agent.env" "$tmp/k3s-config.yaml" >/dev/null && echo ok || echo stopped)"
 # The kubelet removes unused images before Longhorn stops at 75 % used (E-104).
 source <(sed -n '/^kubelet_images()/p' "$here/node.sh")
 gc=$(kubelet_images 2>/dev/null) || true
@@ -384,6 +395,167 @@ printf 'profile runc /opt/runc {\n}\n' >"$aa/runc"
 (name_k3s_runc "$aa") 2>/dev/null && rc=0 || rc=$?
 check "an unknown runc profile stops the run" "1" "$rc"
 unset -f apparmor_parser name_k3s_runc
+
+# The machine's watchdog heals in steps and stops at its limits (E-212).
+source <(sed -n '/^watchdog_next()/,/^}/p; /^watchdog_kubectl()/p; /^watchdog_run()/,/^}/p; /^watchdog_script()/,/^}/p' "$here/node.sh")
+n=1000000
+check "the watchdog waits for 3 failed checks" wait "$(watchdog_next $n 2 0 </dev/null)"
+check "then it restarts k3s" restart "$(watchdog_next $n 3 0 </dev/null)"
+check "a restart gets 10 minutes" wait "$(watchdog_next $n 9 $((n - 599)) </dev/null)"
+check "a restart that did not heal leads to a reboot" reboot "$(watchdog_next $n 9 $((n - 600)) </dev/null)"
+check "2 reboots today still allow a third" reboot "$(printf '%s\n' $((n - 7200)) $((n - 9000)) | watchdog_next $n 9 1)"
+check "no reboot within an hour of the last" stop "$(echo $((n - 3599)) | watchdog_next $n 9 1)"
+check "no fourth reboot within a day" stop "$(printf '%s\n' $((n - 4000)) $((n - 8000)) $((n - 80000)) | watchdog_next $n 9 1)"
+check "reboots older than a day do not count" reboot "$(printf '%s\n' $((n - 86400)) $((n - 90000)) $((n - 99999)) | watchdog_next $n 9 1)"
+check "a reboot time in the future stops it" stop "$(echo $((n + 60)) | watchdog_next $n 9 1)"
+check "the written watchdog is valid bash" 0 "$(bash -n <(watchdog_script) && echo 0)"
+export WATCHDOG_ROOT=$tmp/wd
+wlog=$tmp/wd.log
+mkdir -p "$WATCHDOG_ROOT/run"
+date() { echo "$n"; }
+hostname() { echo Slider-1; }
+sync() { :; }
+timeout() { shift; "$@"; }
+systemctl() {
+  case $1 in
+    is-enabled) [ -z "${OFF:-}" ] ;;
+    is-active) [ -z "${DOWN:-}" ] ;;
+    *) echo "systemctl $*" >>"$wlog" ;;
+  esac
+}
+curl() {
+  case $* in
+    *healthz) [ -z "${HUNG:-}" ] ;;
+  esac
+}
+# k3s keeps the Node's report and logs when it changes; MAILED is the
+# report the operator mailed.
+report=''
+k3s() {
+  [ "$1" != crictl ] || return 0
+  [ -z "${SERVER_DOWN:-}" ] || return 1
+  case $* in
+    *annotate*) [ "${*: -1}" = "cell.internal/watchdog=$report" ] || { report=${*: -1} && report=${report#*=} && echo "annotate ${*: -1}" >>"$wlog"; } ;;
+    *watchdog-mailed*) printf '%s' "${MAILED:-}" ;;
+    *livez*) [ -z "${API_DOWN:-}" ] ;;
+    *readyz*) [ -z "${NOT_READY:-}" ] ;;
+    *jsonpath*) [ -z "${MARK:-}" ] || printf '%s %s' "$MARK" "${MARK_AT:-$n}" ;;
+  esac
+}
+check "a joined machine asks the server itself, past k3s-agent" "--server https://s:6443" "$(server=https://s:6443 && k3s() { echo "$*"; } && watchdog_kubectl get node | grep -o -- '--server [^ ]*')"
+check "the server asks itself" "" "$(server='' && k3s() { echo "$*"; } && watchdog_kubectl get node | grep -o -- '--server' || :)"
+# watch <runs> runs the watchdog that often, a minute apart, without set -e
+# as on the machine; did prints what it did.
+watch() {
+  : >"$wlog"
+  for _ in $(seq "$1"); do watchdog_run k3s-agent https://server:6443 >/dev/null || :; n=$((n + 60)); done
+}
+did() { xargs <"$wlog"; }
+HUNG=1
+watch 2
+check "2 failed checks do nothing yet" "" "$(did)"
+watch 1
+check "the third restarts k3s" "systemctl --no-block restart k3s-agent" "$(did)"
+watch 9
+check "the restart gets its 10 minutes" "" "$(did)"
+t=$n
+watch 1
+check "then the machine reboots" "systemctl reboot" "$(did)"
+check "the reboot is on record" "$t" "$(cat "$WATCHDOG_ROOT/var/lib/cell/watchdog/reboots")"
+rm -r "$WATCHDOG_ROOT/run/cell-watchdog" # the reboot
+SERVER_DOWN=1
+watch 5
+check "while the server does not answer, nothing counts" "" "$(did)"
+unset SERVER_DOWN
+watch 3
+check "then it reports the reboot on the Node and counts again" "annotate cell.internal/watchdog=$t reboot the kubelet does not answer systemctl --no-block restart k3s-agent" "$(did)"
+t=$((n + 540))
+watch 11
+check "no second reboot within the hour: its stop waits for the reboot's mail" "" "$(did)"
+MAILED=$report
+watch 1
+check "then it reports the stop" "annotate cell.internal/watchdog=$t stop the kubelet does not answer" "$(did)"
+watch 3
+check "the stop is reported once" "" "$(did)"
+n=$((n + 86400))
+watch 3
+check "it stays stopped while the failure lasts, past its limits" "" "$(did)"
+MAILED=$report
+watch 1
+check "a mailed report leaves the line" "" "$(cat "$WATCHDOG_ROOT/var/lib/cell/watchdog/reports")"
+unset HUNG
+watch 1
+check "a healthy check starts over" "" "$(ls "$WATCHDOG_ROOT/run/cell-watchdog")"
+n=$((n + 7200)) MARK=1700000000
+watch 1
+check "the operator's mark counts as confirmed: k3s restarts at once" "systemctl --no-block restart k3s-agent" "$(did)"
+SERVER_DOWN=1
+watch 2
+unset SERVER_DOWN
+watch 1
+check "an API that does not answer keeps what it counted: no second restart" "" "$(did)"
+DOWN=1 # the restart hangs, and with it the way to the mark
+t=$((n + 540))
+watch 10
+check "a mark the restart did not heal reboots the machine" "systemctl reboot" "$(did)"
+unset DOWN
+rm -r "$WATCHDOG_ROOT/run/cell-watchdog"
+watch 5
+check "the mark it rebooted for counts no more" "annotate cell.internal/watchdog=$t reboot k3s-agent does not run" "$(did)"
+MARK=1700000999 MARK_AT=$((n - 300))
+watch 3
+check "a mark the operator no longer renews counts no more" "" "$(did)"
+unset MARK_AT
+watch 1
+check "a new mark counts again" "systemctl --no-block restart k3s-agent" "$(did)"
+MARK='$(touch pwned) 1'
+watch 3
+check "a mark that is no mark counts not" "" "$(did)"
+unset MARK
+API_DOWN=1
+: >"$wlog"
+for _ in 1 2 3; do watchdog_run k3s >/dev/null || :; n=$((n + 60)); done
+check "the server's API that does not answer restarts k3s" "systemctl --no-block restart k3s" "$(did)"
+unset API_DOWN
+watch 1
+HUNG=1
+watch 3
+check "a joined machine restarts k3s-agent" "systemctl --no-block restart k3s-agent" "$(did)"
+NOT_READY=1
+watch 11
+check "a joined machine waits while the server's API is not ready" "" "$(did)"
+unset NOT_READY
+watch 10
+check "the restart gets its 10 minutes from when the API is back" "" "$(did)$([ ! -e "$WATCHDOG_ROOT/run/cell-watchdog/stopped" ] || echo stopped)"
+watch 1
+check "then it acts" acted "$({ [ -n "$(did)" ] || [ -e "$WATCHDOG_ROOT/run/cell-watchdog/stopped" ]; } && echo acted)"
+unset HUNG
+watch 1
+watch 1
+HUNG=1
+watch 3
+check "k3s-agent restarts again" "systemctl --no-block restart k3s-agent" "$(did)"
+unset HUNG
+SERVER_DOWN=1
+watch 11
+unset SERVER_DOWN
+HUNG=1
+watch 10
+check "a server that does not answer gives the restart 10 minutes from when it is back" "" "$(did)$([ ! -e "$WATCHDOG_ROOT/run/cell-watchdog/stopped" ] || echo stopped)"
+unset HUNG
+watch 1
+OFF=1 DOWN=1
+watch 5
+check "k3s a person turned off stays off" "" "$(did)"
+unset OFF
+echo $$ >"$WATCHDOG_ROOT/run/cell-node.updating"
+watch 5
+check "it leaves k3s alone while node.sh runs" "" "$(did)"
+sh -c 'echo $$' >"$WATCHDOG_ROOT/run/cell-node.updating"
+watch 3
+check "a node.sh that failed leaves it no longer alone" "systemctl --no-block restart k3s-agent" "$(did)"
+unset DOWN WATCHDOG_ROOT MAILED report
+unset -f date hostname sync timeout systemctl curl k3s watch did watchdog_next watchdog_kubectl watchdog_run watchdog_script
 
 # install.sh starts node.sh as a process of its own: it passes every pin
 # node.sh needs.

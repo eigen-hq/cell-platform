@@ -37,11 +37,43 @@ func TestModelsConfig(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-again", OwnerReferences: ownedBy(&cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "again", UID: "again-1"}})},
 			Data: map[string][]byte{"modelKey": []byte(strings.Repeat("o", 64))}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-ops", OwnerReferences: ownedBy(ops)}, Data: map[string][]byte{"modelKey": []byte(agentKey)}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"apiKey": []byte(providerKey)}})
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"apiKey": []byte(providerKey)}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models"},
+			Status: appsv1.DeploymentStatus{ObservedGeneration: 100, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}})
 	r := &ModelsReconciler{Client: c}
-	if _, err := r.Reconcile(ctx, ctrl.Request{}); err != nil {
+	status := func() string {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{}); err != nil {
+			t.Fatal(err)
+		}
+		var cm corev1.ConfigMap
+		if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-models-status"}, &cm); err != nil {
+			t.Fatal(err)
+		}
+		return cm.Data["models.json"]
+	}
+	// The gateway restarts with the route: no agent takes a task before.
+	if got := status(); got != `{"configured":false,"pending":true,"provider":"anthropic","model":"claude-opus-5-5"}` {
+		t.Errorf("restarting: %s", got)
+	}
+	if got := status(); got != `{"configured":true,"provider":"anthropic","model":"claude-opus-5-5"}` {
+		t.Errorf("rolled out: %s", got)
+	}
+	// A new key restarts the gateway too: a running one may hold the old
+	// key, which the provider no longer takes.
+	var llm corev1.Secret
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-agent-llm"}, &llm); err != nil {
 		t.Fatal(err)
 	}
+	providerKey = "provider-" + strings.Repeat("y", 8)
+	llm.Data["apiKey"] = []byte(providerKey)
+	if err := c.Update(ctx, &llm); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(); got != `{"configured":false,"pending":true,"provider":"anthropic","model":"claude-opus-5-5"}` {
+		t.Errorf("new key: %s", got)
+	}
+	status()
 	var s corev1.Secret
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-models"}, &s); err != nil {
 		t.Fatal(err)
@@ -260,7 +292,8 @@ func TestModelsAppWithoutGrant(t *testing.T) {
 func TestOpenModel(t *testing.T) {
 	ctx := context.Background()
 	set := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"provider": []byte("cell")}}
-	c := fakeClient(k8s.Scheme(), set)
+	gw := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models"}}
+	c := fakeClient(k8s.Scheme(), set, gw)
 	r := &ModelsReconciler{Client: c, OpenModelImage: "llama:1"}
 	open := true
 	reconcile := func() (string, int) {
@@ -292,8 +325,8 @@ func TestOpenModel(t *testing.T) {
 		}
 		return cm.Data["models.json"], len(conf.LLM.Models)
 	}
-	// Starting: agents wait.
-	if got, n := reconcile(); got != `{"configured":false,"provider":"cell","model":"qwen3-4b-instruct-2507"}` || n != 0 {
+	// Starting: agents wait; the gateway has the route already.
+	if got, n := reconcile(); got != `{"configured":false,"pending":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 3 {
 		t.Errorf("starting: %s, %d models", got, n)
 	}
 	var d appsv1.Deployment
@@ -307,7 +340,26 @@ func TestOpenModel(t *testing.T) {
 	if err := c.Status().Update(ctx, &d); err != nil {
 		t.Fatal(err)
 	}
-	if got, n := reconcile(); got != `{"configured":true,"provider":"cell","model":"qwen3-4b-instruct-2507"}` || n != 3 {
+	// Answering, but the gateway still runs the route before.
+	if got, _ := reconcile(); got != `{"configured":false,"pending":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` {
+		t.Errorf("rolling: %s", got)
+	}
+	route := func() string {
+		t.Helper()
+		if err := c.Get(ctx, client.ObjectKeyFromObject(gw), gw); err != nil {
+			t.Fatal(err)
+		}
+		return gw.Spec.Template.Annotations[annotationRoute]
+	}
+	toCell := route()
+	if toCell == "" {
+		t.Fatal("the gateway was not restarted")
+	}
+	gw.Status = appsv1.DeploymentStatus{ObservedGeneration: gw.Generation, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
+	if err := c.Status().Update(ctx, gw); err != nil {
+		t.Fatal(err)
+	}
+	if got, n := reconcile(); got != `{"configured":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 3 {
 		t.Errorf("running: %s, %d models", got, n)
 	}
 	// Another provider stops it.
@@ -319,5 +371,8 @@ func TestOpenModel(t *testing.T) {
 	reconcile()
 	if err := c.Get(ctx, client.ObjectKeyFromObject(&d), &d); !apierrors.IsNotFound(err) {
 		t.Errorf("still there: %v", err)
+	}
+	if route() == toCell {
+		t.Error("the gateway was not restarted for the new route")
 	}
 }

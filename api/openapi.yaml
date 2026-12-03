@@ -1059,7 +1059,8 @@ paths:
         Asks an agent for work: diagnose an installed app, package a
         Compose file as a new app, or do what a person asks (ask), about one
         app or the cell. The operator creates diagnose tasks by itself when
-        an app needs attention. What an agent wants changed it proposes as a
+        an app needs attention, and one about the cell (no app) per
+        incident of the cell's health (E-212). What an agent wants changed it proposes as a
         change, which an admin approves.
       requestBody:
         required: true
@@ -1494,6 +1495,36 @@ paths:
         "200": {description: Event stream., content: {text/event-stream: {schema: {type: string}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/health:
+    get:
+      operationId: cellHealth
+      x-assistant: true
+      x-agent: true
+      description: |
+        What the operator found in the layers under the apps (E-212): the
+        machines, Kubernetes and the platform's own services. It checks
+        once a minute; a failure counts (confirmed) once it outlasted its
+        grace, so a rollout or a reboot does not degrade the cell. A status
+        older than 3 minutes is a finding of its own (health-checks): the
+        operator stopped checking.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The cell's health.
+          content: {application/json: {schema: {$ref: "#/components/schemas/CellHealth"}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/health/public:
+    get:
+      operationId: publicHealth
+      security: []
+      description: |
+        The cell's state in one word for an outside uptime check, without
+        any detail: ok or degraded, or down (503) when the operator stopped
+        checking. No answer at all is down as well.
+      responses:
+        "200": {description: "ok or degraded, one line.", content: {text/plain: {schema: {type: string}}}}
+        "503": {description: down., content: {text/plain: {schema: {type: string}}}}
   /v0/nodes:
     get:
       operationId: listNodes
@@ -2866,7 +2897,7 @@ components:
       properties:
         name: {type: string}
         kind: {type: string, enum: [diagnose, package, ask]}
-        app: {type: string, description: "The app the task is about; empty for an ask about the cell."}
+        app: {type: string, description: "The app the task is about; empty for a task about the cell."}
         input: {type: string, description: "What the operator saw (diagnose), the Compose file (package) or the person's request (ask)."}
         requester:
           type: object
@@ -3195,6 +3226,29 @@ components:
                   operation: {type: string}
                   params: {type: object, additionalProperties: {type: string}}
                   at: {type: string, format: date-time}
+    CellHealth:
+      type: object
+      additionalProperties: false
+      required: [state, checked, findings]
+      properties:
+        state: {type: string, enum: [ok, degraded], description: "degraded once a failure outlasted its grace."}
+        checked: {type: string, format: date-time, description: When the operator last checked; the zero time if it never did.}
+        since: {type: string, format: date-time, description: "While degraded: since when, the start of the incident."}
+        findings:
+          type: array
+          description: What is not ok, in the order of the checks.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, layer, component, severity, detail, since, confirmed]
+            properties:
+              id: {type: string, description: "What was checked, for example machine/<name>, runtime/<name>, workloads/<namespace> or workloads/<namespace>/<name>, volumes; stable while the detail changes."}
+              layer: {type: string, enum: [machine, kubernetes, platform]}
+              component: {type: string}
+              severity: {type: string, enum: [warn, fail], description: "warn: worth knowing, never degrades the cell."}
+              detail: {type: string}
+              since: {type: string, format: date-time, description: Found since.}
+              confirmed: {type: boolean, description: A failure that outlasted its grace.}
     Node:
       type: object
       additionalProperties: false
@@ -3299,6 +3353,7 @@ components:
       required: [configured]
       properties:
         configured: {type: boolean, description: Agents have a model.}
+        pending: {type: boolean, description: "A provider is set that the model gateway does not run yet (E-211): agents take no task, and running tasks wait."}
         provider: {type: string, enum: [anthropic, openai, cell]}
         baseUrl: {type: string}
         model: {type: string}
@@ -3389,7 +3444,7 @@ components:
       type: object
       additionalProperties: false
       properties:
-        provider: {type: string, enum: [anthropic, openai, cell], description: "Default: anthropic. openai means any OpenAI-compatible API (baseUrl required). cell runs the open model qwen3-4b-instruct-2507 in the cell, without baseUrl or apiKey (E-211); agents get it once it runs."}
+        provider: {type: string, enum: [anthropic, openai, cell], description: "Default: anthropic. openai means any OpenAI-compatible API (baseUrl required). cell runs the open model cell-qwen3-4b-instruct-2507 in the cell, without baseUrl or apiKey (E-211); agents get it once it runs."}
         baseUrl: {type: string, description: "Default for anthropic: https://api.anthropic.com. For anthropic the address without /v1 (a trailing /v1 is dropped); for openai the address the API answers under, such as https://api.openai.com/v1."}
         model: {type: string, description: "The provider's model name; default for anthropic: claude-opus-5-5."}
         apiKey: {type: string, x-credential: true, description: "Stays in the model gateway; no answer holds it. Empty keeps the key set before for the same provider and address."}

@@ -299,6 +299,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
     case "GET nodes":
       return c.nodes;
+    case "GET health":
+      return c.health;
     case "GET nodes/:name/usage": {
       const n = find(c.nodes, b!, "machine");
       return usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);
@@ -326,11 +328,14 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET models":
       return c.models;
     case "PUT models": {
-      // The mock checks no key; the open model in the cell (E-211) is still starting.
+      // The mock checks no key. A provider is pending until the gateway runs
+      // it (E-211): another one a few seconds, the open model in the cell for good.
       const { provider = "anthropic", baseUrl, model, tokensPerHour } = body as S["ModelsRequest"];
       const cell = provider === "cell";
-      c.models = { configured: !cell, provider, baseUrl: cell ? undefined : baseUrl, model: model ?? (cell ? "qwen3-4b-instruct-2507" : "claude-opus-5-5"), tokensPerHour };
-      return c.models;
+      const m: S["Models"] = { configured: false, pending: true, provider, baseUrl: cell ? undefined : baseUrl, model: model ?? (cell ? "cell-qwen3-4b-instruct-2507" : "claude-opus-5-5"), tokensPerHour };
+      c.models = m;
+      if (!cell) setTimeout(() => c.models === m && (c.models = { ...m, configured: true, pending: undefined }), 3000);
+      return m;
     }
     case "GET models/usage":
       return c.modelsUsage;
