@@ -3254,6 +3254,9 @@ components:
               why: {type: string, maxLength: 1000, description: "What it does and costs, and why you recommend it or not."}
               change: {type: string, maxLength: 253, description: "The change you proposed in this task for this option. At most one option names a change."}
               recommended: {type: boolean, description: "The option you recommend; at most one."}
+              risk: {type: string, enum: [low, medium, high], description: "What can go wrong: low (undoable, nothing stops), medium (a short outage or a step back is hard), high (data or access at stake, or it cannot be undone)."}
+              effort: {type: string, maxLength: 200, description: "What it takes, in a few words: time, downtime, who must act. For example: about 2 minutes, the app restarts once."}
+              done: {type: string, maxLength: 300, description: "The check that says it worked, in a few words. For example: the app answers within 1 s and no restarts for 10 minutes."}
         receipt:
           type: object
           additionalProperties: false
