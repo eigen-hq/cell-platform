@@ -38,9 +38,6 @@ import (
 // Deploys (E-186): one entry for every way an app arrives. The API writes a
 // deploy's spec, the operator its status and every change it leads to.
 
-// maxRevisions is how many manifests a deploy takes (E-187).
-const maxRevisions = 5
-
 type deployView struct {
 	Name      string                 `json:"name"`
 	Input     deployInputView        `json:"input"`
@@ -1149,8 +1146,8 @@ func (s *Server) setDeployManifest(w http.ResponseWriter, r *http.Request, c *Ca
 			return errorf(http.StatusConflict, "deploy %s was cancelled", d.Name)
 		case d.Status.Stage == cellv1.DeployReady || d.Status.Stage == cellv1.DeployFailed || d.Status.Stage == cellv1.DeployCancelled:
 			return errorf(http.StatusConflict, "deploy %s ended: %s", d.Name, d.Status.Stage)
-		case d.Spec.Revision >= maxRevisions:
-			return errorf(http.StatusConflict, "deploy %s took %d manifests: no more, answer with what they showed", d.Name, maxRevisions)
+		case d.Spec.Revision >= cellv1.MaxDeployRevisions:
+			return errorf(http.StatusConflict, "deploy %s took %d manifests: no more, answer with what they showed", d.Name, cellv1.MaxDeployRevisions)
 		// A deploy waiting for credentials has no change yet: a manifest
 		// given then replaces the one waiting (a misspelled name).
 		case d.Spec.Revision > d.Status.Revision && d.Status.Stage != cellv1.DeployWaitingForYou:
