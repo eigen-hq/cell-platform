@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,7 +14,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
@@ -201,7 +204,7 @@ func TestDigestFollowsTheVersion(t *testing.T) {
 	app := &cellv1.App{Spec: cellv1.AppSpec{Version: "1", Digests: map[string]cellv1.Digest{"1": d1, "2": d2}}}
 	app.Name = "x"
 	image := func() string {
-		objs := imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "")
+		objs := imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "", nil)
 		for _, o := range objs {
 			if d, ok := o.(*appsv1.Deployment); ok {
 				return d.Spec.Template.Spec.Containers[0].Image
@@ -241,7 +244,7 @@ func TestExtraContainers(t *testing.T) {
 		}}
 	var dep *appsv1.Deployment
 	var svc *corev1.Service
-	for _, o := range imageWorkload(app, src, "", "") {
+	for _, o := range imageWorkload(app, src, "", "", nil) {
 		switch o := o.(type) {
 		case *appsv1.Deployment:
 			dep = o
@@ -278,7 +281,7 @@ func TestExtraContainers(t *testing.T) {
 	}
 
 	app.Spec.Architectures = []cellv1.Architecture{"amd64", "arm64"}
-	for _, o := range imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "") {
+	for _, o := range imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "", nil) {
 		if d, ok := o.(*appsv1.Deployment); ok && (d.Spec.Template.Spec.NodeSelector != nil || d.Spec.Template.Spec.HostAliases != nil) {
 			t.Errorf("two architectures or no containers still constrain the pod: %+v", d.Spec.Template.Spec)
 		}
@@ -287,7 +290,7 @@ func TestExtraContainers(t *testing.T) {
 	// Entered credentials reach every container, and no env of the
 	// manifest replaces one; a new version rolls the pod (E-199).
 	app.Spec.Needs.Credentials = []cellv1.Credential{{Name: "A"}}
-	for _, o := range imageWorkload(app, src, "", "7") {
+	for _, o := range imageWorkload(app, src, "", "7", nil) {
 		d, ok := o.(*appsv1.Deployment)
 		if !ok {
 			continue
@@ -423,5 +426,21 @@ func TestRolledOut(t *testing.T) {
 		if got := rolledOut(d); got != c.want {
 			t.Errorf("%+v: rolled out %v, want %v", c.s, got, c.want)
 		}
+	}
+}
+
+// A host pinned to the web port keeps that port while the web port moves:
+// the service keeps the ports the published routes reach (E-228).
+func TestServicePortsKeepRouted(t *testing.T) {
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "x"}, Spec: cellv1.AppSpec{Access: cellv1.Access{Port: 9000,
+		Hosts: []cellv1.Host{{Name: "a", Subdomain: "a", Port: 8080}, {Name: "b", Subdomain: "b", Port: 7000, Service: "other"}}}}}
+	got := fmt.Sprint(servicePorts(app, []int32{8080, 9000, 8080, 5000}))
+	want := fmt.Sprint([]corev1.ServicePort{
+		{Name: "http", Port: 9000, TargetPort: intstr.FromInt32(9000)},
+		{Name: "port-8080", Port: 8080, TargetPort: intstr.FromInt32(8080)},
+		{Name: "port-5000", Port: 5000, TargetPort: intstr.FromInt32(5000)},
+	})
+	if got != want {
+		t.Errorf("got %s, want %s", got, want)
 	}
 }

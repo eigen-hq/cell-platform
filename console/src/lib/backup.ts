@@ -124,8 +124,6 @@ const kinds = {
   sftp: "SFTP server",
   webdav: "WebDAV folder",
   smb: "SMB share",
-  local: "Directory on the first machine",
-  other: "rclone remote",
 } as const;
 
 /** What kind of target the cell uses, in plain words. */

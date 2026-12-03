@@ -149,6 +149,11 @@ spec:
                 type: string
               requester:
                 properties:
+                  id:
+                    description: |-
+                      ID is the account id of a Human requester, where it is recorded: a
+                      later account of the same name is someone else (E-227).
+                    type: string
                   kind:
                     enum:
                     - Human

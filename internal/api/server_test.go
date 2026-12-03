@@ -268,7 +268,7 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 		}
 	}
 	work := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: agentWork, Annotations: map[string]string{assistantAnnotation: "false"}},
-		Spec:   cellv1.TaskSpec{Kind: "diagnose", App: "notes", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
+		Spec:   cellv1.TaskSpec{Kind: "diagnose", App: "notes", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}},
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}}
 	// The harness's agent takes every task and calls every tool.
 	ops := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
@@ -666,6 +666,10 @@ func TestAppChanges(t *testing.T) {
 	}
 	if code, _ = h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"patch": map[string]any{"access": map[string]any{"subdomain": "plain"}}}); code != 409 {
 		t.Errorf("move onto a taken subdomain: %d", code)
+	}
+	hosts := map[string]any{"access": map[string]any{"hosts": []map[string]any{{"name": "call", "subdomain": "plain"}}}}
+	if code, _ = h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"patch": hosts}); code != 409 {
+		t.Errorf("a host on a taken subdomain: %d", code)
 	}
 
 	// Access: a low-risk update; an app without login cannot have groups.

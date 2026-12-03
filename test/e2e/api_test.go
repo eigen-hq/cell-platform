@@ -30,8 +30,9 @@ import (
 type apiClient struct {
 	tc                 *testCell
 	username, password string
-	// task the account's calls belong to (agents work in tasks)
-	task string
+	// task the account's calls belong to (agents work in tasks), and the
+	// attempt its claim answered (E-184)
+	task, attempt string
 
 	mu    sync.Mutex
 	token string
@@ -133,6 +134,7 @@ func (a *apiClient) call(t *testing.T, method, path string, in any) (int, any) {
 	req.Header.Set("Content-Type", "application/json")
 	if a.task != "" {
 		req.Header.Set("X-Cell-Task", a.task)
+		req.Header.Set("X-Cell-Attempt", a.attempt)
 	}
 	resp, err := a.tc.akHTTP.Do(req)
 	if err != nil {
@@ -171,8 +173,8 @@ func field(v any, path ...string) any {
 func (a *apiClient) working(t *testing.T, admin *apiClient, app string) *apiClient {
 	t.Helper()
 	task := field(admin.do(t, http.MethodPost, "/v0/tasks", map[string]any{"kind": "diagnose", "app": app, "input": "e2e"}, http.StatusCreated), "name").(string)
-	a.do(t, http.MethodPost, "/v0/tasks/"+task+"/claim", nil, http.StatusOK)
-	return &apiClient{tc: a.tc, username: a.username, password: a.password, task: task}
+	attempt := fmt.Sprint(field(a.do(t, http.MethodPost, "/v0/tasks/"+task+"/claim", nil, http.StatusOK), "attempt"))
+	return &apiClient{tc: a.tc, username: a.username, password: a.password, task: task, attempt: attempt}
 }
 
 // propose sends a proposal, has admin approve it and returns its name.

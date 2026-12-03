@@ -20,10 +20,6 @@ type Mailbox struct {
 	Created     time.Time  `json:"created"`
 	Used        int64      `json:"used"`
 	Passwords   []Password `json:"passwords"`
-	// Owner is the fixed id of the person a mailbox made by upstream's image
-	// was kept for (externalId, which our build refuses, E-208); empty on
-	// ours.
-	Owner string `json:"-"`
 }
 
 // Password is an app password a mail client logs in with. Its secret is
@@ -43,7 +39,6 @@ type account struct {
 	Created     time.Time `json:"createdAt"`
 	Used        int64     `json:"usedDiskQuota"`
 	Address     string    `json:"emailAddress"`
-	ExternalID  *string   `json:"externalId"`
 	Credentials map[string]struct {
 		ID          string    `json:"credentialId"`
 		Type        string    `json:"@type"`
@@ -54,9 +49,6 @@ type account struct {
 
 func (a account) mailbox() Mailbox {
 	m := Mailbox{Name: a.Name, Address: a.Address, Description: a.Description, Created: a.Created, Used: a.Used, Passwords: []Password{}}
-	if a.ExternalID != nil {
-		m.Owner = *a.ExternalID
-	}
 	for _, c := range a.Credentials {
 		if c.Type == "AppPassword" {
 			m.Passwords = append(m.Passwords, Password{ID: c.ID, Description: c.Description, Created: c.Created})

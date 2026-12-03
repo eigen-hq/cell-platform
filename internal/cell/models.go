@@ -59,12 +59,12 @@ const (
 )
 
 // ModelPrefix and a Model's name name the StatefulSet and the Service of
-// its copies in the system namespace (E-227).
+// its copies in the system namespace (E-230).
 const ModelPrefix = "cell-model-"
 
 // LocalModelPrefix starts the gateway's name of every model the cell runs:
 // cell- and a Model's name, and OpenModel. No such name reaches a hosted
-// provider, even when no model of that name runs (E-227).
+// provider, even when no model of that name runs (E-230).
 const LocalModelPrefix = "cell-"
 
 // LocalModelName matches a Model's name, as its resource checks it.

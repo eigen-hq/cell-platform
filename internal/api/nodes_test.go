@@ -184,3 +184,48 @@ func TestJoinScriptKey(t *testing.T) {
 		t.Errorf("malformed key: %v %q", err, out)
 	}
 }
+
+func TestDeclareGone(t *testing.T) {
+	away := func(name string, since time.Duration) *corev1.Node {
+		n := node(name, false, false, "203.0.113.9")
+		n.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC).Add(-since))
+		return n
+	}
+	h := newHarness(t, node("server", true, true, "203.0.113.1"), node("ready", false, true, "203.0.113.2"),
+		away("dead", time.Hour), away("blip", 5*time.Minute))
+	for name, want := range map[string]int{"server": 409, "ready": 409, "blip": 409, "nope": 404} {
+		if status, body := h.do("POST", "/v0/nodes/"+name+"/gone", "admin", nil); status != want {
+			t.Errorf("%s: status %d, want %d: %v", name, status, want, body)
+		}
+	}
+	if status, _ := h.do("POST", "/v0/nodes/dead/gone", "viewer", nil); status != 403 {
+		t.Errorf("viewer: status %d, want 403", status)
+	}
+	// The cell ships the list empty.
+	if err := h.kube.Create(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-machines-gone"}}); err != nil {
+		t.Fatal(err)
+	}
+	status, body := h.do("POST", "/v0/nodes/dead/gone", "admin", nil)
+	if status != 202 || body.(map[string]any)["gone"] != true {
+		t.Fatalf("status %d, body %v", status, body)
+	}
+	var cm corev1.ConfigMap
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Namespace: "cell-system", Name: "cell-machines-gone"}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if got := cm.Data["dead"]; got != "1795089600 admin-user" {
+		t.Errorf("recorded %q", got)
+	}
+	_, list := h.do("GET", "/v0/nodes", "viewer", nil)
+	for _, n := range list.([]any) {
+		m := n.(map[string]any)
+		if gone := m["gone"] == true; gone != (m["name"] == "dead") {
+			t.Errorf("%s: gone %v", m["name"], gone)
+		}
+	}
+	// With no other machine ready, nothing could take the apps.
+	h2 := newHarness(t, node("server", true, false, "203.0.113.1"), away("dead", time.Hour))
+	if status, body := h2.do("POST", "/v0/nodes/dead/gone", "admin", nil); status != 409 {
+		t.Errorf("no other machine: status %d: %v", status, body)
+	}
+}

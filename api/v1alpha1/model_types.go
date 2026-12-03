@@ -6,7 +6,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// Model is a language model the cell runs as a building block (E-227):
+// Model is a language model the cell runs as a building block (E-230):
 // the operator serves its file with llama.cpp, as many copies as asked, and
 // the model gateway sends every request for cell- and the model's name to
 // them, from apps, agents and outside clients alike. The same file may run under

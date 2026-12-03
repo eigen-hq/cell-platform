@@ -110,7 +110,7 @@ func TestModelsConfig(t *testing.T) {
 	// The alias and an app's names go to the cell's model; an agent's own
 	// model goes by its name, on an agent's key only (E-201).
 	// A name of the cell's own models stays in the cell, even with no
-	// model of that name (E-227).
+	// model of that name (E-230).
 	m := conf.LLM.Models
 	if len(m) != 4 || m[0].Name != cell.LocalModelPrefix+"*" || m[0].Provider != "openAI" || m[0].Params["baseUrl"] != nowhere || m[0].Params["model"] != "" ||
 		len(m[0].Authorization.Rules) != 1 || m[0].Authorization.Rules[0].Allow != `request.method == "POST"` {

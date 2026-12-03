@@ -143,15 +143,12 @@ s3_set=0
 for v in "${s3_vars[@]}"; do [ -n "${!v:-}" ] && s3_set=$((s3_set + 1)); done
 prefix=${CELL_BACKUP_PREFIX:-${CELL_BACKUP_S3_PREFIX:-$CELL_DOMAIN}}
 conf="" root="" where=""
-export BACKUP_LOCAL_VOLUME="emptyDir: {}"
 if [ -n "$stored" ]; then
   where="the stored target"
   conf=$stored
   root=$(secret_value cell-system backup-target root)
   prefix=$(secret_value cell-system backup-target prefix)
   CELL_BACKUP_PASSWORD=$(secret_value cell-system backup-target password)
-  BACKUP_LOCAL_VOLUME=$(secret_value cell-system backup-target localVolume)
-  BACKUP_LOCAL_VOLUME=${BACKUP_LOCAL_VOLUME:-"emptyDir: {}"}
 elif [ "$s3_set" -eq "${#s3_vars[@]}" ]; then
   where="$CELL_BACKUP_S3_ENDPOINT/$CELL_BACKUP_S3_BUCKET"
   conf=$(printf '[target]\ntype = s3\nprovider = Other\nendpoint = %s\naccess_key_id = %s\nsecret_access_key = %s\nregion = %s\ndirectory_markers = true\n' \
@@ -174,7 +171,7 @@ if [ -z "$backup_kept" ]; then
   key=$(secret_value cell-system backup-target gatewayKey)
   [ -n "$key" ] || key=$(rand)
   changed=$(backup_target_manifest "$conf" root="$root" gatewayKey="$key" password="$CELL_BACKUP_PASSWORD" \
-    prefix="$prefix" localVolume="$BACKUP_LOCAL_VOLUME" | apply_secret)
+    prefix="$prefix" | apply_secret)
 fi
 gw=$(render backup-gateway.yaml | kubectl apply -f -)
 # rclone keeps an app's backend while its key is in use (WAL archiving uses
@@ -184,8 +181,9 @@ if [[ $changed != *unchanged* ]] || configured "$gw" configmap/backup-gateway; t
 fi
 kubectl -n cell-system rollout status deployment/backup-gateway --timeout=5m >/dev/null
 
+step "Ingress"
+retry apply tls-options.yaml
 if [ "$CELL_INGRESS_IP" != 127.0.0.1 ]; then
-  step "Ingress"
   apply ingress-address.yaml
   ingress_on() { [ "$(kubectl -n kube-system get svc traefik -o jsonpath='{.spec.externalIPs[0]}')" = "$CELL_INGRESS_IP" ]; }
   retry ingress_on
@@ -498,7 +496,7 @@ if [ -n "${CELL_LLM_API_KEY:-}" ]; then
   # Replaced as a whole: an OpenAI-compatible provider an admin set in the
   # console must not keep its address for the Anthropic key. An agent's own
   # model is one of the provider's (E-201), as the API checks it too; a
-  # model the cell runs (cell-<name>) stays (E-227), the open model only
+  # model the cell runs (cell-<name>) stays (E-230), the open model only
   # while a Model of that name runs it. No address is Anthropic's own.
   provider=$(secret_value cell-system cell-agent-llm provider)
   address=$(secret_value cell-system cell-agent-llm baseUrl)

@@ -484,6 +484,29 @@
   </section>
 {/if}
 
+{#if app.hosts.length}
+  <section class="sec" aria-labelledby="h-hosts">
+    <div class="sec-head">
+      <h2 id="h-hosts">Addresses</h2>
+      <span>{plural(app.hosts.length, "name")} besides {host}, with its certificate and past the sign-in</span>
+    </div>
+    <ul class="list ports">
+      {#each app.hosts as h (h.name)}
+        {@const web = h.address.startsWith("https://")}
+        <li class="port ok">
+          <span class="plug"><Tag mono>{web ? "HTTPS" : "TLS"}</Tag></span>
+          <span class="txt">{h.name}<small>{web ? "A web address of its own" : "Any protocol over TLS, on port 443"}</small></span>
+          <span class="where">
+            <button class="addr" onclick={() => copy(h.address)} aria-label="Copy {h.address}">
+              {h.address}<Icon name={copied === h.address ? "check" : "copy"} size={12} stroke={2} />
+            </button>
+          </span>
+        </li>
+      {/each}
+    </ul>
+  </section>
+{/if}
+
 {#if rows.length || admin}
   <section class="sec" aria-labelledby="h-ports">
     <div class="sec-head">

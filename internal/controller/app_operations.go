@@ -175,24 +175,10 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 	if err := r.List(ctx, &restores); err != nil {
 		return a, err
 	}
-	var broken []*cellv1.Restore
-	var brokenBy, lastGood *cellv1.Restore
 	for i := range restores.Items {
 		rs := &restores.Items[i]
-		if rs.Spec.App != app.Name || rs.CreationTimestamp.Before(&app.CreationTimestamp) {
-			continue
-		}
-		// Order by when restores ended, not when they were asked for.
-		destructive := rs.Status.Step == stepVolumes || rs.Status.Step == stepDatabase
-		if rs.Status.Phase == cellv1.RunFailed && destructive && rs.Status.CompletedAt != nil {
-			broken = append(broken, rs)
-		}
-		if rs.Status.Phase == cellv1.RunCompleted && rs.Status.CompletedAt != nil &&
-			(lastGood == nil || rs.Status.CompletedAt.After(lastGood.Status.CompletedAt.Time)) {
-			lastGood = rs
-		}
 		// Only a started restore holds the app; a new or waiting one does not.
-		if rs.Status.Phase != cellv1.RunRunning {
+		if rs.Spec.App != app.Name || rs.CreationTimestamp.Before(&app.CreationTimestamp) || rs.Status.Phase != cellv1.RunRunning {
 			continue
 		}
 		a.phase = cellv1.PhaseRestoring
@@ -201,24 +187,18 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 		}
 		// Once the data is back, the app is configured for its current spec
 		// again before the restore lets its workloads run.
+		// A move that leaves a failed restore's hold hands nothing back:
+		// that hold keeps the app stopped.
 		if rs.Status.Step == stepStart {
-			a.restoring = true
+			a.restoring = rs.Spec.Machine == "" || heldAfter(restores.Items, rs, app, r.now()) == nil
 			continue
 		}
 		a.paused, a.reason, a.pausedBy = true, "restore "+rs.Name+" is replacing the app's data", rs.Name
 	}
-	// A restore that failed while replacing data leaves volumes and database
-	// in between: the app stays stopped until a restore succeeds or someone
-	// deletes every failed one since the last that succeeded.
-	// Completion times have whole seconds: the name breaks a tie.
-	slices.SortFunc(broken, func(x, y *cellv1.Restore) int {
-		return cmp.Or(x.Status.CompletedAt.Compare(y.Status.CompletedAt.Time), strings.Compare(x.Name, y.Name))
-	})
 	var holding []string
-	for _, rs := range broken {
-		if lastGood == nil || !lastGood.Status.CompletedAt.After(rs.Status.CompletedAt.Time) {
-			holding, brokenBy = append(holding, rs.Name), rs
-		}
+	var brokenBy *cellv1.Restore
+	for _, rs := range brokenRestores(restores.Items, app) {
+		holding, brokenBy = append(holding, rs.Name), rs
 	}
 	if rs := brokenBy; !a.paused && !a.restoring && rs != nil {
 		a.paused, a.phase = true, cellv1.PhaseNeedsAttention
@@ -347,10 +327,6 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 			anchor = b
 		}
 	}
-	// A database still archived plain (before E-67) is backed up at once:
-	// that backup moves it to an encrypted archive. Only while every backup
-	// is a completed plain one, so once: the backup it starts is none.
-	plain := false
 	for i := range backups.Items {
 		b := &backups.Items[i]
 		if b.Spec.App != app.Name {
@@ -368,9 +344,6 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 			}
 			continue
 		}
-		inPlain := b.Status.Phase == cellv1.RunCompleted && b.Status.Database != nil &&
-			!strings.HasPrefix(b.Status.Database.ServerName, cryptArchive)
-		plain = inPlain && (newest == nil || plain)
 		if newest == nil || b.CreationTimestamp.After(newest.CreationTimestamp.Time) {
 			newest = b
 		}
@@ -382,7 +355,7 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 	if !healthy || target == nil || !app.HasData() || interval == 0 {
 		return nil
 	}
-	if newest != nil && now.Sub(newest.CreationTimestamp.Time) < interval && !plain {
+	if newest != nil && now.Sub(newest.CreationTimestamp.Time) < interval {
 		return nil
 	}
 	return createOnce(ctx, r, &cellv1.Backup{
@@ -392,4 +365,54 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 		},
 		Spec: cellv1.BackupSpec{App: app.Name, Reason: "scheduled"},
 	})
+}
+
+// brokenRestores are the app's restores that failed while replacing data
+// and that no restore repaired since, oldest first. They leave volumes and
+// database in between: the app stays stopped until a restore succeeds or
+// someone deletes every failed one since the last that succeeded. A move
+// repairs only what its machine took (E-229): it ends the hold of a move
+// off that machine, not of a restore that failed halfway.
+func brokenRestores(restores []cellv1.Restore, app *cellv1.App) []*cellv1.Restore {
+	var broken []*cellv1.Restore
+	var lastGood *cellv1.Restore
+	moved := map[string]*cellv1.Restore{}
+	later := func(a, b *cellv1.Restore) *cellv1.Restore {
+		if a == nil || b.Status.CompletedAt.After(a.Status.CompletedAt.Time) {
+			return b
+		}
+		return a
+	}
+	for i := range restores {
+		rs := &restores[i]
+		if rs.Spec.App != app.Name || rs.CreationTimestamp.Before(&app.CreationTimestamp) || rs.Status.CompletedAt == nil {
+			continue
+		}
+		// Order by when restores ended, not when they were asked for.
+		destructive := rs.Status.Step == stepVolumes || rs.Status.Step == stepDatabase
+		switch {
+		case rs.Status.Phase == cellv1.RunFailed && destructive:
+			broken = append(broken, rs)
+		case rs.Status.Phase != cellv1.RunCompleted:
+		case rs.Spec.Machine == "":
+			lastGood = later(lastGood, rs)
+		case len(rs.Status.Lost) > 0 || rs.Status.LostDatabase:
+			moved[rs.Spec.Machine] = later(moved[rs.Spec.Machine], rs)
+		}
+	}
+	// Completion times have whole seconds: the name breaks a tie.
+	slices.SortFunc(broken, func(x, y *cellv1.Restore) int {
+		return cmp.Or(x.Status.CompletedAt.Compare(y.Status.CompletedAt.Time), strings.Compare(x.Name, y.Name))
+	})
+	var holding []*cellv1.Restore
+	for _, rs := range broken {
+		good := lastGood
+		if m := moved[rs.Spec.Machine]; rs.Spec.Machine != "" && m != nil {
+			good = later(good, m)
+		}
+		if good == nil || !good.Status.CompletedAt.After(rs.Status.CompletedAt.Time) {
+			holding = append(holding, rs)
+		}
+	}
+	return holding
 }

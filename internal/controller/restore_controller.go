@@ -138,7 +138,8 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if target == nil {
+	move := rs.Spec.Machine != ""
+	if target == nil && !move {
 		return fail("the cell has no backup target")
 	}
 	var app cellv1.App
@@ -149,6 +150,9 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, err
 	}
 	removing := !app.DeletionTimestamp.IsZero()
+	// A move brings back what a backup has. With no target, or for a
+	// personal app (E-189), there is none: the lost volumes start empty.
+	noBackup := move && (target == nil || app.Spec.Owner != "")
 	if rs.Status.Phase == "" || rs.Status.Phase == cellv1.RunPending {
 		if removing {
 			return fail("app " + app.Name + " is being removed")
@@ -168,12 +172,14 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		// The app writes its backup credentials; a restore that paused it
 		// before they match the target would wait for them forever.
-		if ok, err := backupReady(ctx, r, &app, target); err != nil || !ok {
-			if err == nil && (rs.Status.Phase != cellv1.RunPending || rs.Status.Message != "waiting for the app's backup credentials") {
-				rs.Status.Phase, rs.Status.Message = cellv1.RunPending, "waiting for the app's backup credentials"
-				err = r.Status().Update(ctx, &rs)
+		if !noBackup {
+			if ok, err := backupReady(ctx, r, &app, target); err != nil || !ok {
+				if err == nil && (rs.Status.Phase != cellv1.RunPending || rs.Status.Message != "waiting for the app's backup credentials") {
+					rs.Status.Phase, rs.Status.Message = cellv1.RunPending, "waiting for the app's backup credentials"
+					err = r.Status().Update(ctx, &rs)
+				}
+				return wait, err
 			}
-			return wait, err
 		}
 		if rs.Spec.Change != "" {
 			var parent cellv1.ChangeRequest
@@ -184,6 +190,46 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			if err != nil || parent.Spec.App != app.Name || parent.Status.Phase != cellv1.RunRunning ||
 				parent.Status.Restore != rs.Name || rs.Labels[labelRun] != string(parent.UID) {
 				return fail("not a rollback of change " + rs.Spec.Change + ": that change is not running on " + app.Name + " or names another restore")
+			}
+		}
+		if move {
+			// A move whose declaration no longer stands (the machine came
+			// back, or was declared gone again) touches nothing.
+			gone, err := goneDown(ctx, apiReader(r.Reader, r))
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !moveDeclared(gone, &rs) {
+				rs.Status.Phase, rs.Status.Message, rs.Status.CompletedAt = cellv1.RunCompleted,
+					"nothing was moved: the declaration of "+rs.Spec.Machine+" as gone that made this move no longer stands", ptr(metav1.NewTime(r.now()))
+				if err := r.Status().Update(ctx, &rs); err != nil {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{}, release()
+			}
+			// A backup of the app would wait forever for its lost volume,
+			// and a target switch waits for that backup: a move cancels it
+			// first (deleting a running backup cancels it).
+			if current := app.Annotations[lockKey]; strings.HasPrefix(current, "Backup/") {
+				active, err := operationActive(ctx, r, current)
+				if err == nil && active {
+					err = client.IgnoreNotFound(r.Delete(ctx, &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: strings.TrimPrefix(current, "Backup/")}}))
+				}
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+			}
+			// The app's pods run only on machines its images run on.
+			if sel := archSelector(&app); sel != nil {
+				ok, err := readyMachine(ctx, apiReader(r.Reader, r), sel)
+				why := "waiting for a ready " + sel[corev1.LabelArchStable] + " machine to move to"
+				if err == nil && !ok && (rs.Status.Phase != cellv1.RunPending || rs.Status.Message != why) {
+					rs.Status.Phase, rs.Status.Message = cellv1.RunPending, why
+					err = r.Status().Update(ctx, &rs)
+				}
+				if err != nil || !ok {
+					return wait, err
+				}
 			}
 		}
 		// Not while the target changes: the restore would read from one and
@@ -221,29 +267,78 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	switch rs.Status.Step {
 	case stepLookup:
-		resolved, done, err := r.lookup(ctx, &rs, &app)
-		if err != nil {
-			if done {
-				return fail(err.Error())
+		// A move (E-229) first records what the app lost with the machine;
+		// an app that lost nothing there keeps running as it is.
+		if move && len(rs.Status.Lost) == 0 && !rs.Status.LostDatabase {
+			lost, err := r.recordLost(ctx, &rs, ns)
+			if err != nil {
+				return ctrl.Result{}, err
 			}
-			return ctrl.Result{}, err
+			if !lost {
+				rs.Status.Phase, rs.Status.Message, rs.Status.CompletedAt = cellv1.RunCompleted,
+					"nothing of the app was lost with "+rs.Spec.Machine, ptr(metav1.NewTime(r.now()))
+				if err := r.Status().Update(ctx, &rs); err != nil {
+					return ctrl.Result{}, err
+				}
+				return ctrl.Result{}, release()
+			}
+			return next(stepLookup, "finding the backup")
 		}
-		if !done {
-			return wait, nil
+		// A retried move keeps the backup of the move it retries.
+		resolved := rs.Status.Resolved
+		name := rs.Spec.Backup
+		if move && resolved == nil {
+			// A move takes the app's newest backup that completed: the
+			// newest snapshot in the bucket can be one that failed halfway.
+			name = ""
+			if !noBackup {
+				var backups cellv1.BackupList
+				if err := r.List(ctx, &backups); err != nil {
+					return ctrl.Result{}, err
+				}
+				// An earlier installation's backup is not this app's data.
+				mine := slices.DeleteFunc(backups.Items, func(b cellv1.Backup) bool { return b.CreationTimestamp.Before(&app.CreationTimestamp) })
+				if b := cellv1.NewestCompleted(mine, app.Name); b != nil {
+					name = b.Name
+				}
+			}
+			// What is gone without a backup is gone: the volumes start
+			// empty. A database cannot start empty in place.
+			if name == "" && rs.Status.LostDatabase {
+				return fail("the database was lost with " + rs.Spec.Machine + " and no backup has it")
+			}
+			if name == "" {
+				resolved = &cellv1.ResolvedBackup{ClaimsRecorded: true}
+			}
 		}
-		if app.Spec.Needs.Database != nil && (resolved.Database == nil || resolved.Database.BackupID == "") {
+		if resolved == nil {
+			var done bool
+			resolved, done, err = r.lookup(ctx, &rs, &app, name)
+			if err != nil {
+				if done {
+					return fail(err.Error())
+				}
+				return ctrl.Result{}, err
+			}
+			if !done {
+				return wait, nil
+			}
+		}
+		database := app.Spec.Needs.Database != nil && (!move || rs.Status.LostDatabase)
+		if database && (resolved.Database == nil || resolved.Database.BackupID == "") {
 			return fail("backup " + resolved.Backup + " has no database backup")
 		}
 		// Checked before the app is stopped, so it fails without touching it.
+		// A move restores only the lost volumes the backup has.
 		present, err := dataClaims(ctx, r, &app)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if c := missingClaim(resolved, present); c != "" {
+		if c := missingClaim(resolved, present); c != "" && !move {
 			return fail("volume " + c + " of the backup does not exist in the app")
 		}
 		rs.Status.Resolved = resolved
-		if app.Spec.Needs.Database != nil {
+		if database {
 			return next(stepCheck, "finding the base backup in its archive")
 		}
 		return next(stepStop, "stopping the app")
@@ -277,6 +372,19 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return ctrl.Result{}, err
 		}
 		if !stopped {
+			// A job or pod of the app that needs a volume lost with a
+			// machine declared gone never ends: the restore gives way to
+			// the app's move before it touched data (E-229).
+			if !move {
+				gone, machine, err := goneClaims(ctx, apiReader(r.Reader, r), ns, nil)
+				if err != nil {
+					return ctrl.Result{}, err
+				}
+				if len(gone) > 0 {
+					return fail("volumes: " + strings.Join(gone, ", ") + " were lost with " + machine +
+						", which is declared gone; the app moves off it from its backup")
+				}
+			}
 			return wait, r.Status().Update(ctx, &rs)
 		}
 		return next(stepVolumes, "restoring volumes")
@@ -293,7 +401,19 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if !rs.Status.Resolved.ClaimsRecorded {
 			claims = present
 		}
-		if c := missingClaim(rs.Status.Resolved, present); c != "" {
+		if move {
+			// A move makes the lost volumes again, empty, on another
+			// machine, and fills those the backup has.
+			done, err := r.replaceLost(ctx, &rs, ns)
+			if err != nil || !done {
+				if err == nil && rs.Status.Message != "making the lost volumes again" {
+					rs.Status.Message = "making the lost volumes again"
+					err = r.Status().Update(ctx, &rs)
+				}
+				return wait, err
+			}
+			claims, _ = movedClaims(&rs)
+		} else if c := missingClaim(rs.Status.Resolved, present); c != "" {
 			return fail("volume " + c + " of the backup does not exist in the app")
 		}
 		if len(claims) > 0 {
@@ -307,20 +427,55 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			done, _, err := jobResult(ctx, r, job)
 			if err != nil {
 				if done {
-					return fail("volumes: " + err.Error())
+					msg := "volumes: " + err.Error()
+					if move {
+						// The lost volumes were made again, empty.
+						msg += "; " + strings.Join(claims, ", ") + " stay empty and the app stopped until the move is retried: declare " +
+							rs.Spec.Machine + " gone again"
+					}
+					return fail(msg)
 				}
 				return ctrl.Result{}, err
 			}
 			if !done {
+				// Room the machines left lack may never come: a move whose
+				// restore got no pod running for a while fails, to be retried.
+				if move && (job.Status.Ready == nil || *job.Status.Ready == 0) && job.Status.StartTime != nil &&
+					r.now().Sub(job.Status.StartTime.Time) > moveStartWait {
+					if err := r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+						return ctrl.Result{}, err
+					}
+					return fail("volumes: the restore of " + strings.Join(claims, ", ") + " did not start within " + moveStartWait.String() +
+						" (no room on the machines left?); they stay empty and the app stopped until the move is retried: declare " +
+						rs.Spec.Machine + " gone again")
+				}
+				// A volume lost with a machine declared gone never mounts:
+				// the restore gives way to the app's move (E-229).
+				if !move {
+					gone, machine, err := goneClaims(ctx, apiReader(r.Reader, r), ns, claims)
+					if err == nil && len(gone) > 0 {
+						err = client.IgnoreNotFound(r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)))
+						if err == nil {
+							return fail("volumes: " + strings.Join(gone, ", ") + " were lost with " + machine +
+								", which is declared gone; the app moves off it and stays stopped until a restore succeeds")
+						}
+					}
+					if err != nil {
+						return ctrl.Result{}, err
+					}
+				}
 				return wait, nil
 			}
 		}
 		return next(stepDatabase, "restoring the database")
 
 	case stepDatabase:
-		if app.Spec.Needs.Database != nil {
+		if app.Spec.Needs.Database != nil && (!move || rs.Status.LostDatabase) {
 			ready, msg, err := r.recoverDatabase(ctx, &rs, &app)
 			if errors.Is(err, errRecoveryFailed) {
+				if move {
+					msg += "; the app stays stopped until the move is retried: declare " + rs.Spec.Machine + " gone again"
+				}
 				return fail("database: " + msg)
 			}
 			if err != nil {
@@ -346,18 +501,45 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// with the configuration being rolled back on the restored data.
 		// An app being removed is not started again; it keeps the data.
 		rs.Status.Message = "restored from " + rs.Status.Resolved.Backup
+		if move {
+			rs.Status.Message = movedMessage(&rs)
+		}
 		if removing {
 			rs.Status.Message += "; the app was removed before it started again"
 		} else {
-			if app.Status.PausedBy != "" || app.Status.WorkloadGeneration < app.Generation {
-				msg, err := releaseGaveUp(ctx, r, ns)
-				if err != nil || msg == "" {
-					return wait, err
-				}
-				return fail("Flux gave up deploying the app's spec (" + msg + "); the app was not started")
-			}
-			if err := r.start(ctx, &rs, ns); err != nil {
+			// A move repairs only what the machine took: a restore that
+			// failed halfway before it still holds the app, which the App
+			// reconciler then does not take back.
+			held, err := r.stillHeld(ctx, &rs, &app)
+			if err != nil {
 				return ctrl.Result{}, err
+			}
+			if held != "" {
+				rs.Status.Message += "; the app stays stopped: restore " + held + " failed while replacing data"
+			} else {
+				if app.Status.PausedBy != "" || app.Status.WorkloadGeneration < app.Generation {
+					// The app may wait for a volume (its database) lost with
+					// another machine declared gone: the move off that one
+					// needs the app and goes on from here (E-229).
+					if move {
+						gone, machine, err := goneClaims(ctx, apiReader(r.Reader, r), ns, nil)
+						if err != nil {
+							return ctrl.Result{}, err
+						}
+						if len(gone) > 0 {
+							return fail(rs.Status.Message + "; the app also lost " + strings.Join(gone, ", ") + " with " + machine +
+								", which is declared gone: the move off it goes on from here")
+						}
+					}
+					msg, err := releaseGaveUp(ctx, r, ns)
+					if err != nil || msg == "" {
+						return wait, err
+					}
+					return fail("Flux gave up deploying the app's spec (" + msg + "); the app was not started")
+				}
+				if err := r.start(ctx, &rs, ns); err != nil {
+					return ctrl.Result{}, err
+				}
 			}
 		}
 		rs.Status.Phase, rs.Status.CompletedAt = cellv1.RunCompleted, ptr(metav1.NewTime(r.now()))
@@ -373,8 +555,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // newest matching restic snapshot in the bucket (also from other cells).
 // A record's snapshot is looked up in the bucket too: before the app is
 // stopped, a backup listed but gone fails without touching it.
-func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app *cellv1.App) (*cellv1.ResolvedBackup, bool, error) {
-	name := rs.Spec.Backup
+func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app *cellv1.App, name string) (*cellv1.ResolvedBackup, bool, error) {
 	if name == "" {
 		name = "latest"
 	}
@@ -496,9 +677,36 @@ func (r *RestoreReconciler) stop(ctx context.Context, rs *cellv1.Restore, ns str
 	if err := r.List(ctx, &jobs, client.InNamespace(ns)); err != nil {
 		return false, err
 	}
+	lost := rs.Status.Lost
+	if rs.Spec.Machine != "" {
+		// Also a volume lost with a machine declared gone after the move
+		// recorded: the move off that machine takes over at the start.
+		names, _, err := goneClaims(ctx, apiReader(r.Reader, r), ns, nil)
+		if err != nil {
+			return false, err
+		}
+		lost = slices.Clone(lost)
+		for _, n := range names {
+			lost = append(lost, cellv1.LostClaim{Name: n})
+		}
+	}
 	ours := map[string]bool{}
 	for _, j := range jobs.Items {
-		if _, isDB := j.Labels["cnpg.io/cluster"]; j.Labels[labelRun] != "" || isDB {
+		_, isDB := j.Labels["cnpg.io/cluster"]
+		own := j.Labels[labelRun] != "" || isDB
+		// A move deletes every Job that mounts a lost volume, finished or
+		// not, ours too: a running one would wait for it forever, the pods
+		// of a finished one keep its claim from going. With the database
+		// lost, the app's unfinished Jobs go too: one may wait for it.
+		if mountsLost(&j.Spec.Template.Spec, lost) || rs.Status.LostDatabase && !own && !jobFinished(&j) {
+			if j.DeletionTimestamp.IsZero() {
+				if err := r.Delete(ctx, &j, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
+					return false, err
+				}
+			}
+			continue
+		}
+		if own {
 			ours[j.Name] = true
 			continue
 		}
@@ -541,8 +749,15 @@ func (r *RestoreReconciler) start(ctx context.Context, rs *cellv1.Restore, ns st
 	return r.scale(ctx, ns, rs.Status.Replicas, false, chart)
 }
 
+// moveStartWait is how long a move's restore may get no pod running.
+const moveStartWait = 30 * time.Minute
+
 // restoreFieldManager owns the fields a restore sets to stop the app.
 const restoreFieldManager = "cell-restore"
+
+// annWhenScaled keeps a StatefulSet's claim policy on scale-down while a
+// restore holds it at zero.
+var annWhenScaled = cellv1.GroupVersion.Group + "/when-scaled"
 
 // scale stops workloads (zero replicas, CronJobs suspended) or sets them
 // back. For a rollback, what was recorded comes from the version rolled
@@ -575,6 +790,28 @@ func (r *RestoreReconciler) scale(ctx context.Context, ns string, recorded map[s
 				continue
 			}
 			return err
+		}
+		// A StatefulSet that deletes its claims when scaled down keeps them
+		// while the restore holds it at zero; the start sets its policy back,
+		// unless someone set another since.
+		if set, ok := obj.(*appsv1.StatefulSet); ok {
+			policy := set.Spec.PersistentVolumeClaimRetentionPolicy
+			was := set.Annotations[annWhenScaled]
+			var keep string
+			switch {
+			case stop && policy != nil && policy.WhenScaled == appsv1.DeletePersistentVolumeClaimRetentionPolicyType:
+				keep = fmt.Sprintf(`{"metadata":{"annotations":{%q:%q}},"spec":{"persistentVolumeClaimRetentionPolicy":{"whenScaled":"Retain"}}}`,
+					annWhenScaled, policy.WhenScaled)
+			case !stop && was != "" && policy != nil && policy.WhenScaled == appsv1.RetainPersistentVolumeClaimRetentionPolicyType:
+				keep = fmt.Sprintf(`{"metadata":{"annotations":{%q:null}},"spec":{"persistentVolumeClaimRetentionPolicy":{"whenScaled":%q}}}`, annWhenScaled, was)
+			case !stop && was != "":
+				keep = fmt.Sprintf(`{"metadata":{"annotations":{%q:null}}}`, annWhenScaled)
+			}
+			if keep != "" {
+				if err := r.Patch(ctx, obj, client.RawPatch(types.MergePatchType, []byte(keep))); client.IgnoreNotFound(err) != nil {
+					return err
+				}
+			}
 		}
 		if v, ok := chart[key]; ok && !stop {
 			value = v

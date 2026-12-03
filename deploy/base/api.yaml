@@ -295,6 +295,14 @@ metadata:
   name: cell-mailboxes
   namespace: cell-system
 ---
+# The machines an admin declared gone (E-229): the API adds one, the operator
+# moves its apps off it and takes it out again. Ships without data.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cell-machines-gone
+  namespace: cell-system
+---
 # How long backups are kept (E-174); ships without data like cell-budget.
 apiVersion: v1
 kind: ConfigMap
@@ -312,11 +320,11 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-models-status, cell-mail-dns, cell-budget, cell-mailboxes, cell-health]
+    resourceNames: [cell-models-status, cell-mail-dns, cell-budget, cell-mailboxes, cell-health, cell-machines-gone]
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-budget, cell-mailboxes]
+    resourceNames: [cell-budget, cell-mailboxes, cell-machines-gone]
     verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]

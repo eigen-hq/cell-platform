@@ -39,7 +39,7 @@ rules:
   - apiGroups: [cell.internal]
     resources: [agents/finalizers]
     verbs: [update]
-  # The cell's models (E-227): their copies belong to them.
+  # The cell's models (E-230): their copies belong to them.
   - apiGroups: [cell.internal]
     resources: [models]
     verbs: [get, list, watch]
@@ -70,6 +70,9 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [list]
+  - apiGroups: [traefik.io]
+    resources: [ingressroutetcps]
+    verbs: [list]
   # Cell health (E-212): what runs on each machine, the platform's
   # workloads, storage and certificates, read once a minute.
   - apiGroups: [""]
@@ -84,8 +87,9 @@ rules:
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshotclasses]
     verbs: [list]
+  # Replicas: which volumes a machine declared gone took with it (E-229).
   - apiGroups: [longhorn.io]
-    resources: [volumes]
+    resources: [volumes, replicas]
     verbs: [list]
   - apiGroups: [cert-manager.io]
     resources: [clusterissuers, certificates]
@@ -158,7 +162,7 @@ rules:
     resources: [helmrepositories, ocirepositories]
     verbs: [get, list, create, update, patch, delete]
   - apiGroups: [traefik.io]
-    resources: [middlewares]
+    resources: [middlewares, ingressroutetcps]
     verbs: [get, list, create, update, patch, delete]
   - apiGroups: [cert-manager.io]
     resources: [certificates]
@@ -209,7 +213,7 @@ rules:
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [create, patch]
-  # A model's copies and their Service, cell-model-<name> (E-227); read
+  # A model's copies and their Service, cell-model-<name> (E-230); read
   # back for the copies that answer.
   - apiGroups: [apps]
     resources: [statefulsets]

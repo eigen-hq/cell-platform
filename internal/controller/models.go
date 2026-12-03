@@ -228,7 +228,7 @@ type modelsKey struct {
 }
 
 // modelsConfig renders the gateway's configuration: the name of a model
-// the cell runs goes to its copies (E-227), the alias and every other name
+// the cell runs goes to its copies (E-230), the alias and every other name
 // an app asks for go to the configured model, an agent's model of its
 // own (E-201) goes by its name to the same provider; only a known key gets
 // through, and its tokens count for its account. Without a provider the

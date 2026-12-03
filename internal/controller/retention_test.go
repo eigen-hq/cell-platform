@@ -549,7 +549,7 @@ func TestUnhealthyAppPrunesRecords(t *testing.T) {
 	gone(t, old)
 }
 
-// The base backup check reaches each archive like the plugin's store does:
+// The base backup check reaches the archive like the plugin's store does:
 // same bucket, endpoint and credentials.
 func TestBaseBackupJobMatchesStore(t *testing.T) {
 	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Database: &cellv1.Database{}}}}
@@ -559,8 +559,8 @@ func TestBaseBackupJobMatchesStore(t *testing.T) {
 			stores[u.GetName()], _, _ = unstructured.NestedMap(u.Object, "spec", "configuration")
 		}
 	}
-	for _, sn := range []string{"notes", cryptArchive + "20261202t000000"} {
-		conf := stores[archiveStore(sn)]
+	for _, sn := range []string{cryptArchive + "20261202t000000"} {
+		conf := stores[cryptStore]
 		c := baseBackupJob(app, "barman:test", "check", &cellv1.DatabaseBackup{ServerName: sn, BackupID: "b1"}).Spec.Template.Spec.Containers[0]
 		creds := conf["s3Credentials"].(map[string]any)
 		key := func(i int) any { return c.Env[i].ValueFrom.SecretKeyRef.Key }
@@ -648,7 +648,7 @@ func TestRestoreChecksBackupBeforeStop(t *testing.T) {
 func window(t *testing.T, ns, sn string, first *time.Time) {
 	t.Helper()
 	eventually(t, func() error {
-		store, err := get(context.Background(), gvkObjectStore, ns, archiveStore(sn))
+		store, err := get(context.Background(), gvkObjectStore, ns, cryptStore)
 		if err != nil {
 			return err
 		}

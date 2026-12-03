@@ -633,7 +633,7 @@ func TestNoProvider(t *testing.T) {
 }
 
 // An agent on a model the cell runs waits for that model, not for the
-// provider, which may be starting or not set (E-227).
+// provider, which may be starting or not set (E-230).
 func TestLocalModelWithoutProvider(t *testing.T) {
 	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"}}
 	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
@@ -722,7 +722,7 @@ func TestOpenModelStarting(t *testing.T) {
 }
 
 // A running task whose agent moves to a model the cell still downloads
-// waits for it, then goes on (E-227).
+// waits for it, then goes on (E-230).
 func TestLocalModelDownloading(t *testing.T) {
 	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"}}
 	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},

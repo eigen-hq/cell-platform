@@ -17,7 +17,7 @@ import (
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
-// ModelReconciler runs each Model's copies (E-227): a StatefulSet of
+// ModelReconciler runs each Model's copies (E-230): a StatefulSet of
 // llama.cpp servers from Image, each with its own volume for the file, and
 // a Service the model gateway reaches them at. NetworkPolicy cell-models
 // (deploy/base/models.yaml) lets only the gateway in, which checks each

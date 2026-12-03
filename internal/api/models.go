@@ -39,7 +39,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		return nil
 	}
 	// An agent on a model the cell runs waits for that model, not for the
-	// provider (E-227); the open model is the provider's.
+	// provider (E-230); the open model is the provider's.
 	if m := modelOf(a, ""); strings.HasPrefix(m, cell.LocalModelPrefix) {
 		name := strings.TrimPrefix(m, cell.LocalModelPrefix)
 		var model cellv1.Model
@@ -59,8 +59,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			v.Configured, v.Pending = false, false
 		}
 	}
-	// An agent asks before each model call whether it may (E-169); the
-	// field, empty or not, tells it that this API counts usage.
+	// An agent asks before each model call whether it may (E-169).
 	reached := ""
 	if v.Configured || v.Pending {
 		if reached, err = s.budgetReached(r.Context(), a.Name, modelOf(a, v.Model)); err != nil {
@@ -187,7 +186,7 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	// provider, or another server behind the same API, may not know it. The
 	// open model in the cell serves only itself, also on a first setup.
 	// The open model has its route only while it is the provider, unless a
-	// Model of that name runs it (E-227).
+	// Model of that name runs it (E-230).
 	if p.Provider == cell.ProviderCell || set && (before.Provider != p.Provider || address(before.BaseURL) != address(p.BaseURL)) {
 		open := p.Provider != cell.ProviderCell
 		if open {

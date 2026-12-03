@@ -1,5 +1,5 @@
-# The cluster-wide rights of operator and API as v0.2.4 and v0.2.5 installed
-# them, before E-70: an installer rerun must take them back.
+# Cluster-wide rights of operator and API broader than E-70 allows: the
+# allowlist (deploy/rights_test.go) must find them.
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

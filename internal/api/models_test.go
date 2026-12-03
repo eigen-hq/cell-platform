@@ -37,7 +37,7 @@ func TestSetModels(t *testing.T) {
 	checks := 0
 	h.server.CheckModels = func(context.Context, cell.ModelProvider) error { checks++; return nil }
 	// A cell- name is one the cell runs: a hosted model under it would be
-	// counted free and never reached (E-227).
+	// counted free and never reached (E-230).
 	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "https://models.example.com/v1", "model": "cell-support"}); code != 400 || checks != 0 {
 		t.Errorf("hosted cell- model: %d", code)
 	}
@@ -158,7 +158,7 @@ func TestSetModels(t *testing.T) {
 	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 400 {
 		t.Errorf("cell with an agent's own model: %d", code)
 	}
-	// A model the cell runs stays with any provider (E-227).
+	// A model the cell runs stays with any provider (E-230).
 	ops.Spec.Model = "cell-qwen"
 	if err := h.kube.Update(ctx, &ops); err != nil {
 		t.Fatal(err)

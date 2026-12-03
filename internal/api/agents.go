@@ -263,7 +263,7 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 			return err
 		}
 		// With the open model as provider (E-211) the cell reaches no hosted
-		// model, only the ones it runs (E-227).
+		// model, only the ones it runs (E-230).
 		if v.Provider == cell.ProviderCell && *req.Model != "" && !strings.HasPrefix(*req.Model, cell.LocalModelPrefix) {
 			return errorf(http.StatusBadRequest, "model: the cell runs only its open model and its own models (%s<name>); leave it empty for %s", cell.LocalModelPrefix, cell.OpenModel)
 		}

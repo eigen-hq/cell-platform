@@ -23,7 +23,7 @@ import (
 
 // A model runs as many copies of llama.cpp as it asks for, each with its
 // own copy of the file and only the gateway in front; a copy no machine can
-// take says why (E-227).
+// take says why (E-230).
 func TestModel(t *testing.T) {
 	ctx := context.Background()
 	storage := resource.MustParse("10Gi")
@@ -149,7 +149,7 @@ func TestModel(t *testing.T) {
 // The gateway sends a model's name to its copies, from any key it knows,
 // whether or not a provider is set; a new model needs no restart of the
 // gateway, which would hold up every agent. A name of the cell's own never
-// reaches the provider, even once its model is gone (E-227).
+// reaches the provider, even once its model is gone (E-230).
 func TestModelsRouteModels(t *testing.T) {
 	ctx := context.Background()
 	gw := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models"}}
@@ -256,7 +256,7 @@ func TestModelAdmission(t *testing.T) {
 }
 
 // The open model has one route, only while it is the provider: a Model of
-// its name takes it over (E-227).
+// its name takes it over (E-230).
 func TestModelsConfigOpenModel(t *testing.T) {
 	route := func(p cell.ModelProvider, own []string) []map[string]any {
 		t.Helper()

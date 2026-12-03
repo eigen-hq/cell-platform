@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"cmp"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -124,6 +125,22 @@ type RestoreSpec struct {
 	// under that change's hold on the app.
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="change is immutable"
 	Change string `json:"change,omitempty"`
+	// Machine names a machine declared gone: the restore brings back only
+	// the volumes whose only copy was on it, and the database only if its
+	// volume was there. The app keeps all else as it is.
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="machine is immutable"
+	Machine string `json:"machine,omitempty"`
+}
+
+// LostClaim is a volume claim of the app whose only copy was on a machine
+// declared gone, as it was: the restore makes it again from this.
+type LostClaim struct {
+	Name            string                           `json:"name"`
+	UID             string                           `json:"uid"`
+	Labels          map[string]string                `json:"labels,omitempty"`
+	Annotations     map[string]string                `json:"annotations,omitempty"`
+	OwnerReferences []metav1.OwnerReference          `json:"ownerReferences,omitempty"`
+	Spec            corev1.PersistentVolumeClaimSpec `json:"spec"`
 }
 
 type RestoreStatus struct {
@@ -139,6 +156,10 @@ type RestoreStatus struct {
 	Replicas map[string]int32 `json:"replicas,omitempty"`
 	// AppUID binds the restore to the app it started on.
 	AppUID string `json:"appUID,omitempty"`
+	// Lost and LostDatabase are what a restore for a machine declared gone
+	// brings back: volume claims, and whether the database's volume.
+	Lost         []LostClaim `json:"lost,omitempty"`
+	LostDatabase bool        `json:"lostDatabase,omitempty"`
 }
 
 type ResolvedBackup struct {
@@ -474,6 +495,10 @@ type Requester struct {
 	// +kubebuilder:validation:Enum=Human;Agent;Operator
 	Kind string `json:"kind"`
 	Name string `json:"name"`
+	// ID is the account id of a Human requester, where it is recorded: a
+	// later account of the same name is someone else (E-227).
+	// +optional
+	ID string `json:"id,omitempty"`
 }
 
 type Approval struct {
@@ -530,11 +555,38 @@ func ServiceName(tmpl, app string) (string, error) {
 	return b.String(), nil
 }
 
-// OpensPorts tells whether app's access after holds a port that access
-// before does not, as it reaches it: a port opened or moved, also onto the
-// pods of another service, reaches past any department. Closing one,
-// describing it anew or spelling out a default opens nothing.
+// Subdomains are the app's subdomain and those of its extra hosts.
+func (a Access) Subdomains() []string {
+	subs := []string{a.Subdomain}
+	for _, h := range a.Hosts {
+		subs = append(subs, h.Subdomain)
+	}
+	return subs
+}
+
+// OpensPorts tells whether app's access after holds a port or an extra
+// host (E-228) that access before does not, as it reaches it: one opened or
+// moved, also onto the pods of another service, skips the cell login and
+// reaches past any department. Closing one, describing or naming it anew
+// or spelling out a default opens nothing.
 func OpensPorts(app string, before, after Access) bool {
+	hosts := func(a Access) []Host {
+		hs := make([]Host, 0, len(a.Hosts))
+		for _, h := range a.Hosts {
+			h.Name, h.Kind, h.Port = "", cmp.Or(h.Kind, "http"), cmp.Or(h.Port, a.Port)
+			if svc, err := ServiceName(cmp.Or(h.Service, a.Service), app); err == nil {
+				h.Service = svc
+			}
+			hs = append(hs, h)
+		}
+		return hs
+	}
+	had := hosts(before)
+	for _, h := range hosts(after) {
+		if !slices.Contains(had, h) {
+			return true
+		}
+	}
 	reach := func(a Access) []Port {
 		ps := make([]Port, 0, len(a.Ports))
 		for _, p := range a.Ports {

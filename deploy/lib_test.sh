@@ -140,8 +140,8 @@ check "ensure_secret passes values via env file" "user=a password=hunter2" "$(pa
 check "ensure_secret keeps values out of argv" "0" "$(grep -c hunter2 "$FAKE_LOG" || true)"
 : >"$FAKE_LOG"
 : >"$FAKE_ENV"
-manifest=$(backup_target_manifest "[target] secret_access_key = s3secret" gatewayKey=masterkey "localVolume=hostPath: {path: \"/b\"}")
-check "backup_target_manifest encodes values" 'masterkey|hostPath: {path: "/b"}' "$(grep -E '^  (gatewayKey|localVolume):' <<<"$manifest" | awk '{gsub(/"/, "", $2); print $2}' | while read -r v; do base64 -d <<<"$v"; echo; done | paste -sd'|' -)"
+manifest=$(backup_target_manifest "[target] secret_access_key = s3secret" gatewayKey=masterkey "root=a {path: \"/b\"}")
+check "backup_target_manifest encodes values" 'masterkey|a {path: "/b"}' "$(grep -E '^  (gatewayKey|root):' <<<"$manifest" | awk '{gsub(/"/, "", $2); print $2}' | while read -r v; do base64 -d <<<"$v"; echo; done | paste -sd'|' -)"
 check "die inside \$(...) still reports on stderr" "|error: gone" "$(: >"$CELL_STEP_FILE"; out=$( (die gone) 2>"$tmp/err"); printf '%s|' "$out"; grep -o 'error: gone' "$tmp/err")"
 b64=$(backup_target_manifest $'[target]\ntype = s3' root= | awk '$1 == "rclone.conf:" {gsub(/"/, "", $2); print $2}')
 check "backup_target_manifest writes rclone.conf as the operator does (no final line break)" "$(printf '[target]\ntype = s3' | base64)" "$(base64 -d <<<"$b64" | base64)"
@@ -742,11 +742,10 @@ live_cell() { # conf, root, prefix
   rm -rf "$tmp/bt" && mkdir "$tmp/bt"
   printf gk >"$tmp/bt/gatewayKey" && printf pw >"$tmp/bt/password"
   printf '%s' "$1" >"$tmp/bt/rclone.conf" && printf '%s' "$2" >"$tmp/bt/root" && printf '%s' "$3" >"$tmp/bt/prefix"
-  printf 'emptyDir: {}' >"$tmp/bt/localVolume"
 }
 s3a=$'[target]\ntype = s3\nendpoint = https://a' s3b=$'[target]\ntype = s3\nendpoint = https://b'
 again() { # conf, root, prefix as bootstrap chose them from the environment; prints request|kept|conf|root|prefix
-  (stored="" where=t conf=$1 root=$2 prefix=$3 BACKUP_LOCAL_VOLUME=${4:-"emptyDir: {}"}; : >"$CELL_STEP_FILE"
+  (stored="" where=t conf=$1 root=$2 prefix=$3; : >"$CELL_STEP_FILE"
     keep_live_backup_target && echo "$backup_request|$backup_kept|$conf|$root|$prefix") 2>/dev/null || echo refused
 }
 live_cell "$s3a" bk/c.x c.x

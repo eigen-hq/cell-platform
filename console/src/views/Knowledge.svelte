@@ -3,7 +3,8 @@
   // policies, decisions, links to documents. A person reads what is shared
   // with everyone or their groups, and what they own; only the owner
   // changes or deletes an entry. Agents read what admins shared with
-  // everyone or the admins.
+  // everyone or the admins, and what admins or the person who opened
+  // their task shared with that person (E-227).
   import { api, must, type Caller } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { newest, STALE } from "../lib/newest";
@@ -180,7 +181,7 @@
 <header class="page-head">
   <div>
     <h1>Knowledge</h1>
-    <p>What people share with each other and the agents: how-tos, policies, decisions, links to documents. You read what is shared with everyone or your groups; agents read what admins shared with everyone or the admins.</p>
+    <p>What people share with each other and the agents: how-tos, policies, decisions, links to documents. You read what is shared with everyone or your groups; agents read what admins shared with everyone or the admins, and while they work for you, what you or an admin shared with you.</p>
   </div>
 </header>
 
@@ -293,7 +294,7 @@
         {#if !form.readers.includes("*")}
           <label class="field">People<input bind:value={people} placeholder="Usernames, comma separated" autocomplete="off" /></label>
         {/if}
-        <small>{form.readers.some((r) => !r.startsWith("user:")) || people.trim() ? "Their assistants read it too." : "Nobody: only you read it."}{me.role === "admin" ? " Agents read it if it is for everyone or cell-admins." : ""}</small>
+        <small>{form.readers.some((r) => !r.startsWith("user:")) || people.trim() ? "Their assistants read it too." : "Nobody: only you read it."}{me.role === "admin" ? " Agents read it if it is for everyone or cell-admins, or while they work for someone who reads it; their task's transcript is open to every admin." : ""}</small>
       </fieldset>
       <div class="buttons">
         <Button type="submit" disabled={busy || !titleLength || titleLength > 200 || (!storedBody(form.body) && !trimSpace(form.ref)) || size > MAX || refBytes > 2048}>{form.id ? "Save the change" : "Share"}</Button>

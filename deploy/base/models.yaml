@@ -119,7 +119,7 @@ spec:
       port: 80
       targetPort: http
 ---
-# The copies of the cell's models (E-227): the operator runs StatefulSet
+# The copies of the cell's models (E-230): the operator runs StatefulSet
 # and Service cell-model-<name> per Model. Only the model gateway reaches
 # them, which checks each key; llama.cpp has none.
 apiVersion: networking.k8s.io/v1
