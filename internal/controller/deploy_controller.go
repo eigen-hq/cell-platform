@@ -193,10 +193,7 @@ func (r *DeployReconciler) step(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 	if d.Status.Stage == cellv1.DeployWaitingForYou && d.Spec.Revision > d.Status.Revision && d.Spec.Manifest != nil {
 		var spec cellv1.AppSpec
 		if json.Unmarshal(d.Spec.Manifest.Raw, &spec) == nil {
-			d.Status.Credentials = nil
-			for _, c := range spec.Needs.Credentials {
-				d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
-			}
+			d.Status.Credentials = asked(spec.Needs.Credentials, false)
 		}
 	}
 	if d.Status.Stage == cellv1.DeployWaitingForYou && slices.ContainsFunc(d.Status.Credentials, func(c cellv1.DeployCredential) bool { return !c.Set }) {
@@ -617,7 +614,7 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	if builds(d) {
 		return r.build(ctx, d)
 	}
-	if d.Status.Detected == nil || d.Status.Detected.Kind != "compose" {
+	if !compose(d) {
 		if d.Status.Manifest == nil {
 			return r.fail(d, "Nothing to install.")
 		}
@@ -696,7 +693,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	st.Settle(&spec)
 	// The port the start names goes into the first manifest: the found
 	// one, or for a Compose file the packer's first.
-	if st.Port != 0 && (rev == 0 || rev == 1 && d.Status.Detected != nil && d.Status.Detected.Kind == "compose") {
+	if st.Port != 0 && (rev == 0 || rev == 1 && compose(d)) {
 		spec.Access.Port = st.Port
 	}
 	if spec.Access.Port == 0 && st.AppUID != "" {
@@ -717,10 +714,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		return ctrl.Result{}, err
 	}
 	// Credentials only the person knows come before the change (E-199).
-	d.Status.Credentials = nil
-	for _, c := range spec.Needs.Credentials {
-		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
-	}
+	d.Status.Credentials = asked(spec.Needs.Credentials, false)
 	if wait, err := r.askCredentials(ctx, d); err != nil || wait {
 		return ctrl.Result{RequeueAfter: credentialsWait}, err
 	}
@@ -905,6 +899,16 @@ func compose(d *cellv1.Deploy) bool {
 	return d.Status.Detected != nil && d.Status.Detected.Kind == "compose"
 }
 
+// asked is the deploy status entry for each credential of cs, set or not;
+// nil for none.
+func asked(cs []cellv1.Credential, set bool) []cellv1.DeployCredential {
+	var out []cellv1.DeployCredential
+	for _, c := range cs {
+		out = append(out, cellv1.DeployCredential{Name: c.Name, Description: c.Description, Set: set})
+	}
+	return out
+}
+
 // does is what change cr of a deploy does to its app.
 func does(cr *cellv1.ChangeRequest) string {
 	if cr.Spec.Action == actionUpdate {
@@ -988,10 +992,7 @@ func (r *DeployReconciler) unchanged(ctx context.Context, d *cellv1.Deploy, why 
 	}
 	// It takes the app's credentials as an install would, so its page can
 	// enter them anew.
-	d.Status.Credentials = nil
-	for _, c := range app.Spec.Needs.Credentials {
-		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description})
-	}
+	d.Status.Credentials = asked(app.Spec.Needs.Credentials, false)
 	if wait, err := r.askCredentials(ctx, d); err != nil || wait {
 		return ctrl.Result{RequeueAfter: credentialsWait}, err
 	}
@@ -1582,10 +1583,7 @@ func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cell
 	d.Status.AppUID, d.Status.URL = string(app.UID), app.Status.URL
 	// Its page changes what the app reads now, also a credential an earlier
 	// manifest added and the update kept (E-199); the app runs, so each is set.
-	d.Status.Credentials = nil
-	for _, c := range app.Spec.Needs.Credentials {
-		d.Status.Credentials = append(d.Status.Credentials, cellv1.DeployCredential{Name: c.Name, Description: c.Description, Set: true})
-	}
+	d.Status.Credentials = asked(app.Spec.Needs.Credentials, true)
 	r.to(d, cellv1.DeployReady, "App "+app.Name+" runs.")
 	return ctrl.Result{}, nil
 }
