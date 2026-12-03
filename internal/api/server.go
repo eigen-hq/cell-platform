@@ -155,6 +155,9 @@ type Server struct {
 	// Attachments keeps the files people send to agents (E-209); nil
 	// answers 503.
 	Attachments Attachments
+	// mcpLast keeps how each outside MCP server's last call went, by the
+	// endpoint ID of its save.
+	mcpLast sync.Map
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -305,6 +308,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/changes/{name}", RoleViewer, s.getChange},
 		{"POST", "/v0/changes/{name}/approve", RoleAdmin, s.approveChange},
 		{"POST", "/v0/changes/{name}/reject", RoleAdmin, s.rejectChange},
+		{"POST", "/v0/changes/{name}/undo", RoleAdmin, s.undoChange},
 		{"GET", "/v0/events", RoleViewer, s.events},
 		{"GET", "/v0/apps/{name}/pods", RoleAgent, s.listPods},
 		{"GET", "/v0/apps/{name}/logs", RoleAgent, s.appLogs},

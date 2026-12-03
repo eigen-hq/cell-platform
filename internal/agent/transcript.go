@@ -121,8 +121,6 @@ type transcript struct {
 	// ponytail: a call that fails, or a task that ends without a post
 	// after it, is not counted.
 	used usage
-	// counts tells whether the API counts usage (ready).
-	counts bool
 }
 
 // postSize bounds the items of one post: the API reads at most 1 MiB, and
@@ -150,7 +148,7 @@ func (tr *transcript) add(ctx context.Context, turns ...message) error {
 			size += len(b)
 		}
 		post := map[string]any{"from": tr.next, "items": items[:n]}
-		if tr.used != (usage{}) && tr.counts {
+		if tr.used != (usage{}) {
 			post["usage"] = tr.used
 		}
 		if err := tr.a.send(ctx, tr.path, post, http.StatusNoContent, 7); err != nil {

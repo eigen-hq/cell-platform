@@ -30,7 +30,7 @@ var clusterWide = map[string][]string{
 		"cell.internal/agents:get,list,watch,patch", "cell.internal/agents/finalizers:update",
 		"apps/deployments:get,list,watch", "batch/jobs:get,list,watch",
 		"postgresql.cnpg.io/clusters:get,list,watch", "helm.toolkit.fluxcd.io/helmreleases:get,list,watch",
-		"networking.k8s.io/ingresses:list", "/services:list,watch",
+		"networking.k8s.io/ingresses:list", "traefik.io/ingressroutetcps:list", "/services:list,watch",
 		"/namespaces:get,create,patch,delete", "/nodes:get,list,watch,patch",
 		"/pods:list", "/events:list", "apps/daemonsets:list", "storage.k8s.io/storageclasses:list",
 		"snapshot.storage.k8s.io/volumesnapshotclasses:list", "longhorn.io/volumes:list", "longhorn.io/replicas:list",
@@ -242,9 +242,9 @@ func TestRightsAllowlist(t *testing.T) {
 	}
 }
 
-// The cluster-wide rights of v0.2.4 and v0.2.5 fail the allowlist.
-func TestRightsAllowlistRejectsOldRights(t *testing.T) {
-	m, err := load("../internal/controller/testdata/rbac-v0.2.5.yaml")
+// Cluster-wide rights broader than E-70 fail the allowlist.
+func TestRightsAllowlistRejectsBroadRights(t *testing.T) {
+	m, err := load("testdata/rbac-broad.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}

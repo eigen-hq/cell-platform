@@ -58,7 +58,7 @@ function asRead(e: Cell["context"][number], c: Cell) {
 // Ids only grow, as the database's: past the highest ever given.
 let lastEntry = 0;
 const seen = (c: Cell) => (lastEntry = Math.max(lastEntry, ...c.context.map((x) => +x.id)));
-const fields = ["title", "body", "ref", "app", "readers"];
+const fields = ["title", "body", "ref", "app", "readers", "reviewBy"];
 const APP = /^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/;
 // Go's url.Parse (1.27), as far as the API's check of a ref needs it:
 // whether an http or https URL parses with a host.
@@ -114,7 +114,7 @@ export function goRef(ref: string) {
 // the platform's. JSON null is no value, as in Go.
 function written(x: Record<string, unknown>, c: Cell, kept: string[] = []) {
   const s = (k: string) => (typeof x[k] === "string" ? x[k] : "");
-  const [title, body, ref, app] = [trimSpace(s("title")), storedBody(s("body")), trimSpace(s("ref")), s("app")];
+  const [title, body, ref, app, reviewBy] = [trimSpace(s("title")), storedBody(s("body")), trimSpace(s("ref")), s("app"), s("reviewBy")];
   const readers: unknown[] = [...new Set(Array.isArray(x.readers) ? x.readers : [])];
   const refused = (
     [
@@ -125,6 +125,7 @@ function written(x: Record<string, unknown>, c: Cell, kept: string[] = []) {
       [!!ref && (bytes(ref) > 2048 || !goRef(ref)), "ref: an http or https URL of at most 2048 bytes"],
       [!body && !ref, "an entry needs a body, a ref or both"],
       [!!app && !APP.test(app), `app ${app} is no app name`],
+      [!!reviewBy && !/^\d{4}-\d{2}-\d{2}$/.test(reviewBy), "reviewBy: a day as 2006-01-02"],
       [readers.length > 50 || readers.some((r) => typeof r !== "string" || !/^(\*|(group|user):[^\x00-\x1f\x7f]{1,150})$/u.test(r)), "readers: *, group:<name> or user:<username>, at most 50"],
     ] as const
   ).find(([bad]) => bad);
@@ -135,7 +136,7 @@ function written(x: Record<string, unknown>, c: Cell, kept: string[] = []) {
     if (!c.users.some((u) => u.username === r.slice(5))) throw new Refused(400, `reader ${r}: there is no person ${r.slice(5)}`);
     return `user:id-${r.slice(5)}`;
   });
-  return { title, readers: [...new Set(accounts)].sort(), ...(body ? { body } : {}), ...(ref ? { ref } : {}), ...(app ? { app } : {}) };
+  return { title, readers: [...new Set(accounts)].sort(), ...(body ? { body } : {}), ...(ref ? { ref } : {}), ...(app ? { app } : {}), ...(reviewBy ? { reviewBy } : {}) };
 }
 
 // What the API opens to an account without a console role.
@@ -230,8 +231,9 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET agents":
       return c.agents;
     case "PATCH agents/:name": {
-      const { paused, model, instructions, maxTasks, askFirst } = body as { paused?: unknown; model?: unknown; instructions?: unknown; maxTasks?: unknown; askFirst?: unknown };
-      if ((paused ?? model ?? instructions ?? maxTasks ?? askFirst) === undefined) throw new Refused(400, "send paused, model, instructions, maxTasks or askFirst");
+      const { paused, model, instructions, maxTasks, askFirst, withoutKinds, withoutTools } = body as { paused?: unknown; model?: unknown; instructions?: unknown; maxTasks?: unknown; askFirst?: unknown; withoutKinds?: unknown; withoutTools?: unknown };
+      if ((paused ?? model ?? instructions ?? maxTasks ?? askFirst ?? withoutKinds ?? withoutTools) === undefined) throw new Refused(400, "send paused, model, instructions, maxTasks, askFirst, withoutKinds or withoutTools");
+      if ((withoutKinds !== undefined && !Array.isArray(withoutKinds)) || (withoutTools !== undefined && !Array.isArray(withoutTools))) throw new Refused(400, "withoutKinds and withoutTools are lists");
       if (askFirst !== undefined && (!Array.isArray(askFirst) || askFirst.some((k) => k !== "update" && k !== "restart"))) throw new Refused(400, "askFirst holds update or restart");
       if ((paused !== undefined && typeof paused !== "boolean") || (model !== undefined && typeof model !== "string") ||
         (instructions !== undefined && typeof instructions !== "string") || (maxTasks !== undefined && (!Number.isInteger(maxTasks) || (maxTasks as number) < 1 || (maxTasks as number) > 20)))
@@ -244,6 +246,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       if (typeof instructions === "string") a.instructions = instructions;
       if (typeof maxTasks === "number") a.maxTasks = maxTasks;
       if (Array.isArray(askFirst)) a.askFirst = [...new Set(askFirst as string[])];
+      if (Array.isArray(withoutKinds)) a.withoutKinds = [...new Set(withoutKinds as string[])];
+      if (Array.isArray(withoutTools)) a.withoutTools = [...new Set(withoutTools as string[])];
       return a;
     }
     case "GET remote-agents":
@@ -538,6 +542,24 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       tell({ type: "MODIFIED", kind: "ChangeRequest", name: change.name, app: change.app, phase: change.phase });
       return change;
     }
+    case "POST changes/:name/undo": {
+      const done = find(c.changes, b!, "change");
+      if (done.action !== "update" || done.phase !== "Succeeded") throw new Refused(409, `change ${b} is no update that went through: nothing to undo`);
+      const undo = {
+        ...done,
+        name: `${done.app}-update-undo-${c.changes.length}`,
+        reason: `Undo of ${done.name}`,
+        requester: { kind: "Human" as const, name: me.username },
+        approval: { required: true, decision: "Approved", by: me.username, at: now },
+        task: undefined,
+        createdAt: now,
+        startedAt: now,
+        finishedAt: now,
+      };
+      c.changes.unshift(undo);
+      tell({ type: "ADDED", kind: "ChangeRequest", name: undo.name, app: undo.app, phase: undo.phase });
+      return undo;
+    }
     case "POST tasks": {
       const kind = body.kind as Cell["tasks"][number]["kind"];
       const name = `${kind}-mock-${c.tasks.length}`;
@@ -589,8 +611,14 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "POST tasks/:name/reply": {
       // As the API: a reply, an approval's too, drops the proposal and sends the agent on.
       const task = find(c.tasks, b!, "task");
-      if (task.phase === "Pending" || task.phase === "Running") throw new Refused(409, `task ${task.name} is ${task.phase}`);
       const approved = path.endsWith("/approve");
+      // As the API: a message while the agent works waits for its next call (E-218).
+      if (task.phase === "Pending" || task.phase === "Running") {
+        if (approved || body.proposal !== undefined) throw new Refused(409, `task ${task.name} is ${task.phase}`);
+        task.queued = [...(task.queued ?? []), { by: me.username, at: now, text: String(body.text ?? "") }];
+        tell({ type: "MODIFIED", kind: "Task", name: task.name, phase: task.phase });
+        return task;
+      }
       const step = approved ? body.step : body.proposal;
       if (step !== undefined && task.proposal?.step !== step) throw new Refused(409, `the proposal of task ${task.name} changed: look at it again`);
       // The mock applies only a mail proposal; the others stay as they are.

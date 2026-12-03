@@ -22,14 +22,14 @@ import (
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
-// outOfService marks a machine declared gone (E-216). Kubernetes then
+// outOfService marks a machine declared gone (E-229). Kubernetes then
 // deletes the pods on it and detaches their volumes (non-graceful node
 // shutdown), so they can start on another machine.
 var outOfService = corev1.Taint{Key: corev1.TaintNodeOutOfService, Value: "nodeshutdown", Effect: corev1.TaintEffectNoExecute}
 
 var gvkReplicaList = schema.GroupVersionKind{Group: "longhorn.io", Version: "v1beta2", Kind: "ReplicaList"}
 
-// moveOff moves the apps off the machines an admin declared gone (E-216).
+// moveOff moves the apps off the machines an admin declared gone (E-229).
 // It marks each one out of service and restores every app that lost a
 // volume with it from the app's last backup. A machine that is back
 // loses the mark; a machine that is back or whose Node is deleted leaves

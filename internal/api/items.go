@@ -11,6 +11,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/store"
+	"k8s.io/client-go/util/retry"
 )
 
 // Transcripts keeps the items of task transcripts in the platform database
@@ -193,9 +194,36 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 		}
 		return err
 	}
+	// The agent read the messages queued for it (E-218): each leaves the
+	// queue as it goes in.
+	if read(t.Status.Queued, req.Items) > 0 {
+		name := t.Name
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			t, err := s.task(r.Context(), name)
+			if err != nil {
+				return err
+			}
+			t.Status.Queued = t.Status.Queued[read(t.Status.Queued, req.Items):]
+			return s.Kube.Status().Update(r.Context(), t)
+		}); err != nil {
+			return err
+		}
+	}
 	s.grown.send(t.Name)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// read counts the queued messages, oldest first, that items hold: a
+// person's message with the same author and text.
+func read(q []cellv1.TaskReply, items []item) int {
+	n := 0
+	for _, it := range items {
+		if n < len(q) && it.Type == "message" && it.Role == "user" && it.Name == q[n].By && len(it.Parts) > 0 && it.Parts[0].Text == q[n].Text {
+			n++
+		}
+	}
+	return n
 }
 
 // recordUsage keeps what the agent's model calls used, once per position

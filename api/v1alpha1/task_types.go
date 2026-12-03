@@ -118,6 +118,12 @@ type TaskStatus struct {
 	// (E-109). The agent adds it to the task's transcript, which keeps
 	// every reply, and goes on (E-99).
 	Reply *TaskReply `json:"reply,omitempty"`
+	// Queued are people's messages sent while the agent works (E-218),
+	// oldest first: the agent reads them before its next model call, and
+	// the API drops each as the agent adds it to the transcript. A run that
+	// ends with messages queued goes on with the first as its reply.
+	// +kubebuilder:validation:MaxItems=8
+	Queued []TaskReply `json:"queued,omitempty"`
 	// Proposal is a setting of the cell the agent proposed in the task
 	// (E-202): a person approves it there and enters its credentials. A
 	// later proposal replaces it, a reply drops it.
@@ -163,6 +169,24 @@ func (s *TaskStatus) Run() int32 {
 func (s *TaskStatus) Approving(now time.Time) bool {
 	p := s.Proposal
 	return p != nil && p.ApprovingUntil != nil && now.Before(p.ApprovingUntil.Time)
+}
+
+// MaxQueued is the most messages a task queues (status.queued MaxItems).
+const MaxQueued = 8
+
+// GoOn ends the run and starts the next with the oldest queued message,
+// after r is queued, if set: a reply never overtakes one queued before
+// it (E-218). The task must have a message queued or r.
+func (s *TaskStatus) GoOn(r *TaskReply) {
+	if r != nil {
+		s.Queued = append(s.Queued, *r)
+	}
+	s.EndRun()
+	next := s.Queued[0]
+	s.Phase, s.FinishedAt, s.Stopped, s.Reply, s.Queued = RunPending, nil, nil, &next, s.Queued[1:]
+	if len(s.Queued) == 0 {
+		s.Queued = nil
+	}
 }
 
 // EndRun keeps how the current run ended before a reply starts the next:
@@ -299,6 +323,15 @@ type TaskOption struct {
 	// +kubebuilder:validation:MaxLength=253
 	Change      string `json:"change,omitempty"`
 	Recommended bool   `json:"recommended,omitempty"`
+	// Risk, Effort and Done let a person weigh options at a glance
+	// (E-220): what can go wrong, what it takes, and the check that says
+	// it worked.
+	// +kubebuilder:validation:Enum=low;medium;high
+	Risk string `json:"risk,omitempty"`
+	// +kubebuilder:validation:MaxLength=200
+	Effort string `json:"effort,omitempty"`
+	// +kubebuilder:validation:MaxLength=300
+	Done string `json:"done,omitempty"`
 }
 
 type TaskReply struct {

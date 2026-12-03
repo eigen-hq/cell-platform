@@ -144,6 +144,24 @@
   let written = $derived(current?.replace ?? current?.patch);
   let patch = $derived(written && Object.keys(written).length ? JSON.stringify(written, null, 2) : "");
   let groups = $derived(current && groupsOf(current));
+
+  // Undo (E-221): a new update that puts back what this one replaced; the
+  // console follows it there.
+  let undoing = $state(false);
+  async function undo(name: string) {
+    undoing = true;
+    failed = "";
+    try {
+      const u = must(await api.POST("/v0/changes/{name}/undo", { params: { path: { name } } }));
+      history.pushState(null, "", itemPath("/changes", u.name));
+      dispatchEvent(new PopStateEvent("popstate"));
+      await load();
+    } catch (e) {
+      failed = e instanceof Error ? e.message : String(e);
+    } finally {
+      undoing = false;
+    }
+  }
 </script>
 
 {#if failed}<p class="fail" role="alert">{failed}</p>{/if}
@@ -157,6 +175,9 @@
       <div>
         <h1>{headline(c, title(c.app))}</h1>
         <p>{people(c).replace(/^./, (x) => x.toUpperCase())}{c.approval.at ? `, decided ${ago(c.approval.at)}` : ""}.</p>
+        {#if admin && c.action === "update" && c.phase === "Succeeded"}
+          <div class="undo"><Button kind="outline" size="sm" disabled={undoing} onclick={() => undo(c.name)}><Icon name="restore" size={14} stroke={2} />Undo this change</Button><small>Puts back what it replaced, with a backup first.</small></div>
+        {/if}
       </div>
       <Logo app={byName.get(c.app) ?? { name: c.app }} title={title(c.app)} size={48} />
     </header>
@@ -768,5 +789,15 @@
     .sheet {
       padding: 18px;
     }
+  }
+  .undo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 12px;
+  }
+  .undo small {
+    color: var(--muted);
+    font-size: 12px;
   }
 </style>

@@ -991,6 +991,62 @@ func TestFollowUp(t *testing.T) {
 	}
 }
 
+// A message a person sends while the agent works goes in before its next
+// model call; one sent after its last call starts the next run (E-218).
+func TestMessageWhileWorking(t *testing.T) {
+	var c *cell
+	c = newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		switch conv.Turn {
+		case 0:
+			if err := c.send("board-ask-1", "And its port?"); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
+		case 1:
+			if err := want(slices.Equal(conv.Notes, []string{"And its port?"}) && len(conv.Results) == 1, "notes %q, results %q", conv.Notes, conv.Results); err != nil {
+				return agenttest.Turn{}, err
+			}
+			if err := c.send("board-ask-1", "Thanks!"); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "Version 1.0, port 80."}, nil
+		case 2:
+			if err := want(slices.Equal(conv.Notes, []string{"Thanks!"}), "notes %q", conv.Notes); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "You are welcome."}, nil
+		}
+		return agenttest.Turn{}, fmt.Errorf("turn %d", conv.Turn)
+	}, board.DeepCopy(), askTask("Which version runs?"))
+	c.once(t)
+	got, _ := c.task(t, "board-ask-1")
+	if got.Status.Phase != cellv1.RunSucceeded || got.Status.Result != "You are welcome." || len(got.Status.Queued) != 0 ||
+		len(got.Status.Runs) != 1 || got.Status.Runs[0].Result != "Version 1.0, port 80." {
+		t.Errorf("task %+v", got.Status)
+	}
+}
+
+// send sends a person's message to the task through the API, as an admin
+// does.
+func (c *cell) send(name, text string) error {
+	req, err := http.NewRequest(http.MethodPost, c.api+"/v0/tasks/"+name+"/reply", strings.NewReader(fmt.Sprintf(`{"text":%q}`, text)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("reply: %d %s", resp.StatusCode, b)
+	}
+	return nil
+}
+
 // The files a person sends (E-209) reach the model with the task and each
 // turn after it: images and PDFs as parts, text inline, a file no longer
 // kept as a note; the transcript keeps them as file parts.
@@ -1059,7 +1115,7 @@ func TestAsk(t *testing.T) {
 		switch conv.Turn {
 		case 0:
 			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "ask", Input: map[string]any{"question": " "}},
-				{Tool: "ask", Input: map[string]any{"question": "To which version?"}}, {Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
+				{Tool: "ask", Input: map[string]any{"question": "To which version?", "options": []any{"2.0", "1.9"}}}, {Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
 		case 1:
 			if err := want(len(conv.Results) == 3 && conv.Results[0] == "ERROR ask needs a question" &&
 				conv.Results[1] == "Asked; the reply comes as the next message." && strings.Contains(conv.Results[2], `"board"`) &&
@@ -1722,5 +1778,35 @@ func TestPlainAnswerToNewsFails(t *testing.T) {
 	c.once(t)
 	if got, _ := c.task(t, "board-ask-1"); got.Status.Phase != cellv1.RunFailed || !strings.Contains(got.Status.Result, "needs an answer with a receipt") {
 		t.Errorf("task %+v", got.Status)
+	}
+}
+
+// TestTrim keeps people's messages and the last turn's outputs and trims the
+// oldest tool outputs first (E-219).
+func TestTrim(t *testing.T) {
+	big := strings.Repeat("x", 1000)
+	msgs := []message{
+		{Role: "system", Text: "sys"},
+		{Role: "user", Text: big},
+		{Role: "assistant", Calls: []toolCall{{ID: "1", Name: "a"}}},
+		{Role: "tool", CallID: "1", Text: big},
+		{Role: "assistant", Calls: []toolCall{{ID: "2", Name: "a"}}},
+		{Role: "tool", CallID: "2", Text: big},
+		{Role: "assistant", Calls: []toolCall{{ID: "3", Name: "a"}}},
+		{Role: "tool", CallID: "3", Text: big},
+	}
+	if got := trim(msgs, 10_000); &got[0] != &msgs[0] {
+		t.Fatal("a conversation that fits is copied")
+	}
+	got := trim(msgs, 3200)
+	if got[3].Text != trimmed || got[5].Text == trimmed || got[7].Text == trimmed {
+		t.Fatalf("want only the oldest output trimmed, got %q %q %q", got[3].Text[:10], got[5].Text[:10], got[7].Text[:10])
+	}
+	got = trim(msgs, 100)
+	if got[1].Text != big || got[5].Text != trimmed || got[7].Text != big {
+		t.Fatal("the person's message and the last turn's output stay word for word")
+	}
+	if msgs[3].Text != big {
+		t.Fatal("trim changed the conversation it was given")
 	}
 }

@@ -100,8 +100,7 @@ var migrations = []string{
 		search tsvector generated always as (setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('simple', body), 'B')) stored);
 	create index context_entries_search on context_entries using gin (search);
 	create index context_entries_readers on context_entries using gin (readers)`,
-	// The owner is the account's id; an entry from before has none, so its
-	// readers still read it and nobody changes it.
+	// The owner is the account's id.
 	`alter table context_entries add column owner_id text not null default '';
 	alter table context_entries alter column owner_id drop default;
 	alter table context_entries add constraint context_entries_owner_id_check check (owner_id <> '') not valid`,
@@ -131,6 +130,8 @@ var migrations = []string{
 		data bytea not null,
 		at timestamptz not null default now());
 	create index attachments_task on attachments (task)`,
+	// The day to look at an entry again (E-225).
+	`alter table context_entries add column review_by date`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two

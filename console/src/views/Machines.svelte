@@ -64,7 +64,7 @@
   }
 
   // A machine away for good: the cell moves its apps off it and restores
-  // from the last backup what was on it alone (E-216). Irreversible for
+  // from the last backup what was on it alone (E-229). Irreversible for
   // what no backup holds, so it asks first.
   let confirming = $state("");
   let goneError = $state("");

@@ -295,7 +295,7 @@ metadata:
   name: cell-mailboxes
   namespace: cell-system
 ---
-# The machines an admin declared gone (E-216): the API adds one, the operator
+# The machines an admin declared gone (E-229): the API adds one, the operator
 # moves its apps off it and takes it out again. Ships without data.
 apiVersion: v1
 kind: ConfigMap
@@ -418,7 +418,8 @@ spec:
         app.kubernetes.io/name: cell-api
     spec:
       serviceAccountName: cell-api
-      # The platform image is built on the first machine, for its architecture.
+      # On the first machine (E-61): an image imported from an archive is there
+      # only, for its architecture.
       nodeSelector:
         node-role.kubernetes.io/control-plane: "true"
       containers:

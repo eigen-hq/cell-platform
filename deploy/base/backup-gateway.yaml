@@ -1,10 +1,10 @@
 # The backup gateway (E-47): the only holder of the backup target's
 # credentials. Apps reach it over S3 with a key of their own; its auth proxy
 # turns that key into a backend rooted at <root>/apps/<app> of the target,
-# so an app sees and writes only its own backups. The target is any rclone
-# remote, named "target" in the rclone.conf of Secret backup-target. An
-# SFTP target also has its host keys and maybe a private key there, which
-# the conf reads from /ssh (E-121).
+# so an app sees and writes only its own backups. The target is an S3,
+# SFTP, WebDAV or SMB remote, named "target" in the rclone.conf of Secret
+# backup-target. An SFTP target also has its host keys and maybe a private
+# key there, which the conf reads from /ssh (E-121).
 # An app's database archive is encrypted here, before it leaves the cell
 # (E-67); restic encrypts the volumes itself.
 apiVersion: v1
@@ -67,9 +67,6 @@ spec:
       labels:
         app.kubernetes.io/name: backup-gateway
     spec:
-      # A path target lives on the first machine.
-      nodeSelector:
-        node-role.kubernetes.io/control-plane: "true"
       containers:
         - name: rclone
           image: rclone/rclone:${RCLONE_VERSION}
@@ -86,7 +83,6 @@ spec:
             - {name: target, mountPath: /target, readOnly: true}
             - {name: ssh, mountPath: /ssh, readOnly: true}
             - {name: proxy, mountPath: /proxy, readOnly: true}
-            - {name: local, mountPath: /backup}
           resources:
             requests: {cpu: 20m, memory: 64Mi}
             limits: {memory: 512Mi}
@@ -111,8 +107,6 @@ spec:
               - {key: privateKey, path: key}
         - name: proxy
           configMap: {name: backup-gateway, defaultMode: 0555}
-        - name: local
-          ${BACKUP_LOCAL_VOLUME}
 ---
 apiVersion: v1
 kind: Service

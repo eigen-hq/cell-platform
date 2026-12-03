@@ -63,7 +63,7 @@ type nodeView struct {
 	Version string    `json:"version"`
 	Joined  time.Time `json:"joined"`
 	// Gone: an admin declared the machine gone; the operator moves its apps
-	// off it (E-216).
+	// off it (E-229).
 	Gone bool `json:"gone,omitempty"`
 }
 
@@ -234,7 +234,7 @@ func number(v any) int64 {
 const goneAfter = 30 * time.Minute
 
 // declareGone takes an admin's word that a machine is dead and will not come
-// back (E-216). The operator then moves its apps to the other machines and
+// back (E-229). The operator then moves its apps to the other machines and
 // restores from the last backup what was on it alone; what no backup holds
 // starts empty. Declaring it again retries a move that failed.
 func (s *Server) declareGone(w http.ResponseWriter, r *http.Request, c *Caller) error {

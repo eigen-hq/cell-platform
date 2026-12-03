@@ -60,6 +60,9 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [list]
+  - apiGroups: [traefik.io]
+    resources: [ingressroutetcps]
+    verbs: [list]
   # Cell health (E-212): what runs on each machine, the platform's
   # workloads, storage and certificates, read once a minute.
   - apiGroups: [""]
@@ -74,7 +77,7 @@ rules:
   - apiGroups: [snapshot.storage.k8s.io]
     resources: [volumesnapshotclasses]
     verbs: [list]
-  # Replicas: which volumes a machine declared gone took with it (E-216).
+  # Replicas: which volumes a machine declared gone took with it (E-229).
   - apiGroups: [longhorn.io]
     resources: [volumes, replicas]
     verbs: [list]
@@ -149,7 +152,7 @@ rules:
     resources: [helmrepositories, ocirepositories]
     verbs: [get, list, create, update, patch, delete]
   - apiGroups: [traefik.io]
-    resources: [middlewares]
+    resources: [middlewares, ingressroutetcps]
     verbs: [get, list, create, update, patch, delete]
   - apiGroups: [cert-manager.io]
     resources: [certificates]
@@ -467,7 +470,8 @@ spec:
         app.kubernetes.io/name: cell-operator
     spec:
       serviceAccountName: cell-operator
-      # The platform image is built on the first machine, for its architecture.
+      # On the first machine (E-61): an image imported from an archive is there
+      # only, for its architecture.
       nodeSelector:
         node-role.kubernetes.io/control-plane: "true"
       containers:

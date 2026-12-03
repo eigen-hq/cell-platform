@@ -138,6 +138,26 @@ func TestAgentRoster(t *testing.T) {
 	if code, _ := h.do("PATCH", "/v0/agents/ops", "viewer", map[string]any{"paused": true}); code != 403 {
 		t.Errorf("viewer pauses: %d", code)
 	}
+	// An admin takes kinds and tools away; they hold whatever its Kinds
+	// and Tools say (E-224).
+	if code, _ := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"withoutTools": []string{"installApp"}}); code != 400 {
+		t.Errorf("without a version: %d", code)
+	}
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "packer"}, &a); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"withoutTools": []string{"installApp"}, "withoutKinds": []string{"package"}, "version": a.ResourceVersion}); code != 200 || nth(field(body, "withoutTools"), 0) != "installApp" || !slices.Contains(field(body, "allTools").([]any), any("installApp")) {
+		t.Errorf("take away: %d %v", code, body)
+	}
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "packer"}, &a); err != nil || a.Spec.MayCall("installApp") || !a.Spec.MayCall("getApp") || a.Spec.Takes("package", "notes") {
+		t.Errorf("taken away: %v %+v", err, a.Spec)
+	}
+	if code, _ := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"withoutTools": []string{}, "version": "1"}); code != 409 {
+		t.Errorf("stale version: %d", code)
+	}
+	if code, _ := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"withoutTools": []string{"deleteEverything"}, "version": a.ResourceVersion}); code != 400 {
+		t.Errorf("unknown tool: %d", code)
+	}
 }
 
 // A cell's first provider is no switch: an agent's model set before it

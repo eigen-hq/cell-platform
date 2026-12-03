@@ -267,7 +267,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	switch rs.Status.Step {
 	case stepLookup:
-		// A move (E-216) first records what the app lost with the machine;
+		// A move (E-229) first records what the app lost with the machine;
 		// an app that lost nothing there keeps running as it is.
 		if move && len(rs.Status.Lost) == 0 && !rs.Status.LostDatabase {
 			lost, err := r.recordLost(ctx, &rs, ns)
@@ -374,7 +374,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if !stopped {
 			// A job or pod of the app that needs a volume lost with a
 			// machine declared gone never ends: the restore gives way to
-			// the app's move before it touched data (E-216).
+			// the app's move before it touched data (E-229).
 			if !move {
 				gone, machine, err := goneClaims(ctx, apiReader(r.Reader, r), ns, nil)
 				if err != nil {
@@ -450,7 +450,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 						rs.Spec.Machine + " gone again")
 				}
 				// A volume lost with a machine declared gone never mounts:
-				// the restore gives way to the app's move (E-216).
+				// the restore gives way to the app's move (E-229).
 				if !move {
 					gone, machine, err := goneClaims(ctx, apiReader(r.Reader, r), ns, claims)
 					if err == nil && len(gone) > 0 {
@@ -520,7 +520,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				if app.Status.PausedBy != "" || app.Status.WorkloadGeneration < app.Generation {
 					// The app may wait for a volume (its database) lost with
 					// another machine declared gone: the move off that one
-					// needs the app and goes on from here (E-216).
+					// needs the app and goes on from here (E-229).
 					if move {
 						gone, machine, err := goneClaims(ctx, apiReader(r.Reader, r), ns, nil)
 						if err != nil {

@@ -275,6 +275,9 @@ type taskView struct {
 	// Answer is the answer in parts, when the agent gave one (E-100).
 	Answer *answerView `json:"answer"`
 	Reply  *replyView  `json:"reply"`
+	// Queued are people's messages the agent reads before its next model
+	// call (E-218), oldest first.
+	Queued []replyView `json:"queued"`
 	// Proposal is a setting the agent proposed, for a person to approve
 	// (E-202).
 	Proposal *proposalView `json:"proposal"`
@@ -317,6 +320,10 @@ func viewTask(t *cellv1.Task) taskView {
 	if r := t.Status.Reply; r != nil {
 		v.Reply = &replyView{By: r.By, At: r.At.Time, Text: r.Text, Change: r.Change, Attachments: r.Attachments}
 	}
+	v.Queued = []replyView{}
+	for _, r := range t.Status.Queued {
+		v.Queued = append(v.Queued, replyView{By: r.By, At: r.At.Time, Text: r.Text, Attachments: r.Attachments})
+	}
 	if st := t.Status.Stopped; st != nil {
 		v.Stopped = &stopView{By: st.By, At: st.At.Time}
 	}
@@ -328,11 +335,12 @@ func viewTask(t *cellv1.Task) taskView {
 
 // taskFor is task as caller sees it: an agent that does not hold it gets
 // neither its reply nor its proposal, which may carry the arguments and
-// the answer of a tool that agent may not call (E-203).
+// the answer of a tool that agent may not call (E-203), nor its answer,
+// which may quote what its requester alone reads (E-227).
 func taskFor(ctx context.Context, c *Caller, t *cellv1.Task) taskView {
 	v := viewTask(t)
 	if agentOf(ctx) != nil && t.Status.Assignee != c.Username {
-		v.Reply, v.Proposal = nil, nil
+		v.Reply, v.Proposal, v.Queued, v.Result, v.Answer = nil, nil, []replyView{}, "", nil
 	}
 	return v
 }
@@ -471,7 +479,7 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 		prefix = req.Kind + "-"
 	}
 	t := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix},
-		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Agent: agent, Effort: req.Effort, Attachments: files}}
+		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}, Agent: agent, Effort: req.Effort, Attachments: files}}
 	if p := req.parent; p != nil {
 		t.Spec.Requester, t.Spec.Parent = p.Requester, p.Name
 		t.Spec.Ancestors = append(slices.Clone(p.Ancestors), agentOf(ctx).Name)
@@ -519,7 +527,7 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	case resume && r.URL.Query().Get("resume") != strconv.Itoa(int(t.Status.Attempts)):
 		return errorf(http.StatusConflict, "task %s was taken up again by another process of its agent", t.Name)
 	case resume && t.Status.From == nil:
-		return errorf(http.StatusConflict, "task %s ran before the platform kept where its run starts", t.Name)
+		return errorf(http.StatusConflict, "task %s has no transcript to go on from", t.Name)
 	case resume && t.Status.Attempts >= maxResumes:
 		return errorf(http.StatusConflict, "task %s was taken up again %d times already", t.Name, t.Status.Attempts)
 	case !resume && t.Status.Phase != "" && t.Status.Phase != cellv1.RunPending:
@@ -562,12 +570,11 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	} else {
 		t.Status.Phase, t.Status.Assignee, t.Status.StartedAt = cellv1.RunRunning, c.Username, &now
 		// The run starts where the transcript ends. It goes on after a
-		// restart only with a database and an agent that keys its calls:
-		// one from before, while a cell updates, does not.
+		// restart only with a database.
 		// Attempts go on counting: a follow-up keeps fencing a process of
 		// an earlier run, and the limit holds for the task's life.
 		t.Status.From = nil
-		if s.Transcripts != nil && r.URL.Query().Get("resumable") == "true" {
+		if s.Transcripts != nil {
 			key, err := transcriptOf(t)
 			if err != nil {
 				return err
@@ -681,6 +688,20 @@ func (s *Server) finishTask(w http.ResponseWriter, r *http.Request, c *Caller) e
 		}
 		if req.Waiting {
 			t.Status.Phase = cellv1.RunWaitingForInput
+		}
+		// Messages sent while it worked start the next run (E-218), when
+		// the task may go on; otherwise they go with the run.
+		if len(t.Status.Queued) > 0 {
+			why, err := cell.CannotGoOn(r.Context(), s.Kube, t)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				t.Status.Queued = nil
+			} else {
+				t.Status.GoOn(nil)
+				t.Status.Proposal = nil
+			}
 		}
 		err = s.Kube.Status().Update(r.Context(), t)
 		if apierrors.IsInvalid(err) {
@@ -796,6 +817,15 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		if err := long(fmt.Sprintf("option %d's why", i+1), o.Why, 1000); err != nil {
 			return err
 		}
+		if err := long(fmt.Sprintf("option %d's effort", i+1), o.Effort, 200); err != nil {
+			return err
+		}
+		if err := long(fmt.Sprintf("option %d's done", i+1), o.Done, 300); err != nil {
+			return err
+		}
+		if o.Risk != "" && o.Risk != "low" && o.Risk != "medium" && o.Risk != "high" {
+			return bad("option %d's risk is low, medium or high", i+1)
+		}
 		if o.Recommended {
 			recommended++
 		}
@@ -898,6 +928,15 @@ func render(a *cellv1.TaskAnswer) string {
 		}
 		if o.Change != "" {
 			b.WriteString(" Change: " + o.Change)
+		}
+		if o.Risk != "" {
+			b.WriteString(" Risk: " + o.Risk + ".")
+		}
+		if o.Effort != "" {
+			b.WriteString(" Effort: " + o.Effort)
+		}
+		if o.Done != "" {
+			b.WriteString(" Done when: " + o.Done)
 		}
 	}
 	if rc := a.Receipt; rc != nil {
@@ -1022,12 +1061,24 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 				return err
 			}
 		}
+		// A person's message while the agent works waits for its next model
+		// call (E-218); a proposal is rejected, and an agent answers, only
+		// once the agent has asked.
+		queue := false
 		switch t.Status.Phase {
 		case cellv1.RunSucceeded, cellv1.RunFailed, cellv1.RunWaitingForInput:
+		case cellv1.RunRunning, cellv1.RunPending, "":
+			if c.Role == RoleAgent || check != nil {
+				return errorf(http.StatusConflict, "task %s is %s: reply when the agent has answered or asked", t.Name, viewTask(t).Phase)
+			}
+			if len(t.Status.Queued) >= cellv1.MaxQueued {
+				return errorf(http.StatusConflict, "%d messages wait for the agent of task %s already: send more when it has read them", cellv1.MaxQueued, t.Name)
+			}
+			queue = true
 		default:
 			return errorf(http.StatusConflict, "task %s is %s: reply when the agent has answered or asked", t.Name, viewTask(t).Phase)
 		}
-		if why, err := cell.CannotGoOn(ctx, s.Kube, t); err != nil || why != "" {
+		if why, err := cell.CannotGoOn(ctx, s.Kube, t); !queue && (err != nil || why != "") {
 			if err != nil {
 				return err
 			}
@@ -1041,7 +1092,7 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 		if err != nil {
 			return err
 		}
-		if len(items) == 0 {
+		if len(items) == 0 && !queue {
 			return errorf(http.StatusConflict, "task %s has no transcript to go on from: start a new task", t.Name)
 		}
 		files, err := s.files(ctx, c, key, ids)
@@ -1050,7 +1101,7 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 		}
 		// A sent call whose answer the agent did not hear of gets it now,
 		// ahead of the reply that ends its proposal (E-203).
-		if p := t.Status.Proposal; p != nil && p.Sent != nil && p.Outcome != "" && c.Role != RoleAgent {
+		if p := t.Status.Proposal; !queue && p != nil && p.Sent != nil && p.Outcome != "" && c.Role != RoleAgent {
 			if err := s.callResult(ctx, t, fmt.Sprintf("approved-%d", p.Step), p, p.Outcome); err != nil {
 				return err
 			}
@@ -1070,10 +1121,12 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 				return errorf(http.StatusConflict, "a file of the reply went to another task: send it again")
 			}
 		}
-		now := metav1.NewTime(s.now())
-		t.Status.EndRun()
-		t.Status.Phase, t.Status.FinishedAt, t.Status.Stopped = cellv1.RunPending, nil, nil
-		t.Status.Reply = &cellv1.TaskReply{By: c.Username, At: now, Text: text, Attachments: files}
+		r := cellv1.TaskReply{By: c.Username, At: metav1.NewTime(s.now()), Text: text, Attachments: files}
+		if queue {
+			t.Status.Queued = append(t.Status.Queued, r)
+			return s.Kube.Status().Update(ctx, t)
+		}
+		t.Status.GoOn(&r)
 		// A person's reply answers a proposal: it is approved, or it is not
 		// (E-202). A parent agent's answer leaves it to a person.
 		if c.Role != RoleAgent {
@@ -1172,6 +1225,8 @@ func (s *Server) stopOne(ctx context.Context, c *Caller, name string, check func
 		t.Status.Phase, t.Status.FinishedAt, t.Status.Answer = cellv1.RunFailed, &now, nil
 		t.Status.Result = "Stopped by " + c.Username + "."
 		t.Status.Stopped = &cellv1.TaskStop{By: c.Username, At: now}
+		// What people sent while it ran is stopped with it (E-218).
+		t.Status.Queued = nil
 		return s.Kube.Status().Update(ctx, t)
 	})
 	return t, err

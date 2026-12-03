@@ -35,6 +35,9 @@ type ContextEntry struct {
 	Names     map[string]string `json:"names,omitempty"`
 	CreatedAt time.Time         `json:"createdAt"`
 	UpdatedAt time.Time         `json:"updatedAt"`
+	// ReviewBy is the day, as 2006-01-02, its owner looks at it again;
+	// empty for none (E-225).
+	ReviewBy string `json:"reviewBy,omitempty"`
 	// Snippet is where the body matched a search, as plain text.
 	Snippet string `json:"snippet,omitempty"`
 }
@@ -68,11 +71,11 @@ var ErrNoEntry = errors.New("no such entry")
 // ErrStaleEntry is a change to an entry that changed since it was read.
 var ErrStaleEntry = errors.New("the entry changed since it was read")
 
-const entryCols = "id, title, body, ref, app, owner, owner_id, readers, created_at, updated_at"
+const entryCols = "id, title, body, ref, app, owner, owner_id, readers, created_at, updated_at, coalesce(to_char(review_by, 'YYYY-MM-DD'), '')"
 
 func scanEntry(row pgx.CollectableRow) (ContextEntry, error) {
 	var e ContextEntry
-	err := row.Scan(&e.ID, &e.Title, &e.Body, &e.Ref, &e.App, &e.Owner, &e.OwnerID, &e.Readers, &e.CreatedAt, &e.UpdatedAt, &e.Snippet)
+	err := row.Scan(&e.ID, &e.Title, &e.Body, &e.Ref, &e.App, &e.Owner, &e.OwnerID, &e.Readers, &e.CreatedAt, &e.UpdatedAt, &e.ReviewBy, &e.Snippet)
 	return e, err
 }
 
@@ -108,8 +111,8 @@ func (d *DB) AddContextEntry(ctx context.Context, e ContextEntry) (ContextEntry,
 	if err := d.migrate(ctx); err != nil {
 		return ContextEntry{}, err
 	}
-	rows, err := d.pool.Query(ctx, `insert into context_entries (title, body, ref, app, owner, owner_id, readers)
-		values ($1, $2, $3, $4, $5, $6, $7) returning `+entryCols+", ''", e.Title, e.Body, e.Ref, e.App, e.Owner, e.OwnerID, e.Readers)
+	rows, err := d.pool.Query(ctx, `insert into context_entries (title, body, ref, app, owner, owner_id, readers, review_by)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8, '')::date) returning `+entryCols+", ''", e.Title, e.Body, e.Ref, e.App, e.Owner, e.OwnerID, e.Readers, e.ReviewBy)
 	if err != nil {
 		return ContextEntry{}, err
 	}
@@ -122,12 +125,12 @@ func (d *DB) UpdateContextEntry(ctx context.Context, e ContextEntry) (ContextEnt
 	if err := d.migrate(ctx); err != nil {
 		return ContextEntry{}, err
 	}
-	rows, err := d.pool.Query(ctx, `update context_entries set title = $3, body = $4, ref = $5, app = $6, readers = $7, owner = $8,
+	rows, err := d.pool.Query(ctx, `update context_entries set title = $3, body = $4, ref = $5, app = $6, readers = $7, owner = $8, review_by = nullif($11, '')::date,
 		-- The version moves on, also when the clock repeats or goes back.
 		updated_at = greatest(now(), updated_at + interval '1 microsecond')
 		-- pgx sends microseconds: a finer version ($10 false) is none the database gave.
 		where id = $1 and owner_id = $2 and updated_at = $9 and $10 returning `+entryCols+", ''",
-		e.ID, e.OwnerID, e.Title, e.Body, e.Ref, e.App, e.Readers, e.Owner, e.UpdatedAt, e.UpdatedAt.Nanosecond()%1000 == 0)
+		e.ID, e.OwnerID, e.Title, e.Body, e.Ref, e.App, e.Readers, e.Owner, e.UpdatedAt, e.UpdatedAt.Nanosecond()%1000 == 0, e.ReviewBy)
 	if err != nil {
 		return ContextEntry{}, err
 	}

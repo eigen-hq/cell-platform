@@ -56,6 +56,34 @@ type mcpServerView struct {
 	Credential bool `json:"credential"`
 	// Version changes with each change; a change names the one it read.
 	Version string `json:"version"`
+	// LastCall is how the API's last request of the server went; nil
+	// until one since the API started.
+	LastCall *mcpLastCall `json:"lastCall,omitempty"`
+}
+
+// mcpLastCall is how the last request of a server went: a tool that
+// answers with an error, or a JSON-RPC error answer, counts as working: the
+// server answered.
+type mcpLastCall struct {
+	OK    bool      `json:"ok"`
+	At    time.Time `json:"at"`
+	Error string    `json:"error,omitempty"`
+}
+
+// call makes one request of an outside MCP server and keeps how it went
+// for the server's dot (E-223), by save: a changed server starts unknown.
+// ponytail: in memory, gone at a restart and
+// per replica; a status on the resource when that matters.
+func (s *Server) call(ctx context.Context, m *cellv1.MCPServer, c remoteCred, method string, params map[string]any) (json.RawMessage, error) {
+	res, err := mcpCall(ctx, m, c, method, params)
+	if ctx.Err() == nil { // the caller left: says nothing of the server
+		last := mcpLastCall{OK: err == nil || errors.As(err, new(mcpAnswered)), At: time.Now().UTC()}
+		if !last.OK {
+			last.Error = err.Error()
+		}
+		s.mcpLast.Store(m.Spec.Endpoint, last)
+	}
+	return res, err
 }
 
 func mcpView(m *cellv1.MCPServer, creds map[string]remoteCred) mcpServerView {
@@ -92,6 +120,10 @@ func (s *Server) listMCPServers(w http.ResponseWriter, r *http.Request, _ *Calle
 	for i := range list.Items {
 		if m := &list.Items[i]; allowed(r.Context(), m.Spec.Allows) {
 			v := mcpView(m, creds)
+			if last, ok := s.mcpLast.Load(m.Spec.Endpoint); ok {
+				l := last.(mcpLastCall)
+				v.LastCall = &l
+			}
 			if a != nil {
 				v.URL, v.Version = "", "" // an endpoint may carry a key: agents call by name
 			}
@@ -219,7 +251,7 @@ func (s *Server) listMCPTools(w http.ResponseWriter, r *http.Request, _ *Caller)
 	if err != nil {
 		return err
 	}
-	res, err := mcpCall(r.Context(), m, c, "tools/list", map[string]any{})
+	res, err := s.call(r.Context(), m, c, "tools/list", map[string]any{})
 	if err != nil {
 		return err
 	}
@@ -282,7 +314,7 @@ func (s *Server) callMCPTool(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if want, ok := r.Context().Value(mcpEndpointKey{}).(string); ok && m.Spec.Endpoint != want {
 		return errorf(http.StatusConflict, "MCP server %s was saved again after the agent proposed the call: reject it, and the agent may propose it again", m.Name)
 	}
-	res, err := mcpCall(r.Context(), m, c, "tools/call", map[string]any{"name": tool, "arguments": body.Arguments})
+	res, err := s.call(r.Context(), m, c, "tools/call", map[string]any{"name": tool, "arguments": body.Arguments})
 	if err != nil {
 		return err
 	}
@@ -601,8 +633,19 @@ func mcpHeaderValue(v string) string {
 // mcpRefused names the server's error code, not its text: the text may
 // echo the endpoint, which may carry a key.
 func mcpRefused(m *cellv1.MCPServer, e *rpcError) error {
-	return errorf(http.StatusBadGateway, "MCP server %s refused: error %d", m.Name, e.Code)
+	err := errorf(http.StatusBadGateway, "MCP server %s refused: error %d", m.Name, e.Code)
+	if e.Code < 0 { // a JSON-RPC error, not an HTTP status
+		return mcpAnswered{err}
+	}
+	return err
 }
+
+// mcpAnswered is a JSON-RPC error answer, such as for an unknown tool or a
+// wrong argument: the server works, the request did not.
+type mcpAnswered struct{ err *Error }
+
+func (e mcpAnswered) Error() string { return e.err.Error() }
+func (e mcpAnswered) Unwrap() error { return e.err }
 
 // mcpIDs numbers the requests, so no ID comes twice in a session.
 var mcpIDs atomic.Int64

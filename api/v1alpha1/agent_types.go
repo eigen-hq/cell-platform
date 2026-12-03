@@ -62,18 +62,28 @@ type AgentSpec struct {
 	// +kubebuilder:validation:items:Enum=update;restart
 	// +listType=set
 	AskFirst []string `json:"askFirst,omitempty"`
+	// WithoutKinds are kinds an admin took from the agent: it takes no task
+	// of them, whatever Kinds says. A release's manifest never sets them, so
+	// they outlast each release (E-224).
+	// +kubebuilder:validation:items:Enum=diagnose;package;ask
+	// +listType=set
+	WithoutKinds []string `json:"withoutKinds,omitempty"`
+	// WithoutTools are tools an admin took from the agent (E-224).
+	// +kubebuilder:validation:items:Pattern=`^[a-zA-Z]+$`
+	// +listType=set
+	WithoutTools []string `json:"withoutTools,omitempty"`
 }
 
 // Takes tells whether the agent takes a task of this kind about app (""
 // for the whole cell).
 func (s AgentSpec) Takes(kind, app string) bool {
-	return slices.Contains(s.Kinds, kind) && (slices.Contains(s.Apps, "*") || app != "" && slices.Contains(s.Apps, app))
+	return slices.Contains(s.Kinds, kind) && !slices.Contains(s.WithoutKinds, kind) && (slices.Contains(s.Apps, "*") || app != "" && slices.Contains(s.Apps, app))
 }
 
 // MayCall tells whether the agent may call the operation; "" is an
 // operation no agent may call.
 func (s AgentSpec) MayCall(operationID string) bool {
-	return operationID != "" && (slices.Contains(s.Tools, "*") || slices.Contains(s.Tools, operationID))
+	return operationID != "" && !slices.Contains(s.WithoutTools, operationID) && (slices.Contains(s.Tools, "*") || slices.Contains(s.Tools, operationID))
 }
 
 // +kubebuilder:object:root=true

@@ -589,7 +589,7 @@ func TestRestoreRetriesFailedMove(t *testing.T) {
 	}
 }
 
-// A move ends the hold of a failed move off its machine (E-216); one that
+// A move ends the hold of a failed move off its machine (E-229); one that
 // lost nothing, or a move off another machine, ends no hold, and none ends
 // the hold of a restore that failed halfway.
 func TestMoveEndsOnlyItsHold(t *testing.T) {

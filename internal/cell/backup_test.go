@@ -64,15 +64,6 @@ func TestDescribeBackupTarget(t *testing.T) {
 	if none := DescribeBackupTarget(data("rclone.conf", "", "root", "", "prefix", "cell.example")); !reflect.DeepEqual(none, BackupTarget{Prefix: "cell.example"}) {
 		t.Errorf("none: %+v", none)
 	}
-	local := DescribeBackupTarget(data("rclone.conf", "[target]\ntype = local\n", "root", "/backup/cell.example",
-		"localVolume", `hostPath: {path: "/mnt/nas", type: DirectoryOrCreate}`))
-	if local.Kind != "local" || local.Where != "/mnt/nas/cell.example on the first machine" {
-		t.Errorf("local: %+v", local)
-	}
-	other := DescribeBackupTarget(data("rclone.conf", "[other]\ntype = s3\n# type = s3\n[target]\ntype = ftp\nhost = nas\npass = x\n", "root", "backups/cell.example"))
-	if other.Kind != "other" || other.Where != "ftp remote, backups/cell.example" || other.Endpoint != "" {
-		t.Errorf("other: %+v", other)
-	}
 
 	key := testHostKey(t)
 	sftp := TargetRequest{Type: TargetSFTP, Host: "u1.your-storagebox.de", Port: 23, User: "u1", Password: "pw secret"}

@@ -176,6 +176,7 @@ type appView struct {
 	LastBackup     *lastBackup         `json:"lastBackup"`
 	Conditions     []condition         `json:"conditions"`
 	Ports          []cellv1.PortStatus `json:"ports"`
+	Hosts          []cellv1.HostStatus `json:"hosts"`
 	Spec           json.RawMessage     `json:"spec"`
 }
 
@@ -187,11 +188,12 @@ type lastBackup struct {
 func viewApp(a *cellv1.App) (appView, error) {
 	v := appView{Name: a.Name, UID: string(a.UID), Title: a.Spec.Title, Version: a.Spec.Version, RunningVersion: a.Status.Version,
 		Phase: string(a.Status.Phase), URL: a.Status.URL, Groups: a.Spec.Access.Groups, Conditions: []condition{},
-		Ports: []cellv1.PortStatus{}}
-	// Port states follow names: until the operator has seen this spec, a
-	// changed port number would show the old one's state.
+		Ports: []cellv1.PortStatus{}, Hosts: []cellv1.HostStatus{}}
+	// Port and host states follow names: until the operator has seen this
+	// spec, a changed one would show the old one's state.
 	if a.Status.ObservedGeneration == a.Generation {
 		v.Ports = append(v.Ports, a.Status.Ports...)
+		v.Hosts = append(v.Hosts, a.Status.Hosts...)
 	}
 	if v.Groups == nil {
 		v.Groups = []string{}
@@ -643,7 +645,7 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if len(spec.Needs.Credentials) > 0 {
 		return errorf(http.StatusBadRequest, "needs.credentials: people enter them on a deploy (POST /v0/deploys)")
 	}
-	if err := s.subdomainFree(r.Context(), spec.Access.Subdomain, name); err != nil {
+	if err := s.subdomainFree(r.Context(), name, spec.Access.Subdomains()...); err != nil {
 		return err
 	}
 	// The cluster checks the app against its schema and rules without
@@ -676,16 +678,22 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 		Patch: &apiextensionsv1.JSON{Raw: raw}, Checks: req.Checks})
 }
 
-// subdomainFree refuses a subdomain another app serves. The operator
-// enforces the same for changes approved side by side.
-func (s *Server) subdomainFree(ctx context.Context, subdomain, app string) error {
+// subdomainFree refuses a subdomain another app serves, as its own or as an
+// extra host (E-228). The deploy controller checks a deploy's manifest the
+// same way, and the operator enforces it for changes approved side by side.
+func (s *Server) subdomainFree(ctx context.Context, app string, subs ...string) error {
 	var apps cellv1.AppList
 	if err := s.Kube.List(ctx, &apps); err != nil {
 		return err
 	}
 	for _, a := range apps.Items {
-		if a.Name != app && a.Spec.Access.Subdomain == subdomain {
-			return errorf(http.StatusConflict, "subdomain %s is taken by app %s", subdomain, a.Name)
+		if a.Name == app {
+			continue
+		}
+		for _, sub := range a.Spec.Access.Subdomains() {
+			if slices.Contains(subs, sub) {
+				return errorf(http.StatusConflict, "subdomain %s is taken by app %s", sub, a.Name)
+			}
 		}
 	}
 	return nil
@@ -749,8 +757,8 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 	} else if err != nil {
 		return err
 	}
-	if spec.Access.Subdomain != app.Spec.Access.Subdomain {
-		if err := s.subdomainFree(r.Context(), spec.Access.Subdomain, app.Name); err != nil {
+	if subs := spec.Access.Subdomains(); !slices.Equal(subs, app.Spec.Access.Subdomains()) {
+		if err := s.subdomainFree(r.Context(), app.Name, subs...); err != nil {
 			return err
 		}
 	}
@@ -1259,7 +1267,8 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 			return true
 		}
 		// The app as the operator will make it, merged and read as it does.
-		// A port it opens reaches past the departments: an admin decides.
+		// A port or host it opens reaches past the departments: an admin
+		// decides.
 		spec, err := checkPatch(a, cr.Spec.Patch.Raw)
 		return err == nil && within(spec.Access.Groups) && !cellv1.OpensPorts(a.Name, a.Spec.Access, spec.Access)
 	}, scope, nil
@@ -1338,4 +1347,52 @@ func (s *Server) rejectChange(w http.ResponseWriter, r *http.Request, c *Caller)
 		return errorf(http.StatusBadRequest, "the reason has %d characters, at most %d", n, maxRejectReason)
 	}
 	return s.decide(w, r, c, "Rejected", reason)
+}
+
+// undoChange puts back the manifest a finished update replaced (E-221): a
+// new update like any other, with a backup first and a rollback on
+// failure, approved by the admin who asks. Only while the app is as that
+// update left it, so no later change is lost.
+func (s *Server) undoChange(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	cr, err := s.change(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	if cr.Spec.Action != "update" || cr.Status.Phase != cellv1.RunSucceeded || cr.Status.PreviousSpec == nil || cr.Status.AppliedGeneration == 0 {
+		return errorf(http.StatusConflict, "change %s is no update that went through: nothing to undo", cr.Name)
+	}
+	app, err := s.app(r.Context(), cr.Spec.App)
+	if err != nil {
+		return err
+	}
+	if app.Generation != cr.Status.AppliedGeneration || cr.Status.AppUID != "" && cr.Status.AppUID != string(app.UID) {
+		return errorf(http.StatusConflict, "app %s changed after change %s: undo the later changes first, newest first", app.Name, cr.Name)
+	}
+	cur, err := json.Marshal(app.Spec)
+	if err != nil {
+		return err
+	}
+	prev := cr.Status.PreviousSpec.Raw
+	patch, err := jsonpatch.CreateMergePatch(cur, prev)
+	if err != nil {
+		return err
+	}
+	spec := cellv1.ChangeRequestSpec{App: app.Name, Action: "update", Reason: "Undo of " + cr.Name, Risk: patchRisk(patch),
+		Patch:     &apiextensionsv1.JSON{Raw: patch},
+		Requester: cellv1.Requester{Kind: "Human", Name: c.Username},
+		Approval:  cellv1.Approval{Required: true, Decision: "Approved", By: c.Username, At: &metav1.Time{Time: s.now()}}}
+	// A merge patch removes what it sets to null: one the old manifest
+	// held is written whole.
+	if got, err := jsonpatch.MergePatch(cur, patch); err != nil || !jsonpatch.Equal(got, prev) {
+		spec.Replace = &apiextensionsv1.JSON{Raw: prev}
+	}
+	undo := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-update-",
+		Annotations: map[string]string{cellv1.AnnotationAppGeneration: strconv.FormatInt(app.Generation, 10), cellv1.AnnotationAppUID: string(app.UID)}}, Spec: spec}
+	affects(r.Context(), "app/"+app.Name)
+	if err := s.Kube.Create(r.Context(), undo); err != nil {
+		return err
+	}
+	affects(r.Context(), "change/"+undo.Name)
+	writeJSON(w, http.StatusAccepted, viewChange(undo))
+	return nil
 }

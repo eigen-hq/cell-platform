@@ -5,6 +5,9 @@ import type { components } from "../src/lib/api/schema";
 
 type S = components["schemas"];
 
+// The x-agent operations of api/openapi.yaml, as GET /v0/agents spells out "*".
+const agentTools = "appEvents appLogs appUsage askAgent callAppTool callMCPTool cellHealth createNote deleteNote getAgentTask getApp getBackupTarget getCatalogEntry getChange getContextEntry getDeploy getModels getRemoteTask installApp listApps listAppTools listBackups listCatalog listChanges listDeployFiles listMCPServers listMCPTools listNodes listPods listRemoteAgents nodeUsage removeApp restartApp restoreApp searchContext sendRemoteMessage setBackupTarget setDeployManifest setMail setModels updateApp updateNote".split(" ");
+
 export type Cell = {
   apps: S["App"][];
   catalog: S["CatalogEntry"][];
@@ -56,6 +59,8 @@ const rota = new TextEncoder().encode("Week 49: Dana (backup: Sam)\nWeek 50: Sam
 /** The cell as it stands at `now`, for the domain the console was opened on. */
 export function cell(now: number, domain: string): Cell {
   const at = (ago: number) => new Date(now - ago).toISOString();
+  // A day from today, as a review-by date.
+  const day = (n: number) => new Date(now + n * DAY).toISOString().slice(0, 10);
   const ready: S["Condition"][] = [{ type: "Ready", status: "True", reason: "Healthy" }];
 
   const app = (name: string, title: string, version: string, source: object, groups: string[] = [], more: Partial<S["App"]> = {}): S["App"] => ({
@@ -70,6 +75,7 @@ export function cell(now: number, domain: string): Cell {
     lastBackup: { name: `${name}-nightly-0`, at: at(5 * HOUR) },
     conditions: ready,
     ports: [],
+    hosts: [],
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
     ...more,
   });
@@ -95,7 +101,14 @@ export function cell(now: number, domain: string): Cell {
       },
     }),
     app("meet", "Meet", "1.9.4", meetSource, [], {
-      spec: { title: "Meet", version: "1.9.4", source: meetSource, access: { subdomain: "meet", auth: { mode: "oidc" }, ports: meetPorts } },
+      // TURN over TLS rides port 443 on a name of its own (E-228).
+      spec: {
+        title: "Meet",
+        version: "1.9.4",
+        source: meetSource,
+        access: { subdomain: "meet", auth: { mode: "oidc" }, ports: meetPorts, hosts: [{ name: "turn", subdomain: "meet-turn", kind: "tcp", port: 5349 }] },
+      },
+      hosts: [{ name: "turn", address: `meet-turn.${domain}:443` }],
       ports: [
         { name: "media", state: "Open", address: "203.0.113.7" },
         { name: "rtc-tcp", state: "Open", address: "203.0.113.7" },
@@ -159,6 +172,15 @@ export function cell(now: number, domain: string): Cell {
     change("meet-ports-4hd2", "meet", "update", "WaitingForApproval", 9 * MIN, {
       reason: "Opens UDP 5060 (sip), from the console",
       patch: { access: { ports: [...meetPorts, { name: "sip", description: "Phone calls through a SIP trunk", port: 5060, protocol: "UDP" }] } },
+      approval: { required: true, at: null },
+    }),
+    change("n8n-install-2k8w", "n8n", "install", "WaitingForApproval", 4 * MIN, {
+      reason: "Finance asked for invoice workflows; n8n from the catalog, open to finance only.",
+      patch: {
+        title: "n8n", version: "1.82.1", source: { image: { repository: "n8nio/n8n" } },
+        access: { subdomain: "n8n", port: 5678, auth: { mode: "proxy" }, groups: ["finance"] },
+        needs: { database: { engine: "postgres", size: "2Gi" }, volumes: [{ name: "data", size: "5Gi" }], credentials: [{ name: "SMTP_PASSWORD" }], models: true },
+      },
       approval: { required: true, at: null },
     }),
     change("outline-update-9c1d", "outline", "update", "Running", 6 * MIN, {
@@ -255,7 +277,7 @@ export function cell(now: number, domain: string): Cell {
     node("m1", { role: "server", system: true, address: "10.0.0.11", apps: ["forgejo", "memos"], cpuUsed: 2.1, memoryUsed: 17 * GB, diskUsed: 202 * GB }),
     node("m2", { address: "10.0.0.12", apps: ["nextcloud", "outline"], cpuUsed: 3.3, memoryUsed: 23 * GB, diskUsed: 263 * GB }),
     node("m3", { address: "10.0.0.13", apps: ["paperless", "vaultwarden"], cpu: 4, memory: 16 * GB, disk: 240 * GB, cpuUsed: 0.6, memoryUsed: 6 * GB, diskUsed: 209 * GB, joined: at(12 * DAY), since: at(12 * DAY) }),
-    // Away for two hours: an admin may declare it gone (E-216).
+    // Away for two hours: an admin may declare it gone (E-229).
     node("m4", { address: "10.0.0.14", ready: false, apps: [], cpuUsed: undefined, memoryUsed: undefined, diskUsed: undefined, cpu: 4, memory: 16 * GB, disk: 240 * GB, joined: at(20 * DAY), since: at(2 * 3600_000) }),
   ];
 
@@ -273,6 +295,7 @@ export function cell(now: number, domain: string): Cell {
     result: "",
     answer: null,
     reply: null,
+    queued: [],
     proposal: null,
     stopped: null,
     steps: [],
@@ -364,8 +387,8 @@ export function cell(now: number, domain: string): Cell {
         healthy: [{ what: "Machine m2, with 9 GiB of memory free", steps: [6] }, { what: "The other apps on m2" }],
         unchecked: ["The sync clients on people's phones"],
         options: [
-          { title: "Raise the memory limit to 1 GiB", why: "Covers the measured peak of 700 MiB with room to spare. m2 has 9 GiB free. Rolls back by itself if the health check fails.", change: "nextcloud-memory-7k2p", recommended: true },
-          { title: "Make previews at night only", why: "Keeps the limit, but people see no previews of new files until the next morning." },
+          { title: "Raise the memory limit to 1 GiB", why: "Covers the measured peak of 700 MiB with room to spare. m2 has 9 GiB free. Rolls back by itself if the health check fails.", change: "nextcloud-memory-7k2p", recommended: true, risk: "low", effort: "About 2 minutes, Nextcloud restarts once", done: "No restart for a day while previews run" },
+          { title: "Make previews at night only", why: "Keeps the limit, but people see no previews of new files until the next morning.", risk: "low", effort: "A minute, no restart", done: "The preview job runs only between 1 and 5 at night" },
         ],
         // The API adds read to each block from its step (E-126).
         blocks: [
@@ -452,6 +475,57 @@ export function cell(now: number, domain: string): Cell {
         { type: "message", role: "assistant", parts: text("I propose to replace the rota on the wiki page On call. Approve it and I check the page.") },
       ] satisfies S["TranscriptItem"][]
     ).map((item, seq) => ({ seq, at: at(9 * MIN - seq * 20_000), item })),
+    // Two turns: a question answered with one click, then the next question.
+    "package-plane-h3tz": (
+      [
+        { type: "message", role: "user", parts: text("Package this Compose file as an app named plane.") },
+        { type: "reasoning", text: "Plane needs Postgres, Valkey and object storage. The catalog may already have a package to start from." },
+        { type: "function_call", callId: "p1", name: "list_catalog", arguments: "{}" },
+        { type: "function_call_output", callId: "p1", output: '[step 1] [{"name":"outline"},{"name":"nextcloud"},{"name":"forgejo"}]' },
+        {
+          type: "function_call",
+          callId: "p2",
+          name: "ask",
+          arguments: JSON.stringify({ question: "Plane stores its files in object storage. Shall it use the cell's storage, which is backed up, or a folder on its machine?", options: ["The cell's storage", "A folder on its machine"] }),
+        },
+        { type: "function_call_output", callId: "p2", output: "Asked. The task waits for the reply." },
+        { type: "message", role: "user", name: "anna", parts: text("The cell's storage") },
+        { type: "function_call", callId: "p3", name: "get_catalog_app", arguments: '{"name":"outline"}' },
+        { type: "function_call_output", callId: "p3", output: '[step 2] {"name":"outline","uses":["postgres","valkey","s3"]}' },
+        {
+          type: "function_call",
+          callId: "p4",
+          name: "ask",
+          arguments: JSON.stringify({
+            question: "The Compose file brings its own Valkey. Shall Plane use the one the platform runs, which is backed up with the cell, or keep its own?",
+            options: ["Use the platform's Valkey", "Keep its own"],
+          }),
+        },
+        { type: "function_call_output", callId: "p4", output: "Asked. The task waits for the reply." },
+      ] satisfies S["TranscriptItem"][]
+    ).map((item, seq) => ({ seq, at: at(40 * MIN - seq * 25_000), item })),
+    // A follow-up the agent works on now.
+    "ask-m3-disk-p9wn": (
+      [
+        { type: "message", role: "user", parts: text("What fills m3?") },
+        { type: "function_call", callId: "m1", name: "list_nodes", arguments: "{}" },
+        { type: "function_call_output", callId: "m1", output: '[step 1] [{"name":"m3","disk":"91% used"}]' },
+        { type: "function_call", callId: "m2", name: "get_node_usage", arguments: '{"node":"m3","range":"7d"}' },
+        { type: "function_call_output", callId: "m2", output: "[step 2] app-paperless 38 GiB, growing 2 GiB a day" },
+        {
+          type: "function_call",
+          callId: "m3",
+          name: "answer",
+          arguments: JSON.stringify({ summary: "Paperless fills m3: its local backups take 38 GiB and grow by 2 GiB a day." }),
+        },
+        { type: "function_call_output", callId: "m3", output: "Answered." },
+        { type: "message", role: "user", name: "anna", parts: text("Can you keep only the last 7 backups?") },
+        { type: "reasoning", text: "The backup schedule lives on the app. Read it before proposing a retention." },
+        { type: "function_call", callId: "m4", name: "get_app", arguments: '{"name":"paperless"}' },
+        { type: "function_call_output", callId: "m4", output: '[step 3] {"name":"paperless","backup":{"schedule":"0 2 * * *","keep":0}}' },
+        { type: "function_call", callId: "m5", name: "list_backups", arguments: '{"name":"paperless"}' },
+      ] satisfies S["TranscriptItem"][]
+    ).map((item, seq) => ({ seq, at: at(110_000 - seq * 8_000), item })),
   };
 
   const notes: S["Note"][] = [
@@ -464,8 +538,8 @@ export function cell(now: number, domain: string): Cell {
   // What people shared (E-147), newest first; anna is the one signed in.
   const context: Cell["context"] = [
     { id: "7", title: "Restarting Nextcloud during work hours", app: "nextcloud", owner: "anna", readers: ["*"], body: "Restarts only after 18:00: the team edits documents in Nextcloud all day.\nIf it must restart earlier, say so in the team chat ten minutes before.", createdAt: at(2 * HOUR), updatedAt: at(2 * HOUR) },
-    { id: "6", title: "Onboarding a new colleague", owner: "jonas", readers: ["*"], body: "Create the account in Organization, add the department, then send the welcome mail from the template.", ref: `https://outline.${domain}/doc/onboarding`, createdAt: at(3 * DAY), updatedAt: at(DAY) },
-    { id: "5", title: "Release checklist for Forgejo", app: "forgejo", owner: "mira", readers: ["group:engineering"], body: "Tag from main only. Wait for the backup of the night before. Announce the release in #engineering.", createdAt: at(4 * DAY), updatedAt: at(4 * DAY) },
+    { id: "6", title: "Onboarding a new colleague", owner: "jonas", readers: ["*"], reviewBy: day(60), body: "Create the account in Organization, add the department, then send the welcome mail from the template.", ref: `https://outline.${domain}/doc/onboarding`, createdAt: at(3 * DAY), updatedAt: at(DAY) },
+    { id: "5", title: "Release checklist for Forgejo", app: "forgejo", owner: "mira", readers: ["group:engineering"], reviewBy: day(-3), body: "Tag from main only. Wait for the backup of the night before. Announce the release in #engineering.", createdAt: at(4 * DAY), updatedAt: at(4 * DAY) },
     { id: "4", title: "Restoring a Paperless document", app: "paperless", owner: "anna", readers: ["group:cell-admins", "user:id-jonas"], body: "Restore the nightly backup next to the app, copy the one document over, then delete the copy.", createdAt: at(6 * DAY), updatedAt: at(6 * DAY) },
     { id: "3", title: "Brand guidelines", owner: "lea", readers: ["*"], ref: `https://outline.${domain}/doc/brand`, createdAt: at(12 * DAY), updatedAt: at(12 * DAY) },
     { id: "2", title: "My notes on the office VPN", owner: "anna", readers: [], body: "The VPN profile lives in Vaultwarden under Office VPN.", createdAt: at(20 * DAY), updatedAt: at(20 * DAY) },
@@ -624,13 +698,13 @@ export function cell(now: number, domain: string): Cell {
       "f-rota": { id: "f-rota", name: "rota-december.txt", mediaType: "text/plain", size: rota.length, task: "ask-wiki-edit-r2dn", data: rota },
     },
     agents: [
-      { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
-      { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], instructions: "", maxTasks: 3, model: "claude-sonnet-5-5" },
-      { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "", askFirst: ["restart"] },
+      { name: "ops", kinds: ["diagnose", "ask"], apps: ["*"], tools: ["*"], allTools: agentTools, withoutTools: ["removeApp", "setModels"], instructions: "", card: `https://api.${domain}/v0/agents/ops/a2a/.well-known/agent-card.json` },
+      { name: "packer", kinds: ["package"], apps: ["*"], tools: ["*"], allTools: agentTools, instructions: "", maxTasks: 3, model: "claude-sonnet-5-5" },
+      { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], allTools: agentTools, withoutKinds: [], instructions: "", askFirst: ["restart"] },
     ],
     mcpServers: [
-      { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1" },
-      { name: "tickets", url: "https://help.example.com/mcp", description: "", agents: ["*"], readOnly: [], credential: false, version: "1" },
+      { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1", lastCall: { ok: true, at: at(7 * MIN) } },
+      { name: "tickets", url: "https://help.example.com/mcp", description: "", agents: ["*"], readOnly: [], credential: false, version: "1", lastCall: { ok: false, at: at(42 * MIN), error: "MCP server tickets answered HTTP 401: check its token" } },
     ],
     mcpTools: {
       wiki: [

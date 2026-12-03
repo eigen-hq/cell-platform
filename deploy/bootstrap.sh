@@ -16,7 +16,7 @@
 #   CELL_STORAGE       local-path (default) | longhorn
 #   CELL_JOIN_SERVER   address more machines join the cell on (optional; without
 #                      it, the cell takes no more machines, as the local one)
-#   OPERATOR_IMAGE     operator and API image, already present on the node (required)
+#   OPERATOR_IMAGE     operator and API image, pulled or imported by install.sh (required)
 #   BRIDGE_IMAGE       loopback bridge image, needed for *.localhost cells
 #   Backup target (optional; the console sets every kind, E-121):
 #   CELL_BACKUP_S3_ENDPOINT, CELL_BACKUP_S3_BUCKET, CELL_BACKUP_S3_ACCESS_KEY,
@@ -60,11 +60,9 @@ CELL_STORAGE=${CELL_STORAGE:-local-path}
 BASE_DIR="$here/base"
 # shellcheck source=lib.sh
 source "$here/lib.sh"
-# A target named here is checked before anything changes; a stored one,
-# also one from before the gateway, stays as it is (E-68).
+# A target named here is checked before anything changes; a stored one stays
+# as it is (E-68).
 [ -z "${CELL_BACKUP_S3_ENDPOINT:-}" ] || s3_env_ok
-[ -z "${CELL_BACKUP_PATH:-}${CELL_BACKUP_RCLONE_CONFIG:-}" ] ||
-  die "CELL_BACKUP_PATH and CELL_BACKUP_RCLONE_CONFIG are gone (E-123): name an S3 bucket with CELL_BACKUP_S3_*, or set the target in the console under Backups"
 
 # Namespaces first, with a label owned by our own field manager. Without an
 # owned field, the next server-side apply would rewrite their managed fields.
@@ -134,9 +132,8 @@ data:
 EOF
 
 # The backup target: an S3 bucket from the environment, or any kind from the
-# console (the operator writes it here). A cell installed with a directory
-# or an rclone remote keeps it until the console replaces it (E-123). Only the backup gateway holds it (E-47); apps get keys of their
-# own. Without a target the secret still holds the password and the gateway
+# console (the operator writes it here). Only the backup gateway holds it
+# (E-47); apps get keys of their own. Without a target the secret still holds the password and the gateway
 # key, and the gateway runs: setting a target then changes nothing else.
 step "Backups"
 s3_vars=(CELL_BACKUP_S3_ENDPOINT CELL_BACKUP_S3_BUCKET CELL_BACKUP_S3_ACCESS_KEY CELL_BACKUP_S3_SECRET_KEY)
@@ -146,15 +143,12 @@ s3_set=0
 for v in "${s3_vars[@]}"; do [ -n "${!v:-}" ] && s3_set=$((s3_set + 1)); done
 prefix=${CELL_BACKUP_PREFIX:-${CELL_BACKUP_S3_PREFIX:-$CELL_DOMAIN}}
 conf="" root="" where=""
-export BACKUP_LOCAL_VOLUME="emptyDir: {}"
 if [ -n "$stored" ]; then
   where="the stored target"
   conf=$stored
   root=$(secret_value cell-system backup-target root)
   prefix=$(secret_value cell-system backup-target prefix)
   CELL_BACKUP_PASSWORD=$(secret_value cell-system backup-target password)
-  BACKUP_LOCAL_VOLUME=$(secret_value cell-system backup-target localVolume)
-  BACKUP_LOCAL_VOLUME=${BACKUP_LOCAL_VOLUME:-"emptyDir: {}"}
 elif [ "$s3_set" -eq "${#s3_vars[@]}" ]; then
   where="$CELL_BACKUP_S3_ENDPOINT/$CELL_BACKUP_S3_BUCKET"
   conf=$(printf '[target]\ntype = s3\nprovider = Other\nendpoint = %s\naccess_key_id = %s\nsecret_access_key = %s\nregion = %s\ndirectory_markers = true\n' \
@@ -177,7 +171,7 @@ if [ -z "$backup_kept" ]; then
   key=$(secret_value cell-system backup-target gatewayKey)
   [ -n "$key" ] || key=$(rand)
   changed=$(backup_target_manifest "$conf" root="$root" gatewayKey="$key" password="$CELL_BACKUP_PASSWORD" \
-    prefix="$prefix" localVolume="$BACKUP_LOCAL_VOLUME" | apply_secret)
+    prefix="$prefix" | apply_secret)
 fi
 gw=$(render backup-gateway.yaml | kubectl apply -f -)
 # rclone keeps an app's backend while its key is in use (WAL archiving uses
@@ -187,8 +181,9 @@ if [[ $changed != *unchanged* ]] || configured "$gw" configmap/backup-gateway; t
 fi
 kubectl -n cell-system rollout status deployment/backup-gateway --timeout=5m >/dev/null
 
+step "Ingress"
+retry apply tls-options.yaml
 if [ "$CELL_INGRESS_IP" != 127.0.0.1 ]; then
-  step "Ingress"
   apply ingress-address.yaml
   ingress_on() { [ "$(kubectl -n kube-system get svc traefik -o jsonpath='{.spec.externalIPs[0]}')" = "$CELL_INGRESS_IP" ]; }
   retry ingress_on
@@ -234,8 +229,7 @@ ensure_secret cell-system identity Opaque \
   AUTHENTIK_BOOTSTRAP_TOKEN="$(rand)" \
   AUTHENTIK_BOOTSTRAP_EMAIL="admin@$CELL_DOMAIN" \
   AUTHENTIK_ERROR_REPORTING__ENABLED=false
-# The platform's own token (E-77); created when missing, so a rerun moves an
-# older cell off the bootstrap token.
+# The platform's own token (E-77), created once.
 ensure_secret cell-system identity-platform Opaque token="$(rand)"
 retry apply identity.yaml
 progress "starting its database"
@@ -402,16 +396,13 @@ else
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   # Its public ports (25, 465, 993) are on the address its mail leaves with.
   export CELL_MAIL_IP=$mail_ip
-  drain_old_mail
   apply mail.yaml
   kubectl -n cell-system rollout status deployment/mail --timeout=5m >/dev/null
 fi
 
 # Every machine sends its load to the store; nothing dials the machines
-# (E-87). node.sh turns off the metrics server k3s brings; a cell from
-# before may still hold its API registration.
+# (E-87). node.sh turns off the metrics server k3s brings.
 step "Metrics (VictoriaMetrics $VICTORIAMETRICS_VERSION)"
-kubectl delete apiservice v1beta1.metrics.k8s.io --ignore-not-found >/dev/null
 apply metrics.yaml
 kubectl -n cell-system rollout status deployment/cell-metrics --timeout=5m >/dev/null
 kubectl -n cell-system rollout status ds/cell-metrics-collector --timeout=5m >/dev/null

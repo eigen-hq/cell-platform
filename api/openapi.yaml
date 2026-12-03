@@ -1113,7 +1113,6 @@ paths:
     post:
       operationId: claimTask
       parameters:
-        - {name: resumable, in: query, schema: {type: boolean}, description: "The agent sends the header X-Cell-Call with each call, so its run can be taken up again after a restart (E-184); without it, a restart fails the run."}
         - {name: resume, in: query, schema: {type: integer}, description: "Take up again the run of a task that runs for this agent, at the attempt the agent read (E-184); 409 if another process took it up since. Without it, only a pending task is claimed."}
       description: "An agent takes a pending task, with the notes the task reads (E-105), or after a restart takes up again the run of a task that runs for it (E-184); 409 if it is not pending (any more), a reply waits for the agent that holds its conversation, or the run cannot be taken up again. 503 when the notes cannot be read: the task stays pending."
       responses:
@@ -1148,8 +1147,11 @@ paths:
         An admin replies to the agent's question or follows up on its answer
         (E-99). The task is pending again, for the agent that worked on it;
         that agent reads the conversation back from the transcript and goes
-        on. 409 while the agent works, when the agent is gone or no longer
-        takes the task, or when the task has no transcript or the most steps.
+        on. While the agent works, the reply waits in queued and goes in
+        before the agent's next model call (E-218); a rejected proposal
+        waits for the agent to ask. 409 when 8 messages wait already, when
+        the agent is gone or no longer takes the task, or when the task has
+        no transcript or the most steps.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/TaskReplyRequest"}}}
@@ -1477,6 +1479,18 @@ paths:
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The change., content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/changes/{name}/undo:
+    parameters: [{$ref: "#/components/parameters/change"}]
+    post:
+      operationId: undoChange
+      description: "Undoes an update that went through (E-221): a new update, approved by the admin who asks, that puts back the manifest the update replaced, with a backup first and a rollback on failure like any update. 409 for a change that is no finished update, or when the app changed since."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {description: The change that undoes it., content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
@@ -1827,9 +1841,12 @@ paths:
       description: >-
         Changes what admins may change of an agent: pauses it or lets it work again
         (E-160), and sets its model, instructions and task limit (E-201) and the kinds of
-        change it asks a person for first (E-205). A paused agent
-        runs no pod; its tasks wait for another agent that takes them. A change counts
-        from the agent's next task.
+        change it asks a person for first (E-205), and takes kinds of task and tools
+        from it (E-224). A paused agent
+        runs no pod; its tasks wait for another agent that takes them. A kind or tool
+        taken away is refused from its next call, also in a running task, and the agent
+        is offered its tools anew from its next task. A model counts from the agent's
+        next model call, the other changes from its next task.
       requestBody:
         required: true
         content:
@@ -1848,6 +1865,9 @@ paths:
                 instructions: {type: string, maxLength: 8192, description: "Added to the agent's system prompt."}
                 maxTasks: {type: integer, minimum: 1, maximum: 20}
                 askFirst: {type: array, uniqueItems: true, items: {type: string, enum: [update, restart]}, description: "Kinds of its change that wait for a person even where they would apply themselves; empty for none."}
+                withoutKinds: {type: array, uniqueItems: true, items: {type: string, enum: [diagnose, package, ask]}, description: "Kinds of task taken from the agent; they outlast each release (E-224). Empty for none."}
+                withoutTools: {type: array, uniqueItems: true, items: {type: string, pattern: "^[a-zA-Z]+$"}, description: "Tools taken from the agent, operationIds marked x-agent; they outlast each release (E-224). Empty for none."}
+                version: {type: string, description: "The agent's version the change was made from; needed with withoutKinds or withoutTools. A change over a newer version is refused with 409."}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -1857,6 +1877,7 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/agents/{name}/a2a/.well-known/agent-card.json:
     get:
       operationId: getAgentCard
@@ -2234,8 +2255,10 @@ paths:
       description: >-
         Searches what the people of the cell shared (E-147): how-tos,
         policies, decisions, links to documents. A person reads what is
-        shared with them; an agent what the admins shared with everyone
-        or the admins, about what its task is about. Every word of q must
+        shared with them; an agent, about what its task is about, what
+        the admins shared with everyone or the admins and what the admins
+        and the person who opened its task shared with that person
+        (E-227). Every word of q must
         appear in an entry's title or body, also as the start of a longer
         word (backup finds backups); "quotes" ask for a phrase, or for
         alternatives, -word excludes. Without q, the newest entries. The
@@ -2419,7 +2442,7 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, spec]
+      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, spec]
       properties:
         name: {type: string}
         uid: {type: string, description: "Tells this app from an earlier one of the name."}
@@ -2458,6 +2481,16 @@ components:
                 description: "Open: reachable on address. Internal: reachable only inside the cell (it has no outside address). Waiting: the cell has not opened it yet. Blocked: it cannot open; message says why."
               address: {type: string, description: "The outside address it is open on (with the port of access.ports); only when Open."}
               message: {type: string}
+        hosts:
+          type: array
+          description: "Where each host of access.hosts is served (E-228): https://<host> for an http host, <host>:443 for a tcp host. A host the operator has not served yet is absent."
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, address]
+            properties:
+              name: {type: string}
+              address: {type: string}
         spec: {type: object, additionalProperties: true, description: The app manifest (App spec).}
     InstallRequest:
       type: object
@@ -2965,7 +2998,7 @@ components:
     Task:
       type: object
       additionalProperties: false
-      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, proposal, stopped, steps, attempt]
+      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, queued, proposal, stopped, steps, attempt]
       properties:
         name: {type: string}
         kind: {type: string, enum: [diagnose, package, ask]}
@@ -3004,6 +3037,18 @@ components:
             text: {type: string}
             change: {type: string, description: "The reply is the platform's news of this change: the answer to it carries a receipt for it."}
             attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}, description: "The files the person sent with the reply (E-209)."}
+        queued:
+          type: array
+          description: "People's messages sent while the agent works (E-218), oldest first: the agent reads them before its next model call. A run that ends with messages queued goes on with the first."
+          items:
+            type: object
+            additionalProperties: false
+            required: [by, at, text]
+            properties:
+              by: {type: string}
+              at: {type: string, format: date-time}
+              text: {type: string}
+              attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}}
         proposal:
           allOf: [{$ref: "#/components/schemas/TaskProposal"}]
           nullable: true
@@ -3261,6 +3306,9 @@ components:
               why: {type: string, maxLength: 1000, description: "What it does and costs, and why you recommend it or not."}
               change: {type: string, maxLength: 253, description: "The change you proposed in this task for this option. At most one option names a change."}
               recommended: {type: boolean, description: "The option you recommend; at most one."}
+              risk: {type: string, enum: [low, medium, high], description: "What can go wrong: low (undoable, nothing stops), medium (a short outage or a step back is hard), high (data or access at stake, or it cannot be undone)."}
+              effort: {type: string, maxLength: 200, description: "What it takes, in a few words: time, downtime, who must act. For example: about 2 minutes, the app restarts once."}
+              done: {type: string, maxLength: 300, description: "The check that says it worked, in a few words. For example: the app answers within 1 s and no restarts for 10 minutes."}
         receipt:
           type: object
           additionalProperties: false
@@ -3343,7 +3391,7 @@ components:
         os: {type: string}
         version: {type: string, description: Kubernetes version of the machine.}
         joined: {type: string, format: date-time}
-        gone: {type: boolean, description: "An admin declared the machine gone: the cell moves its apps off it (E-216)."}
+        gone: {type: boolean, description: "An admin declared the machine gone: the cell moves its apps off it (E-229)."}
     Usage:
       type: object
       additionalProperties: false
@@ -3537,7 +3585,7 @@ components:
       required: [configured]
       properties:
         configured: {type: boolean, description: Backups have somewhere to go.}
-        kind: {type: string, enum: [s3, sftp, webdav, smb, local, other], description: "s3: a bucket; sftp: an SFTP server; webdav: a WebDAV folder; smb: an SMB share; local: a directory on the first machine; other: another rclone remote."}
+        kind: {type: string, enum: [s3, sftp, webdav, smb], description: "s3: a bucket; sftp: an SFTP server; webdav: a WebDAV folder; smb: an SMB share."}
         where: {type: string, description: The target in words.}
         endpoint: {type: string, description: "s3: the endpoint; webdav: the folder's URL."}
         region: {type: string, description: s3 only.}
@@ -3599,6 +3647,10 @@ components:
         maxTasks: {type: integer, description: "How many tasks it works on at once (E-164)."}
         model: {type: string, description: "Its own model of the cell's provider; none for the cell's model (E-201)."}
         askFirst: {type: array, items: {type: string}, description: "Kinds of its change (update, restart) that wait for a person even where they would apply themselves (E-205)."}
+        withoutKinds: {type: array, items: {type: string}, description: "Kinds of task an admin took from it (E-224)."}
+        withoutTools: {type: array, items: {type: string}, description: "Tools an admin took from it (E-224)."}
+        allTools: {type: array, items: {type: string}, description: "The tools its tools name, * spelled out."}
+        version: {type: string, description: "Changes with every change of the agent."}
         card: {type: string, description: "Its A2A card, when it answers over A2A."}
     RemoteAgent:
       type: object
@@ -3632,6 +3684,15 @@ components:
         readOnly: {type: array, items: {type: string}, description: "The tools the agents call."}
         credential: {type: boolean, description: "A token goes with each call."}
         version: {type: string, description: "Changes with each change; a change names the version it read, or answers 409. Empty for an agent."}
+        lastCall:
+          type: object
+          additionalProperties: false
+          description: "How the API's last request of the server went since its last save and the API's start (E-223); a tool that answers with an error counts as working."
+          required: [ok, at]
+          properties:
+            ok: {type: boolean}
+            at: {type: string, format: date-time}
+            error: {type: string}
     ContextEntry:
       type: object
       additionalProperties: false
@@ -3649,6 +3710,7 @@ components:
         names: {type: object, additionalProperties: {type: string}, description: "The usernames of the persons among the readers, by reader."}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+        reviewBy: {type: string, format: date, description: "The day its owner looks at it again; past it, it may be stale (E-225)."}
         snippet: {type: string, description: "Where the body matched the search, as plain text."}
     ContextEntryRequest:
       type: object
@@ -3660,6 +3722,7 @@ components:
         ref: {type: string, maxLength: 2048, description: "An http or https URL."}
         app: {type: string, maxLength: 40, description: "The app it is about; empty for the whole cell."}
         readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|(group|user):[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>, user:<username> to add a person, user:<account id> to keep one as read; none keeps it yours alone."}
+        reviewBy: {type: string, pattern: "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$", description: "The day to look at it again, as 2006-01-02; empty for none."}
     ContextEntryChange:
       type: object
       additionalProperties: false
@@ -3670,4 +3733,5 @@ components:
         ref: {type: string, maxLength: 2048, description: "An http or https URL."}
         app: {type: string, maxLength: 40, description: "The app it is about; empty for the whole cell."}
         readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|(group|user):[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>, user:<username> to add a person, user:<account id> to keep one as read; none keeps it yours alone."}
+        reviewBy: {type: string, pattern: "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$", description: "The day to look at it again, as 2006-01-02; empty for none."}
         updatedAt: {type: string, format: date-time, description: "The entry's updatedAt as read; 409 if it changed since."}

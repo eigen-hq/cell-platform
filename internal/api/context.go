@@ -126,6 +126,8 @@ type contextRequest struct {
 	Ref     string   `json:"ref"`
 	App     string   `json:"app"`
 	Readers []string `json:"readers"`
+	// ReviewBy is the day to look at the entry again, as 2006-01-02.
+	ReviewBy string `json:"reviewBy"`
 }
 
 // contextChange is a change: what an entry says now and the version it
@@ -148,14 +150,13 @@ func (s *Server) contextIndex() (ContextIndex, error) {
 }
 
 // reader is whom a call reads the index as. A person reads what they own
-// and what is shared with everyone, their groups and the groups whose apps
-// they may use (a team's department). What an agent reads lands in its
-// task's transcript, which every admin reads and continues, so an agent
-// reads only what every admin may: what is shared with everyone or with the
-// admins, about what its task is about by the rule of the notes
-// (noteScopes). And an agent has more rights than most people, so it reads
-// only what an admin wrote: any other person's text would steer it past
-// that person's rights.
+// and what is shared with everyone, their groups and the groups above them
+// (a team's department). An agent reads, about what its task is about by
+// the rule of the notes (noteScopes), what is shared with everyone or the
+// admins, and what the person who opened its task reads (E-227): that lands
+// in the task's transcript, which every admin reads. And an agent has more
+// rights than most people, so it reads only what an admin or that person
+// wrote: any other person's text would steer it past that person's rights.
 // ponytail: asks the identity on every call; cache like rights if
 // searches get frequent.
 func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, error) {
@@ -164,13 +165,25 @@ func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, err
 		if err != nil {
 			return store.ContextQuery{}, identityError(err)
 		}
+		task := taskOf(ctx)
 		q := store.ContextQuery{Principals: []string{store.ReadersAll, store.Group(GroupAdmins)}, Apps: []string{}, Owners: []string{}}
-		read, _ := noteScopes(taskOf(ctx).App)
+		read, _ := noteScopes(task.App)
 		for _, sc := range read {
 			q.Apps = append(q.Apps, sc.Name)
 		}
 		for _, u := range users {
-			if u.UID != "" && slices.Contains(u.Groups, GroupAdmins) {
+			if u.UID == "" {
+				continue
+			}
+			// The account that opened the task, while it is active; a
+			// task it delegated works for it too.
+			if task.Requester.Kind == "Human" && task.Requester.ID != "" && u.UID == task.Requester.ID && u.Active {
+				p, err := s.principals(ctx, u.UID, u.Groups)
+				if err != nil {
+					return store.ContextQuery{}, err
+				}
+				q.User, q.Principals, q.Owners = u.UID, append(q.Principals, p...), append(q.Owners, u.UID)
+			} else if slices.Contains(u.Groups, GroupAdmins) {
 				q.Owners = append(q.Owners, u.UID)
 			}
 		}
@@ -179,23 +192,30 @@ func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, err
 	if c.ID == "" {
 		return store.ContextQuery{}, errorf(http.StatusForbidden, "%s has no account id", c.Username)
 	}
+	p, err := s.principals(ctx, c.ID, c.Groups)
+	return store.ContextQuery{User: c.ID, Principals: p}, err
+}
+
+// principals are whom an account reads as: everyone, itself, its groups
+// and the groups above them.
+func (s *Server) principals(ctx context.Context, id string, groups []string) ([]string, error) {
 	all, err := s.Identity.ListGroups(ctx)
 	if err != nil {
-		return store.ContextQuery{}, identityError(err)
+		return nil, identityError(err)
 	}
-	q := store.ContextQuery{User: c.ID, Principals: []string{store.ReadersAll, person + c.ID}}
+	out := []string{store.ReadersAll, person + id}
 	parent := map[string]string{}
 	for _, g := range all {
 		parent[g.Name] = g.Parent
 	}
 	seen := map[string]bool{}
-	for _, g := range c.Groups {
+	for _, g := range groups {
 		for ; g != "" && !seen[g]; g = parent[g] {
 			seen[g] = true
-			q.Principals = append(q.Principals, store.Group(g))
+			out = append(out, store.Group(g))
 		}
 	}
-	return q, nil
+	return out, nil
 }
 
 func entryID(r *http.Request) (int64, error) {
@@ -288,6 +308,7 @@ func entry(req contextRequest, c *Caller) (store.ContextEntry, error) {
 	e := store.ContextEntry{
 		Title: strings.TrimSpace(req.Title), Body: strings.TrimSpace(strings.ReplaceAll(req.Body, "\x00", "�")),
 		Ref: strings.TrimSpace(req.Ref), App: req.App, Owner: c.Username, OwnerID: c.ID, Readers: slices.Compact(slices.Sorted(slices.Values(req.Readers))),
+		ReviewBy: req.ReviewBy,
 	}
 	if e.Readers == nil {
 		e.Readers = []string{}
@@ -312,6 +333,9 @@ func entry(req contextRequest, c *Caller) (store.ContextEntry, error) {
 	}
 	if e.App != "" && !appName.MatchString(e.App) {
 		return e, errorf(http.StatusBadRequest, "app %q is no app name", e.App)
+	}
+	if _, err := time.Parse(time.DateOnly, e.ReviewBy); e.ReviewBy != "" && err != nil {
+		return e, errorf(http.StatusBadRequest, "reviewBy: a day as 2006-01-02")
 	}
 	if len(e.Readers) > maxEntryReaders {
 		return e, errorf(http.StatusBadRequest, "readers: at most %d; share with a group instead", maxEntryReaders)

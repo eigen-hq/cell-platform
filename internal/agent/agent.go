@@ -227,9 +227,7 @@ func poke(wake chan<- struct{}) {
 // its budget (E-169). A running task waits for a pending provider; else
 // only the budget counts: a task's model may be another gateway, as the
 // scripted one of the e2e tests.
-// v tells the provider: BudgetReached set tells that the API counts usage
-// (one older than the agent, while a cell updates, refuses it in a
-// transcript post), AgentModel is the agent's model of its own (E-201).
+// v tells the provider; AgentModel is the agent's model of its own (E-201).
 func (a *Agent) ready(ctx context.Context, running string) (why string, v modelsStatus, err error) {
 	v, err = a.models(ctx, running)
 	if err != nil {
@@ -240,18 +238,18 @@ func (a *Agent) ready(ctx context.Context, running string) (why string, v models
 		return "the model provider starts", v, nil
 	case running == "" && !v.Configured:
 		return "no model provider set (PUT /v0/models)", v, nil
-	case v.BudgetReached != nil && *v.BudgetReached != "":
-		return "budget reached: " + *v.BudgetReached, v, nil
+	case v.BudgetReached != "":
+		return "budget reached: " + v.BudgetReached, v, nil
 	}
 	return "", v, nil
 }
 
 type modelsStatus struct {
-	Configured    bool    `json:"configured"`
-	Pending       bool    `json:"pending"`
-	Model         string  `json:"model"`
-	BudgetReached *string `json:"budgetReached"`
-	AgentModel    string  `json:"agentModel"`
+	Configured    bool   `json:"configured"`
+	Pending       bool   `json:"pending"`
+	Model         string `json:"model"`
+	BudgetReached string `json:"budgetReached"`
+	AgentModel    string `json:"agentModel"`
 }
 
 // models reads the cell's model provider. While a provider is pending, the
@@ -462,9 +460,9 @@ func (a *Agent) Take(ctx context.Context, name string) error {
 // the run that runs for this agent at that attempt.
 func (a *Agent) claim(ctx context.Context, name string, resume int) (task, error) {
 	var t task
-	path := "/v0/tasks/" + url.PathEscape(name) + "/claim?resumable=true"
+	path := "/v0/tasks/" + url.PathEscape(name) + "/claim"
 	if resume >= 0 {
-		path += "&resume=" + strconv.Itoa(resume)
+		path += "?resume=" + strconv.Itoa(resume)
 	}
 	code, body, err := a.API.Do(ctx, http.MethodPost, path, "", nil)
 	if err != nil || code != http.StatusOK && code != http.StatusConflict {
@@ -547,6 +545,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	var me struct {
 		Agent *struct {
 			Tools        []string `json:"tools"`
+			WithoutTools []string `json:"withoutTools"`
 			Instructions string   `json:"instructions"`
 		} `json:"agent"`
 	}
@@ -556,7 +555,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	if me.Agent == nil {
 		return failed("whoami: the API names no Agent for this account")
 	}
-	tools, err := a.tools(t.Name, me.Agent.Tools)
+	tools, err := a.tools(t.Name, me.Agent.Tools, me.Agent.WithoutTools)
 	if err != nil {
 		return failed("tools: " + err.Error())
 	}
@@ -625,6 +624,21 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		return failed("stopped before an answer (cut off twice in a row)")
 	}
 	for i := range effort.turns - made {
+		// What people sent while the agent worked goes in before its next
+		// call (E-218).
+		more, err := a.queued(ctx, t.Name)
+		if err != nil {
+			return failed(err.Error())
+		}
+		if len(more) > 0 {
+			if err := a.load(ctx, t.Name, more); err != nil {
+				return failed("files: " + err.Error())
+			}
+			msgs = append(msgs, more...)
+			if err := tr.add(ctx, more...); err != nil {
+				return failed(err.Error())
+			}
+		}
 		// Asked before each call: the budget may run out mid-task (E-169).
 		// ponytail: each running task may spend one call past the budget;
 		// a gateway that prices calls would stop it exactly.
@@ -635,11 +649,10 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		// The gateway routes a model of the agent's own to the provider (E-201).
 		model.Name = cmp.Or(v.AgentModel, a.Model.Name)
 		billed = cmp.Or(v.AgentModel, v.Model)
-		tr.counts = v.BudgetReached != nil
 		if why != "" {
 			return failed(why)
 		}
-		reply, stop, used, err := model.complete(ctx, msgs, tools, level)
+		reply, stop, used, err := model.complete(ctx, trim(msgs, window), tools, level)
 		// A reply, and a run taken up again after a restart, go on under the
 		// system prompt and tools of now: other notes, other instructions,
 		// another release. Claude refuses reasoning made under another one
@@ -649,15 +662,13 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		var refused *statusError
 		if i == 0 && errors.As(err, &refused) && refused.Code == http.StatusBadRequest && unreason(msgs) {
 			if model.Name, err = model.Wait(ctx); err == nil {
-				reply, stop, used, err = model.complete(ctx, msgs, tools, level)
+				reply, stop, used, err = model.complete(ctx, trim(msgs, window), tools, level)
 			}
 		}
 		if err != nil {
 			return failed("model: " + modelError(err))
 		}
-		// Only an API that keeps where a run starts knows call names: an
-		// older one, while a cell updates, refuses the field.
-		if tr.used.Call == "" && t.From != nil {
+		if tr.used.Call == "" {
 			tr.used.Call = rand.Text()
 		}
 		tr.used.Model = cmp.Or(used.Model, billed)
@@ -818,6 +829,26 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 	return append(msgs, more...), 0, tr.add(ctx, more...)
 }
 
+// queued are the messages people sent to task while it runs (E-218),
+// oldest first.
+func (a *Agent) queued(ctx context.Context, task string) ([]message, error) {
+	var v struct {
+		Queued []struct {
+			By          string `json:"by"`
+			Text        string `json:"text"`
+			Attachments []file `json:"attachments"`
+		} `json:"queued"`
+	}
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks/"+url.PathEscape(task), "", nil, &v); err != nil {
+		return nil, fmt.Errorf("task: %w", err)
+	}
+	out := make([]message, len(v.Queued))
+	for i, q := range v.Queued {
+		out[i] = message{Role: "user", Name: q.By, Text: q.Text, Files: q.Attachments}
+	}
+	return out, nil
+}
+
 // load reads the files of msgs from the API, each once (E-209); a file no
 // longer kept stays empty.
 // ponytail: every file of a task stays in memory while it runs, at most
@@ -857,6 +888,45 @@ func unreason(msgs []message) (had bool) {
 	return had
 }
 
+// window is how many characters of a conversation go to the model, about
+// 100k tokens: most models take 128k or more (E-219).
+// ponytail: one size for every model; a window per model when one with
+// less context runs agents.
+var window = 400_000
+
+// trimmed replaces a tool output that no longer fits the window.
+const trimmed = "[output trimmed to fit the context; call the tool again if you need it]"
+
+// trim fits msgs into the window (E-219): the oldest tool outputs go
+// first, the system prompt, people's messages, the agent's own turns and
+// the outputs of its last turn stay word for word. The transcript keeps
+// everything; only what goes to the model is shorter.
+func trim(msgs []message, window int) []message {
+	size := 0
+	for _, m := range msgs {
+		size += len(m.Text) + len(m.Reasoning)
+		for _, c := range m.Calls {
+			size += len(c.Args)
+		}
+	}
+	last := len(msgs)
+	for last > 0 && msgs[last-1].Role == "tool" {
+		last--
+	}
+	out := msgs
+	for i := 0; i < last && size > window; i++ {
+		if msgs[i].Role != "tool" || len(msgs[i].Text) <= len(trimmed) {
+			continue
+		}
+		if &out[0] == &msgs[0] {
+			out = slices.Clone(msgs)
+		}
+		size -= len(msgs[i].Text) - len(trimmed)
+		out[i].Text = trimmed
+	}
+	return out
+}
+
 // cut tells the note of a turn cut off.
 func cut(m message) bool {
 	return m.Role == "user" && strings.HasPrefix(m.Text, cutNote[:strings.Index(cutNote, " (")])
@@ -883,9 +953,12 @@ var ask = tool{
 	Description: "Ask the person who gave you the task one question you cannot go on without: information or a decision only they have. " +
 		"In a task another agent asked for, the question goes to that agent, which asks the person in turn if it must. " +
 		"Your turn ends after this call's turn and the task waits for their reply, which comes as the next message. " +
-		"Never ask to approve a change: propose it, an admin approves it.",
+		"Never ask to approve a change: propose it, an admin approves it. " +
+		"When the answer is a choice, give the choices as options: the person picks one with a click or writes their own.",
 	Params: map[string]any{"type": "object", "required": []string{"question"}, "properties": map[string]any{
-		"question": map[string]any{"type": "string", "description": "The question, in plain text, at most 2000 characters."}}},
+		"question": map[string]any{"type": "string", "description": "The question, in plain text, at most 2000 characters."},
+		"options": map[string]any{"type": "array", "maxItems": maxOptions, "description": "Two to four answers the person can pick, each a few words, the one you recommend first. Leave out for an open question.",
+			"items": map[string]any{"type": "string", "maxLength": 80}}}},
 	Run: func(_ context.Context, args json.RawMessage) (string, error) {
 		if _, err := question(args); err != nil {
 			return "", err
@@ -894,10 +967,14 @@ var ask = tool{
 	},
 }
 
+// maxOptions caps the answers an ask offers to pick from.
+const maxOptions = 4
+
 // question is the question of a call of ask.
 func question(args json.RawMessage) (string, error) {
 	var in struct {
-		Question string `json:"question"`
+		Question string   `json:"question"`
+		Options  []string `json:"options"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("arguments: %w", err)
@@ -908,6 +985,15 @@ func question(args json.RawMessage) (string, error) {
 	}
 	if n := utf8.RuneCountInString(q); n > 2000 {
 		return "", fmt.Errorf("the question has %d characters, at most 2000", n)
+	}
+	// The console shows them as buttons that send the option as the reply.
+	if len(in.Options) > maxOptions {
+		return "", fmt.Errorf("%d options, at most %d", len(in.Options), maxOptions)
+	}
+	for _, o := range in.Options {
+		if o = strings.TrimSpace(o); o == "" || utf8.RuneCountInString(o) > 80 {
+			return "", fmt.Errorf("option %q: give a few words, at most 80 characters", o)
+		}
 	}
 	return q, nil
 }

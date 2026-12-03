@@ -1,9 +1,9 @@
 <script lang="ts">
   // One agent in a drawer (E-201): its model, its added instructions,
   // how many tasks it works on at once and which of its changes wait for
-  // a person where they would apply themselves (E-205). A model counts from its next call,
-  // the rest from its next task.
-  // What it takes and may call comes with the release.
+  // a person where they would apply themselves (E-205), and the kinds of
+  // task and tools taken from it (E-224). A model counts from its next
+  // call, the rest from its next task.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import Button from "../lib/ui/Button.svelte";
@@ -19,7 +19,19 @@
     maxTasks: a.maxTasks ?? 3,
     askUpdate: !!a.askFirst?.includes("update"),
     askRestart: !!a.askFirst?.includes("restart"),
+    withoutKinds: [...(a.withoutKinds ?? [])].sort(),
+    // A tool a release dropped shows no switch but stays switched off.
+    withoutTools: [...(a.withoutTools ?? [])].sort(),
   });
+  const same = (x: string[], y: string[]) => x.join() === [...y].sort().join();
+  // now with only what this drawer switched: on taken out, off added.
+  const over = (now: string[] | undefined, was: string[], is: string[]) => [
+    ...new Set([...(now ?? []).filter((x) => !was.includes(x) || is.includes(x)), ...is.filter((x) => !was.includes(x))]),
+  ];
+  const toggle = (list: string[], v: string, on: boolean) => (on ? list.filter((x) => x !== v) : [...list, v]);
+  // listApps reads as "list apps", listMCPTools as "list mcp tools".
+  const words = (id: string) => id.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2").toLowerCase();
+  const KINDS: Record<string, string> = { diagnose: "Diagnose problems", package: "Package apps", ask: "Answer questions" };
   type Kind = "update" | "restart";
   const asks = (f: { askUpdate: boolean; askRestart: boolean }): Kind[] => [...(f.askUpdate ? (["update"] as const) : []), ...(f.askRestart ? (["restart"] as const) : [])];
   // A save sends what changed since the drawer opened or last saved, not
@@ -45,6 +57,8 @@
     ...(form.instructions !== base.instructions && { instructions: form.instructions }),
     ...(form.maxTasks !== base.maxTasks && { maxTasks: form.maxTasks }),
     ...((form.askUpdate !== base.askUpdate || form.askRestart !== base.askRestart) && { askFirst: asks(form) }),
+    ...(!same(base.withoutKinds, form.withoutKinds) && { withoutKinds: form.withoutKinds as ("diagnose" | "package" | "ask")[] }),
+    ...(!same(base.withoutTools, form.withoutTools) && { withoutTools: form.withoutTools }),
   });
   const changed = $derived(Object.keys(body).length > 0);
 
@@ -53,8 +67,17 @@
     busy = true;
     note = null;
     try {
-      const a = must(await api.PATCH("/v0/agents/{name}", { params: { path: { name: agent.name } }, body }));
-      note = { text: "Saved. A model counts from the agent's next call, the rest from its next task." };
+      // The lists go whole: what this drawer switched, laid over what the
+      // cell holds now, so another admin's switch since stays.
+      const send: typeof body & { version?: string } = { ...body };
+      if (send.withoutKinds || send.withoutTools) {
+        const now = must(await api.GET("/v0/agents")).find((x) => x.name === agent.name);
+        if (send.withoutKinds) send.withoutKinds = over(now?.withoutKinds, base.withoutKinds, form.withoutKinds) as typeof send.withoutKinds;
+        if (send.withoutTools) send.withoutTools = over(now?.withoutTools, base.withoutTools, form.withoutTools);
+        send.version = now?.version;
+      }
+      const a = must(await api.PATCH("/v0/agents/{name}", { params: { path: { name: agent.name } }, body: send }));
+      note = { text: "Saved. A kind or tool switched off is refused from its next call, also in a running task. The agent is offered its tools anew from its next task, a model counts from its next model call, the rest from its next task." };
       base = values(a);
       form = values(a);
       onsaved(a);
@@ -66,7 +89,7 @@
   }
 </script>
 
-<Drawer title="Edit {title}" subtitle="Its model, what it is told and how much it does at once. A model counts from its next call, the rest from its next task." {onclose}>
+<Drawer title="Edit {title}" subtitle="Its model, what it is told, what it does and how much at once." {onclose}>
   <form class="form" onsubmit={save}>
     {#if note}<p class="note" class:fail={note.bad} role="status">{note.text}</p>{/if}
     <label class="field">Model
@@ -87,6 +110,24 @@
       <label><input type="checkbox" bind:checked={form.askRestart} disabled={busy} /> Restarts</label>
       <small>A restart, or an update of only the version, tag, digest, title or resources, can apply itself when an admin asked for it. Ticked, it waits for a person. Configuration, installs, removals and restores always wait.</small>
     </fieldset>
+    <fieldset class="field asks">
+      <legend>Takes</legend>
+      {#each agent.kinds as k (k)}
+        <label><input type="checkbox" checked={!form.withoutKinds.includes(k)} onchange={(e) => (form.withoutKinds = toggle(form.withoutKinds, k, e.currentTarget.checked))} disabled={busy} /> {KINDS[k] ?? k}</label>
+      {/each}
+      <small>Unticked, it takes no new task of that kind: one addressed to it is refused, others go to another agent that takes them, or wait.</small>
+    </fieldset>
+    {#if agent.allTools?.length}
+      <fieldset class="field asks">
+        <legend>Tools <span class="count">{agent.allTools.length - form.withoutTools.filter((t) => agent.allTools?.includes(t)).length} of {agent.allTools.length} on</span></legend>
+        <div class="tools">
+          {#each agent.allTools as t (t)}
+            <label class:off={form.withoutTools.includes(t)}><input type="checkbox" checked={!form.withoutTools.includes(t)} onchange={(e) => (form.withoutTools = toggle(form.withoutTools, t, e.currentTarget.checked))} disabled={busy} /> {words(t)}</label>
+          {/each}
+        </div>
+        <small>Each tool is one call of the platform API. Unticked, the agent is not offered it and the API refuses it. A release keeps what you switched off.</small>
+      </fieldset>
+    {/if}
     <div class="buttons">
       <Button type="submit" disabled={!changed || busy}>{busy ? "Saving" : "Save"}</Button>
       <Button kind="plain" disabled={busy} onclick={onclose}>Close</Button>
@@ -113,6 +154,27 @@
     display: flex;
     gap: 8px;
     align-items: center;
+  }
+  .count {
+    color: var(--color-muted);
+    font-weight: normal;
+    margin-left: 6px;
+  }
+  .tools {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 4px 12px;
+    max-height: 260px;
+    overflow: auto;
+    margin: 6px 0;
+  }
+  .tools label {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .tools .off {
+    color: var(--color-muted);
   }
   .field textarea {
     resize: vertical;

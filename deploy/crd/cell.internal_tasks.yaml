@@ -149,6 +149,11 @@ spec:
                 type: string
               requester:
                 properties:
+                  id:
+                    description: |-
+                      ID is the account id of a Human requester, where it is recorded: a
+                      later account of the same name is someone else (E-227).
+                    type: string
                   kind:
                     enum:
                     - Human
@@ -307,8 +312,24 @@ spec:
                             in the task for it.
                           maxLength: 253
                           type: string
+                        done:
+                          maxLength: 300
+                          type: string
+                        effort:
+                          maxLength: 200
+                          type: string
                         recommended:
                           type: boolean
+                        risk:
+                          description: |-
+                            Risk, Effort and Done let a person weigh options at a glance
+                            (E-220): what can go wrong, what it takes, and the check that says
+                            it worked.
+                          enum:
+                          - low
+                          - medium
+                          - high
+                          type: string
                         title:
                           maxLength: 200
                           minLength: 1
@@ -454,6 +475,70 @@ spec:
                 - step
                 - values
                 type: object
+              queued:
+                description: |-
+                  Queued are people's messages sent while the agent works (E-218),
+                  oldest first: the agent reads them before its next model call, and
+                  the API drops each as the agent adds it to the transcript. A run that
+                  ends with messages queued goes on with the first as its reply.
+                items:
+                  properties:
+                    at:
+                      format: date-time
+                      type: string
+                    attachments:
+                      description: Attachments are the files the person sent with
+                        the reply (E-209).
+                      items:
+                        description: |-
+                          TaskAttachment is a file a person sent with a task or a reply (E-209);
+                          its data is in the platform database, where it stays 30 days.
+                        properties:
+                          id:
+                            maxLength: 64
+                            type: string
+                          mediaType:
+                            enum:
+                            - image/png
+                            - image/jpeg
+                            - image/gif
+                            - image/webp
+                            - application/pdf
+                            - text/plain
+                            type: string
+                          name:
+                            maxLength: 256
+                            type: string
+                          size:
+                            format: int64
+                            minimum: 0
+                            type: integer
+                        required:
+                        - id
+                        - mediaType
+                        - name
+                        - size
+                        type: object
+                      maxItems: 4
+                      type: array
+                    by:
+                      type: string
+                    change:
+                      description: |-
+                        Change is set when the reply is the platform's news of that change
+                        (E-109): the answer to it carries a receipt for it.
+                      maxLength: 253
+                      type: string
+                    text:
+                      maxLength: 16384
+                      type: string
+                  required:
+                  - at
+                  - by
+                  - text
+                  type: object
+                maxItems: 8
+                type: array
               received:
                 additionalProperties:
                   type: string

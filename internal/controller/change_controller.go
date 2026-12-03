@@ -283,7 +283,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 				}
 				ok = cellv1.Within(scope, spec.Access.Groups)
 				if ok && cellv1.OpensPorts(app.Name, now.Spec.Access, spec.Access) {
-					return end(cellv1.RunFailed, "the change opens a port of app "+app.Name+", which reaches past the departments of "+cr.Spec.Approval.By+", who approved: propose the change again for an admin")
+					return end(cellv1.RunFailed, "the change opens a port or a host of app "+app.Name+", which reaches past the departments of "+cr.Spec.Approval.By+", who approved: propose the change again for an admin")
 				}
 			}
 			if !ok {
@@ -372,7 +372,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	if cr.Status.PreviousSpec == nil && cr.Status.Backup != "none" {
 		// The backup can wait forever for a volume lost with a machine: the
-		// app's move (E-216) goes first. Checked before the backup is made,
+		// app's move (E-229) goes first. Checked before the backup is made,
 		// so ending (which cancels it) never makes it again, and only until
 		// the change's restore starts (a restore change keeps no previous spec).
 		if cr.Status.Restore == "" {
@@ -541,7 +541,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if appReadyAt(&app, app.Generation) && app.Spec.Version == app.Status.Version {
 		return end(cellv1.RunRolledBack, cr.Status.Message+"; back on "+app.Status.Version)
 	}
-	// A move of the app off a gone machine waits for its lock (E-216):
+	// A move of the app off a gone machine waits for its lock (E-229):
 	// the rollback is done, the app's health comes with the move.
 	if machine, err := moveWaiting(ctx, apiReader(r.Reader, r), app.Name); err != nil || machine != "" {
 		if err != nil {

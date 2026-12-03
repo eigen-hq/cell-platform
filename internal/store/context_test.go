@@ -36,27 +36,11 @@ func TestDBContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	// From version 5, whose entries name their owner by username only.
-	for _, sql := range append(append([]string{"drop table if exists attachments, model_usage, context_entries, actions, notes, task_items, schema_version"}, migrations[:5]...),
-		"create table schema_version (version integer not null); insert into schema_version values (5)",
-		"insert into context_entries (title, body, owner, readers) values ('Old', 'x', 'alice', '{*}')") {
-		if _, err := db.pool.Exec(ctx, sql); err != nil {
-			t.Fatal(err)
-		}
-	}
-	old, err := db.ContextEntries(ctx, ContextQuery{Principals: []string{ReadersAll}, User: "a1", Limit: 10})
-	if err != nil || len(old) != 1 || old[0].OwnerID != "" {
-		t.Fatalf("an entry from version 5: %+v, %v", old, err)
-	}
-	old[0].OwnerID = "a1"
-	if _, err := db.UpdateContextEntry(ctx, old[0]); !errors.Is(err, ErrNoEntry) {
-		t.Errorf("an entry from version 5 changed: %v", err)
+	if _, err := db.pool.Exec(ctx, "drop table if exists attachments, model_usage, context_entries, actions, notes, task_items, schema_version"); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := db.AddContextEntry(ctx, ContextEntry{Title: "No id", Body: "x", Owner: "alice", Readers: []string{}}); err == nil {
 		t.Error("an entry without an owner id was added")
-	}
-	if _, err := db.pool.Exec(ctx, "truncate context_entries"); err != nil {
-		t.Fatal(err)
 	}
 	testContext(t, db)
 	// The database ranks a title match first and cuts a snippet without markup.
@@ -129,7 +113,10 @@ func testContext(t *testing.T, s contextIndex) {
 		return strings.Join(out, ",")
 	}
 	// Accounts are keyed by id: a1 is alice, b1 bob, b2 a later bob.
-	vpn := add(ContextEntry{Title: "VPN setup", Body: "Install the client, then sign in.", Owner: "alice", OwnerID: "a1", Readers: []string{Group("sales")}})
+	vpn := add(ContextEntry{Title: "VPN setup", Body: "Install the client, then sign in.", Owner: "alice", OwnerID: "a1", Readers: []string{Group("sales")}, ReviewBy: "2026-01-31"})
+	if got, err := s.ContextEntries(ctx, ContextQuery{User: "a1", ID: vpn.ID, Limit: 1}); err != nil || len(got) != 1 || got[0].ReviewBy != "2026-01-31" {
+		t.Errorf("review-by read back: %+v, %v", got, err)
+	}
 	add(ContextEntry{Title: "Backups", Body: "Backups run nightly; the VPN stays up.", Owner: "alice", OwnerID: "a1", Readers: []string{ReadersAll}})
 	add(ContextEntry{Title: "Wiki theme", Body: "Blue.", App: "wiki", Owner: "bob", OwnerID: "b1", Readers: []string{Group("design")}})
 	private := add(ContextEntry{Title: "Private", Body: "Mine.", Owner: "bob", OwnerID: "b1", Readers: []string{}})

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"path"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +74,7 @@ func RetentionDays(ctx context.Context, c client.Reader) (int, error) {
 // BackupTarget is what the cell tells about its backup target.
 type BackupTarget struct {
 	Configured bool   `json:"configured"`
-	Kind       string `json:"kind,omitempty"`     // s3 | sftp | webdav | smb | local | other
+	Kind       string `json:"kind,omitempty"`     // s3 | sftp | webdav | smb
 	Where      string `json:"where,omitempty"`    // for people
 	Endpoint   string `json:"endpoint,omitempty"` // S3, or WebDAV's URL
 	Region     string `json:"region,omitempty"`
@@ -108,8 +106,6 @@ type BackupCheck struct {
 	By string    `json:"by"`
 }
 
-var hostPath = regexp.MustCompile(`path: "([^"]*)"`)
-
 // DescribeBackupTarget tells what Secret BackupTargetSecret holds. A target
 // is configured iff its rclone.conf is not empty. Secrets stay out.
 func DescribeBackupTarget(data map[string][]byte) BackupTarget {
@@ -134,14 +130,6 @@ func DescribeBackupTarget(data map[string][]byte) BackupTarget {
 		}
 		t.Where = TargetRequest{Type: typ, Endpoint: t.Endpoint, Host: t.Host, Port: t.Port}.Where(root)
 		t.HostKeys = hostKeys(data["knownHosts"])
-	case "local":
-		// The gateway sees the directory as /backup; it is localVolume's path.
-		t.Kind, t.Where = "local", root+" on the first machine"
-		if m := hostPath.FindStringSubmatch(string(data["localVolume"])); m != nil {
-			t.Where = path.Join(m[1], strings.TrimPrefix(root, "/backup")) + " on the first machine"
-		}
-	default:
-		t.Kind, t.Where = "other", conf["type"]+" remote, "+root
 	}
 	return t
 }
