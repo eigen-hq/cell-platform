@@ -1,0 +1,37 @@
+# The platform image (operator, API, console, agents) for amd64 and arm64 on
+# ghcr.io (E-216): built on every push to main and by hand for any branch or
+# tag, tagged by commit, plus main or the release tag. A release tag reuses
+# the image its commit already has, so a release is what ran on main.
+name: platform-image
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: platform-image-${{ github.ref }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - name: Build and push
+        run: |
+          image=$(sed -n 's/^PLATFORM_IMAGE=//p' deploy/versions.env)
+          tags=$GITHUB_SHA
+          case $GITHUB_REF in
+            refs/heads/main) tags="$tags main" ;;
+            refs/tags/v*) tags="$tags $GITHUB_REF_NAME" ;;
+          esac
+          if docker buildx imagetools inspect "$image:$GITHUB_SHA" >/dev/null 2>&1; then
+            for t in $tags; do docker buildx imagetools create -t "$image:$t" "$image:$GITHUB_SHA"; done
+          else
+            make platform-image PLATFORM_TAGS="$tags"
+          fi
