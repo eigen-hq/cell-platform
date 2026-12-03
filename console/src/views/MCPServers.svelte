@@ -8,6 +8,7 @@
   import Icon from "../lib/ui/Icon.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import { plural } from "../lib/text";
+  import { ago } from "../lib/time";
 
   type Server = components["schemas"]["MCPServer"];
   type Tool = { name: string; description?: string; annotations?: { readOnlyHint?: boolean } };
@@ -157,12 +158,21 @@
     {#each servers ?? [] as r (r.name)}
       <article>
         <div class="head">
-          <strong>{r.name}</strong>
+          <strong
+            ><span
+              class="dot"
+              class:ok={r.lastCall?.ok}
+              class:warn={r.lastCall && !r.lastCall.ok}
+              title={r.lastCall ? `${r.lastCall.ok ? "Answered" : "Failed"} ${ago(r.lastCall.at)}${r.lastCall.error ? `: ${r.lastCall.error}` : ""}` : "Not called since its last save"}
+              aria-label={r.lastCall ? (r.lastCall.ok ? "Last call worked" : "Last call failed") : "Not called yet"}
+            ></span>{r.name}</strong
+          >
           <span class="tags"
             ><Tag>{callers(r)}</Tag><Tag>{r.readOnly.length ? plural(r.readOnly.length, "read-only tool") : "No tool marked"}</Tag
             >{#if r.credential}<Tag><Icon name="key" size={11} />Token</Tag>{/if}</span
           >
         </div>
+        {#if r.lastCall && !r.lastCall.ok}<p class="failed">Last call failed {ago(r.lastCall.at)}{r.lastCall.error ? `: ${r.lastCall.error}` : ""}</p>{/if}
         {#if r.description}<p>{r.description}</p>{/if}
         <code class="mono">{r.url}</code>
         {#if open === r.name}
@@ -266,6 +276,27 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+  }
+  .head strong {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--color-muted);
+  }
+  .dot.ok {
+    background: var(--color-ok);
+  }
+  .dot.warn {
+    background: var(--color-warn);
+  }
+  .failed {
+    color: var(--color-warn-ink);
   }
   .tags {
     display: flex;

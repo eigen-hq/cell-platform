@@ -246,7 +246,8 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Long conversations: past about 400,000 characters the agent trims the oldest tool outputs before a model call; people's messages and the last turn's outputs stay; the transcript keeps everything (E-219) | `go test ./internal/agent -run TestTrim` | passed locally (2026-12-03) |
 | Options with risk, effort and done: each option of an answer shows them; an option without a change goes on with one click (E-220) | `go test ./internal/api ./internal/agent`; `make console-mock`, task diagnose-nextcloud-x4mq | passed locally (2026-12-03) |
 | Undo in one click: an update that went through is undone by a new approved update that puts back its manifest; an admin's catalog install approves itself (E-221) | `go test ./internal/api -run TestUndoChange`; `make console-mock`, change forgejo-update-3fd8 | passed locally (2026-12-03) |
-| What an app gets, on the approval slip: sign-in, who opens it, ports, data, keys, models, internet (E-222) | `make console-mock`, Changes, change n8n-install-2k8w | passed locally (2026-12-03) |
+| What an app gets, on the approval slip: sign-in, who opens it, ports, data, keys, models, tools, internet by app type (E-222) | `make console-mock`, Changes, change n8n-install-2k8w | passed locally (2026-12-03) |
+| A dot per outside tool server: its last call working or failing, the failure under its name (E-223) | `go test ./internal/api -run TestMCPServers`; `make console-mock`, account menu, Outside tools | passed locally (2026-12-03) |
 | Act on an answer: *Correct me* on what the agent understood and *Ask* on a block, finding or step start the follow-up with a quote of it | `npm run check`; `make console-mock` (Nextcloud diagnosis) | passed locally (2026-12-01) |
 | Tokens | `TestTokens` | passed |
 | Types and contract | `make test` (`svelte-check`) | passed |

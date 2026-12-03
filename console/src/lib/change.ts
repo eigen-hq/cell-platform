@@ -228,7 +228,9 @@ export function grants(c: Change): { icon: "lock" | "users" | "globe" | "disk" |
   if (mode === "oidc") out.push({ icon: "lock", text: "People sign in with their cell account" });
   if (mode === "proxy") out.push({ icon: "lock", text: "The cell's sign-in stands in front of it" });
   if (mode === "none") out.push({ icon: "lock", text: "No sign-in: anyone who reaches the address opens it", warn: true });
-  if (install && !(Array.isArray(access.groups) && access.groups.length)) out.push({ icon: "users", text: "Open to everyone in the cell" });
+  const whole = install || !!c.replace;
+  const noGroups = !(Array.isArray(access.groups) && access.groups.length);
+  if (whole ? noGroups : "groups" in access && noGroups) out.push({ icon: "users", text: "Open to everyone in the cell", warn: !install });
   const ports = Array.isArray(access.ports) ? access.ports.map(obj) : [];
   if (ports.length) out.push({ icon: "globe", text: `Opens ${ports.map((p) => `${p.name} ${p.port}/${p.protocol || "TCP"}`).join(", ")} on the cell's address, past the sign-in`, warn: true });
   const db = obj(needs.database);
@@ -238,6 +240,10 @@ export function grants(c: Change): { icon: "lock" | "users" | "globe" | "disk" |
   const creds = Array.isArray(needs.credentials) ? needs.credentials.map(obj) : [];
   if (creds.length) out.push({ icon: "key", text: `Gets keys a person enters: ${creds.map((k) => k.name).join(", ")}` });
   if (needs.models === true) out.push({ icon: "spark", text: "Uses the cell's AI models with a key of its own" });
-  if (install) out.push({ icon: "globe", text: "Reaches the internet on ports 80 and 443 only" });
+  const secrets = Array.isArray(needs.secrets) ? needs.secrets : [];
+  if (secrets.length) out.push({ icon: "key", text: `Gets generated passwords of its own: ${secrets.join(", ")}` });
+  if (needs.cache) out.push({ icon: "disk", text: "Keeps a cache of its own" });
+  if (m.mcp) out.push({ icon: "spark", text: "Offers its tools to the agents of people who may use it" });
+  if (whole) out.push(m.owner ? { icon: "globe", text: "Reaches the internet on ports 80 and 443 only" } : { icon: "globe", text: "Reaches the internet and the rest of the cell's network" });
   return out;
 }

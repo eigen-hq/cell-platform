@@ -495,12 +495,19 @@ func TestMCPServers(t *testing.T) {
 	if code, body := h.do("POST", "/v0/mcp-servers/docs/tools/fail", "agent", map[string]any{}); code != 200 || field(body, "isError") != true {
 		t.Fatalf("failing tool: %d %v", code, body)
 	}
+	// The server answered: its dot says it works (E-223).
+	if code, body := h.do("GET", "/v0/mcp-servers", "admin", nil); code != 200 || field(field(nth(body, 0), "lastCall"), "ok") != true {
+		t.Fatalf("last call after a tool error: %d %v", code, body)
+	}
 
 	// A call that runs out of time still ends its session.
 	remoteWait = 100 * time.Millisecond
 	calls = nil
 	if code, body := h.do("POST", "/v0/mcp-servers/docs/tools/slow", "agent", map[string]any{}); code < 500 || calls[len(calls)-1].method != "DELETE" || strings.Contains(fmt.Sprint(body), "key-123") {
 		t.Fatalf("slow tool: %d %v, the server saw %v", code, body, calls)
+	}
+	if code, body := h.do("GET", "/v0/mcp-servers", "admin", nil); code != 200 || field(field(nth(body, 0), "lastCall"), "ok") != false || field(field(nth(body, 0), "lastCall"), "error") == nil {
+		t.Fatalf("last call after a timeout: %d %v", code, body)
 	}
 	remoteWait = 2 * time.Second
 

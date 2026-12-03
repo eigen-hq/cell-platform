@@ -155,6 +155,9 @@ type Server struct {
 	// Attachments keeps the files people send to agents (E-209); nil
 	// answers 503.
 	Attachments Attachments
+	// mcpLast keeps how each outside MCP server's last call went, by the
+	// endpoint ID of its save.
+	mcpLast sync.Map
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte

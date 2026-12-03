@@ -230,7 +230,6 @@ How people work with agents is in `agents.md`, the design in `architecture.md` (
 | Feature | Status | Depends on |
 |---|---|---|
 | A2A, the rest: streaming and push notifications for later results (E-145, E-146 built without; the cards are listed, E-160) | open | Agent to agent (E-145, E-146) |
-| Health of outside tool servers (MCP): a dot per server, its last call working or failing | open | |
 
 ### Models
 
