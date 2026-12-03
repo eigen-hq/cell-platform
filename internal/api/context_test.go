@@ -113,18 +113,29 @@ func TestContext(t *testing.T) {
 		}
 	}
 
-	// What an agent reads, every admin reads in its task's transcript and
-	// may continue: so it reads only what every admin may, about the cell
-	// and its task's app; neither the private entry of the person who
-	// opened the task nor what that person's team shares. And only what an
-	// admin wrote: another person's text would steer it past their rights.
+	// An agent reads, about the cell and its task's app, what is shared with
+	// everyone or the admins and what the person who opened its task reads:
+	// their private entry and what their department shares (E-226). And
+	// only what an admin or that person wrote: another person's text would
+	// steer it past their rights.
 	share("admin", "Runbook", "notes", "group:"+GroupAdmins)
-	if got := titles("agent", ""); got != "Runbook" {
+	share("admin", "Sales leads", "", "group:sales")
+	if got := titles("agent", ""); got != "Sales leads,Runbook,Private" {
 		t.Errorf("an agent in a task admin-user opened about notes: %q", got)
 	}
-	if code, _ := h.do("GET", "/v0/context/"+vpn, "agent", nil); code != 404 {
-		t.Errorf("an agent reads an entry of the requester's team: %d", code)
+	if code, _ := h.do("GET", "/v0/context/"+private, "agent", nil); code != 200 {
+		t.Errorf("an agent reads the requester's private entry: %d", code)
 	}
+	if code, _ := h.do("GET", "/v0/context/"+vpn, "agent", nil); code != 404 {
+		t.Errorf("an agent reads what a viewer shared with the requester's team: %d", code)
+	}
+	// A later account of the requester's name is someone else.
+	was := id.users["admin-user"]
+	id.users["admin-user"] = authentik.User{UID: "uid-admin-user-2", Username: "admin-user", Active: true, Groups: was.Groups}
+	if code, _ := h.do("GET", "/v0/context/"+private, "agent", nil); code != 404 {
+		t.Errorf("an agent reads for a later account of the requester's name: %d", code)
+	}
+	id.users["admin-user"] = was
 	if code, _ := h.do("POST", "/v0/context", "agent", change); code != 403 {
 		t.Errorf("an agent shares: %d", code)
 	}
@@ -137,8 +148,9 @@ func TestContext(t *testing.T) {
 		t.Errorf("an assistant shares: %d", code)
 	}
 
-	// An entry shared with one person: that person's account reads it; a
-	// later account of the name, a stranger and an agent do not. Answers
+	// An entry shared with one person: that person's account reads it, and
+	// an agent working for its owner; a later account of the name and a
+	// stranger do not. Answers
 	// name the account and its username.
 	code, body := h.do("POST", "/v0/context", "admin", map[string]any{"title": "Handover", "body": "Keys.", "readers": []string{"user:viewer-user", "user:viewer-user"}})
 	if code != 201 || fmt.Sprint(field(body, "readers"), field(body, "names")) != "[user:uid-viewer-user] map[user:uid-viewer-user:viewer-user]" {
@@ -158,9 +170,10 @@ func TestContext(t *testing.T) {
 			t.Errorf("read by %s: %d", token, code)
 		}
 	}
-	for _, token := range []string{"none", "later:viewer", "agent", "manager:sales-team"} {
+	for _, token := range []string{"none", "later:viewer", "manager:sales-team"} {
 		reads(token, false)
 	}
+	reads("agent", true)
 	if got := titles("later:viewer", "?q=keys"); got != "" {
 		t.Errorf("a later viewer-user finds: %q", got)
 	}
@@ -238,7 +251,7 @@ func TestContext(t *testing.T) {
 	if got := titles("none", "?q=hijack"); got != "VPN" {
 		t.Errorf("after sharing with everyone: %q", got)
 	}
-	if got := titles("agent", ""); got != "Runbook" {
+	if got := titles("agent", ""); got != "Handover,Sales leads,Runbook,Private" {
 		t.Errorf("an agent reads what a viewer shared with everyone: %q", got)
 	}
 	if code, _ := h.do("DELETE", "/v0/context/"+vpn, "viewer", nil); code != 204 {

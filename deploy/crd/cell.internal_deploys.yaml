@@ -141,6 +141,11 @@ spec:
                 description: 'ManifestBy wrote Manifest: the packer''s agent or a
                   person.'
                 properties:
+                  id:
+                    description: |-
+                      ID is the account id of a Human requester, where it is recorded: a
+                      later account of the same name is someone else (E-226).
+                    type: string
                   kind:
                     enum:
                     - Human
@@ -156,6 +161,11 @@ spec:
               requester:
                 description: Requester is the person who dropped it in the box.
                 properties:
+                  id:
+                    description: |-
+                      ID is the account id of a Human requester, where it is recorded: a
+                      later account of the same name is someone else (E-226).
+                    type: string
                   kind:
                     enum:
                     - Human
