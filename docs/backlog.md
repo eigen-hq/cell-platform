@@ -301,7 +301,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Machines of mixed CPU architecture: place apps only where their images run | built: `architectures` in the manifest (E-112); found out from the image itself open | |
 | Update of the platform to a release tag | running (E-59) | |
 | Install and join check free disk, memory and the OS before they start; today they check only ports and architecture | open | |
-| A platform update reaches every machine: a changed `node.sh` (k3s config, registry mirror, kubelet drop-ins such as the image GC of E-104) runs on the joined machines too, not only on the server | open: a joined machine gets it only when the join command runs again on it (`slider-1` got E-104 by hand, 2026-11-29) | Update of the platform, add a machine |
 | Short install address `get.eigen-platform.com` | running (E-59) | |
 | Prebuilt platform images from a public registry instead of building on the server | open; until then the server keeps the build images (2.3 GB in Docker on the test cell) and builds with Docker's legacy builder, which Docker deprecates for BuildKit | Image registry in the cell |
 

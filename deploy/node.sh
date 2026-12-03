@@ -16,6 +16,9 @@
 #                      443 and udp/3478 (default: CELL_NODE_IP, E-53)
 #   CELL_JOIN_SERVER   the server's address; set, this machine joins as agent
 #   CELL_JOIN_TOKEN    join token (k3s secure format), with CELL_JOIN_SERVER
+#
+# Without them on a machine that joined, it updates that machine with the
+# settings of its join: the platform runs it there on every update (E-213).
 set -euo pipefail
 # The join script carries ui.sh in front of this file.
 # shellcheck source=ui.sh
@@ -24,9 +27,27 @@ declare -F step >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/ui.sh"
 : "${K3S_VERSION:?K3S_VERSION must be set}" "${K3S_INSTALL_SHA256:?K3S_INSTALL_SHA256 must be set}" \
   "${K3S_SHA256_AMD64:?K3S_SHA256_AMD64 must be set}" "${K3S_SHA256_ARM64:?K3S_SHA256_ARM64 must be set}"
 CELL_STORAGE=${CELL_STORAGE:-longhorn}
-role=server
+# join_settings <env file> <config> prints the server, key and address a
+# machine joined with: k3s keeps the first two in its service's environment
+# (its install script writes them again from what it gets), node.sh wrote the
+# address. A new address would move the machine in the cell's network.
+join_settings() {
+  local K3S_URL='' K3S_TOKEN='' server
+  # shellcheck source=/dev/null
+  . "$1"
+  [ -n "$K3S_URL" ] && [ -n "$K3S_TOKEN" ] || return 1
+  server=${K3S_URL#https://}
+  printf '%s %s %s\n' "${server%:*}" "$K3S_TOKEN" "$(awk '$1 == "node-ip:" {print $2}' "$2" 2>/dev/null)"
+}
+role=server joining=""
 if [ -n "${CELL_JOIN_SERVER:-}" ]; then
   : "${CELL_JOIN_TOKEN:?CELL_JOIN_TOKEN must be set to join}"
+  role=agent joining=1
+elif [ -f /etc/systemd/system/k3s-agent.service.env ]; then
+  settings=$(join_settings /etc/systemd/system/k3s-agent.service.env /etc/rancher/k3s/config.yaml) ||
+    die "this machine joined, but k3s-agent.service.env lacks K3S_URL or K3S_TOKEN"
+  read -r CELL_JOIN_SERVER CELL_JOIN_TOKEN joined_ip <<<"$settings"
+  CELL_NODE_IP=${CELL_NODE_IP:-$joined_ip}
   role=agent
 fi
 CELL_NODE_IP=${CELL_NODE_IP:-$(ip -4 route get "${CELL_JOIN_SERVER:-1.1.1.1}" | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i + 1)}')}
@@ -40,7 +61,7 @@ iface=$(ip -o -4 addr show | node_iface "$CELL_NODE_IP")
 [ -n "$iface" ] || die "$CELL_NODE_IP is not an address of this machine (CELL_NODE_IP)"
 
 # Joining: this script is all that runs, so it keeps its own log.
-if [ "$role" = agent ] && [ -z "${CELL_UI_LOG:-}" ]; then
+if [ -n "$joining" ] && [ -z "${CELL_UI_LOG:-}" ]; then
   ui '\n  %sJoining this machine to the cell%s %s%s%s\n\n' "$ui_bold" "$ui_off" "$ui_dim" "$K3S_VERSION" "$ui_off"
   ui_start /var/log/cell-install.log
   joined=1

@@ -94,6 +94,17 @@ addrs=$'2: eth0    inet 192.0.2.10/32 scope global dynamic eth0\n3: enp7s0    in
 check "flannel takes the private interface" enp7s0 "$(node_iface 10.0.0.2 <<<"$addrs")"
 check "flannel takes the public one on a single address" eth0 "$(node_iface 192.0.2.10 <<<"$addrs")"
 check "an address of another machine has no interface" "" "$(node_iface 10.0.0.20 <<<"$addrs")"
+# An update keeps the server, key and address a machine joined with (E-213),
+# as k3s' install script quotes them.
+source <(sed -n '/^join_settings()/,/^}/p' "$here/node.sh")
+printf "K3S_TOKEN='K10abc::id.secret'\nK3S_URL='https://10.0.0.2:6443'\n" >"$tmp/k3s-agent.env"
+printf 'node-ip: 100.64.0.7\nflannel-iface: tailscale0\n' >"$tmp/k3s-config.yaml"
+check "a joined machine keeps its join" "10.0.0.2 K10abc::id.secret 100.64.0.7" "$(join_settings "$tmp/k3s-agent.env" "$tmp/k3s-config.yaml")"
+check "a missing config keeps no address" "10.0.0.2 K10abc::id.secret " "$(join_settings "$tmp/k3s-agent.env" "$tmp/none.yaml")"
+printf "K3S_URL='https://10.0.0.2:6443'\n" >"$tmp/k3s-agent.env"
+check "a join without token stops the update" stopped "$(join_settings "$tmp/k3s-agent.env" "$tmp/k3s-config.yaml" >/dev/null && echo ok || echo stopped)"
+printf "K3S_TOKEN='K10abc::id.secret'\n" >"$tmp/k3s-agent.env"
+check "a join without server stops the update" stopped "$(join_settings "$tmp/k3s-agent.env" "$tmp/k3s-config.yaml" >/dev/null && echo ok || echo stopped)"
 # The kubelet removes unused images before Longhorn stops at 75 % used (E-104).
 source <(sed -n '/^kubelet_images()/p' "$here/node.sh")
 gc=$(kubelet_images 2>/dev/null) || true
