@@ -225,10 +225,6 @@ fi
 show_once /etc/cell/backup-shown "Backup key" cell-system backup-target password \
   "Shown only now. Keep it outside the cell: a restore into a new cell needs it." ||
   die "could not read the backup key (Secret cell-system/backup-target)"
-# The machine's watchdog (node.sh) only with a release that passed all its
-# checks: under the release an update goes back to, nobody mails what it did
-# (E-212).
-systemctl enable --now -q cell-watchdog.timer
 # The machines that joined get this update's node.sh, one after the other
 # (E-213); the same script as the join command's (deploy/deploy.go). Only
 # now, once the release passed all its checks: an update that goes back to
@@ -255,12 +251,18 @@ if [ "$run" != yes ]; then
     { NODE_SCRIPT_RUN=no; note "a machine is not ready: the machines get node.sh with the next update"; }
 fi
 apply node-update.yaml
-# The scripts the DaemonSet's revisions name stay: pods that wait for
-# their turn start with them.
-revisions=$(kubectl -n cell-system get controllerrevisions -l app.kubernetes.io/name=cell-node -o yaml)
-kubectl -n cell-system get configmap -o name | sed 's,^configmap/,,' |
+# From here on the machines take this release: nothing may fail the update
+# and send the server back. The scripts the DaemonSet's revisions name
+# stay: pods that wait for their turn start with them.
+{ revisions=$(kubectl -n cell-system get controllerrevisions -l app.kubernetes.io/name=cell-node -o yaml) &&
+  kubectl -n cell-system get configmap -o name | sed 's,^configmap/,,' |
   awk 'NR == FNR { used[$0]; next } /^cell-node-/ && !($0 in used)' \
     <(echo "cell-node-$NODE_SCRIPT_CHECKSUM"; grep -o 'cell-node-[0-9a-f]\{64\}' <<<"$revisions") - |
-  xargs -r kubectl -n cell-system delete configmap >/dev/null
+    xargs -r kubectl -n cell-system delete configmap >/dev/null; } ||
+  note "could not remove the scripts of earlier releases: the next update tries again"
+# The machine's watchdog (node.sh) only with a release that passed all its
+# checks: under the release an update goes back to, nobody mails what it did
+# (E-212).
+systemctl enable --now -q cell-watchdog.timer || note "could not turn on the watchdog: the next update tries again"
 step_end
 ui '\n'
