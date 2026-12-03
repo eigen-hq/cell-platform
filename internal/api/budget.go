@@ -269,7 +269,11 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 		}
 		p, ok := b.price(r.Model)
 		if !ok {
-			unpriced(&sp.Unpriced, r.Model)
+			// Listed only where it stops a key: a key without a budget
+			// spends what it likes.
+			if _, bounded := b.Keys[name]; bounded {
+				unpriced(&sp.Unpriced, r.Model)
+			}
 			l := sp.keysUnpriced[name]
 			unpriced(&l, r.Model)
 			sp.keysUnpriced[name] = l

@@ -3696,7 +3696,7 @@ components:
             all: {type: number}
             agents: {type: object, additionalProperties: {type: number}}
             keys: {type: object, additionalProperties: {type: number}, description: "What each key from outside spent, as the gateway counted it."}
-            unpriced: {type: array, items: {type: string}, description: Models agents or keys used this month without a price; their tokens are not in the sums.}
+            unpriced: {type: array, items: {type: string}, description: "Models agents, or keys with a budget, used this month without a price; their tokens are not in the sums."}
             reached: {type: boolean, description: All agents together reached the monthly budget.}
             agentsReached: {type: array, items: {type: string}, description: The agents that reached their own budget.}
             nearly: {type: boolean, description: All agents together spent 80 percent or more of the monthly budget.}
