@@ -91,7 +91,7 @@ func (d *DB) Attachments(ctx context.Context, task string, ids []string) ([]Atta
 }
 
 // BindAttachments gives the files of ids that uploader sent to task (a
-// UID), unless another task has them, and tells how many task has now.
+// UID), unless another task has them, and tells how many of ids task has now.
 func (d *DB) BindAttachments(ctx context.Context, task, uploader string, ids []string) (int, error) {
 	if err := d.migrate(ctx); err != nil {
 		return 0, err
