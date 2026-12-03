@@ -58,8 +58,6 @@ type DeployReconciler struct {
 const (
 	// maxDeployHistory is how many stage changes a deploy keeps.
 	maxDeployHistory = 50
-	// maxDeployRevisions is how many manifests a deploy takes (E-187).
-	maxDeployRevisions = 5
 	// registryPatience is how long a registry may fail before the deploy
 	// does.
 	registryPatience = 5 * time.Minute
@@ -1537,7 +1535,7 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 		if cr.Status.Phase == cellv1.RunFailed && cr.Status.PreviousSpec == nil && cr.Status.AppliedAt == nil {
 			return r.fail(d, failure+" Run the deploy again.")
 		}
-		if d.Status.Revision >= maxDeployRevisions {
+		if d.Status.Revision >= cellv1.MaxDeployRevisions {
 			return r.fail(d, failure+" That was the last of five manifests.")
 		}
 		if d.Status.Task == "" {
