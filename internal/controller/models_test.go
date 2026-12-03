@@ -39,8 +39,10 @@ func TestModelsConfig(t *testing.T) {
 			Data: map[string][]byte{"modelKey": []byte(strings.Repeat("o", 64))}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-ops", OwnerReferences: ownedBy(ops)}, Data: map[string][]byte{"modelKey": []byte(agentKey)}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"apiKey": []byte(providerKey)}},
-		// A key from outside, as the API stores it (E-231).
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.ModelKeys}, Data: map[string]string{"laptop": "sha256:" + strings.Repeat("c", 64) + " 1764763200 admin-user"}},
+		// Keys from outside, as the API stores them (E-231); ci reached its
+		// budget and stays out (E-232).
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.ModelKeys, Annotations: map[string]string{cell.ModelKeysStopped: "ci"}},
+			Data: map[string]string{"laptop": "sha256:" + strings.Repeat("c", 64) + " 1764763200 admin-user", "ci": "sha256:" + strings.Repeat("d", 64) + " 1764763200 admin-user"}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models"},
 			Status: appsv1.DeploymentStatus{ObservedGeneration: 100, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}})
 	r := &ModelsReconciler{Client: c}

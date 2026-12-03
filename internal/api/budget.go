@@ -34,10 +34,13 @@ import (
 // tokens; a hard stop needs a gateway that prices calls. The call that
 // crosses the budget is spent, one per running task.
 
-// Usage keeps the tokens of agents' model calls; nil records nothing.
+// Usage keeps the tokens of agents' model calls, and of keys from outside
+// as the gateway counted them (E-232); nil records nothing.
 type Usage interface {
 	RecordUsage(ctx context.Context, u store.Usage) error
 	Spent(ctx context.Context, since time.Time) ([]store.Spend, error)
+	RecordGatewayUsage(ctx context.Context, us []store.GatewayUsage) error
+	GatewaySpent(ctx context.Context, since time.Time) ([]store.GatewayUsage, error)
 }
 
 // Budget is what the cell's agents may spend on models per month.
@@ -47,6 +50,9 @@ type Budget struct {
 	Monthly float64 `json:"monthly"`
 	// Agents bound each named agent: a share of Monthly when it is set.
 	Agents map[string]float64 `json:"agents"`
+	// Keys bound each named key from outside (E-232), apart from Monthly,
+	// which is the agents'.
+	Keys map[string]float64 `json:"keys"`
 	// Prices are per million tokens, by model.
 	Prices map[string]Price `json:"prices"`
 }
@@ -78,8 +84,11 @@ type Spent struct {
 	Since  time.Time          `json:"since"`
 	All    float64            `json:"all"`
 	Agents map[string]float64 `json:"agents"`
-	// Unpriced are the models used without a price: their tokens are not in.
+	// Unpriced are the models agents or keys used without a price: their
+	// tokens are not in.
 	Unpriced []string `json:"unpriced"`
+	// Keys is what each key from outside spent (E-232).
+	Keys map[string]float64 `json:"keys"`
 	// Reached tells whether all agents together reached their budget;
 	// AgentsReached are the agents that reached their own.
 	Reached       bool     `json:"reached"`
@@ -88,8 +97,15 @@ type Spent struct {
 	// ones that reached it included.
 	Nearly       bool     `json:"nearly"`
 	AgentsNearly []string `json:"agentsNearly"`
-	// unpricedOf are the unpriced models by agent.
-	unpricedOf map[string][]string
+	// KeysReached are the keys at their budget, or bounded and used a
+	// model without a price: the gateway refuses them. KeysNearly are the
+	// keys at softShare of theirs, the ones that reached it included.
+	KeysReached []string `json:"keysReached"`
+	KeysNearly  []string `json:"keysNearly"`
+	// agentsUnpriced are the unpriced models agents used, unpricedOf the
+	// same by agent, keysUnpriced by key.
+	agentsUnpriced           []string
+	unpricedOf, keysUnpriced map[string][]string
 }
 
 type budgetView struct {
@@ -128,6 +144,11 @@ func (b Budget) check(models ...string) error {
 	}
 	if b.Monthly > 0 && sum > b.Monthly+cent {
 		return fmt.Errorf("the agents' budgets add up to %.2f, more than the %.2f of all agents", sum, b.Monthly)
+	}
+	for name, v := range b.Keys {
+		if v <= 0 {
+			return fmt.Errorf("keys.%s: more than 0; leave the key out for no budget of its own", name)
+		}
 	}
 	for m, p := range b.Prices {
 		if p.Input < 0 || p.Output < 0 {
@@ -209,7 +230,8 @@ func (b Budget) price(model string) (Price, bool) {
 // spent is what the agents spent of b this month.
 func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 	now := s.now().UTC()
-	sp := Spent{Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Agents: map[string]float64{}, Unpriced: []string{}, AgentsReached: []string{}, AgentsNearly: []string{}, unpricedOf: map[string][]string{}}
+	sp := Spent{Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Agents: map[string]float64{}, Unpriced: []string{}, Keys: map[string]float64{},
+		AgentsReached: []string{}, AgentsNearly: []string{}, KeysReached: []string{}, KeysNearly: []string{}, unpricedOf: map[string][]string{}, keysUnpriced: map[string][]string{}}
 	if s.Usage == nil {
 		return sp, nil
 	}
@@ -217,22 +239,61 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 	if err != nil {
 		return sp, err
 	}
+	keyRows, err := s.Usage.GatewaySpent(ctx, sp.Since)
+	if err != nil {
+		return sp, err
+	}
+	unpriced := func(list *[]string, model string) {
+		if !slices.Contains(*list, model) {
+			*list = append(*list, model)
+		}
+	}
 	for _, r := range rows {
 		p, ok := b.price(r.Model)
 		if !ok {
-			if !slices.Contains(sp.Unpriced, r.Model) {
-				sp.Unpriced = append(sp.Unpriced, r.Model)
-			}
-			if !slices.Contains(sp.unpricedOf[r.Agent], r.Model) {
-				sp.unpricedOf[r.Agent] = append(sp.unpricedOf[r.Agent], r.Model)
-			}
+			unpriced(&sp.agentsUnpriced, r.Model)
+			unpriced(&sp.Unpriced, r.Model)
+			l := sp.unpricedOf[r.Agent]
+			unpriced(&l, r.Model)
+			sp.unpricedOf[r.Agent] = l
 			continue
 		}
 		cost := (float64(r.Input)*p.Input + float64(r.Output)*p.Output) / 1e6
 		sp.Agents[r.Agent] += cost
 		sp.All += cost
 	}
+	for _, r := range keyRows {
+		name, ok := strings.CutPrefix(r.Account, cell.ClientPrefix)
+		if !ok {
+			continue
+		}
+		p, ok := b.price(r.Model)
+		if !ok {
+			// Listed only where it stops a key: a key without a budget
+			// spends what it likes.
+			if _, bounded := b.Keys[name]; bounded {
+				unpriced(&sp.Unpriced, r.Model)
+			}
+			l := sp.keysUnpriced[name]
+			unpriced(&l, r.Model)
+			sp.keysUnpriced[name] = l
+			continue
+		}
+		sp.Keys[name] += (float64(r.Input)*p.Input + float64(r.Output)*p.Output) / 1e6
+	}
 	sp.Reached, sp.Nearly = over(sp.All, b.Monthly), nearly(sp.All, b.Monthly)
+	// A bounded key that used a model without a price spends blind: it
+	// stops, as a bounded agent waits.
+	for name, own := range b.Keys {
+		if over(sp.Keys[name], own) || len(sp.keysUnpriced[name]) > 0 {
+			sp.KeysReached = append(sp.KeysReached, name)
+		}
+		if nearly(sp.Keys[name], own) {
+			sp.KeysNearly = append(sp.KeysNearly, name)
+		}
+	}
+	slices.Sort(sp.KeysReached)
+	slices.Sort(sp.KeysNearly)
 	for name, own := range b.Agents {
 		if over(sp.Agents[name], own) {
 			sp.AgentsReached = append(sp.AgentsReached, name)
@@ -266,7 +327,7 @@ func (s *Server) budgetReached(ctx context.Context, agent, model string) (string
 		return "", err
 	}
 	// Only its own budget: only its own spend must be known.
-	missing := sp.Unpriced
+	missing := sp.agentsUnpriced
 	if b.Monthly == 0 {
 		missing = sp.unpricedOf[agent]
 	}
@@ -302,6 +363,9 @@ func (s *Server) writeBudget(w http.ResponseWriter, ctx context.Context, b Budge
 	}
 	if b.Prices == nil {
 		b.Prices = map[string]Price{}
+	}
+	if b.Keys == nil {
+		b.Keys = map[string]float64{}
 	}
 	writeJSON(w, http.StatusOK, budgetView{Budget: b, Spent: sp})
 	return nil
@@ -339,6 +403,28 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			return errorf(http.StatusBadRequest, "agents.%s: the cell has no agent of the name; its agents are %s", name, strings.Join(names, ", "))
 		}
 	}
+	keys, err := s.modelKeys(r.Context())
+	if err != nil {
+		return err
+	}
+	for name := range b.Keys {
+		if _, ok := keys[name]; !ok {
+			return errorf(http.StatusBadRequest, "keys.%s: the cell has no key from outside of the name", name)
+		}
+	}
+	if err := s.saveBudget(r.Context(), b); err != nil {
+		return err
+	}
+	// A lower budget may stop a key or be at 80 percent of spend already
+	// made; a higher one lets a stopped key go on.
+	if err := s.stopKeys(r.Context(), b); err != nil {
+		return err
+	}
+	s.warnLater(r.Context())
+	return s.writeBudget(w, r.Context(), b)
+}
+
+func (s *Server) saveBudget(ctx context.Context, b Budget) error {
 	data, err := json.Marshal(b)
 	if err != nil {
 		return err
@@ -348,12 +434,7 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		return err
 	}
 	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.Budget}}
-	if err := s.Kube.Patch(r.Context(), cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
-		return err
-	}
-	// A lower budget may be at 80 percent of spend already made.
-	s.warnLater(r.Context())
-	return s.writeBudget(w, r.Context(), b)
+	return s.Kube.Patch(ctx, cm, client.RawPatch(types.MergePatchType, patch))
 }
 
 // warnLater runs warnBudget beside the answer: the mail may take a while,
@@ -382,7 +463,7 @@ func (s *Server) warnBudget(ctx context.Context) error {
 	defer s.warnMu.Unlock()
 	s.warnWaits.Store(false)
 	b, err := s.budget(ctx)
-	if err != nil || b.Monthly == 0 && len(b.Agents) == 0 {
+	if err != nil || b.Monthly == 0 && len(b.Agents) == 0 && len(b.Keys) == 0 {
 		return err
 	}
 	sp, err := s.spent(ctx, b)
@@ -405,6 +486,9 @@ func (s *Server) warnBudget(ctx context.Context) error {
 	add("all", "All agents together", sp.All, b.Monthly)
 	for _, name := range slices.Sorted(maps.Keys(b.Agents)) {
 		add("agent/"+name, "The agent "+name, sp.Agents[name], b.Agents[name])
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.Keys)) {
+		add("key/"+name, "The key from outside "+name, sp.Keys[name], b.Keys[name])
 	}
 	if len(nearBy) == 0 {
 		return nil
@@ -455,9 +539,9 @@ func (s *Server) warnBudget(ctx context.Context) error {
 		if len(lines) == 0 {
 			continue
 		}
-		body := "Agents are close to their model budget (80 percent or more):\n\n" + strings.Join(lines, "\n") +
-			"\n\nAt the budget, agent tasks wait until next month or a higher budget. Change it under Organization, Budget in the console.\n"
-		if err := send(ctx, m, []string{u.Email}, "Agents nearly used their model budget", body); err != nil {
+		body := "Model spend is close to its budget (80 percent or more):\n\n" + strings.Join(lines, "\n") +
+			"\n\nAt the budget, agent tasks wait and keys from outside stop until next month or a higher budget. Change it under Organization, Budget in the console.\n"
+		if err := send(ctx, m, []string{u.Email}, "A model budget is nearly used", body); err != nil {
 			failed = append(failed, fmt.Errorf("%s: %w", u.Email, err))
 			continue
 		}

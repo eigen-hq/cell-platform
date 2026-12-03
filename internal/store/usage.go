@@ -83,3 +83,72 @@ func (m *Memory) Spent(_ context.Context, since time.Time) ([]Spend, error) {
 	slices.SortFunc(out, func(a, b Spend) int { return cmp.Or(cmp.Compare(a.Agent, b.Agent), cmp.Compare(a.Model, b.Model)) })
 	return out, nil
 }
+
+// GatewayUsage is the tokens the model gateway counted for an account of a
+// model (E-232): keys from outside report nothing themselves.
+type GatewayUsage struct {
+	Account, Model string
+	Input, Output  int64
+	// At is when it was recorded; the store sets it.
+	At time.Time
+}
+
+// RecordGatewayUsage keeps us, all or none.
+func (d *DB) RecordGatewayUsage(ctx context.Context, us []GatewayUsage) error {
+	if err := d.migrate(ctx); err != nil {
+		return err
+	}
+	b := &pgx.Batch{}
+	for _, u := range us {
+		b.Queue(`insert into gateway_usage (account, model, input_tokens, output_tokens) values ($1, $2, $3, $4)`, u.Account, u.Model, u.Input, u.Output)
+	}
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error { return tx.SendBatch(ctx, b).Close() })
+}
+
+// GatewaySpent is what the gateway counted for each account of each model
+// since a time, by account and model.
+func (d *DB) GatewaySpent(ctx context.Context, since time.Time) ([]GatewayUsage, error) {
+	if err := d.migrate(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := d.pool.Query(ctx, `select account, model, sum(input_tokens)::bigint, sum(output_tokens)::bigint
+		from gateway_usage where at >= $1 group by account, model order by account, model`, since)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (GatewayUsage, error) {
+		var u GatewayUsage
+		return u, r.Scan(&u.Account, &u.Model, &u.Input, &u.Output)
+	})
+}
+
+func (m *Memory) RecordGatewayUsage(_ context.Context, us []GatewayUsage) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, u := range us {
+		u.At = time.Now()
+		m.gateway = append(m.gateway, u)
+	}
+	return nil
+}
+
+func (m *Memory) GatewaySpent(_ context.Context, since time.Time) ([]GatewayUsage, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []GatewayUsage{}
+	for _, u := range m.gateway {
+		if u.At.Before(since) {
+			continue
+		}
+		i := slices.IndexFunc(out, func(s GatewayUsage) bool { return s.Account == u.Account && s.Model == u.Model })
+		if i < 0 {
+			out, i = append(out, GatewayUsage{Account: u.Account, Model: u.Model}), len(out)
+		}
+		out[i].Input += u.Input
+		out[i].Output += u.Output
+	}
+	slices.SortFunc(out, func(a, b GatewayUsage) int {
+		return cmp.Or(cmp.Compare(a.Account, b.Account), cmp.Compare(a.Model, b.Model))
+	})
+	return out, nil
+}

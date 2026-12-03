@@ -337,7 +337,7 @@ func TestTokenUsageUnreadable(t *testing.T) {
 		`agentgateway_gen_ai_client_token_usage_sum{account="a",gen_ai_token_type="input"`,
 		`agentgateway_gen_ai_client_token_usage_sum{account="a",gen_ai_token_type="input"} x`,
 	} {
-		if _, err := tokenUsage(strings.NewReader(in)); err == nil {
+		if _, err := tokenSeries(strings.NewReader(in)); err == nil {
 			t.Errorf("no error for %q", in)
 		}
 	}

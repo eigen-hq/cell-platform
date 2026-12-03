@@ -132,6 +132,15 @@ var migrations = []string{
 	create index attachments_task on attachments (task)`,
 	// The day to look at an entry again (E-225).
 	`alter table context_entries add column review_by date`,
+	// Tokens the model gateway counted for keys from outside, which report
+	// nothing themselves (E-232).
+	`create table gateway_usage (
+		account text not null,
+		model text not null,
+		input_tokens bigint not null check (input_tokens >= 0),
+		output_tokens bigint not null check (output_tokens >= 0),
+		at timestamptz not null default now());
+	create index gateway_usage_at on gateway_usage (at)`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
@@ -494,6 +503,7 @@ type Memory struct {
 	actions []Action
 	entries []ContextEntry
 	usage   []Usage
+	gateway []GatewayUsage
 	files   []memFile
 	ids     int64
 }

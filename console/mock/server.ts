@@ -371,7 +371,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const { name } = body as { name: string };
       if (!/^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/.test(name)) throw new Refused(400, `name "${name}": lowercase letters, digits and dashes, starting with a letter, at most 40`);
       if (c.modelKeys.some((k) => k.name === name)) throw new Refused(409, `a key "${name}" exists: remove it first to make a new one`);
-      const k = { name, created: now, by: me.username };
+      const k = { name, created: now, by: me.username, stopped: false };
       c.modelKeys = [...c.modelKeys, k].sort((x, y) => x.name.localeCompare(y.name));
       const host = `https://models.${c.mailboxes.domain}`;
       return { ...k, key: `cell-${crypto.randomUUID().replaceAll("-", "").toUpperCase()}`, anthropicUrl: host, openaiUrl: `${host}/v1` };
@@ -379,6 +379,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "DELETE models/keys/:name": {
       if (!c.modelKeys.some((k) => k.name === d)) throw new Refused(404, `no key "${d}"`);
       c.modelKeys = c.modelKeys.filter((k) => k.name !== d);
+      delete c.modelsBudget.keys[d];
       return undefined;
     }
     case "GET models/usage":
@@ -389,8 +390,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.modelsBudget;
     case "PUT models/budget": {
       // The mock checks nothing; the spend stays.
-      const { currency, monthly = 0, agents = {}, prices = {} } = body as S["ModelsBudget"];
-      c.modelsBudget = { currency, monthly, agents, prices, spent: c.modelsBudget.spent };
+      const { currency, monthly = 0, agents = {}, keys = {}, prices = {} } = body as S["ModelsBudget"];
+      c.modelsBudget = { currency, monthly, agents, keys, prices, spent: c.modelsBudget.spent };
       return c.modelsBudget;
     }
     case "GET backup-target":

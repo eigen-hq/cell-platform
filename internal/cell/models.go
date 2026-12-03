@@ -6,7 +6,14 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
+
+// ModelKeysStopped is the annotation on ConfigMap ModelKeys with the keys
+// from outside that reached their budget, space separated (E-232): the
+// gateway refuses them. Only the API sets it.
+var ModelKeysStopped = cellv1.GroupVersion.Group + "/stopped"
 
 // The model gateway (E-80). Every agent reaches its model through one
 // gateway in the cell; the provider's key stays there. Bootstrap or the API

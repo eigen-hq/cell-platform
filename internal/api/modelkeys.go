@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -28,6 +29,8 @@ type modelKeyView struct {
 	Name    string    `json:"name"`
 	Created time.Time `json:"created"`
 	By      string    `json:"by"`
+	// Stopped is a key at its budget: the gateway refuses it (E-232).
+	Stopped bool `json:"stopped"`
 }
 
 type modelKeyMade struct {
@@ -38,34 +41,44 @@ type modelKeyMade struct {
 	OpenAIURL    string `json:"openaiUrl,omitempty"`
 }
 
-func (s *Server) modelKeys(r *http.Request) (map[string]string, error) {
+// modelKeysMap is ConfigMap ModelKeys: the keys by name, and the stopped
+// ones in an annotation.
+func (s *Server) modelKeysMap(ctx context.Context) (corev1.ConfigMap, error) {
 	var cm corev1.ConfigMap
-	if err := s.Kube.Get(r.Context(), client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ModelKeys}, &cm); client.IgnoreNotFound(err) != nil {
-		return nil, err
-	}
-	return cm.Data, nil
+	err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ModelKeys}, &cm)
+	return cm, client.IgnoreNotFound(err)
 }
 
-func (s *Server) patchModelKey(r *http.Request, name string, value any) error {
-	patch, err := json.Marshal(map[string]any{"data": map[string]any{name: value}})
+func (s *Server) modelKeys(ctx context.Context) (map[string]string, error) {
+	cm, err := s.modelKeysMap(ctx)
+	return cm.Data, err
+}
+
+func (s *Server) patchModelKeys(ctx context.Context, patch map[string]any) error {
+	data, err := json.Marshal(patch)
 	if err != nil {
 		return err
 	}
 	cm := &corev1.ConfigMap{}
 	cm.Namespace, cm.Name = cell.SystemNamespace, cell.ModelKeys
-	return s.Kube.Patch(r.Context(), cm, client.RawPatch(types.MergePatchType, patch))
+	return s.Kube.Patch(ctx, cm, client.RawPatch(types.MergePatchType, data))
+}
+
+func (s *Server) patchModelKey(ctx context.Context, name string, value any) error {
+	return s.patchModelKeys(ctx, map[string]any{"data": map[string]any{name: value}})
 }
 
 func (s *Server) listModelKeys(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	data, err := s.modelKeys(r)
+	cm, err := s.modelKeysMap(r.Context())
 	if err != nil {
 		return err
 	}
+	stopped := strings.Fields(cm.Annotations[cell.ModelKeysStopped])
 	out := []modelKeyView{}
-	for _, name := range slices.Sorted(maps.Keys(data)) {
+	for _, name := range slices.Sorted(maps.Keys(cm.Data)) {
 		// <hash> <unix seconds> <who>
-		f := strings.Fields(data[name])
-		v := modelKeyView{Name: name}
+		f := strings.Fields(cm.Data[name])
+		v := modelKeyView{Name: name, Stopped: slices.Contains(stopped, name)}
 		if len(f) == 3 {
 			if sec, err := strconv.ParseInt(f[1], 10, 64); err == nil {
 				v.Created = time.Unix(sec, 0).UTC()
@@ -88,7 +101,7 @@ func (s *Server) addModelKey(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if !cell.LocalModelName.MatchString(req.Name) {
 		return errorf(http.StatusBadRequest, "name %q: lowercase letters, digits and dashes, starting with a letter, at most 40", req.Name)
 	}
-	data, err := s.modelKeys(r)
+	data, err := s.modelKeys(r.Context())
 	if err != nil {
 		return err
 	}
@@ -98,7 +111,7 @@ func (s *Server) addModelKey(w http.ResponseWriter, r *http.Request, c *Caller) 
 	key := "cell-" + rand.Text() + rand.Text()
 	sum := sha256.Sum256([]byte(key))
 	now := s.now().UTC().Truncate(time.Second)
-	if err := s.patchModelKey(r, req.Name, fmt.Sprintf("sha256:%s %d %s", hex.EncodeToString(sum[:]), now.Unix(), c.Username)); err != nil {
+	if err := s.patchModelKey(r.Context(), req.Name, fmt.Sprintf("sha256:%s %d %s", hex.EncodeToString(sum[:]), now.Unix(), c.Username)); err != nil {
 		return err
 	}
 	affects(r.Context(), "model-key/"+req.Name)
@@ -112,7 +125,7 @@ func (s *Server) addModelKey(w http.ResponseWriter, r *http.Request, c *Caller) 
 
 func (s *Server) removeModelKey(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	name := r.PathValue("name")
-	data, err := s.modelKeys(r)
+	data, err := s.modelKeys(r.Context())
 	if err != nil {
 		return err
 	}
@@ -120,8 +133,19 @@ func (s *Server) removeModelKey(w http.ResponseWriter, r *http.Request, _ *Calle
 		return errorf(http.StatusNotFound, "no key %q", name)
 	}
 	// A merge patch removes a key with null.
-	if err := s.patchModelKey(r, name, nil); err != nil {
+	if err := s.patchModelKey(r.Context(), name, nil); err != nil {
 		return err
+	}
+	// Its budget goes with it: a new key of the name starts without one.
+	b, err := s.budget(r.Context())
+	if err != nil {
+		return err
+	}
+	if _, ok := b.Keys[name]; ok {
+		delete(b.Keys, name)
+		if err := s.saveBudget(r.Context(), b); err != nil {
+			return err
+		}
 	}
 	affects(r.Context(), "model-key/"+name)
 	w.WriteHeader(http.StatusNoContent)

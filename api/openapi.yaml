@@ -3612,19 +3612,21 @@ components:
     ModelKey:
       type: object
       additionalProperties: false
-      required: [name, created, by]
+      required: [name, created, by, stopped]
       properties:
         name: {type: string}
         created: {type: string, format: date-time}
         by: {type: string, description: Who made it.}
+        stopped: {type: boolean, description: "The key reached its budget: the gateway refuses it until next month or a higher budget."}
     ModelKeyMade:
       type: object
       additionalProperties: false
-      required: [name, created, by, key]
+      required: [name, created, by, stopped, key]
       properties:
         name: {type: string}
         created: {type: string, format: date-time}
         by: {type: string}
+        stopped: {type: boolean}
         key: {type: string, description: The key; the cell keeps only its hash.}
         anthropicUrl: {type: string, description: The address an Anthropic client takes.}
         openaiUrl: {type: string, description: The address an OpenAI-compatible client takes.}
@@ -3638,6 +3640,10 @@ components:
         agents:
           type: object
           description: What each named agent may spend per month; together at most monthly when it is set.
+          additionalProperties: {type: number, minimum: 0, exclusiveMinimum: true}
+        keys:
+          type: object
+          description: "What each named key from outside may spend per month, apart from monthly; at it the gateway refuses the key."
           additionalProperties: {type: number, minimum: 0, exclusiveMinimum: true}
         prices: {$ref: "#/components/schemas/ModelPrices"}
     ModelPrices:
@@ -3674,25 +3680,29 @@ components:
     ModelsBudgetView:
       type: object
       additionalProperties: false
-      required: [currency, monthly, agents, prices, spent]
+      required: [currency, monthly, agents, keys, prices, spent]
       properties:
         currency: {type: string}
         monthly: {type: number}
         agents: {type: object, additionalProperties: {type: number}}
+        keys: {type: object, additionalProperties: {type: number}}
         prices: {$ref: "#/components/schemas/ModelPrices"}
         spent:
           type: object
           additionalProperties: false
-          required: [since, all, agents, unpriced, reached, agentsReached, nearly, agentsNearly]
+          required: [since, all, agents, keys, unpriced, reached, agentsReached, nearly, agentsNearly, keysReached, keysNearly]
           properties:
             since: {type: string, format: date-time, description: The start of this month.}
             all: {type: number}
             agents: {type: object, additionalProperties: {type: number}}
-            unpriced: {type: array, items: {type: string}, description: Models used this month without a price; their tokens are not in the sums.}
+            keys: {type: object, additionalProperties: {type: number}, description: "What each key from outside spent, as the gateway counted it."}
+            unpriced: {type: array, items: {type: string}, description: "Models agents, or keys with a budget, used this month without a price; their tokens are not in the sums."}
             reached: {type: boolean, description: All agents together reached the monthly budget.}
             agentsReached: {type: array, items: {type: string}, description: The agents that reached their own budget.}
             nearly: {type: boolean, description: All agents together spent 80 percent or more of the monthly budget.}
             agentsNearly: {type: array, items: {type: string}, description: The agents at 80 percent or more of their own budget; those that reached it are in too.}
+            keysReached: {type: array, items: {type: string}, description: "The keys at their budget, or with a budget and use of a model without a price: the gateway refuses them."}
+            keysNearly: {type: array, items: {type: string}, description: The keys at 80 percent or more of their budget; those that reached it are in too.}
     ModelsUsage:
       type: object
       additionalProperties: false
