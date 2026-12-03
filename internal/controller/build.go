@@ -2,6 +2,7 @@ package controller
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -205,7 +206,7 @@ func proposedName(in cellv1.DeployInput) string {
 	}
 	if in.Kind == "upload" {
 		name, _, _ := strings.Cut(path.Base(in.File), ".")
-		return or(name, "app")
+		return cmp.Or(name, "app")
 	}
 	return strings.TrimSuffix(path.Base(strings.TrimSuffix(in.URL, "/")), ".git")
 }
@@ -383,7 +384,7 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		case err != nil:
 			return ctrl.Result{}, err
 		case !done:
-			r.to(d, cellv1.DeployReading, "Fetching "+or(in.URL, in.File)+".")
+			r.to(d, cellv1.DeployReading, "Fetching "+cmp.Or(in.URL, in.File)+".")
 			return ctrl.Result{}, nil
 		}
 		var src cellv1.DeploySource
@@ -402,7 +403,7 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	}
 	kind, file := detect(files)
 	det := &cellv1.DeployDetected{Kind: kind, Path: path.Join(in.Path, file)}
-	where := or(in.Path, "the top folder")
+	where := cmp.Or(in.Path, "the top folder")
 	var spec *cellv1.AppSpec
 	name, summary := proposedName(in), ""
 	switch kind {
@@ -415,7 +416,7 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 			return res, err
 		}
 		spec, name, det.Port = s, metaName, s.Access.Port
-		summary = fmt.Sprintf("An App manifest (%s) for %s, version %s.", det.Path, or(s.Title, metaName), s.Version)
+		summary = fmt.Sprintf("An App manifest (%s) for %s, version %s.", det.Path, cmp.Or(s.Title, metaName), s.Version)
 	case "compose":
 		services, project, err := composeServices(files[file])
 		if err != nil {
@@ -529,7 +530,7 @@ func (r *DeployReconciler) build(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		port = out.Ports[0]
 	}
 	spec := &cellv1.AppSpec{
-		Title: or(d.Status.Name, d.Spec.Start.Name), Version: version,
+		Title: cmp.Or(d.Status.Name, d.Spec.Start.Name), Version: version,
 		Digests:       map[string]cellv1.Digest{version: cellv1.Digest(out.Digest)},
 		Source:        cellv1.Source{Image: img},
 		Access:        cellv1.Access{Auth: cellv1.Auth{Mode: "proxy"}, Port: port},

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -438,7 +439,7 @@ func jobResult(ctx context.Context, c client.Client, job *batchv1.Job) (done boo
 		return false, "", fmt.Errorf("job %s completed but its pod is gone", job.Name)
 	}
 	// A Job stopped from outside (its deadline) has no container's word.
-	message = or(strings.TrimSpace(message), why)
+	message = cmp.Or(strings.TrimSpace(message), why)
 	return true, message, fmt.Errorf("job %s failed: %s", job.Name, message)
 }
 
