@@ -194,7 +194,7 @@ func (s *Server) printsCredentials(ctx context.Context, c *Caller, name string, 
 		return false, nil
 	}
 	for _, p := range pods {
-		if _, ok := p.Annotations[cellv1.GroupVersion.Group+"/credentials-version"]; ok {
+		if _, ok := p.Annotations[cellv1.AnnotationCredentialsVersion]; ok {
 			return true, nil
 		}
 	}
