@@ -161,6 +161,15 @@ export function cell(now: number, domain: string): Cell {
       patch: { access: { ports: [...meetPorts, { name: "sip", description: "Phone calls through a SIP trunk", port: 5060, protocol: "UDP" }] } },
       approval: { required: true, at: null },
     }),
+    change("n8n-install-2k8w", "n8n", "install", "WaitingForApproval", 4 * MIN, {
+      reason: "Finance asked for invoice workflows; n8n from the catalog, open to finance only.",
+      patch: {
+        title: "n8n", version: "1.82.1", source: { image: { repository: "n8nio/n8n" } },
+        access: { subdomain: "n8n", port: 5678, auth: { mode: "proxy" }, groups: ["finance"] },
+        needs: { database: { engine: "postgres", size: "2Gi" }, volumes: [{ name: "data", size: "5Gi" }], credentials: [{ name: "SMTP_PASSWORD" }], models: true },
+      },
+      approval: { required: true, at: null },
+    }),
     change("outline-update-9c1d", "outline", "update", "Running", 6 * MIN, {
       reason: "New release with the fix for shared links.",
       patch: { version: "1.4.0" },

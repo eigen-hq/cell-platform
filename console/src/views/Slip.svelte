@@ -3,7 +3,7 @@
   // app, why; the plan (steps, risk, what protects it) opens below. Who
   // decides is the API's to say (mayDecide): anyone else sees the plan alone.
   import { api, must } from "../lib/api/client";
-  import { backupOf, checkLine, groupsOf, headline, onFail, safety, steps, type Change } from "../lib/change";
+  import { backupOf, checkLine, grants, groupsOf, headline, onFail, safety, steps, type Change } from "../lib/change";
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
   import Avatar from "../lib/ui/Avatar.svelte";
@@ -99,6 +99,11 @@
         {#if c.action === "restore"}<span><Icon name="restore" size={13} stroke={2} />Back to {backupOf(c)}</span>{/if}
         {#if groups}<span><Icon name="users" size={13} stroke={2} />Open to {groups.length ? groups.join(", ") : "everyone"}</span>{/if}
       </p>
+      {#if grants(c).length}
+        <ul class="gets" aria-label="What the app gets">
+          {#each grants(c) as g (g.text)}<li class:warn={g.warn}><Icon name={g.icon} size={13} stroke={2} />{g.text}</li>{/each}
+        </ul>
+      {/if}
       {#if c.checks.length}
         <div class="checks">
           <ul aria-label="Checks after the health check">
@@ -107,8 +112,9 @@
           <p>{onFail(c)}.</p>
         </div>
       {/if}
-      {#if c.replace}<p>It writes this whole manifest: a null in it stays a null.</p>{/if}
-      {#if patch}<pre class="mono">{patch}</pre>{/if}
+      {#if patch}
+        <details class="raw"><summary>{c.replace ? "The whole manifest it writes (a null stays a null)" : c.action === "install" ? "The manifest" : "The exact change"}</summary><pre class="mono">{patch}</pre></details>
+      {/if}
       <p class="ref">
         <span class="mono">{c.name}</span>, {agent ? "proposed" : "asked"} {ago(c.createdAt)}
         {#if c.task && admin}<a class="go" href={itemPath("/agents", c.task)}>How the agent got there<Icon name="right" size={13} stroke={2} /></a>{/if}
@@ -285,5 +291,32 @@
     .plan {
       grid-column: 1;
     }
+  }
+  .gets {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 6px 18px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 13px;
+  }
+  .gets li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--color-text);
+  }
+  .gets li.warn {
+    color: var(--color-warn-text);
+    font-weight: 500;
+  }
+  .raw summary {
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .raw pre {
+    margin-top: 8px;
   }
 </style>
