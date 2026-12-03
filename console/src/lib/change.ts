@@ -6,7 +6,7 @@ import type { components } from "./api/schema";
 export type Change = components["schemas"]["ChangeRequest"];
 export type Check = Change["checks"][number];
 
-const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+export const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /** The groups a change gives the app, if it sets them. */
 export function groupsOf(c: Change): string[] | undefined {
@@ -34,6 +34,7 @@ export function headline(c: Change, title: string): string {
       const keys = Object.keys(p);
       if (keys.length === 1 && typeof p.version === "string") return `Update ${title} to ${p.version}`;
       if (keys.length === 1 && keys[0] === "access" && Object.keys(obj(p.access)).every((k) => k === "groups")) return `Change who can open ${title}`;
+      if (keys.length === 1 && keys[0] === "access" && Object.keys(obj(p.access)).every((k) => k === "ports")) return `Change the ports of ${title}`;
       return `Change the settings of ${title}`;
     }
   }

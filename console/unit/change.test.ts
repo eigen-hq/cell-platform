@@ -8,6 +8,7 @@ const base = { name: "c", app: "forgejo", requester: { kind: "Human", name: "a" 
 test("headline says what the change does", () => {
   assert.equal(headline({ ...base, action: "update", patch: { version: "11.0.1" } }, "Code"), "Update Code to 11.0.1");
   assert.equal(headline({ ...base, action: "update", patch: { access: { groups: ["x"] } } }, "Code"), "Change who can open Code");
+  assert.equal(headline({ ...base, action: "update", patch: { access: { ports: [] } } }, "Code"), "Change the ports of Code");
   assert.equal(headline({ ...base, action: "update", patch: { version: "1", replicas: 2 } }, "Code"), "Change the settings of Code");
   assert.equal(headline({ ...base, action: "remove", patch: null, deleteData: true }, "Code"), "Remove Code and delete its data");
   assert.equal(headline({ ...base, action: "install", patch: {} }, "Code"), "Install Code");
