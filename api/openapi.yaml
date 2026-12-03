@@ -3639,6 +3639,15 @@ components:
         readOnly: {type: array, items: {type: string}, description: "The tools the agents call."}
         credential: {type: boolean, description: "A token goes with each call."}
         version: {type: string, description: "Changes with each change; a change names the version it read, or answers 409. Empty for an agent."}
+        lastCall:
+          type: object
+          additionalProperties: false
+          description: "How the API's last request of the server went since its last save and the API's start (E-223); a tool that answers with an error counts as working."
+          required: [ok, at]
+          properties:
+            ok: {type: boolean}
+            at: {type: string, format: date-time}
+            error: {type: string}
     ContextEntry:
       type: object
       additionalProperties: false

@@ -688,8 +688,8 @@ export function cell(now: number, domain: string): Cell {
       { name: "backups", kinds: ["ask"], apps: ["*"], tools: ["*"], instructions: "", askFirst: ["restart"] },
     ],
     mcpServers: [
-      { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1" },
-      { name: "tickets", url: "https://help.example.com/mcp", description: "", agents: ["*"], readOnly: [], credential: false, version: "1" },
+      { name: "wiki", url: "https://wiki.example.com/mcp", description: "The company wiki: search and read pages.", agents: ["ops"], readOnly: ["search", "read_page"], credential: true, version: "1", lastCall: { ok: true, at: at(7 * MIN) } },
+      { name: "tickets", url: "https://help.example.com/mcp", description: "", agents: ["*"], readOnly: [], credential: false, version: "1", lastCall: { ok: false, at: at(42 * MIN), error: "MCP server tickets answered HTTP 401: check its token" } },
     ],
     mcpTools: {
       wiki: [
