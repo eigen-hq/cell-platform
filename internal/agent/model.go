@@ -28,6 +28,10 @@ type Model struct {
 	// Retries are the attempts after the first while the gateway is busy or
 	// unreachable.
 	Retries int
+	// Wait, if set, runs before each retry and tells the model to ask for
+	// then: a gateway that restarts for another provider cuts calls (E-211),
+	// and the agent's own model may change meanwhile (E-201).
+	Wait func(context.Context) (string, error)
 }
 
 // message is one turn of a conversation.
@@ -163,11 +167,12 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 		wt.Function.Name, wt.Function.Description, wt.Function.Parameters = t.Name, t.Description, t.Params
 		req.Tools = append(req.Tools, wt)
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return message{}, "", usage{}, err
-	}
-	out, err := m.post(ctx, body)
+	var body []byte
+	out, err := m.post(ctx, func() ([]byte, error) {
+		req.Model = m.Name
+		body, err = json.Marshal(req)
+		return body, err
+	})
 	if err != nil {
 		return message{}, "", usage{}, err
 	}
@@ -219,9 +224,13 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 // post sends one request, again while the gateway is busy or unreachable.
 // It does not wait on the cell's token limit: the gateway's 429 asks to
 // wait until the hour refills (E-81), which would hold the task that long.
-func (m *Model) post(ctx context.Context, body []byte) ([]byte, error) {
+func (m *Model) post(ctx context.Context, body func() ([]byte, error)) ([]byte, error) {
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.URL, "/")+"/v1/chat/completions", bytes.NewReader(body))
+		b, err := body()
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.URL, "/")+"/v1/chat/completions", bytes.NewReader(b))
 		if err != nil {
 			return nil, err
 		}
@@ -253,6 +262,13 @@ func (m *Model) post(ctx context.Context, body []byte) ([]byte, error) {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(wait):
+		}
+		if m.Wait != nil {
+			name, err := m.Wait(ctx)
+			if err != nil {
+				return nil, err
+			}
+			m.Name = name
 		}
 	}
 }

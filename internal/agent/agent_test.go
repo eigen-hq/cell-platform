@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -627,6 +628,157 @@ func TestNoProvider(t *testing.T) {
 	}
 	if got, _ := c.task(t, "board-diagnose-2"); got.Status.Phase != cellv1.RunFailed {
 		t.Errorf("task left running %+v", got.Status)
+	}
+}
+
+// A running task waits while the gateway switches to the cell's open model:
+// its next call goes to no provider before (E-211).
+func TestOpenModelStarting(t *testing.T) {
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"}}
+	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
+		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
+	var c *cell
+	status := func(v string) {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"},
+			Data: map[string]string{"models.json": v}}
+		if err := c.kube.Update(context.Background(), cm); err != nil {
+			t.Error(err)
+		}
+	}
+	var up atomic.Bool
+	c = newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		if conv.Turn == 0 {
+			// An admin picks the open model as the task runs.
+			status(`{"configured":false,"pending":true,"provider":"cell"}`)
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				up.Store(true)
+				status(`{"configured":true,"provider":"cell"}`)
+			}()
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
+		}
+		if !up.Load() {
+			return agenttest.Turn{}, errors.New("called before the open model runs")
+		}
+		return agenttest.Turn{Text: "Done."}, nil
+	}, app, task)
+	c.agent.Poll = 10 * time.Millisecond
+	if err := c.agent.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Phase != cellv1.RunSucceeded {
+		t.Errorf("task %+v", got.Status)
+	}
+}
+
+// A call the gateway cuts as it switches to another provider waits for the
+// provider before its retry (E-211), and asks for the model of then: an
+// admin cleared the agent's own one for the switch (E-201).
+func TestProviderSwitch(t *testing.T) {
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"}}
+	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
+		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
+	ops := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: "gpt-6"}}
+	var up atomic.Bool
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		if !up.Load() {
+			return agenttest.Turn{}, errors.New("called before the provider runs")
+		}
+		return agenttest.Turn{Text: "Done."}, nil
+	}, app, task, ops)
+	status := func(v string) {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"},
+			Data: map[string]string{"models.json": v}}
+		if err := c.kube.Update(context.Background(), cm); err != nil {
+			t.Error(err)
+		}
+	}
+	model, err := url.Parse(c.agent.Model.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(model)
+	var cut atomic.Bool
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var req struct {
+			Model string `json:"model"`
+		}
+		want := "gpt-6"
+		if cut.Load() {
+			want = c.agent.Model.Name
+		}
+		if err := json.Unmarshal(body, &req); err != nil || req.Model != want {
+			http.Error(w, "asked for "+req.Model, http.StatusBadRequest)
+			return
+		}
+		if cut.CompareAndSwap(false, true) {
+			// An admin clears the agent's own model and picks another
+			// provider; the gateway restarts mid-call.
+			var a cellv1.Agent
+			if err := c.kube.Get(context.Background(), client.ObjectKey{Name: "ops"}, &a); err != nil {
+				t.Error(err)
+			}
+			a.Spec.Model = ""
+			if err := c.kube.Update(context.Background(), &a); err != nil {
+				t.Error(err)
+			}
+			status(`{"configured":false,"pending":true,"provider":"anthropic"}`)
+			go func() {
+				time.Sleep(time.Second) // past the retry's backoff
+				up.Store(true)
+				status(`{"configured":true,"provider":"anthropic"}`)
+			}()
+			http.Error(w, "restarting", http.StatusBadGateway)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(gateway.Close)
+	c.agent.Model.URL, c.agent.Model.Retries = gateway.URL, 1
+	c.agent.Poll = 10 * time.Millisecond
+	if err := c.agent.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Phase != cellv1.RunSucceeded {
+		t.Errorf("task %+v", got.Status)
+	}
+}
+
+// An answer that does not name its model is billed to the model the cell
+// runs, as the operator tells it.
+func TestBilledModel(t *testing.T) {
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		return agenttest.Turn{Text: "Done."}, nil
+	}, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"}}, askTask("How is board?"))
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"},
+		Data: map[string]string{"models.json": `{"configured":true,"model":"gpt-6"}`}}
+	if err := c.kube.Update(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	model, err := url.Parse(c.agent.Model.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(model)
+	proxy.ModifyResponse = func(r *http.Response) error {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return err
+		}
+		body = bytes.Replace(body, []byte(`"model":"scripted",`), nil, 1)
+		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		r.Header.Del("Content-Length")
+		return nil
+	}
+	srv := httptest.NewServer(proxy)
+	t.Cleanup(srv.Close)
+	c.agent.Model.URL = srv.URL
+	c.once(t)
+	if spent, err := c.items.Spent(context.Background(), time.Time{}); err != nil || len(spent) != 1 || spent[0].Model != "gpt-6" {
+		t.Errorf("usage %+v, %v", spent, err)
 	}
 }
 
