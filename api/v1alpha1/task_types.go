@@ -323,6 +323,15 @@ type TaskOption struct {
 	// +kubebuilder:validation:MaxLength=253
 	Change      string `json:"change,omitempty"`
 	Recommended bool   `json:"recommended,omitempty"`
+	// Risk, Effort and Done let a person weigh options at a glance
+	// (E-220): what can go wrong, what it takes, and the check that says
+	// it worked.
+	// +kubebuilder:validation:Enum=low;medium;high
+	Risk string `json:"risk,omitempty"`
+	// +kubebuilder:validation:MaxLength=200
+	Effort string `json:"effort,omitempty"`
+	// +kubebuilder:validation:MaxLength=300
+	Done string `json:"done,omitempty"`
 }
 
 type TaskReply struct {

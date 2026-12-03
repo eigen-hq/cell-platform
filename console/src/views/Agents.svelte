@@ -617,10 +617,25 @@
                 <li class:rec={o.recommended}>
                   <div class="ot"><span class="on mono">{i + 1}</span><strong>{o.title}</strong>{#if o.recommended}<Tag tone="agent">Recommended</Tag>{/if}</div>
                   {#if o.why && reaches(depth, "reasoning")}<p class="why">{o.why}</p>{/if}
-                  {#if o.change}<div class="oc">{@render changeRow(o.change)}</div>{/if}
+                  {#if o.risk || o.effort || o.done}
+                    <!-- What it costs and how we know it worked, at a glance (E-220). -->
+                    <dl class="weigh">
+                      {#if o.risk}<div><dt>Risk</dt><dd><Tag tone={o.risk === "low" ? "ok" : o.risk === "high" ? "warn" : "neutral"}>{o.risk}</Tag></dd></div>{/if}
+                      {#if o.effort}<div><dt>Effort</dt><dd>{o.effort}</dd></div>{/if}
+                      {#if o.done}<div><dt>Done when</dt><dd>{o.done}</dd></div>{/if}
+                    </dl>
+                  {/if}
+                  {#if o.change}<div class="oc">{@render changeRow(o.change)}</div>
+                  {:else if !running(t)}
+                    {@const go = `Go with option ${i + 1}: ${o.title}`}
+                    <div class="go-on">
+                      <Button kind={o.recommended ? "primary" : "outline"} disabled={!!choosing} onclick={() => t && choose(t.name, go)}>{choosing === go ? "Sending" : "Go with this"}</Button>
+                    </div>
+                  {/if}
                 </li>
               {/each}
             </ol>
+            {#if chooseFailed && !choices.length}<p class="fail" role="alert">{chooseFailed}</p>{/if}
           {/if}
 
           {#if t.proposal}
@@ -1493,6 +1508,28 @@
     font-size: 14px;
     color: var(--color-text);
     overflow-wrap: anywhere;
+  }
+  .weigh {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    margin: 10px 0 0;
+    font-size: 13px;
+  }
+  .weigh div {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+  }
+  .weigh dt {
+    color: var(--color-muted);
+  }
+  .weigh dd {
+    margin: 0;
+    color: var(--color-text);
+  }
+  .go-on {
+    margin-top: 12px;
   }
   .oc {
     margin-top: 12px;

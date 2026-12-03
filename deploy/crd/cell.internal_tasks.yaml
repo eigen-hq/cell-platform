@@ -307,8 +307,24 @@ spec:
                             in the task for it.
                           maxLength: 253
                           type: string
+                        done:
+                          maxLength: 300
+                          type: string
+                        effort:
+                          maxLength: 200
+                          type: string
                         recommended:
                           type: boolean
+                        risk:
+                          description: |-
+                            Risk, Effort and Done let a person weigh options at a glance
+                            (E-220): what can go wrong, what it takes, and the check that says
+                            it worked.
+                          enum:
+                          - low
+                          - medium
+                          - high
+                          type: string
                         title:
                           maxLength: 200
                           minLength: 1

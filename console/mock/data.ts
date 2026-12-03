@@ -363,8 +363,8 @@ export function cell(now: number, domain: string): Cell {
         healthy: [{ what: "Machine m2, with 9 GiB of memory free", steps: [6] }, { what: "The other apps on m2" }],
         unchecked: ["The sync clients on people's phones"],
         options: [
-          { title: "Raise the memory limit to 1 GiB", why: "Covers the measured peak of 700 MiB with room to spare. m2 has 9 GiB free. Rolls back by itself if the health check fails.", change: "nextcloud-memory-7k2p", recommended: true },
-          { title: "Make previews at night only", why: "Keeps the limit, but people see no previews of new files until the next morning." },
+          { title: "Raise the memory limit to 1 GiB", why: "Covers the measured peak of 700 MiB with room to spare. m2 has 9 GiB free. Rolls back by itself if the health check fails.", change: "nextcloud-memory-7k2p", recommended: true, risk: "low", effort: "About 2 minutes, Nextcloud restarts once", done: "No restart for a day while previews run" },
+          { title: "Make previews at night only", why: "Keeps the limit, but people see no previews of new files until the next morning.", risk: "low", effort: "A minute, no restart", done: "The preview job runs only between 1 and 5 at night" },
         ],
         // The API adds read to each block from its step (E-126).
         blocks: [

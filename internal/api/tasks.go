@@ -817,6 +817,15 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		if err := long(fmt.Sprintf("option %d's why", i+1), o.Why, 1000); err != nil {
 			return err
 		}
+		if err := long(fmt.Sprintf("option %d's effort", i+1), o.Effort, 200); err != nil {
+			return err
+		}
+		if err := long(fmt.Sprintf("option %d's done", i+1), o.Done, 300); err != nil {
+			return err
+		}
+		if o.Risk != "" && o.Risk != "low" && o.Risk != "medium" && o.Risk != "high" {
+			return bad("option %d's risk is low, medium or high", i+1)
+		}
 		if o.Recommended {
 			recommended++
 		}
@@ -919,6 +928,15 @@ func render(a *cellv1.TaskAnswer) string {
 		}
 		if o.Change != "" {
 			b.WriteString(" Change: " + o.Change)
+		}
+		if o.Risk != "" {
+			b.WriteString(" Risk: " + o.Risk + ".")
+		}
+		if o.Effort != "" {
+			b.WriteString(" Effort: " + o.Effort)
+		}
+		if o.Done != "" {
+			b.WriteString(" Done when: " + o.Done)
 		}
 	}
 	if rc := a.Receipt; rc != nil {
