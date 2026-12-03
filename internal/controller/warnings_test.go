@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/health"
 )
 
 // A diagnose task the operator opens mails the admins once, through the
@@ -72,6 +74,35 @@ func TestWarnings(t *testing.T) {
 	var got cellv1.Task
 	if err := c.Get(ctx, client.ObjectKey{Name: "new"}, &got); err != nil || got.Annotations[WarnedAnnotation] == "" {
 		t.Errorf("not marked: %v %v", err, got.Annotations)
+	}
+
+	// The cell's incident mails once, and the apps it takes down mail
+	// nobody while it lasts (E-212).
+	cellTask := task("diagnose-cell-1", "Operator", time.Minute)
+	cellTask.Spec.App, cellTask.Spec.Input = "", "Cause: the cell is degraded since 2026-12-03T10:00:00Z: slider-1: NotReady\n\nfail machine/slider-1"
+	st, err := json.Marshal(health.Status{State: health.StateDegraded, Checked: now, Since: now.Add(-time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []client.Object{cellTask, task("down", "Operator", time.Minute),
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: health.ConfigMap}, Data: map[string]string{health.Key: string(st)}}} {
+		if err := c.Create(ctx, o); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mails = nil
+	for _, n := range []string{"diagnose-cell-1", "down", "diagnose-cell-1"} {
+		if err := run(n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(mails) != 1 || mails[0].subject != "The cell needs attention (cell.example.com)" ||
+		!strings.Contains(mails[0].body, "Cause: the cell is degraded since 2026-12-03T10:00:00Z: slider-1: NotReady\n") ||
+		!strings.Contains(mails[0].body, "https://console.cell.example.com/\n") {
+		t.Errorf("cell mails %+v", mails)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: "down"}, &got); err != nil || !strings.HasPrefix(got.Annotations[WarnedAnnotation], "with the cell's incident") {
+		t.Errorf("app in the incident not marked: %v %v", err, got.Annotations)
 	}
 }
 

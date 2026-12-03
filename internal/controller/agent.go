@@ -358,8 +358,14 @@ func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activ
 func openDiagnose(ctx context.Context, c client.Client, app, cause, detail, warned string) error {
 	id := fnv.New32a()
 	_, _ = id.Write([]byte(cause))
+	return createDiagnose(ctx, c, fmt.Sprintf("%s-diagnose-%08x", app, id.Sum32()), app, cause, detail, warned)
+}
+
+// createDiagnose creates the diagnose task name unless it exists; without
+// an app it is about the cell.
+func createDiagnose(ctx context.Context, c client.Client, name, app, cause, detail, warned string) error {
 	task := &cellv1.Task{
-		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-diagnose-%08x", app, id.Sum32())},
+		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: cellv1.TaskSpec{Kind: "diagnose", App: app, Input: "Cause: " + cause + "\n\n" + detail,
 			Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}},
 	}
