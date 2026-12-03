@@ -153,7 +153,7 @@ func (s *Server) contextIndex() (ContextIndex, error) {
 // and what is shared with everyone, their groups and the groups above them
 // (a team's department). An agent reads, about what its task is about by
 // the rule of the notes (noteScopes), what is shared with everyone or the
-// admins, and what the person who opened its task reads (E-226): that lands
+// admins, and what the person who opened its task reads (E-227): that lands
 // in the task's transcript, which every admin reads. And an agent has more
 // rights than most people, so it reads only what an admin or that person
 // wrote: any other person's text would steer it past that person's rights.

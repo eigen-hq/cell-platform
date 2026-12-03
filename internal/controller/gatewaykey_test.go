@@ -117,8 +117,7 @@ func TestGatewayProxy(t *testing.T) {
 	}
 }
 
-// New archives are encrypted; an archive from before E-67 is restored from
-// the plain store it lives in.
+// Archives are encrypted, and a restore reads the encrypted store.
 func TestArchiveStores(t *testing.T) {
 	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"},
 		Spec: cellv1.AppSpec{Needs: cellv1.Needs{Database: &cellv1.Database{Engine: "postgres"}}}}
@@ -126,33 +125,24 @@ func TestArchiveStores(t *testing.T) {
 	if sn != "crypt-20261126t030000" || archiverPlugin(sn)["parameters"].(map[string]any)["barmanObjectName"] != cryptStore {
 		t.Errorf("new archive %s: %v", sn, archiverPlugin(sn))
 	}
-	for from, want := range map[string]string{"db-20261101t000000": objectStore, sn: cryptStore} {
-		u := recoveryDatabase(app, cellv1.DatabaseBackup{ServerName: from, BackupID: "b"}, sn, "uid")
-		ext, _, _ := unstructured.NestedSlice(u.Object, "spec", "externalClusters")
-		if got, _, _ := unstructured.NestedString(ext[0].(map[string]any), "plugin", "parameters", "barmanObjectName"); got != want {
-			t.Errorf("restore of %s reads %s, want %s", from, got, want)
-		}
+	u := recoveryDatabase(app, cellv1.DatabaseBackup{ServerName: sn, BackupID: "b"}, newServerName(time.Now()), "uid")
+	ext, _, _ := unstructured.NestedSlice(u.Object, "spec", "externalClusters")
+	if got, _, _ := unstructured.NestedString(ext[0].(map[string]any), "plugin", "parameters", "barmanObjectName"); got != cryptStore {
+		t.Errorf("restore reads %s, want %s", got, cryptStore)
 	}
 	objs := backupResources(app, &backupTarget{Password: "pw", GatewayKey: "gk", KeepDays: 14})
 	creds := objs[0].(*corev1.Secret).StringData
 	if creds["CRYPT_ACCESS_KEY_ID"] != "notes.db" || creds["CRYPT_ACCESS_SECRET_KEY"] != (&backupTarget{GatewayKey: "gk"}).appSecret("notes.db") {
 		t.Errorf("credentials %v", creds)
 	}
-	if len(objs) != 3 || objs[1].GetName() != objectStore || objs[2].GetName() != cryptStore {
+	if len(objs) != 2 || objs[1].GetName() != cryptStore {
 		t.Fatalf("stores %v", objs)
 	}
-	key, _, _ := unstructured.NestedString(objs[2].(*unstructured.Unstructured).Object, "spec", "configuration", "s3Credentials", "accessKeyId", "key")
-	if key != "CRYPT_ACCESS_KEY_ID" {
+	store := objs[1].(*unstructured.Unstructured).Object
+	if key, _, _ := unstructured.NestedString(store, "spec", "configuration", "s3Credentials", "accessKeyId", "key"); key != "CRYPT_ACCESS_KEY_ID" {
 		t.Errorf("encrypted store signs with %s", key)
 	}
-	// An unrecorded backup waits for one catalog check of the plugin.
-	for _, o := range objs[1:] {
-		every, _, _ := unstructured.NestedInt64(o.(*unstructured.Unstructured).Object, "spec", "instanceSidecarConfiguration", "retentionPolicyIntervalSeconds")
-		if every <= 0 || time.Duration(every)*time.Second >= archiveConfirm {
-			t.Errorf("store %s checks its catalog every %d s, the backup waits %s", o.GetName(), every, archiveConfirm)
-		}
-		if p, _, _ := unstructured.NestedString(o.(*unstructured.Unstructured).Object, "spec", "retentionPolicy"); p != "14d" {
-			t.Errorf("store %s keeps %q", o.GetName(), p)
-		}
+	if p, _, _ := unstructured.NestedString(store, "spec", "retentionPolicy"); p != "14d" {
+		t.Errorf("store keeps %q", p)
 	}
 }

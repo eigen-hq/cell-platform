@@ -181,6 +181,7 @@ func TestReply(t *testing.T) {
 	if code, body := h.do("POST", "/v0/tasks/asked/claim", "agent", nil); code != 200 || field(body, "phase") != "Running" {
 		t.Fatalf("claim the reply: %d %v", code, body)
 	}
+	h.attempt = "0"
 	if code, _ := h.do("POST", "/v0/tasks/asked/finish", "agent", map[string]any{"result": "Which?", "failed": true, "waiting": true}); code != 400 {
 		t.Errorf("fail and wait: %d", code)
 	}
@@ -303,7 +304,7 @@ func TestFirstClaimAttempt(t *testing.T) {
 	h := newHarness(t, first)
 	h.agentTask = "first"
 	h.server.Transcripts = &store.Memory{}
-	code, body := h.do("POST", "/v0/tasks/first/claim?resumable=true", "agent", nil)
+	code, body := h.do("POST", "/v0/tasks/first/claim", "agent", nil)
 	if code != 200 || field(body, "attempt") != float64(0) || field(body, "from") != float64(0) {
 		t.Fatalf("claim: %d %v", code, body)
 	}
@@ -326,8 +327,8 @@ func TestSuperseded(t *testing.T) {
 	h.server.Transcripts = &store.Memory{}
 	post := map[string]any{"from": 0, "items": []any{map[string]any{"type": "message", "role": "user", "parts": []any{map[string]any{"mediaType": "text/plain", "text": "brief"}}}}}
 	// A run is taken up again only at the attempt the agent read.
-	for _, q := range []string{"", "&resume=0"} {
-		if code, body := h.do("POST", "/v0/tasks/running/claim?resumable=true"+q, "agent", nil); code != 409 {
+	for _, q := range []string{"", "?resume=0"} {
+		if code, body := h.do("POST", "/v0/tasks/running/claim"+q, "agent", nil); code != 409 {
 			t.Errorf("claim of the running task with %q: %d %v", q, code, body)
 		}
 	}
@@ -359,7 +360,7 @@ func TestSuperseded(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.attempt = ""
-	if code, body := h.do("POST", "/v0/tasks/running/claim?resumable=true", "agent", nil); code != 200 || field(body, "attempt") != float64(1) {
+	if code, body := h.do("POST", "/v0/tasks/running/claim", "agent", nil); code != 200 || field(body, "attempt") != float64(1) {
 		t.Fatalf("follow-up claim: %d %v", code, body)
 	}
 	h.attempt = "0"

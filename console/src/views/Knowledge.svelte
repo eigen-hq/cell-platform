@@ -4,7 +4,7 @@
   // with everyone or their groups, and what they own; only the owner
   // changes or deletes an entry. Agents read what admins shared with
   // everyone or the admins, and what admins or the person who opened
-  // their task shared with that person (E-226).
+  // their task shared with that person (E-227).
   import { api, must, type Caller } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { newest, STALE } from "../lib/newest";

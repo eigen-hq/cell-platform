@@ -168,7 +168,7 @@ func TestBackupTargetCheck(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(got.Data["rclone.conf"]), "\nsecret_access_key = s3cr3t\n") || string(got.Data["root"]) != "bkt/cell.test" ||
-		string(got.Data["password"]) != "pw" || string(got.Data["gatewayKey"]) != "gk" || string(got.Data["localVolume"]) != "emptyDir: {}" {
+		string(got.Data["password"]) != "pw" || string(got.Data["gatewayKey"]) != "gk" {
 		t.Errorf("target: %q", got.Data)
 	}
 	if err := c.Get(ctx, client.ObjectKeyFromObject(gateway), gateway); err != nil || gateway.Spec.Template.Annotations[annotationTarget] == "" {

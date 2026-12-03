@@ -266,8 +266,8 @@ backup_password_kept() {
     die "CELL_BACKUP_PASSWORD differs from the cell's backup key; the key encrypts the backups and never changes"
 }
 
-# keep_live_backup_target runs after bootstrap chose conf, root, prefix and
-# BACKUP_LOCAL_VOLUME from the environment. On a cell with a gateway only
+# keep_live_backup_target runs after bootstrap chose conf, root and prefix
+# from the environment. On a cell with a gateway only
 # the operator writes the target (E-69): backup_kept=1 tells bootstrap to
 # leave Secret backup-target as it is, so a switch meanwhile is never
 # undone. A target named again goes through the operator's checked switch,
@@ -276,7 +276,7 @@ backup_password_kept() {
 # changes nothing. A failed read aborts, as in stored_backup_target.
 keep_live_backup_target() {
   backup_request="" backup_kept=""
-  local key was_conf was_root was_prefix was_volume
+  local key was_conf was_root was_prefix
   key=$(secret_value cell-system backup-target gatewayKey) || return
   [ -n "$key" ] || return 0
   backup_kept=1
@@ -284,16 +284,14 @@ keep_live_backup_target() {
   was_conf=$(secret_value cell-system backup-target rclone.conf) || return
   was_root=$(secret_value cell-system backup-target root) || return
   was_prefix=$(secret_value cell-system backup-target prefix) || return
-  was_volume=$(secret_value cell-system backup-target localVolume) || return
-  was_volume=${was_volume:-"emptyDir: {}"}
   # Without a prefix named, the cell's own (the console may have set one).
   if [ -z "${CELL_BACKUP_PREFIX:-}${CELL_BACKUP_S3_PREFIX:-}" ] && [ -n "$was_prefix" ]; then
     root=${root%"$prefix"}$was_prefix prefix=$was_prefix
   fi
-  [ "$conf" != "$was_conf" ] || [ "$root" != "$was_root" ] || [ "$BACKUP_LOCAL_VOLUME" != "$was_volume" ] || return 0
+  [ "$conf" != "$was_conf" ] || [ "$root" != "$was_root" ] || return 0
   backup_request=1
   where="the stored target; the operator checks $where and switches to it after the Operator step"
-  conf=$was_conf root=$was_root prefix=$was_prefix BACKUP_LOCAL_VOLUME=$was_volume
+  conf=$was_conf root=$was_root prefix=$was_prefix
 }
 
 # error_kind prints only the kind of the kubectl error in $1, such as

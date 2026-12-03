@@ -193,7 +193,7 @@ func TestMain(m *testing.M) {
 			Data: map[string]string{"address": "10.0.0.5", "ports": "tcp/2222 udp/5353"}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "backup-target", Namespace: "cell-system"},
 			StringData: map[string]string{"password": "pw", "gatewayKey": "gk", "prefix": "cell.localhost",
-				"rclone.conf": "[target]\ntype = local\n", "root": "/backup/cell.localhost", "localVolume": "emptyDir: {}"}},
+				"rclone.conf": "[target]\ntype = local\n", "root": "/backup/cell.localhost"}},
 	} {
 		if err := k8s.Create(ctx, o); err != nil {
 			panic(err)

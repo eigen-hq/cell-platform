@@ -37,13 +37,12 @@ import (
 // restic encrypts the volumes itself. The database archive is encrypted by
 // the gateway (E-67): an app's second key, "<app>.db", reaches an rclone
 // crypt remote at <root>/apps/<app>/crypt, keyed by the backup password
-// alone. Archives named "crypt-..." live there (ObjectStore backup-crypt),
-// older "db-..." ones stay plain where they are (ObjectStore backup).
+// alone. The archives, named "crypt-...", live there (ObjectStore
+// backup-crypt).
 
 const (
 	gatewayRegion  = "us-east-1" // the gateway takes any; clients want one
 	backupSecret   = "backup-s3"
-	objectStore    = "backup"
 	cryptStore     = "backup-crypt"
 	cryptArchive   = "crypt-"
 	barmanPlugin   = "barman-cloud.cloudnative-pg.io"
@@ -161,7 +160,7 @@ func backupResources(app *cellv1.App, t *backupTarget) []client.Object {
 			ObjectMeta: meta(app, backupSecret),
 			StringData: map[string]string{
 				// barman-cloud and restic name the same things differently
-				"ACCESS_KEY_ID": app.Name, "ACCESS_SECRET_KEY": t.appSecret(app.Name), "REGION": gatewayRegion,
+				"REGION":            gatewayRegion,
 				"AWS_ACCESS_KEY_ID": app.Name, "AWS_SECRET_ACCESS_KEY": t.appSecret(app.Name), "AWS_DEFAULT_REGION": gatewayRegion,
 				"RESTIC_PASSWORD":     t.Password,
 				"CRYPT_ACCESS_KEY_ID": app.Name + ".db", "CRYPT_ACCESS_SECRET_KEY": t.appSecret(app.Name + ".db"),
@@ -171,31 +170,24 @@ func backupResources(app *cellv1.App, t *backupTarget) []client.Object {
 	if app.Spec.Needs.Database == nil {
 		return objs
 	}
-	store := func(name, prefix string) client.Object {
-		return &unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "barmancloud.cnpg.io/v1", "kind": "ObjectStore",
-			"metadata": map[string]any{"name": name, "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
-			"spec": map[string]any{
-				"retentionPolicy": fmt.Sprintf("%dd", t.KeepDays),
-				// The plugin's catalog check also records the last base
-				// backup; backupArchive waits for it (archiveConfirm).
-				"instanceSidecarConfiguration": map[string]any{"retentionPolicyIntervalSeconds": int64(catalogCheck / time.Second)},
-				"configuration": map[string]any{
-					"destinationPath": "s3://postgres",
-					"endpointURL":     gatewayURL,
-					"s3Credentials": map[string]any{
-						"accessKeyId":     map[string]any{"name": backupSecret, "key": prefix + "ACCESS_KEY_ID"},
-						"secretAccessKey": map[string]any{"name": backupSecret, "key": prefix + "ACCESS_SECRET_KEY"},
-						"region":          map[string]any{"name": backupSecret, "key": "REGION"},
-					},
-					"wal":  map[string]any{"compression": "gzip"},
-					"data": map[string]any{"compression": "gzip"},
+	return append(objs, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "barmancloud.cnpg.io/v1", "kind": "ObjectStore",
+		"metadata": map[string]any{"name": cryptStore, "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
+		"spec": map[string]any{
+			"retentionPolicy": fmt.Sprintf("%dd", t.KeepDays),
+			"configuration": map[string]any{
+				"destinationPath": "s3://postgres",
+				"endpointURL":     gatewayURL,
+				"s3Credentials": map[string]any{
+					"accessKeyId":     map[string]any{"name": backupSecret, "key": "CRYPT_ACCESS_KEY_ID"},
+					"secretAccessKey": map[string]any{"name": backupSecret, "key": "CRYPT_ACCESS_SECRET_KEY"},
+					"region":          map[string]any{"name": backupSecret, "key": "REGION"},
 				},
+				"wal":  map[string]any{"compression": "gzip"},
+				"data": map[string]any{"compression": "gzip"},
 			},
-		}}
-	}
-	// The plain store stays for the archives from before E-67.
-	return append(objs, store(objectStore, ""), store(cryptStore, "CRYPT_"))
+		},
+	}})
 }
 
 // newServerName names a fresh WAL archive, always an encrypted one. Every
@@ -205,18 +197,10 @@ func newServerName(now time.Time) string {
 	return cryptArchive + now.UTC().Format("20060102t150405")
 }
 
-// archiveStore is the ObjectStore an archive lives in.
-func archiveStore(serverName string) string {
-	if strings.HasPrefix(serverName, cryptArchive) {
-		return cryptStore
-	}
-	return objectStore
-}
-
 func archiverPlugin(serverName string) map[string]any {
 	return map[string]any{
 		"name": barmanPlugin, "isWALArchiver": true,
-		"parameters": map[string]any{"barmanObjectName": archiveStore(serverName), "serverName": serverName},
+		"parameters": map[string]any{"barmanObjectName": cryptStore, "serverName": serverName},
 	}
 }
 
@@ -302,10 +286,6 @@ func resticJob(app *cellv1.App, image, name, script string, claims []string, rea
 // of the archive's store (barman-cloud-backup-show exits 1 for a backup
 // the archive does not hold, its log says so).
 func baseBackupJob(app *cellv1.App, image, name string, d *cellv1.DatabaseBackup) *batchv1.Job {
-	prefix := ""
-	if archiveStore(d.ServerName) == cryptStore {
-		prefix = "CRYPT_"
-	}
 	secret := func(env, key string) corev1.EnvVar {
 		return corev1.EnvVar{Name: env, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: backupSecret}, Key: key}}}
@@ -323,8 +303,8 @@ func baseBackupJob(app *cellv1.App, image, name string, d *cellv1.DatabaseBackup
 					Image:   image,
 					Command: []string{"/venv/bin/barman-cloud-backup-show"},
 					Args:    []string{"--cloud-provider", "aws-s3", "--endpoint-url", gatewayURL, "s3://postgres", d.ServerName, d.BackupID},
-					Env: []corev1.EnvVar{secret("AWS_ACCESS_KEY_ID", prefix+"ACCESS_KEY_ID"),
-						secret("AWS_SECRET_ACCESS_KEY", prefix+"ACCESS_SECRET_KEY"), secret("AWS_DEFAULT_REGION", "REGION")},
+					Env: []corev1.EnvVar{secret("AWS_ACCESS_KEY_ID", "CRYPT_ACCESS_KEY_ID"),
+						secret("AWS_SECRET_ACCESS_KEY", "CRYPT_ACCESS_SECRET_KEY"), secret("AWS_DEFAULT_REGION", "REGION")},
 					TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
 				}}},
 			},

@@ -1113,7 +1113,6 @@ paths:
     post:
       operationId: claimTask
       parameters:
-        - {name: resumable, in: query, schema: {type: boolean}, description: "The agent sends the header X-Cell-Call with each call, so its run can be taken up again after a restart (E-184); without it, a restart fails the run."}
         - {name: resume, in: query, schema: {type: integer}, description: "Take up again the run of a task that runs for this agent, at the attempt the agent read (E-184); 409 if another process took it up since. Without it, only a pending task is claimed."}
       description: "An agent takes a pending task, with the notes the task reads (E-105), or after a restart takes up again the run of a task that runs for it (E-184); 409 if it is not pending (any more), a reply waits for the agent that holds its conversation, or the run cannot be taken up again. 503 when the notes cannot be read: the task stays pending."
       responses:
@@ -2237,7 +2236,7 @@ paths:
         shared with them; an agent, about what its task is about, what
         the admins shared with everyone or the admins and what the admins
         and the person who opened its task shared with that person
-        (E-226). Every word of q must
+        (E-227). Every word of q must
         appear in an entry's title or body, also as the start of a longer
         word (backup finds backups); "quotes" ask for a phrase, or for
         alternatives, -word excludes. Without q, the newest entries. The
@@ -3553,7 +3552,7 @@ components:
       required: [configured]
       properties:
         configured: {type: boolean, description: Backups have somewhere to go.}
-        kind: {type: string, enum: [s3, sftp, webdav, smb, local, other], description: "s3: a bucket; sftp: an SFTP server; webdav: a WebDAV folder; smb: an SMB share; local: a directory on the first machine; other: another rclone remote."}
+        kind: {type: string, enum: [s3, sftp, webdav, smb], description: "s3: a bucket; sftp: an SFTP server; webdav: a WebDAV folder; smb: an SMB share."}
         where: {type: string, description: The target in words.}
         endpoint: {type: string, description: "s3: the endpoint; webdav: the folder's URL."}
         region: {type: string, description: s3 only.}

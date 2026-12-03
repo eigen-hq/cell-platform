@@ -279,20 +279,6 @@ func TestMailboxes(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/users/bob/invite", "admin", nil); code != 201 {
 		t.Errorf("invite into the own mailbox made for them: %d", code)
 	}
-	// A mailbox upstream's image made keeps its owner by their fixed id.
-	f.mu.Lock()
-	f.users["erin"] = authentik.User{Username: "erin", UID: "uid-erin", Name: "Erin", Email: "erin@example.org", Active: true}
-	f.mu.Unlock()
-	mail.boxes["erin"] = &stalwart.Mailbox{Name: "erin", Created: time.Now(), Owner: "uid-erin"}
-	if code, _ := h.do("POST", "/v0/users/erin/mailbox/passwords", "admin", map[string]any{"description": "Phone"}); code != 201 {
-		t.Errorf("password for an earlier made mailbox of the same person: %d", code)
-	}
-	for _, o := range []string{"uid-other", ""} {
-		mail.boxes["erin"].Owner = o
-		if code, _ := h.do("POST", "/v0/users/erin/mailbox/passwords", "admin", map[string]any{"description": "Phone"}); code != 409 {
-			t.Errorf("password for a mailbox of owner %q without a record: %d", o, code)
-		}
-	}
 
 	// A mailbox whose record fails is taken back.
 	h.do("POST", "/v0/users", "admin", map[string]any{"username": "dan", "name": "Dan"})

@@ -143,15 +143,12 @@ s3_set=0
 for v in "${s3_vars[@]}"; do [ -n "${!v:-}" ] && s3_set=$((s3_set + 1)); done
 prefix=${CELL_BACKUP_PREFIX:-${CELL_BACKUP_S3_PREFIX:-$CELL_DOMAIN}}
 conf="" root="" where=""
-export BACKUP_LOCAL_VOLUME="emptyDir: {}"
 if [ -n "$stored" ]; then
   where="the stored target"
   conf=$stored
   root=$(secret_value cell-system backup-target root)
   prefix=$(secret_value cell-system backup-target prefix)
   CELL_BACKUP_PASSWORD=$(secret_value cell-system backup-target password)
-  BACKUP_LOCAL_VOLUME=$(secret_value cell-system backup-target localVolume)
-  BACKUP_LOCAL_VOLUME=${BACKUP_LOCAL_VOLUME:-"emptyDir: {}"}
 elif [ "$s3_set" -eq "${#s3_vars[@]}" ]; then
   where="$CELL_BACKUP_S3_ENDPOINT/$CELL_BACKUP_S3_BUCKET"
   conf=$(printf '[target]\ntype = s3\nprovider = Other\nendpoint = %s\naccess_key_id = %s\nsecret_access_key = %s\nregion = %s\ndirectory_markers = true\n' \
@@ -174,7 +171,7 @@ if [ -z "$backup_kept" ]; then
   key=$(secret_value cell-system backup-target gatewayKey)
   [ -n "$key" ] || key=$(rand)
   changed=$(backup_target_manifest "$conf" root="$root" gatewayKey="$key" password="$CELL_BACKUP_PASSWORD" \
-    prefix="$prefix" localVolume="$BACKUP_LOCAL_VOLUME" | apply_secret)
+    prefix="$prefix" | apply_secret)
 fi
 gw=$(render backup-gateway.yaml | kubectl apply -f -)
 # rclone keeps an app's backend while its key is in use (WAL archiving uses
