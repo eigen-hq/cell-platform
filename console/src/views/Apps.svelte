@@ -66,7 +66,11 @@
   async function install(e: Entry) {
     asked[e.name] = { text: "Asking" };
     try {
-      must(await api.POST("/v0/apps", { body: { catalog: e.name, reason: "installed from the console" } }));
+      const ch = must(await api.POST("/v0/apps", { body: { catalog: e.name, reason: "installed from the console" } }));
+      // Only admins add apps here: the one who asks approves at once (E-49,
+      // E-221), so an install from the catalog is one click.
+      asked[e.name] = { text: "Installing" };
+      must(await api.POST("/v0/changes/{name}/approve", { params: { path: { name: ch.name } } }));
       await load();
       delete asked[e.name];
     } catch (err) {
@@ -218,7 +222,7 @@
 
   <!-- Adding an app is a write: viewers see what runs, not the catalog (E-63). -->
   {#if admin && adding}
-    <Drawer title="Add an app" subtitle="A company app installs once an admin approves it; a personal app right away." onclose={() => (adding = false)}>
+    <Drawer title="Add an app" subtitle="An app from the catalog installs right away. One from a link or its files installs once an admin approves it; a personal app right away." onclose={() => (adding = false)}>
       <section class="part" aria-labelledby="h-catalog">
         <h3 id="h-catalog">From the catalog</h3>
         {#if offer.length}

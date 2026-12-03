@@ -305,6 +305,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/changes/{name}", RoleViewer, s.getChange},
 		{"POST", "/v0/changes/{name}/approve", RoleAdmin, s.approveChange},
 		{"POST", "/v0/changes/{name}/reject", RoleAdmin, s.rejectChange},
+		{"POST", "/v0/changes/{name}/undo", RoleAdmin, s.undoChange},
 		{"GET", "/v0/events", RoleViewer, s.events},
 		{"GET", "/v0/apps/{name}/pods", RoleAgent, s.listPods},
 		{"GET", "/v0/apps/{name}/logs", RoleAgent, s.appLogs},

@@ -1484,6 +1484,18 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/changes/{name}/undo:
+    parameters: [{$ref: "#/components/parameters/change"}]
+    post:
+      operationId: undoChange
+      description: "Undoes an update that went through (E-221): a new update, approved by the admin who asks, that puts back the manifest the update replaced, with a backup first and a rollback on failure like any update. 409 for a change that is no finished update, or when the app changed since."
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {description: The change that undoes it., content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/changes/{name}/reject:
     parameters: [{$ref: "#/components/parameters/change"}]
     post:

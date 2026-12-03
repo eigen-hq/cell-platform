@@ -532,6 +532,24 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       tell({ type: "MODIFIED", kind: "ChangeRequest", name: change.name, app: change.app, phase: change.phase });
       return change;
     }
+    case "POST changes/:name/undo": {
+      const done = find(c.changes, b!, "change");
+      if (done.action !== "update" || done.phase !== "Succeeded") throw new Refused(409, `change ${b} is no update that went through: nothing to undo`);
+      const undo = {
+        ...done,
+        name: `${done.app}-update-undo-${c.changes.length}`,
+        reason: `Undo of ${done.name}`,
+        requester: { kind: "Human" as const, name: me.username },
+        approval: { required: true, decision: "Approved", by: me.username, at: now },
+        task: undefined,
+        createdAt: now,
+        startedAt: now,
+        finishedAt: now,
+      };
+      c.changes.unshift(undo);
+      tell({ type: "ADDED", kind: "ChangeRequest", name: undo.name, app: undo.app, phase: undo.phase });
+      return undo;
+    }
     case "POST tasks": {
       const kind = body.kind as Cell["tasks"][number]["kind"];
       const name = `${kind}-mock-${c.tasks.length}`;
