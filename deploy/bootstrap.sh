@@ -16,7 +16,7 @@
 #   CELL_STORAGE       local-path (default) | longhorn
 #   CELL_JOIN_SERVER   address more machines join the cell on (optional; without
 #                      it, the cell takes no more machines, as the local one)
-#   OPERATOR_IMAGE     operator and API image, already present on the node (required)
+#   OPERATOR_IMAGE     operator and API image, pulled or imported by install.sh (required)
 #   BRIDGE_IMAGE       loopback bridge image, needed for *.localhost cells
 #   Backup target (optional; the console sets every kind, E-121):
 #   CELL_BACKUP_S3_ENDPOINT, CELL_BACKUP_S3_BUCKET, CELL_BACKUP_S3_ACCESS_KEY,
