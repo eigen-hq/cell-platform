@@ -335,11 +335,12 @@ func viewTask(t *cellv1.Task) taskView {
 
 // taskFor is task as caller sees it: an agent that does not hold it gets
 // neither its reply nor its proposal, which may carry the arguments and
-// the answer of a tool that agent may not call (E-203).
+// the answer of a tool that agent may not call (E-203), nor its answer,
+// which may quote what its requester alone reads (E-226).
 func taskFor(ctx context.Context, c *Caller, t *cellv1.Task) taskView {
 	v := viewTask(t)
 	if agentOf(ctx) != nil && t.Status.Assignee != c.Username {
-		v.Reply, v.Proposal, v.Queued = nil, nil, []replyView{}
+		v.Reply, v.Proposal, v.Queued, v.Result, v.Answer = nil, nil, []replyView{}, "", nil
 	}
 	return v
 }
@@ -478,7 +479,7 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 		prefix = req.Kind + "-"
 	}
 	t := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix},
-		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Agent: agent, Effort: req.Effort, Attachments: files}}
+		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}, Agent: agent, Effort: req.Effort, Attachments: files}}
 	if p := req.parent; p != nil {
 		t.Spec.Requester, t.Spec.Parent = p.Requester, p.Name
 		t.Spec.Ancestors = append(slices.Clone(p.Ancestors), agentOf(ctx).Name)
