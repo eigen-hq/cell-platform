@@ -45,6 +45,7 @@ type cell struct {
 	agent *Agent
 	items *store.Memory
 	api   string
+	model *agenttest.Model
 }
 
 // opsAccount is the account of the cell's agent, Agent ops (E-97).
@@ -77,7 +78,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 	objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"}, Data: map[string]string{"models.json": `{"configured":true,"model":"scripted"}`}})
 	// The fake gives no UIDs; a transcript is keyed by its task's.
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
-		WithStatusSubresource(&cellv1.App{}, &cellv1.Task{}, &cellv1.ChangeRequest{}).
+		WithStatusSubresource(&cellv1.App{}, &cellv1.Task{}, &cellv1.ChangeRequest{}, &cellv1.Model{}).
 		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
 			withUID(o)
 			return c.Create(ctx, o, opts...)
@@ -113,7 +114,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 			t.Errorf("model: %v", err)
 		}
 	})
-	return &cell{kube: kube, items: items, api: api.URL, agent: &Agent{
+	return &cell{kube: kube, items: items, api: api.URL, model: model, agent: &Agent{
 		API:   &API{URL: api.URL, TokenURL: identity.URL, ClientID: "cell-api", Username: opsAccount, Password: "app-password", HTTP: http.DefaultClient},
 		Model: &Model{URL: model.URL, Key: "test", Name: "scripted", HTTP: http.DefaultClient},
 		Log:   slog.New(slog.DiscardHandler), Poll: time.Second,
@@ -631,6 +632,55 @@ func TestNoProvider(t *testing.T) {
 	}
 }
 
+// An agent on a model the cell runs waits for that model, not for the
+// provider, which may be starting or not set (E-227).
+func TestLocalModelWithoutProvider(t *testing.T) {
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"}}
+	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
+		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
+	ops := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
+		Spec: cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: "cell-qwen"}}
+	c := newCell(t, func(agenttest.Conversation) (agenttest.Turn, error) {
+		return agenttest.Turn{Text: "Done."}, nil
+	}, app, task, ops)
+	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"}, Data: map[string]string{"models.json": `{"configured":false,"pending":true}`}}
+	if err := c.kube.Update(context.Background(), status); err != nil {
+		t.Fatal(err)
+	}
+	c.agent.Poll = 10 * time.Millisecond
+	run := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		defer cancel()
+		if err := c.agent.Run(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Its model downloads: the agent claims nothing.
+	qwen := &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: "qwen"}}
+	if err := c.kube.Create(context.Background(), qwen); err != nil {
+		t.Fatal(err)
+	}
+	run()
+	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Phase != "" {
+		t.Errorf("claimed before its model answers: %+v", got.Status)
+	}
+	qwen.Status.Ready = 1
+	if err := c.kube.Status().Update(context.Background(), qwen); err != nil {
+		t.Fatal(err)
+	}
+	// It answers, but the gateway has not loaded its route yet.
+	run()
+	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Phase != "" {
+		t.Errorf("claimed before the gateway routes its model: %+v", got.Status)
+	}
+	c.model.List("cell-qwen")
+	run()
+	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Phase != cellv1.RunSucceeded {
+		t.Errorf("task %+v", got.Status)
+	}
+}
+
 // A running task waits while the gateway switches to the cell's open model:
 // its next call goes to no provider before (E-211).
 func TestOpenModelStarting(t *testing.T) {
@@ -662,6 +712,58 @@ func TestOpenModelStarting(t *testing.T) {
 		}
 		return agenttest.Turn{Text: "Done."}, nil
 	}, app, task)
+	c.agent.Poll = 10 * time.Millisecond
+	if err := c.agent.Once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := c.task(t, "board-diagnose-1"); got.Status.Phase != cellv1.RunSucceeded {
+		t.Errorf("task %+v", got.Status)
+	}
+}
+
+// A running task whose agent moves to a model the cell still downloads
+// waits for it, then goes on (E-227).
+func TestLocalModelDownloading(t *testing.T) {
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"}}
+	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-diagnose-1"},
+		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "board", Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
+	gemma := &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gemma"}}
+	var c *cell
+	var up atomic.Bool
+	c = newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		if conv.Turn == 0 {
+			ctx := context.Background()
+			var ops cellv1.Agent
+			if err := c.kube.Get(ctx, client.ObjectKey{Name: "ops"}, &ops); err != nil {
+				return agenttest.Turn{}, err
+			}
+			ops.Spec.Model = "cell-gemma"
+			if err := c.kube.Update(ctx, &ops); err != nil {
+				return agenttest.Turn{}, err
+			}
+			go func() {
+				time.Sleep(100 * time.Millisecond)
+				var m cellv1.Model
+				if err := c.kube.Get(ctx, client.ObjectKey{Name: "gemma"}, &m); err != nil {
+					t.Error(err)
+					return
+				}
+				m.Status.Ready = 1
+				if err := c.kube.Status().Update(ctx, &m); err != nil {
+					t.Error(err)
+				}
+				// It answers before the gateway lists its route.
+				time.Sleep(100 * time.Millisecond)
+				up.Store(true)
+				c.model.List("cell-gemma")
+			}()
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
+		}
+		if !up.Load() {
+			return agenttest.Turn{}, errors.New("called before its model answers")
+		}
+		return agenttest.Turn{Text: "Done."}, nil
+	}, app, task, gemma)
 	c.agent.Poll = 10 * time.Millisecond
 	if err := c.agent.Once(context.Background()); err != nil {
 		t.Fatal(err)
@@ -848,6 +950,34 @@ func TestTokenLimit(t *testing.T) {
 	n, err = ask(map[string]string{"Retry-After": "0", "X-Ratelimit-Limit": "30", "X-Ratelimit-Remaining": "5"})
 	if err == nil || n != 3 || strings.Contains(modelError(err), "tokens per hour") {
 		t.Errorf("provider's 429: %v after %d calls", err, n)
+	}
+}
+
+// The gateway's model list is asked again while the gateway restarts, not
+// when it refuses the key.
+func TestModelLists(t *testing.T) {
+	var calls atomic.Int32
+	var code atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(int(code.Load()))
+			return
+		}
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"cell-gemma"}]}`))
+	}))
+	t.Cleanup(srv.Close)
+	m := &Model{URL: srv.URL, Key: "test", HTTP: http.DefaultClient, Retries: 2}
+	for _, c := range []struct {
+		code   int32
+		listed bool
+		calls  int32
+	}{{http.StatusServiceUnavailable, true, 2}, {http.StatusUnauthorized, false, 1}} {
+		calls.Store(0)
+		code.Store(c.code)
+		listed, err := m.lists(context.Background(), "cell-gemma")
+		if listed != c.listed || (err == nil) != c.listed || calls.Load() != c.calls {
+			t.Errorf("HTTP %d first: listed %v, %v after %d calls", c.code, listed, err, calls.Load())
+		}
 	}
 }
 

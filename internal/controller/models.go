@@ -52,6 +52,7 @@ func (r *ModelsReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}))).
 		Watches(&cellv1.App{}, one, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&cellv1.Agent{}, one).
+		Watches(&cellv1.Model{}, one, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(&appsv1.Deployment{}, one, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
 			return o.GetNamespace() == cell.SystemNamespace && (o.GetName() == cell.OpenModelName || o.GetName() == modelGateway)
 		}))).
@@ -130,7 +131,18 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		}
 		keys = append(keys, modelsKey{account: Namespace(app.Name), key: s.Data[cell.AppModelsKey]})
 	}
-	conf, err := modelsConfig(p, routed, keys)
+	var own cellv1.ModelList
+	if err := r.List(ctx, &own); err != nil {
+		return ctrl.Result{}, err
+	}
+	names := []string{}
+	for _, m := range own.Items {
+		if m.DeletionTimestamp == nil {
+			names = append(names, m.Name)
+		}
+	}
+	slices.Sort(names)
+	conf, err := modelsConfig(p, routed, keys, names)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -205,18 +217,24 @@ func (r *ModelsReconciler) rollGateway(ctx context.Context, route string) (bool,
 	return rolledOut(&gw), nil
 }
 
+// nowhere is an address nothing in the gateway's pod listens on: a request
+// sent there fails at once.
+const nowhere = "http://127.0.0.1:1/v1"
+
 // modelsKey is a key to the gateway and the account it counts for.
 type modelsKey struct {
 	account string
 	key     []byte
 }
 
-// modelsConfig renders the gateway's configuration: the alias and every
-// name an app asks for go to the configured model, an agent's model of its
+// modelsConfig renders the gateway's configuration: the name of a model
+// the cell runs goes to its copies (E-227), the alias and every other name
+// an app asks for go to the configured model, an agent's model of its
 // own (E-201) goes by its name to the same provider; only a known key gets
 // through, and its tokens count for its account. Without a provider the
-// gateway serves no model.
-func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) ([]byte, error) {
+// gateway serves only the cell's models. They are not part of the route a
+// change of which restarts the gateway: it reloads them, and agents go on.
+func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, own []string) ([]byte, error) {
 	keys := []any{}
 	for _, a := range accounts {
 		if len(a.key) == 0 {
@@ -241,6 +259,22 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey) (
 		}}
 	}
 	models := []any{}
+	for _, name := range own {
+		route := cell.LocalModelPrefix + name
+		models = append(models, map[string]any{"name": route, "provider": "openAI", "params": map[string]any{"model": route, "baseUrl": cell.ModelURL(name)}})
+	}
+	// The open model, only while it is the provider: the operator runs it
+	// then alone. A Model of the same name comes first.
+	if configured && p.Provider == cell.ProviderCell && !slices.Contains(own, strings.TrimPrefix(cell.OpenModel, cell.LocalModelPrefix)) {
+		models = append(models, map[string]any{"name": cell.OpenModel, "provider": "openAI", "params": map[string]any{"model": cell.OpenModel, "baseUrl": cell.OpenModelURL}})
+	}
+	// Any other name of the cell's own fails in the gateway, so a model
+	// removed or not yet there never sends its prompts to the provider, nor
+	// gets an answer from another model. The gateway takes the most
+	// specific name, before list order. Only a call takes it: the model
+	// list (a GET) leaves out what nobody can use.
+	models = append(models, map[string]any{"name": cell.LocalModelPrefix + "*", "provider": "openAI", "params": map[string]any{"baseUrl": nowhere},
+		"authorization": map[string]any{"rules": []any{map[string]any{"allow": `request.method == "POST"`}}}})
 	if configured {
 		params := map[string]any{"model": p.Model}
 		if p.APIKey != "" {

@@ -36,6 +36,11 @@ func TestSetModels(t *testing.T) {
 	}
 	checks := 0
 	h.server.CheckModels = func(context.Context, cell.ModelProvider) error { checks++; return nil }
+	// A cell- name is one the cell runs: a hosted model under it would be
+	// counted free and never reached (E-227).
+	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "https://models.example.com/v1", "model": "cell-support"}); code != 400 || checks != 0 {
+		t.Errorf("hosted cell- model: %d", code)
+	}
 	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"apiKey": "k1"}); code != 200 || field(body, "model") != cell.DefaultModel || field(body, "apiKey") != nil {
 		t.Fatalf("set: %d %v", code, body)
 	}
@@ -55,6 +60,28 @@ func TestSetModels(t *testing.T) {
 	if err := h.kube.Create(ctx, status); err != nil {
 		t.Fatal(err)
 	}
+	// The open model's name answers only while the cell is the provider.
+	var agent cellv1.Agent
+	setModel := func(m string) {
+		t.Helper()
+		if err := h.kube.Get(ctx, client.ObjectKey{Name: "ops"}, &agent); err != nil {
+			t.Fatal(err)
+		}
+		agent.Spec.Model = m
+		if err := h.kube.Update(ctx, &agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setModel(cell.OpenModel)
+	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false {
+		t.Errorf("open model under anthropic: %d %v", code, body)
+	}
+	// Set on the resource itself, a name no Model can have does not run.
+	setModel("cell-qwen/")
+	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false {
+		t.Errorf("no Model's name: %d %v", code, body)
+	}
+	setModel("")
 	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"model": "claude-sonnet-5-5"}); code != 200 || checks != 1 {
 		t.Errorf("keep key: %d, %d checks", code, checks)
 	}
@@ -131,13 +158,49 @@ func TestSetModels(t *testing.T) {
 	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 400 {
 		t.Errorf("cell with an agent's own model: %d", code)
 	}
-	ops.Spec.Model = ""
+	// A model the cell runs stays with any provider (E-227).
+	ops.Spec.Model = "cell-qwen"
 	if err := h.kube.Update(ctx, &ops); err != nil {
 		t.Fatal(err)
 	}
 	checks = 0
 	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 200 || checks != 0 || field(body, "model") != cell.OpenModel || field(body, "configured") != false || field(body, "pending") != true {
 		t.Errorf("cell: %d %v, %d checks", code, body, checks)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "cell-gemma"}); code != 200 {
+		t.Errorf("a model of the cell's own: %d %v", code, body)
+	}
+	if code, _ := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "gpt-6"}); code != 400 {
+		t.Errorf("a hosted model with the open one: %d", code)
+	}
+	if code, _ := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "cell-gemma/"}); code != 400 {
+		t.Errorf("no Model's name: %d", code)
+	}
+	// An agent on such a model waits for it, not for the provider.
+	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false || field(body, "pending") != nil {
+		t.Errorf("its model not there: %d %v", code, body)
+	}
+	// One that still downloads is pending: a running task waits for it.
+	gemma := &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gemma"}}
+	if err := h.kube.Create(ctx, gemma); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false || field(body, "pending") != true {
+		t.Errorf("its model downloads: %d %v", code, body)
+	}
+	gemma.Status.Ready = 1
+	if err := h.kube.Update(ctx, gemma); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != true || field(body, "pending") != nil || field(body, "agentModel") != "cell-gemma" {
+		t.Errorf("its model answers: %d %v", code, body)
+	}
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "ops"}, &ops); err != nil {
+		t.Fatal(err)
+	}
+	ops.Spec.Model = ""
+	if err := h.kube.Update(ctx, &ops); err != nil {
+		t.Fatal(err)
 	}
 	// Until the operator tells it, the cell tells the saved provider, not
 	// yet configured: an agent waits for it instead of reaching the one
@@ -186,6 +249,18 @@ func TestSetModels(t *testing.T) {
 	}
 	if p, ok := (Budget{Prices: map[string]Price{cell.OpenModel: {Input: 1}}}).price(cell.OpenModel); !ok || p != (Price{}) {
 		t.Errorf("the open model costs %v %v", p, ok)
+	}
+	// An agent on the open model keeps it only while a Model runs it.
+	setModel(cell.OpenModel)
+	anthropic := map[string]any{"provider": "anthropic", "apiKey": "k6", "model": "claude-sonnet-5-5"}
+	if code, body := h.do("PUT", "/v0/models", "admin", anthropic); code != 400 || !strings.Contains(field(body, "error").(string), "ops") {
+		t.Errorf("leaving the open model: %d %v", code, body)
+	}
+	if err := h.kube.Create(ctx, &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: strings.TrimPrefix(cell.OpenModel, cell.LocalModelPrefix)}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("PUT", "/v0/models", "admin", anthropic); code != 200 {
+		t.Errorf("a Model runs the open model: %d %v", code, body)
 	}
 }
 

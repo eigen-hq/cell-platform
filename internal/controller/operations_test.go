@@ -996,7 +996,7 @@ func TestCacheRemovalRetries(t *testing.T) {
 
 func fakeClient(scheme *runtime.Scheme, objs ...client.Object) client.Client {
 	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).WithReturnManagedFields().
-		WithStatusSubresource(&cellv1.App{}, &cellv1.Restore{}, &cellv1.ChangeRequest{}).Build()
+		WithStatusSubresource(&cellv1.App{}, &cellv1.Restore{}, &cellv1.ChangeRequest{}, &cellv1.Model{}).Build()
 }
 
 // Rolling back a change that added the first volume of a database-only

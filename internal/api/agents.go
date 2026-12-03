@@ -262,9 +262,13 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		if err != nil {
 			return err
 		}
-		// The cell runs one open model (E-211), under its own name.
-		if v.Provider == cell.ProviderCell && *req.Model != "" {
-			return errorf(http.StatusBadRequest, "model: the cell runs only its open model %s; leave it empty", cell.OpenModel)
+		// With the open model as provider (E-211) the cell reaches no hosted
+		// model, only the ones it runs (E-227).
+		if v.Provider == cell.ProviderCell && *req.Model != "" && !strings.HasPrefix(*req.Model, cell.LocalModelPrefix) {
+			return errorf(http.StatusBadRequest, "model: the cell runs only its open model and its own models (%s<name>); leave it empty for %s", cell.LocalModelPrefix, cell.OpenModel)
+		}
+		if name, ok := strings.CutPrefix(*req.Model, cell.LocalModelPrefix); ok && !cell.LocalModelName.MatchString(name) {
+			return errorf(http.StatusBadRequest, "model: %s<name> is a model the cell runs, its name lowercase letters, digits and dashes", cell.LocalModelPrefix)
 		}
 		next := a.DeepCopy()
 		next.Spec.Model = *req.Model

@@ -119,6 +119,27 @@ spec:
       port: 80
       targetPort: http
 ---
+# The copies of the cell's models (E-227): the operator runs StatefulSet
+# and Service cell-model-<name> per Model. Only the model gateway reaches
+# them, which checks each key; llama.cpp has none.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cell-model
+  namespace: cell-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/component: model
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-models
+      ports:
+        - port: 8080
+---
 # Only the model gateway reaches it, which checks each key.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

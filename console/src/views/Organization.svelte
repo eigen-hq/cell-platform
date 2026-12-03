@@ -569,7 +569,9 @@
   let priceList = $state<PriceList>();
   let prefilled = $state<string[]>([]);
   // A dated model name has the price of its base unless it has its own, as the API counts it.
+  // A model in the cell costs no tokens (E-211, E-227).
   function basePriced(m: string) {
+    if (m.startsWith("cell-")) return true;
     const base = /^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$/.exec(m)?.[1];
     const p = base ? budgetForm.prices[base] : undefined;
     return p?.input != null && p?.output != null;

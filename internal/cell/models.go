@@ -3,7 +3,9 @@ package cell
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 )
 
 // The model gateway (E-80). Every agent reaches its model through one
@@ -56,6 +58,23 @@ const (
 	DefaultModel = "claude-opus-5-5"
 )
 
+// ModelPrefix and a Model's name name the StatefulSet and the Service of
+// its copies in the system namespace (E-227).
+const ModelPrefix = "cell-model-"
+
+// LocalModelPrefix starts the gateway's name of every model the cell runs:
+// cell- and a Model's name, and OpenModel. No such name reaches a hosted
+// provider, even when no model of that name runs (E-227).
+const LocalModelPrefix = "cell-"
+
+// LocalModelName matches a Model's name, as its resource checks it.
+var LocalModelName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
+
+// ModelURL is where the gateway reaches a Model's copies.
+func ModelURL(name string) string {
+	return "http://" + ModelPrefix + name + "." + SystemNamespace + ".svc.cluster.local/v1"
+}
+
 // ModelsView is what the cell tells about its model provider.
 type ModelsView struct {
 	Configured bool `json:"configured"`
@@ -100,6 +119,9 @@ func ReadModelProvider(data map[string][]byte) ModelProvider {
 func (p ModelProvider) Check() error {
 	switch p.Provider {
 	case ProviderAnthropic, ProviderOpenAI:
+		if strings.HasPrefix(p.Model, LocalModelPrefix) {
+			return fmt.Errorf("model: names starting with %s are the cell's own models", LocalModelPrefix)
+		}
 	case ProviderCell:
 		if p.Model != OpenModel || p.BaseURL != "" || p.APIKey != "" {
 			return fmt.Errorf("provider %s: runs %s in the cell, without address or key", ProviderCell, OpenModel)

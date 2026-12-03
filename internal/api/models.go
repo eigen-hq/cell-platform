@@ -38,6 +38,27 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		writeJSON(w, http.StatusOK, v)
 		return nil
 	}
+	// An agent on a model the cell runs waits for that model, not for the
+	// provider (E-227); the open model is the provider's.
+	if m := modelOf(a, ""); strings.HasPrefix(m, cell.LocalModelPrefix) {
+		name := strings.TrimPrefix(m, cell.LocalModelPrefix)
+		var model cellv1.Model
+		// A name no Model can have is one that does not run.
+		var err error = apierrors.NewNotFound(cellv1.GroupVersion.WithResource("models").GroupResource(), name)
+		if cell.LocalModelName.MatchString(name) {
+			err = s.Kube.Get(r.Context(), client.ObjectKey{Name: name}, &model)
+		}
+		switch {
+		// One that still downloads is pending: a running task waits for it.
+		case err == nil:
+			v.Configured = model.Status.Ready > 0
+			v.Pending = !v.Configured && (model.Spec.Replicas == nil || *model.Spec.Replicas > 0)
+		case !apierrors.IsNotFound(err):
+			return err
+		case m != cell.OpenModel || v.Provider != cell.ProviderCell:
+			v.Configured, v.Pending = false, false
+		}
+	}
 	// An agent asks before each model call whether it may (E-169); the
 	// field, empty or not, tells it that this API counts usage.
 	reached := ""
@@ -165,10 +186,20 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	// An agent's own model is one of the provider's (E-201): another
 	// provider, or another server behind the same API, may not know it. The
 	// open model in the cell serves only itself, also on a first setup.
+	// The open model has its route only while it is the provider, unless a
+	// Model of that name runs it (E-227).
 	if p.Provider == cell.ProviderCell || set && (before.Provider != p.Provider || address(before.BaseURL) != address(p.BaseURL)) {
+		open := p.Provider != cell.ProviderCell
+		if open {
+			err := s.Kube.Get(r.Context(), client.ObjectKey{Name: strings.TrimPrefix(cell.OpenModel, cell.LocalModelPrefix)}, &cellv1.Model{})
+			if err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+			open = err != nil
+		}
 		var own []string
 		for i := range agents.Items {
-			if modelOf(&agents.Items[i], "") != "" {
+			if m := modelOf(&agents.Items[i], ""); m != "" && (!strings.HasPrefix(m, cell.LocalModelPrefix) || open && m == cell.OpenModel) {
 				own = append(own, agents.Items[i].Name)
 			}
 		}

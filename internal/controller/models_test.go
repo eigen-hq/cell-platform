@@ -109,8 +109,15 @@ func TestModelsConfig(t *testing.T) {
 	}
 	// The alias and an app's names go to the cell's model; an agent's own
 	// model goes by its name, on an agent's key only (E-201).
+	// A name of the cell's own models stays in the cell, even with no
+	// model of that name (E-227).
 	m := conf.LLM.Models
-	if len(m) != 3 || m[0].Name != cell.ModelAlias || m[1].Name != "*" || m[2].Name != "*" {
+	if len(m) != 4 || m[0].Name != cell.LocalModelPrefix+"*" || m[0].Provider != "openAI" || m[0].Params["baseUrl"] != nowhere || m[0].Params["model"] != "" ||
+		len(m[0].Authorization.Rules) != 1 || m[0].Authorization.Rules[0].Allow != `request.method == "POST"` {
+		t.Fatalf("models %+v", m)
+	}
+	m = m[1:]
+	if m[0].Name != cell.ModelAlias || m[1].Name != "*" || m[2].Name != "*" {
 		t.Fatalf("models %+v", m)
 	}
 	for i, want := range []string{cell.DefaultModel, "", cell.DefaultModel} {
@@ -151,10 +158,10 @@ func TestModelsConfig(t *testing.T) {
 		if err := yaml.Unmarshal(s.Data["config.yaml"], &conf); err != nil {
 			t.Fatal(err)
 		}
-		if len(conf.LLM.Models) != 3 {
+		if len(conf.LLM.Models) != 4 {
 			t.Fatalf("models %+v", conf.LLM.Models)
 		}
-		return conf.LLM.Models[0].Params
+		return conf.LLM.Models[1].Params
 	}
 	// The gateway takes baseUrl as the whole prefix and adds /messages: the
 	// Anthropic address gets the API's /v1, the one the check lists models at.
@@ -165,7 +172,7 @@ func TestModelsConfig(t *testing.T) {
 	// An own model behind an OpenAI-compatible address needs no key; its
 	// address already is the whole prefix.
 	p := render(map[string][]byte{"provider": []byte("openai"), "baseUrl": []byte("http://llm.app-models.svc/v1"), "model": []byte("qwen3")})
-	if conf.LLM.Models[0].Provider != "openAI" || p["baseUrl"] != "http://llm.app-models.svc/v1" || p["apiKey"] != "" {
+	if conf.LLM.Models[1].Provider != "openAI" || p["baseUrl"] != "http://llm.app-models.svc/v1" || p["apiKey"] != "" {
 		t.Errorf("models %+v", conf.LLM.Models)
 	}
 
@@ -320,13 +327,13 @@ func TestOpenModel(t *testing.T) {
 		if err := yaml.Unmarshal(s.Data["config.yaml"], &conf); err != nil {
 			t.Fatal(err)
 		}
-		if m := conf.LLM.Models; open && len(m) > 0 && (m[0].Provider != "openAI" || m[0].Params["baseUrl"] != cell.OpenModelURL || m[0].Params["model"] != cell.OpenModel) {
+		if m := conf.LLM.Models; open && len(m) > 2 && (m[2].Provider != "openAI" || m[2].Params["baseUrl"] != cell.OpenModelURL || m[2].Params["model"] != cell.OpenModel) {
 			t.Errorf("models %+v", m)
 		}
 		return cm.Data["models.json"], len(conf.LLM.Models)
 	}
 	// Starting: agents wait; the gateway has the route already.
-	if got, n := reconcile(); got != `{"configured":false,"pending":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 3 {
+	if got, n := reconcile(); got != `{"configured":false,"pending":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 5 {
 		t.Errorf("starting: %s, %d models", got, n)
 	}
 	var d appsv1.Deployment
@@ -359,7 +366,7 @@ func TestOpenModel(t *testing.T) {
 	if err := c.Status().Update(ctx, gw); err != nil {
 		t.Fatal(err)
 	}
-	if got, n := reconcile(); got != `{"configured":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 3 {
+	if got, n := reconcile(); got != `{"configured":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 5 {
 		t.Errorf("running: %s, %d models", got, n)
 	}
 	// Another provider stops it.
