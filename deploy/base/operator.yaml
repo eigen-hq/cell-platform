@@ -44,6 +44,10 @@ rules:
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [get, list, watch]
+  # The mesh admits the ports the apps' port Services hold open (E-214).
+  - apiGroups: [""]
+    resources: [services]
+    verbs: [list, watch]
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [get, list, watch]
@@ -150,8 +154,8 @@ rules:
     resources: [certificates]
     verbs: [get, list, create, update, patch, delete]
 ---
-# The operator in its own namespace: the cell's configuration and host
-# claims, the login proxy's ingress per app, the check of a new backup
+# The operator in its own namespace: the cell's configuration, host and
+# port claims, the mesh's access rules and its restart when they change, the login proxy's ingress per app, the check of a new backup
 # target, the restart of the backup gateway and the agents' Deployments
 # (E-97). Of the secrets it changes only its own by name; an agent's it
 # makes once.
@@ -163,7 +167,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, list, create, update, patch, delete]
+    verbs: [get, list, watch, create, update, patch, delete]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [get, list, watch, create]
@@ -291,6 +295,39 @@ metadata:
   name: cell-operator-scope
 spec:
   policyName: cell-operator-scope
+  validationActions: [Deny]
+---
+# Ports of the cell's address (E-214): a Service with externalIPs takes its
+# port on that address for the whole machine (CVE-2020-8554). In an app's
+# namespace only the operator sets them, for the ports the app declares, so
+# an app's chart cannot take the machine's SSH or the ingress.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: cell-external-ips
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [services]
+  matchConditions:
+    - name: app-namespace
+      expression: "request.namespace.startsWith('app-')"
+    - name: not-operator
+      expression: "request.userInfo.username != 'system:serviceaccount:cell-system:cell-operator'"
+  validations:
+    - expression: "!has(object.spec.externalIPs) || size(object.spec.externalIPs) == 0"
+      message: "only the operator gives a service of an app an outside address: declare the port in the app's access.ports"
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: cell-external-ips
+spec:
+  policyName: cell-external-ips
   validationActions: [Deny]
 ---
 # Join keys: once a machine has joined, the operator deletes every join key

@@ -1231,6 +1231,7 @@ func TestApprovalWithinScope(t *testing.T) {
 	const outside = "no longer open only to the departments of lena"
 	refused(approved("scoped-other", "restart", "", app.UID, "finance"), outside)
 	refused(approved("scoped-widen", "update", `{"access":{"groups":["sales","finance"]}}`, app.UID, "sales"), outside)
+	refused(approved("scoped-port", "update", `{"access":{"ports":[{"name":"rtc","port":17882,"protocol":"UDP"}]}}`, app.UID, "sales"), "opens a port of app scoped")
 	update(func(a *cellv1.App) { a.Spec.Version = "1.1" })
 	approved("scoped-in", "restart", "", app.UID, "sales", "sales-east")
 	eventually(t, func() error {

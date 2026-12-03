@@ -11,7 +11,8 @@
 # (default: the source address of the default route); CELL_NODE_IP the
 # address other machines join on, in the network the machines share
 # (default: CELL_INGRESS_IP; with a private network, its address there,
-# E-57). All other settings as in bootstrap.sh and node.sh.
+# E-57). CELL_PUBLIC_IP (bootstrap.sh): a router's address that forwards
+# the apps' ports here. All other settings as in bootstrap.sh and node.sh.
 #
 # It builds the platform image here from the release (E-42, no registry).
 # OPERATOR_IMAGE with OPERATOR_IMAGE_TAR (an image archive, docker save)
@@ -29,7 +30,7 @@ source "$here/lib.sh"
 # One run at a time: a second one would change the cell under the first.
 hold_lock /run/cell-install.lock || die "another installation is running: follow it with sudo tail -f /var/log/cell-install.log, or stop it with sudo pkill -f 'deploy/(install|bootstrap).sh' and run again"
 settings=/etc/cell/install.env
-saved=(CELL_DOMAIN CELL_TLS CELL_ACME_EMAIL CELL_ACME_SERVER CELL_STORAGE CELL_NODE_IP CELL_INGRESS_IP)
+saved=(CELL_DOMAIN CELL_TLS CELL_ACME_EMAIL CELL_ACME_SERVER CELL_STORAGE CELL_NODE_IP CELL_INGRESS_IP CELL_PUBLIC_IP)
 if [ -f "$settings" ]; then
   # Saved settings fill in what this run does not set.
   while IFS='=' read -r key value; do
@@ -98,8 +99,10 @@ if [ "$CELL_TLS" = acme ] && [ -n "$CELL_DOMAIN" ]; then
   # fine behind a router that forwards the ports.
   got=$(getent ahostsv4 "dns-check.$CELL_DOMAIN" | awk 'NR == 1 {print $1}') || true
   [ -n "$got" ] || die "*.$CELL_DOMAIN has no DNS record. Add the record *.$CELL_DOMAIN A $CELL_INGRESS_IP at your DNS provider, wait a few minutes and run again."
-  [ "$got" = "$CELL_INGRESS_IP" ] ||
-    note "points to $got, not $CELL_INGRESS_IP: fine only if $got forwards ports 80 and 443 here"
+  # A proxy (Cloudflare) passes only the web ports: only a router that
+  # forwards the apps' ports too may be the address apps announce (E-214).
+  [ "$got" = "$CELL_INGRESS_IP" ] || [ "$got" = "${CELL_PUBLIC_IP:-}" ] ||
+    note "points to $got, not $CELL_INGRESS_IP: fine only if $got forwards ports 80 and 443 here. Is it a router that forwards the apps' ports too? Run again with CELL_PUBLIC_IP=$got"
 fi
 
 build=1

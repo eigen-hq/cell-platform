@@ -51,11 +51,11 @@ rules:
   - apiGroups: [cell.internal]
     resources: [mcpservers]
     verbs: [get, list, create, update, delete]
-  # Checking a manifest before anyone approves it: dry runs only, see the
-  # policy cell-api-dry-run below.
+  # Checking a manifest or a change before anyone approves it: dry runs
+  # only, see the policy cell-api-dry-run below.
   - apiGroups: [cell.internal]
     resources: [apps]
-    verbs: [create]
+    verbs: [create, update]
   # The machines of the cell (E-44). What they use comes from the metrics
   # store (E-87), their disks from Longhorn (Role in
   # storage-longhorn-classes.yaml).

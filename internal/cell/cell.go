@@ -21,6 +21,10 @@ import (
 
 const (
 	SystemNamespace = "cell-system"
+	// HostPortsConfigMap holds, in "ports", what the cell's machine listens
+	// on itself at the cell's address ("tcp/22 udp/5353"), as cmd/hostports
+	// last saw it (E-214).
+	HostPortsConfigMap = "cell-host-ports"
 	// Issuer is the ClusterIssuer every cell certificate comes from.
 	Issuer = "cell"
 	// AgentGroup gives its members the agent role in the platform API.
@@ -96,6 +100,12 @@ type Config struct {
 	Domain  string
 	TLS     string // selfsigned | acme
 	Storage string // local-path | longhorn
+	// Address is the cell's address on its network, where app ports open
+	// (E-214); empty on a local cell, whose apps are reached inside it only.
+	Address string
+	// PublicAddress is where devices reach Address: the same, or the
+	// router's address in front of it (1:1 NAT).
+	PublicAddress string
 }
 
 func LoadConfig(ctx context.Context, c client.Reader) (Config, error) {
@@ -103,7 +113,10 @@ func LoadConfig(ctx context.Context, c client.Reader) (Config, error) {
 	if err := c.Get(ctx, client.ObjectKey{Namespace: SystemNamespace, Name: "cell-config"}, &cm); err != nil {
 		return Config{}, fmt.Errorf("read cell config: %w", err)
 	}
-	cfg := Config{Domain: cm.Data["domain"], TLS: cm.Data["tls"], Storage: cm.Data["storage"]}
+	cfg := Config{Domain: cm.Data["domain"], TLS: cm.Data["tls"], Storage: cm.Data["storage"], Address: cm.Data["address"], PublicAddress: cm.Data["publicAddress"]}
+	if cfg.PublicAddress == "" {
+		cfg.PublicAddress = cfg.Address
+	}
 	if cfg.Domain == "" {
 		return Config{}, fmt.Errorf("cell config has no domain")
 	}

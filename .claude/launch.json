@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "console-mock-ports", "runtimeExecutable": "sh", "runtimeArgs": ["-c", "cd console && npx vite --mode mock --port 5211 --strictPort"], "port": 5211 }
+  ]
+}

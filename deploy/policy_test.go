@@ -288,4 +288,86 @@ func TestChangeAndDeployPolicies(t *testing.T) {
 	if err := operator.Status().Update(ctx, d); err != nil {
 		t.Errorf("the operator writes a deploy's status: %v", err)
 	}
+
+	// The API only checks an app's change (a dry run); the operator
+	// applies it after approval.
+	loadNamed(t, admin, "api.yaml", "cell-api-dry-run")
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}, Spec: cellv1.AppSpec{Version: "1",
+		Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "example/notes"}},
+		Access: cellv1.Access{Subdomain: "notes", Port: 80, Auth: cellv1.Auth{Mode: "none"}}}}
+	if err := admin.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	// bump reads the app and changes its version, as the API would.
+	bump := func(opts ...client.UpdateOption) error {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+			return err
+		}
+		app.Spec.Version += "1"
+		return api.Update(ctx, app, opts...)
+	}
+	deadline = time.Now().Add(30 * time.Second)
+	for err := bump(); err == nil || !strings.Contains(err.Error(), "cell-api-dry-run"); err = bump() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the API changes an app past approval: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := bump(client.DryRunAll); err != nil {
+		t.Errorf("the API checks an app's change: %v", err)
+	}
+}
+
+// Only the operator gives a Service in an app's namespace an outside
+// address (E-214): an app's own chart could take any port of the machine.
+func TestExternalIPPolicy(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./deploy runs this)")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	admin, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := func(user string) client.Client {
+		c := rest.CopyConfig(cfg)
+		c.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+		k, err := client.New(c, client.Options{Scheme: scheme.Scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	loadNamed(t, admin, "operator.yaml", "cell-external-ips")
+	ctx := context.Background()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-x"}}); err != nil {
+		t.Fatal(err)
+	}
+	svc := func(ns string) *corev1.Service {
+		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "ssh", Namespace: ns}, Spec: corev1.ServiceSpec{
+			ExternalIPs: []string{"10.0.0.5"}, Ports: []corev1.ServicePort{{Port: 22}}}}
+	}
+	chart := as("system:serviceaccount:app-x:helm-deployer")
+	deadline := time.Now().Add(30 * time.Second)
+	for err := chart.Create(ctx, svc("app-x"), client.DryRunAll); err == nil || !strings.Contains(err.Error(), "cell-external-ips"); err = chart.Create(ctx, svc("app-x"), client.DryRunAll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("an app's chart takes a port of the machine: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := as("system:serviceaccount:cell-system:cell-operator").Create(ctx, svc("app-x"), client.DryRunAll); err != nil {
+		t.Errorf("the operator opens a port: %v", err)
+	}
+	if err := chart.Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app-x"},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}}, client.DryRunAll); err != nil {
+		t.Errorf("an app's chart makes a plain service: %v", err)
+	}
+	if err := chart.Create(ctx, svc("kube-system"), client.DryRunAll); err != nil {
+		t.Errorf("the cell's own services outside the apps: %v", err)
+	}
 }

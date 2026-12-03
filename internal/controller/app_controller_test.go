@@ -34,6 +34,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // Controller tests against a real API server (envtest). Nothing runs pods:
@@ -55,6 +56,7 @@ type fakeIdentity struct {
 	proxy   map[string]authentik.Proxy
 	access  map[string][]string
 	deleted []string
+	down    bool // Delete fails: the identity service is unreachable
 }
 
 func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []string, owner string) error {
@@ -98,6 +100,9 @@ func (f *fakeIdentity) ProxyClientID(_ context.Context, slug string) (string, er
 func (f *fakeIdentity) Delete(_ context.Context, slug string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.down {
+		return errors.New("identity service down")
+	}
 	f.deleted = append(f.deleted, slug)
 	return nil
 }
@@ -168,6 +173,9 @@ func TestMain(m *testing.M) {
 	if err := (&AgentTaskReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		panic(err)
 	}
+	if err := (&MeshReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
+		panic(err)
+	}
 	answer := func(context.Context, string, string) error { return nil }
 	if err := (&DeployReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Resolve: fakeResolve, Answer: answer, Now: now}).SetupWithManager(mgr); err != nil {
 		panic(err)
@@ -180,7 +188,9 @@ func TestMain(m *testing.M) {
 	}()
 	for _, o := range []client.Object{
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "cell-config", Namespace: "cell-system"},
-			Data: map[string]string{"domain": "cell.localhost", "tls": "acme", "storage": "local-path"}},
+			Data: map[string]string{"domain": "cell.localhost", "tls": "acme", "storage": "local-path", "address": "10.0.0.5", "publicAddress": "192.0.2.10"}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: cell.HostPortsConfigMap, Namespace: "cell-system"},
+			Data: map[string]string{"address": "10.0.0.5", "ports": "tcp/2222 udp/5353"}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "backup-target", Namespace: "cell-system"},
 			StringData: map[string]string{"password": "pw", "gatewayKey": "gk", "prefix": "cell.localhost",
 				"rclone.conf": "[target]\ntype = local\n", "root": "/backup/cell.localhost", "localVolume": "emptyDir: {}"}},

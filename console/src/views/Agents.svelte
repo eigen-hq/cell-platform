@@ -161,7 +161,7 @@ import Composer from "./Composer.svelte";
   }
 
   // Read aloud (E-210): the voice in the cell reads the answer.
-  let reading = $state<Reading>({ playing: false, fetching: false, failed: "" });
+  let reading = $state<Reading>({ playing: false, fetching: false, held: false, failed: "" });
   const read = reader(
     async (text, signal) => must(await api.POST("/v0/speech", { body: { text: text.slice(0, 5000) }, parseAs: "blob", signal })),
     (r) => (reading = r),
@@ -443,7 +443,7 @@ import Composer from "./Composer.svelte";
             <span>{t.phase === "Succeeded" ? `answered${took(t) ? ` in ${took(t)}` : ""}` : t.phase === "Failed" ? s.label.toLowerCase() : asking(t) ? "asks you" : s.label.toLowerCase()}</span>
             {#if t.stopped}<Tag>Stopped</Tag>{:else if t.phase === "Failed"}<Tag tone="warn">Could not finish</Tag>{:else if asking(t)}<Tag tone="agent">Waiting for your reply</Tag>{/if}
             {#if admin && answer.first && !running(t)}
-              <span class="stop"><Button kind="outline" size="sm" disabled={reading.fetching} onclick={() => read.toggle([answer.first, answer.rest].filter(Boolean).join("\n\n"))}><Icon name="speaker" size={13} stroke={2} />{reading.fetching ? "Getting the voice" : reading.playing ? "Stop reading" : "Read aloud"}</Button></span>
+              <span class="stop"><Button kind="outline" size="sm" disabled={reading.fetching} onclick={() => read.toggle([answer.first, answer.rest].filter(Boolean).join("\n\n"))}><Icon name="speaker" size={13} stroke={2} />{reading.fetching ? "Getting the voice" : reading.held ? "Play" : reading.playing ? "Stop reading" : "Read aloud"}</Button></span>
             {/if}
             {#if running(t) || t.phase === "WaitingForInput"}<span class="stop"><Button kind="outline" size="sm" disabled={stopping} onclick={() => t && stop(t.name)}>{stopping ? "Stopping" : "Stop"}</Button></span>{/if}
           </div>
