@@ -11,6 +11,10 @@ spec:
   instances: 1
   storage:
     size: 2Gi
+  # On the first machine with its data (E-233).
+  affinity:
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: "true"
   bootstrap:
     initdb:
       database: cell
