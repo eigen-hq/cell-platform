@@ -39,6 +39,8 @@ func TestModelsConfig(t *testing.T) {
 			Data: map[string][]byte{"modelKey": []byte(strings.Repeat("o", 64))}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-ops", OwnerReferences: ownedBy(ops)}, Data: map[string][]byte{"modelKey": []byte(agentKey)}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"apiKey": []byte(providerKey)}},
+		// A key from outside, as the API stores it (E-231).
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.ModelKeys}, Data: map[string]string{"laptop": "sha256:" + strings.Repeat("c", 64) + " 1764763200 admin-user"}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models"},
 			Status: appsv1.DeploymentStatus{ObservedGeneration: 100, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}})
 	r := &ModelsReconciler{Client: c}
@@ -102,7 +104,7 @@ func TestModelsConfig(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte(agentKey))
 	keys := conf.LLM.Policies.APIKey.Keys
-	if conf.LLM.Policies.APIKey.Mode != "strict" || len(keys) != 1 || keys[0].KeyHash != "sha256:"+hex.EncodeToString(sum[:]) {
+	if conf.LLM.Policies.APIKey.Mode != "strict" || len(keys) != 2 || keys[0].KeyHash != "sha256:"+hex.EncodeToString(sum[:]) || keys[1].KeyHash != "sha256:"+strings.Repeat("c", 64) {
 		t.Errorf("api key policy %+v", conf.LLM.Policies.APIKey)
 	}
 	if strings.Contains(string(s.Data["config.yaml"]), agentKey) {
@@ -210,7 +212,8 @@ func TestModelsConfig(t *testing.T) {
 	}
 	appSum := sha256.Sum256([]byte(appKey))
 	ks := full.LLM.Policies.APIKey.Keys
-	if len(ks) != 2 || ks[1].KeyHash != "sha256:"+hex.EncodeToString(appSum[:]) || ks[1].Metadata["account"] != "app-wiki" || ks[0].Metadata["account"] != "cell-agent-ops" {
+	if len(ks) != 3 || ks[1].KeyHash != "sha256:"+hex.EncodeToString(appSum[:]) || ks[1].Metadata["account"] != "app-wiki" || ks[0].Metadata["account"] != "cell-agent-ops" ||
+		ks[2].KeyHash != "sha256:"+strings.Repeat("c", 64) || ks[2].Metadata["account"] != "client-laptop" {
 		t.Errorf("keys %+v", ks)
 	}
 	rl := full.LLM.Policies.LocalRateLimit

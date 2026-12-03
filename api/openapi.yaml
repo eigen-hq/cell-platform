@@ -956,7 +956,8 @@ paths:
         Makes a key for a client outside the cell, such as an editor on a
         laptop (E-231). It calls the cell's models at models.<domain> with
         it: default, cell-<name> or any model of the provider, on the
-        provider's key and bounded by the tokens per hour of each account.
+        provider's key, bounded by the tokens per hour of each account when
+        those are set.
         The answer holds the key once; the cell keeps only its hash.
       requestBody:
         required: true

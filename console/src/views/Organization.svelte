@@ -1225,7 +1225,7 @@
     {#if keyMade}
       {@const k = keyMade}
       <div class="token" role="status">
-        <p><strong>Key for {k.name}</strong>, shown only now. {#if k.anthropicUrl}Anthropic clients take <span class="mono">{k.anthropicUrl}</span>, OpenAI-compatible ones <span class="mono">{k.openaiUrl}</span>.{/if}{" "}It reaches default, the cell's models as cell- and their name, and the provider's models, on the cell's provider key.</p>
+        <p><strong>Key for {k.name}</strong>, shown only now. {#if k.anthropicUrl}Anthropic clients take <span class="mono">{k.anthropicUrl}</span>, OpenAI-compatible ones <span class="mono">{k.openaiUrl}</span>.{/if}{" "}It reaches default, the cell's models as cell- and their name, and the provider's models, on the cell's provider key, {models?.tokensPerHour ? `at most ${tokens(models.tokensPerHour)} tokens an hour` : "without a limit until tokens per hour are set"}.</p>
         <div class="copy">
           <code class="mono">{k.key}</code>
           <Button kind="outline" size="sm" onclick={() => copy(k.key)}>{copied || "Copy"}</Button>
@@ -1251,7 +1251,7 @@
             </div>
           </li>
         {:else}
-          <li class="empty">No key from outside. Each key calls the models on the cell's provider key, bounded by its tokens per hour.</li>
+          <li class="empty">No key from outside. Each key calls the models on the cell's provider key, {models?.tokensPerHour ? `at most ${tokens(models.tokensPerHour)} tokens an hour` : "without a limit until tokens per hour are set"}.</li>
         {/each}
       </ul>
     {/if}
