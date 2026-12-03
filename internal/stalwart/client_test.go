@@ -21,7 +21,7 @@ import (
 func TestErrors(t *testing.T) {
 	answers := map[string]string{
 		"x:Domain/get":      `{"list":[{"id":"b","name":"example.org"}]}`,
-		"x:Account/get":     `{"list":[{"id":"a1","@type":"User","name":"jane","domainId":"b","externalId":"u1","credentials":{"0":{"credentialId":"c1","@type":"AppPassword"}}}]}`,
+		"x:Account/get":     `{"list":[{"id":"a1","@type":"User","name":"jane","domainId":"b","credentials":{"0":{"credentialId":"c1","@type":"AppPassword"}}}]}`,
 		"x:Account/set":     `{"notCreated":{"n":{"type":"primaryKeyViolation"}}}`,
 		"x:Certificate/get": `{"list":[]}`,
 		"x:Certificate/set": `{"notCreated":{"n":{"type":"invalidProperties","description":"Failed to read secret from file '/etc/stalwart-tls/tls.crt': No such file or directory (os error 2)"}}}`,
@@ -48,8 +48,8 @@ func TestErrors(t *testing.T) {
 	if _, err := c.Create(ctx, "jane", "Jane"); !errors.Is(err, ErrExists) {
 		t.Errorf("create taken: %v", err)
 	}
-	if l, err := c.List(ctx); err != nil || len(l) != 1 || l[0].Owner != "u1" {
-		t.Errorf("owner: %v %v", l, err)
+	if l, err := c.List(ctx); err != nil || len(l) != 1 || l[0].Name != "jane" {
+		t.Errorf("list: %v %v", l, err)
 	}
 	if err := c.RemovePassword(ctx, "jane", "other"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown password: %v", err)

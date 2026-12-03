@@ -154,7 +154,7 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	// Before anything else, also while the app is paused or being removed:
-	// the namespaces of a cell from before E-70 get the grants here.
+	// the app's namespace gets its grants.
 	_, err := r.apply(ctx, grants(&app)...)
 	hasNamespace := !apierrors.IsNotFound(err)
 	gone := !app.DeletionTimestamp.IsZero() && apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause)

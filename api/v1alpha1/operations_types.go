@@ -475,6 +475,10 @@ type Requester struct {
 	// +kubebuilder:validation:Enum=Human;Agent;Operator
 	Kind string `json:"kind"`
 	Name string `json:"name"`
+	// ID is the account id of a Human requester, where it is recorded: a
+	// later account of the same name is someone else (E-227).
+	// +optional
+	ID string `json:"id,omitempty"`
 }
 
 type Approval struct {

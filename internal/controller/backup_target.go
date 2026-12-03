@@ -306,7 +306,6 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 				target.Data = map[string][]byte{}
 			}
 			target.Data["rclone.conf"], target.Data["root"], target.Data["prefix"] = []byte(conf), []byte(root), []byte(prefix)
-			target.Data["localVolume"] = []byte("emptyDir: {}")
 			setKey(target.Data, "knownHosts", known)
 			setKey(target.Data, "privateKey", key)
 			if err := r.Update(ctx, target); err != nil {

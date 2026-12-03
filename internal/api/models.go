@@ -38,8 +38,7 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		writeJSON(w, http.StatusOK, v)
 		return nil
 	}
-	// An agent asks before each model call whether it may (E-169); the
-	// field, empty or not, tells it that this API counts usage.
+	// An agent asks before each model call whether it may (E-169).
 	reached := ""
 	if v.Configured || v.Pending {
 		if reached, err = s.budgetReached(r.Context(), a.Name, modelOf(a, v.Model)); err != nil {

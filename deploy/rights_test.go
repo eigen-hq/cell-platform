@@ -242,9 +242,9 @@ func TestRightsAllowlist(t *testing.T) {
 	}
 }
 
-// The cluster-wide rights of v0.2.4 and v0.2.5 fail the allowlist.
-func TestRightsAllowlistRejectsOldRights(t *testing.T) {
-	m, err := load("../internal/controller/testdata/rbac-v0.2.5.yaml")
+// Cluster-wide rights broader than E-70 fail the allowlist.
+func TestRightsAllowlistRejectsBroadRights(t *testing.T) {
+	m, err := load("testdata/rbac-broad.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
