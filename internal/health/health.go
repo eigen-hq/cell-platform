@@ -433,8 +433,11 @@ func CheckBackupTarget(ctx context.Context, rd client.Reader) Result {
 // Status is what the operator keeps of its last check.
 type Status struct {
 	// State is ok, or degraded once a failure outlasted its grace.
-	State    string    `json:"state"`
-	Checked  time.Time `json:"checked"`
+	State   string    `json:"state"`
+	Checked time.Time `json:"checked"`
+	// Since is, while the cell is degraded, when it became so: the start
+	// of the incident, however its findings change.
+	Since    time.Time `json:"since,omitzero"`
 	Findings []Finding `json:"findings"`
 }
 
@@ -457,8 +460,9 @@ const (
 func Track(prev Status, results []Result, now time.Time) Status {
 	since := map[string]time.Time{}
 	// After a pause in the checks nobody knows how long a failure lasted.
+	fresh := now.Sub(prev.Checked) <= StaleAfter
 	for _, f := range prev.Findings {
-		if now.Sub(prev.Checked) <= StaleAfter {
+		if fresh {
 			since[f.ID+"/"+string(f.Severity)] = f.Since
 		}
 	}
@@ -481,6 +485,12 @@ func Track(prev Status, results []Result, now time.Time) Status {
 			st.State = StateDegraded
 		}
 		st.Findings = append(st.Findings, f)
+	}
+	if st.State == StateDegraded {
+		st.Since = now
+		if fresh && prev.State == StateDegraded && !prev.Since.IsZero() {
+			st.Since = prev.Since
+		}
 	}
 	return st
 }

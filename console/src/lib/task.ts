@@ -37,7 +37,7 @@ export const crew: { name: string; does: string; kinds: Task["kind"][] }[] = [
 export function task(t: Task, title: string): string {
   switch (t.kind) {
     case "diagnose":
-      return `Find out what is wrong with ${title}`;
+      return `Find out what is wrong with ${t.app ? title : "the cell"}`;
     case "package":
       return `Package ${title} from a Compose file`;
     case "ask": {

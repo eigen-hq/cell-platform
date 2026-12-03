@@ -245,6 +245,11 @@ export function cell(now: number, domain: string): Cell {
     ...more,
   });
   const tasks = [
+    task("diagnose-cell-1764756000", "diagnose", "", "Running", 4 * MIN, {
+      requester: { kind: "Operator", name: "cell-operator" },
+      input: "Cause: the cell is degraded since 2026-12-03T10:00:00Z: m3: app-paperless/paperless-7d9f4 does not stop\n\nThe findings of the cell's health checks then (cellHealth has them as they are now):\nfail runtime/m3 (machine, m3 since 2026-12-03T09:50:00Z): app-paperless/paperless-7d9f4 does not stop",
+      steps: [{ at: at(3 * MIN), call: "GET /v0/health" }],
+    }),
     task("ask-m3-disk-p9wn", "ask", "", "Running", 2 * MIN, {
       input: "What fills m3?",
       steps: [
@@ -674,13 +679,14 @@ export function cell(now: number, domain: string): Cell {
     health: {
       state: "degraded",
       checked: at(20_000),
+      since: at(4 * MIN),
       findings: [
         {
           id: "runtime/m3",
           layer: "machine",
           component: "m3",
           severity: "fail",
-          detail: "app-paperless/paperless-7d9f4 does not stop; Readiness probe errored: container does not exist (vaultwarden-0)",
+          detail: "app-paperless/paperless-7d9f4 does not stop",
           since: at(14 * MIN),
           confirmed: true,
         },

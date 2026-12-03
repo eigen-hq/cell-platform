@@ -901,6 +901,11 @@ func brief(t task) string {
 		}
 		return fmt.Sprintf("Task %s: %s asks about app %q:\n\n%s", t.Name, who, t.App, t.Input)
 	default:
+		if t.App == "" {
+			return fmt.Sprintf("Task %s: the cell needs attention. The operator's health checks report:\n\n%s\n\n"+
+				"Find the cause; cellHealth shows the findings as they are now. Propose the repair where the platform API can make it, "+
+				"and say plainly what only IT can do, such as restarting a machine.", t.Name, t.Input)
+		}
 		return fmt.Sprintf("Task %s: app %q needs attention. The operator reports:\n\n%s\n\nFind the cause and propose the repair.", t.Name, t.App, t.Input)
 	}
 }

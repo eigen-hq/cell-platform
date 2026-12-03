@@ -115,7 +115,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Trends: what shifted in the cell over a period, next to the changes around it | open | Impact of every change |
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |
-| Cell health, rest: a confirmed finding opens a diagnose task for the cell and mails IT once per incident (E-212) | open | Warnings and notifications |
 | Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82); other events and channels open | System mail |
 | Default warnings with no setup: out-of-memory kills, restart loops, memory near its limit, disk, certificate expiry; each with its own level to raise and to clear, one mail per incident, and a diagnose task where it helps (today only failed changes, restores and health checks reach the agent). Learned from: Netdata (stock alerts), HolmesGPT (alert investigation) | open | Warnings and notifications, metrics |
 | Capacity: when the cell needs to grow | open | Metrics |

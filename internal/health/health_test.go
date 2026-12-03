@@ -323,11 +323,17 @@ func TestTrack(t *testing.T) {
 	for m := 1; m <= 11; m++ {
 		st = Track(st, []Result{rollout, note}, t0.Add(time.Duration(m)*time.Minute))
 	}
-	if st.State != StateDegraded || !st.Findings[0].Since.Equal(t0) || !st.Findings[0].Confirmed || st.Findings[1].Confirmed {
+	if st.State != StateDegraded || !st.Findings[0].Since.Equal(t0) || !st.Findings[0].Confirmed || st.Findings[1].Confirmed ||
+		!st.Since.Equal(t0.Add(10*time.Minute)) {
 		t.Fatalf("past the grace: %+v", st)
 	}
+	// The incident keeps its start while its findings change.
+	st = Track(st, []Result{{ID: "volumes", Severity: Fail, Detail: "pvc-1 faulted"}}, t0.Add(11*time.Minute+30*time.Second))
+	if st.State != StateDegraded || !st.Since.Equal(t0.Add(10*time.Minute)) {
+		t.Fatalf("other findings: %+v", st)
+	}
 	st = Track(st, []Result{note}, t0.Add(12*time.Minute))
-	if st.State != StateOK || len(st.Findings) != 1 {
+	if st.State != StateOK || len(st.Findings) != 1 || !st.Since.IsZero() {
 		t.Fatalf("healed: %+v", st)
 	}
 	// After a pause in the checks a failure starts its grace again.
