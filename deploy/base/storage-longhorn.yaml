@@ -1,5 +1,6 @@
 # VM cells: Longhorn as default StorageClass with CSI snapshots.
-# Single node, so one replica per volume.
+# One replica per volume (E-14), kept on the machine whose pod uses it
+# (E-233): the platform's own data sits with its pods on the first machine.
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -15,6 +16,7 @@ spec:
     persistence:
       defaultClass: true
       defaultClassReplicaCount: 1
+      defaultDataLocality: best-effort
     defaultSettings:
       defaultReplicaCount: 1
     longhornUI:
