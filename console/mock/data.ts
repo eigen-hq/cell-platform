@@ -179,7 +179,7 @@ export function cell(now: number, domain: string): Cell {
       patch: {
         title: "n8n", version: "1.82.1", source: { image: { repository: "n8nio/n8n" } },
         access: { subdomain: "n8n", port: 5678, auth: { mode: "proxy" }, groups: ["finance"] },
-        needs: { database: { engine: "postgres", size: "2Gi" }, volumes: [{ name: "data", size: "5Gi" }], credentials: [{ name: "SMTP_PASSWORD" }], models: true },
+        needs: { database: { engine: "postgres", size: "2Gi" }, volumes: [{ name: "data", size: "5Gi" }], credentials: [{ name: "SMTP_PASSWORD" }], models: "default" },
       },
       approval: { required: true, at: null },
     }),

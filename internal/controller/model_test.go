@@ -197,7 +197,7 @@ func TestModelsRouteModels(t *testing.T) {
 	for _, e := range m {
 		names = append(names, e.Name)
 	}
-	if !slices.Equal(names, []string{"cell-gemma", "cell-qwen", cell.OpenModel, "cell-*", cell.ModelAlias, "*", "*"}) {
+	if !slices.Equal(names, []string{"cell-gemma", "cell-qwen", cell.OpenModel, "cell-*", cell.ModelAlias, "*"}) {
 		t.Fatalf("models %v: a model's name comes before the provider's catch-all", names)
 	}
 	if m[1].Provider != "openAI" || m[1].Params["baseUrl"] != "http://cell-model-qwen.cell-system.svc.cluster.local/v1" || m[1].Params["model"] != "cell-qwen" || m[1].Params["apiKey"] != "" {

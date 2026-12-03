@@ -241,7 +241,7 @@ export function grants(c: Change): { icon: "lock" | "users" | "globe" | "disk" |
   if (vols.length) out.push({ icon: "disk", text: `Keeps files on ${vols.map((v) => `${v.name} (${v.size})`).join(", ")}` });
   const creds = Array.isArray(needs.credentials) ? needs.credentials.map(obj) : [];
   if (creds.length) out.push({ icon: "key", text: `Gets keys a person enters: ${creds.map((k) => k.name).join(", ")}` });
-  if (needs.models === true) out.push({ icon: "spark", text: "Uses the cell's AI models with a key of its own" });
+  if (typeof needs.models === "string") out.push({ icon: "spark", text: needs.models === "default" ? "Uses the cell's AI model with a key of its own" : `Uses the AI model ${needs.models} with a key of its own` });
   const secrets = Array.isArray(needs.secrets) ? needs.secrets : [];
   if (secrets.length) out.push({ icon: "key", text: `Gets generated passwords of its own: ${secrets.join(", ")}` });
   if (needs.cache) out.push({ icon: "disk", text: "Keeps a cache of its own" });

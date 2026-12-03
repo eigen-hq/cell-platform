@@ -107,26 +107,23 @@ func TestModelsConfig(t *testing.T) {
 	if strings.Contains(string(s.Data["config.yaml"]), agentKey) {
 		t.Error("the agent's key is in the gateway's configuration")
 	}
-	// The alias and an app's names go to the cell's model; an agent's own
-	// model goes by its name, on an agent's key only (E-201).
+	// The alias goes to the provider's model, any other name by itself to
+	// the same provider, for agents (E-201) and apps (E-230) alike.
 	// A name of the cell's own models stays in the cell, even with no
 	// model of that name (E-230).
 	m := conf.LLM.Models
-	if len(m) != 4 || m[0].Name != cell.LocalModelPrefix+"*" || m[0].Provider != "openAI" || m[0].Params["baseUrl"] != nowhere || m[0].Params["model"] != "" ||
+	if len(m) != 3 || m[0].Name != cell.LocalModelPrefix+"*" || m[0].Provider != "openAI" || m[0].Params["baseUrl"] != nowhere || m[0].Params["model"] != "" ||
 		len(m[0].Authorization.Rules) != 1 || m[0].Authorization.Rules[0].Allow != `request.method == "POST"` {
 		t.Fatalf("models %+v", m)
 	}
 	m = m[1:]
-	if m[0].Name != cell.ModelAlias || m[1].Name != "*" || m[2].Name != "*" {
+	if m[0].Name != cell.ModelAlias || m[1].Name != "*" {
 		t.Fatalf("models %+v", m)
 	}
-	for i, want := range []string{cell.DefaultModel, "", cell.DefaultModel} {
-		if m[i].Provider != "anthropic" || m[i].Params["model"] != want || m[i].Params["apiKey"] != providerKey || m[i].PromptCaching == nil {
+	for i, want := range []string{cell.DefaultModel, ""} {
+		if m[i].Provider != "anthropic" || m[i].Params["model"] != want || m[i].Params["apiKey"] != providerKey || m[i].PromptCaching == nil || len(m[i].Authorization.Rules) != 0 {
 			t.Errorf("model %d: %+v", i, m[i])
 		}
-	}
-	if r := m[1].Authorization.Rules; len(r) != 1 || r[0].Allow != `apiKey.account.startsWith("cell-agent-")` || len(m[0].Authorization.Rules)+len(m[2].Authorization.Rules) != 0 {
-		t.Errorf("authorization %+v", m)
 	}
 	var cm corev1.ConfigMap
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-models-status"}, &cm); err != nil {
@@ -158,7 +155,7 @@ func TestModelsConfig(t *testing.T) {
 		if err := yaml.Unmarshal(s.Data["config.yaml"], &conf); err != nil {
 			t.Fatal(err)
 		}
-		if len(conf.LLM.Models) != 4 {
+		if len(conf.LLM.Models) != 3 {
 			t.Fatalf("models %+v", conf.LLM.Models)
 		}
 		return conf.LLM.Models[1].Params
@@ -178,7 +175,7 @@ func TestModelsConfig(t *testing.T) {
 
 	// An app that needs models gets in with its own key, once its reconcile
 	// made it; each account has its own token bucket.
-	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wiki"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: true}}}
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wiki"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: cell.ModelAlias}}}
 	if err := c.Create(ctx, app); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +220,7 @@ func TestModelsConfig(t *testing.T) {
 
 	// A replaced app key is taken at the next resync, the old one goes; the
 	// order of the apps does not change the configuration.
-	if err := c.Create(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "atlas"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: true}}}); err != nil {
+	if err := c.Create(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "atlas"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: cell.ModelAlias}}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-atlas", Name: "cell-models"}, Data: map[string][]byte{"apiKey": []byte("atlas-key")}}); err != nil {
@@ -275,8 +272,8 @@ func TestModelsAppWithoutGrant(t *testing.T) {
 	ops := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"}}
 	base := fakeClient(k8s.Scheme(), ops,
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-ops", OwnerReferences: ownedBy(ops)}, Data: map[string][]byte{"modelKey": []byte("agent")}},
-		&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "held"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: true}}},
-		&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wiki"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: true}}},
+		&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "held"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: cell.ModelAlias}}},
+		&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wiki"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: cell.ModelAlias}}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-wiki", Name: "cell-models"}, Data: map[string][]byte{"apiKey": []byte("wiki")}})
 	c := interceptor.NewClient(base.(client.WithWatch), interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, o client.Object, opts ...client.GetOption) error {
 		if key.Namespace == "app-held" {
@@ -333,7 +330,7 @@ func TestOpenModel(t *testing.T) {
 		return cm.Data["models.json"], len(conf.LLM.Models)
 	}
 	// Starting: agents wait; the gateway has the route already.
-	if got, n := reconcile(); got != `{"configured":false,"pending":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 5 {
+	if got, n := reconcile(); got != `{"configured":false,"pending":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 4 {
 		t.Errorf("starting: %s, %d models", got, n)
 	}
 	var d appsv1.Deployment
@@ -366,7 +363,7 @@ func TestOpenModel(t *testing.T) {
 	if err := c.Status().Update(ctx, gw); err != nil {
 		t.Fatal(err)
 	}
-	if got, n := reconcile(); got != `{"configured":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 5 {
+	if got, n := reconcile(); got != `{"configured":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 4 {
 		t.Errorf("running: %s, %d models", got, n)
 	}
 	// Another provider stops it.

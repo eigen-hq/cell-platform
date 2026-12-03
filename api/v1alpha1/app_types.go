@@ -30,7 +30,7 @@ type App struct {
 
 // +kubebuilder:validation:XValidation:rule="!has(self.source.image) || !has(self.source.image.containers) || self.source.image.containers.all(c, !has(c.mounts) || c.mounts.all(m, has(self.needs) && has(self.needs.volumes) && self.needs.volumes.exists(v, v.name == m.volume)))",message="a container mounts a volume that needs.volumes does not declare"
 // +kubebuilder:validation:XValidation:rule="has(self.owner) == has(oldSelf.owner) && (!has(self.owner) || self.owner == oldSelf.owner)",message="owner is set once, at install, and never changes"
-// +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !(has(self.needs.models) && self.needs.models) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups or model access"
+// +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups or model access"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
 type AppSpec struct {
 	// Owner makes the app personal (E-189): the identity username of the one
@@ -186,9 +186,15 @@ type Needs struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=16
 	Credentials []Credential `json:"credentials,omitempty"`
-	// Models gives the app the cell's model gateway with a key of its own
-	// (E-81); templates see {{ .models.url }} and {{ .models.secretName }}.
-	Models bool `json:"models,omitempty"`
+	// Models names the model the app asks the cell's model gateway for,
+	// with a key of its own (E-81, E-230): default for the model of the
+	// cell's provider, cell-<name> for a model the cell runs, or one of the
+	// provider's models by its name. Templates see
+	// {{ .models.url }}, {{ .models.model }} and {{ .models.secretName }}.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	// +kubebuilder:validation:Pattern=`^[A-Za-z0-9._:/@-]+$`
+	Models string `json:"models,omitempty"`
 	// Cache gives the app a Valkey (Redis protocol) of its own; templates
 	// see {{ .cache.host }}, {{ .cache.port }} and {{ .cache.secretName }}.
 	Cache *Cache `json:"cache,omitempty"`

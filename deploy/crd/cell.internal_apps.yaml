@@ -387,9 +387,15 @@ spec:
                       rule: self.size == oldSelf.size
                   models:
                     description: |-
-                      Models gives the app the cell's model gateway with a key of its own
-                      (E-81); templates see {{ .models.url }} and {{ .models.secretName }}.
-                    type: boolean
+                      Models names the model the app asks the cell's model gateway for,
+                      with a key of its own (E-81, E-230): default for the model of the
+                      cell's provider, cell-<name> for a model the cell runs, or one of the
+                      provider's models by its name. Templates see
+                      {{ .models.url }}, {{ .models.model }} and {{ .models.secretName }}.
+                    maxLength: 128
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9._:/@-]+$
+                    type: string
                   secrets:
                     description: |-
                       Secrets are generated once (key "password") and kept across reinstalls;
@@ -1034,8 +1040,7 @@ spec:
                 (auth proxy), without MCP, access groups or model access
               rule: '!has(self.owner) || (has(self.source.image) && !has(self.mcp)
                 && (!has(self.access.groups) || size(self.access.groups) == 0) &&
-                !(has(self.needs.models) && self.needs.models) && self.access.auth.mode
-                == ''proxy'')'
+                !has(self.needs.models) && self.access.auth.mode == ''proxy'')'
             - message: 'a personal app opens no ports: only its owner reaches it,
                 through the cell login; start it for the company'
               rule: '!has(self.owner) || !has(self.access.ports) || size(self.access.ports)
