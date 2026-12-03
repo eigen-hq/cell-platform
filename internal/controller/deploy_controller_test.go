@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -131,6 +132,52 @@ func TestDeployImagePersonal(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// The UDP ports an image declares come into the plan as ports of the
+// cell's address; one the cell keeps for itself stays out, and the summary
+// says so.
+func TestDeployImageUDPPorts(t *testing.T) {
+	ctx := context.Background()
+	registry.Store("ghcr.io/o/media:1.0", &oci.Image{Repository: "ghcr.io/o/media", Tag: "1.0", Digest: testDigest,
+		Platforms: []string{"linux/amd64", "linux/arm64"}, Ports: []int32{7880}, UDPPorts: []int32{3478, 7882}})
+	if err := k8s.Create(ctx, &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-media"}, Spec: cellv1.DeploySpec{
+		Input: cellv1.DeployInput{Kind: "image", URL: "ghcr.io/o/media:1.0"}, Requester: cellv1.Requester{Kind: "Human", Name: "ada"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if d := stage(t, "dep-media", cellv1.DeployUnderstood); !strings.Contains(d.Status.Summary, "UDP 3478") {
+		t.Errorf("summary %q", d.Status.Summary)
+	}
+	startDeploy(t, "dep-media", cellv1.DeployStart{By: "ada", Name: "media", Mode: "company"})
+	var cr cellv1.ChangeRequest
+	eventually(t, func() error { return k8s.Get(ctx, client.ObjectKey{Name: "dep-media-r0"}, &cr) })
+	if !strings.Contains(cr.Spec.Reason, "Opens UDP 7882 on the cell's address.") {
+		t.Errorf("reason %q", cr.Spec.Reason)
+	}
+	var spec cellv1.AppSpec
+	if err := json.Unmarshal(cr.Spec.Patch.Raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if want := []cellv1.Port{{Name: "udp-7882", Port: 7882, Protocol: "UDP", Description: "UDP port the image declares"}}; !reflect.DeepEqual(spec.Access.Ports, want) {
+		t.Errorf("ports %+v, want %+v", spec.Access.Ports, want)
+	}
+
+	// Just for its owner, the app opens no port: only they reach it,
+	// through the cell login.
+	if err := k8s.Create(ctx, &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-media-own"}, Spec: cellv1.DeploySpec{
+		Input: cellv1.DeployInput{Kind: "image", URL: "ghcr.io/o/media:1.0"}, Requester: cellv1.Requester{Kind: "Human", Name: "ada"}}}); err != nil {
+		t.Fatal(err)
+	}
+	stage(t, "dep-media-own", cellv1.DeployUnderstood)
+	startDeploy(t, "dep-media-own", cellv1.DeployStart{By: "ada", Name: "media-own", Mode: "personal", Owner: "ada"})
+	eventually(t, func() error { return k8s.Get(ctx, client.ObjectKey{Name: "dep-media-own-r0"}, &cr) })
+	spec = cellv1.AppSpec{}
+	if err := json.Unmarshal(cr.Spec.Patch.Raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.Access.Ports != nil {
+		t.Errorf("a personal app opens ports %+v", spec.Access.Ports)
+	}
 }
 
 // A personal app never moves into a namespace another app left behind.
@@ -1469,5 +1516,71 @@ func TestCancelAfterUpdate(t *testing.T) {
 	if _, err := r.step(context.Background(), d); err != nil || d.Status.Stage != cellv1.DeployCancelled ||
 		!strings.Contains(d.Status.Summary, "updated app up: the new version stays") {
 		t.Errorf("cancel after an update: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+}
+
+// The approval names only the ports a change adds to the app.
+func TestPortsNote(t *testing.T) {
+	had := cellv1.Access{Ports: []cellv1.Port{{Name: "rtc", Port: 7882, Protocol: "TCP"}}}
+	now := cellv1.Access{Ports: []cellv1.Port{{Name: "rtc", Port: 7882}, {Name: "media", Port: 17882, Protocol: "UDP"}}}
+	if got := portsNote("fu", had, now); got != " Opens UDP 17882 on the cell's address." {
+		t.Errorf("note %q", got)
+	}
+	if got := portsNote("fu", had, had); got != "" {
+		t.Errorf("unchanged note %q", got)
+	}
+	// A port that now reaches other pods opens anew.
+	moved := cellv1.Access{Ports: []cellv1.Port{{Name: "rtc", Port: 7882, TargetPort: 7883, Service: "{{ .app.name }}-rtc"}}}
+	if got := portsNote("fu", had, moved); got != " Opens TCP 7882 to port 7883 of fu-rtc on the cell's address." {
+		t.Errorf("moved note %q", got)
+	}
+}
+
+// A port people opened by hand stays theirs when a new source declares
+// the same one, a rename in the source stands, and the approval names
+// only what is new.
+func TestDeployRunAgainKeepsPortMappings(t *testing.T) {
+	ctx := context.Background()
+	manifest := func(version string, ports ...cellv1.Port) cellv1.AppSpec {
+		return cellv1.AppSpec{Version: version, Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "ghcr.io/o/fu"}},
+			Access: cellv1.Access{Subdomain: "fu", Port: 8080, Auth: cellv1.Auth{Mode: "proxy"}, Ports: ports}}
+	}
+	udp := func(name string, n int32) cellv1.Port { return cellv1.Port{Name: name, Port: n, Protocol: "UDP"} }
+	for _, c := range []struct {
+		name             string
+		base, live, next []cellv1.Port
+		in, out, reason  string
+	}{
+		{"opened by hand", nil, []cellv1.Port{udp("media", 7882)}, []cellv1.Port{udp("udp-7882", 7882), udp("udp-9000", 9000)},
+			"media", "udp-7882", " Opens UDP 9000 on the cell's address."},
+		{"opened by hand under the inferred name", nil, []cellv1.Port{{Name: "udp-7882", Port: 17882, Protocol: "UDP", TargetPort: 7882}},
+			[]cellv1.Port{udp("udp-7882", 7882)}, `"version":"2.0"`, "ports", ""},
+		{"renamed in the source", []cellv1.Port{udp("media", 7882)}, []cellv1.Port{udp("media", 7882)}, []cellv1.Port{udp("rtc", 7882)},
+			"rtc", "media", " Opens UDP 7882 on the cell's address."},
+	} {
+		prev := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev"},
+			Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "company"}},
+			Status: cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-prev-r0"}}
+		ran := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-prev"}},
+			Spec:   cellv1.ChangeRequestSpec{Action: actionInstall, Patch: rawJSON(t, manifest("1.0", c.base...))},
+			Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
+		app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "fu", UID: "u1", Generation: 1}, Spec: manifest("1.0", c.live...)}
+		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-again"}, Spec: cellv1.DeploySpec{
+			Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "company", Follows: "dep-prev", AppUID: "u1"}}}
+		cl := fakeClient(k8s.Scheme(), prev, ran, app, d)
+		r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now, Answer: func(context.Context, string, string) error { return nil }}
+		if _, err := r.record(ctx, d, 0, rawJSON(t, manifest("2.0", c.next...)).Raw); err != nil {
+			t.Fatal(err)
+		}
+		var cr cellv1.ChangeRequest
+		if err := cl.Get(ctx, client.ObjectKey{Name: d.Status.Change}, &cr); err != nil {
+			t.Fatalf("%s: %v: %s %s", c.name, err, d.Status.Stage, d.Status.Summary)
+		}
+		if p := string(cr.Spec.Patch.Raw); strings.Contains(p, c.out) || !strings.Contains(p, c.in) {
+			t.Errorf("%s: patch %s", c.name, p)
+		}
+		if _, note, _ := strings.Cut(cr.Spec.Reason, " Opens"); " Opens"+note != c.reason && note+c.reason != "" {
+			t.Errorf("%s: reason %q", c.name, cr.Spec.Reason)
+		}
 	}
 }

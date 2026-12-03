@@ -38,7 +38,7 @@ var clusterWide = map[string][]string{
 		"rbac.authorization.k8s.io/clusterroles#cell-api-app:bind",
 	},
 	"cell-api": {
-		"cell.internal/apps:get,list,watch,create", "cell.internal/backups:get,list,watch,create",
+		"cell.internal/apps:get,list,watch,create,update", "cell.internal/backups:get,list,watch,create",
 		"cell.internal/restores:get,list,watch",
 		"cell.internal/changerequests:get,list,watch,create,update",
 		"cell.internal/deploys:get,list,watch,create,update",

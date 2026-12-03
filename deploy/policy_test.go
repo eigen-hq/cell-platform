@@ -288,6 +288,34 @@ func TestChangeAndDeployPolicies(t *testing.T) {
 	if err := operator.Status().Update(ctx, d); err != nil {
 		t.Errorf("the operator writes a deploy's status: %v", err)
 	}
+
+	// The API only checks an app's change (a dry run); the operator
+	// applies it after approval.
+	loadNamed(t, admin, "api.yaml", "cell-api-dry-run")
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}, Spec: cellv1.AppSpec{Version: "1",
+		Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "example/notes"}},
+		Access: cellv1.Access{Subdomain: "notes", Port: 80, Auth: cellv1.Auth{Mode: "none"}}}}
+	if err := admin.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	// bump reads the app and changes its version, as the API would.
+	bump := func(opts ...client.UpdateOption) error {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+			return err
+		}
+		app.Spec.Version += "1"
+		return api.Update(ctx, app, opts...)
+	}
+	deadline = time.Now().Add(30 * time.Second)
+	for err := bump(); err == nil || !strings.Contains(err.Error(), "cell-api-dry-run"); err = bump() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the API changes an app past approval: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := bump(client.DryRunAll); err != nil {
+		t.Errorf("the API checks an app's change: %v", err)
+	}
 }
 
 // Only the operator gives a Service in an app's namespace an outside

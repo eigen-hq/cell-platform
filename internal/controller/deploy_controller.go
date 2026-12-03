@@ -316,6 +316,7 @@ func (r *DeployReconciler) read(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 		if det.Port == 0 {
 			summary += " It names no port: say which one it listens on."
 		}
+		summary += udpPorts(spec, img.UDPPorts)
 	case "manifest", "catalog":
 		s, metaName, err := parseManifest(in.Text)
 		if err != nil {
@@ -780,6 +781,8 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	case !apierrors.IsNotFound(err):
 		return ctrl.Result{}, err
 	}
+	// The ports the app holds after the change, and before it.
+	newAccess, oldAccess := spec.Access, cellv1.Access{}
 	var app cellv1.App
 	err = r.Get(ctx, client.ObjectKey{Name: st.Name}, &app)
 	switch {
@@ -803,6 +806,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		oldAccess = app.Spec.Access
 		from := live
 		again := st.AppUID != ""
 		if again {
@@ -817,6 +821,26 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 				return r.fail(d, "No earlier deploy of app "+st.Name+" put it in place to compare with: change the app itself, or remove it and deploy again.")
 			}
 			from = base
+		}
+		// A port people opened on the app by hand stays theirs when the
+		// source now brings one of its name or number: both would clash.
+		// One the source had before is the source's to change.
+		var was cellv1.AppSpec
+		if err := json.Unmarshal(from, &was); err != nil {
+			return ctrl.Result{}, err
+		}
+		clashes := func(ports []cellv1.Port, p cellv1.Port) bool {
+			return slices.ContainsFunc(ports, func(h cellv1.Port) bool { return h.Name == p.Name || portKey(h) == portKey(p) })
+		}
+		kept := slices.DeleteFunc(slices.Clone(spec.Access.Ports), func(p cellv1.Port) bool {
+			return clashes(oldAccess.Ports, p) && !clashes(was.Access.Ports, p)
+		})
+		if len(kept) != len(spec.Access.Ports) {
+			spec.Access.Ports = kept
+			newAccess = spec.Access
+			if desired, err = json.Marshal(spec); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		patch, err := jsonpatch.CreateMergePatch(from, desired)
 		if err != nil {
@@ -833,6 +857,19 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 			if why != "" {
 				return r.fail(d, "App "+st.Name+": "+why+". Change the app itself, or remove it and deploy again.")
 			}
+			// The merge can make what neither side had, so the cluster
+			// checks it before anyone approves.
+			check := app.DeepCopy()
+			check.Spec = cellv1.AppSpec{}
+			if err := json.Unmarshal(merged, &check.Spec); err != nil {
+				return ctrl.Result{}, err
+			}
+			if err := r.Update(ctx, check, client.DryRunAll); apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+				return r.fail(d, "App "+st.Name+" with its changes and the new source does not make an app: "+err.Error())
+			} else if err != nil {
+				return ctrl.Result{}, err
+			}
+			newAccess = check.Spec.Access
 			if patch, err = jsonpatch.CreateMergePatch(live, merged); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -879,6 +916,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		cr.Spec.Approval = cellv1.Approval{Required: true, Decision: "Approved", By: cellv1.PolicyPersonal,
 			At: ptr(metav1.NewTime(r.now())), AppUID: cr.Spec.Approval.AppUID}
 	}
+	cr.Spec.Reason += portsNote(st.Name, oldAccess, newAccess)
 	if err := r.Create(ctx, cr); err != nil && !apierrors.IsAlreadyExists(err) {
 		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsRequestEntityTooLargeError(err) {
 			return r.fail(d, "The platform refused the change: "+err.Error())
@@ -1852,6 +1890,56 @@ func imageOf(s *cellv1.AppSpec) string {
 		img += "@" + string(dg)
 	}
 	return img
+}
+
+// udpPorts puts the UDP ports an image declares into the plan as ports of
+// the cell's address (E-206) and says which ones it leaves out.
+func udpPorts(spec *cellv1.AppSpec, ports []int32) string {
+	// An app holds at most 16 ports; more is a range, which the cell does
+	// not open yet.
+	if len(ports) > 16 {
+		return fmt.Sprintf(" It declares %d UDP ports, a range: open the ones it needs on the app's page.", len(ports))
+	}
+	note := ""
+	for _, n := range ports {
+		if cellv1.CellPort("UDP", n) {
+			note += fmt.Sprintf(" It listens on UDP %d, which the cell keeps for itself: open it on another port on the app's page.", n)
+			continue
+		}
+		spec.Access.Ports = append(spec.Access.Ports, cellv1.Port{Name: fmt.Sprintf("udp-%d", n), Port: n, Protocol: "UDP", Description: "UDP port the image declares"})
+	}
+	return note
+}
+
+// portsNote names the ports a change opens or moves, as the approval
+// rules see them, so whoever approves sees the exposure without reading
+// the manifest.
+func portsNote(app string, before, after cellv1.Access) string {
+	var list []string
+	for _, p := range after.Ports {
+		if !cellv1.OpensPorts(app, before, cellv1.Access{Ports: []cellv1.Port{p}, Service: after.Service}) {
+			continue
+		}
+		to := portKey(p)
+		if p.Target() != p.Port {
+			to += fmt.Sprintf(" to port %d", p.Target())
+		}
+		if svc := or(p.Service, after.Service); svc != "" {
+			if name, err := cellv1.ServiceName(svc, app); err == nil {
+				svc = name
+			}
+			to += " of " + svc
+		}
+		list = append(list, to)
+	}
+	if len(list) == 0 {
+		return ""
+	}
+	return " Opens " + strings.Join(list, ", ") + " on the cell's address."
+}
+
+func portKey(p cellv1.Port) string {
+	return fmt.Sprintf("%s %d", or(string(p.Protocol), "TCP"), p.Port)
 }
 
 func or(s, otherwise string) string {

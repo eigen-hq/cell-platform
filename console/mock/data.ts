@@ -59,6 +59,7 @@ export function cell(now: number, domain: string): Cell {
     groups,
     lastBackup: { name: `${name}-nightly-0`, at: at(5 * HOUR) },
     conditions: ready,
+    ports: [],
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
     ...more,
   });

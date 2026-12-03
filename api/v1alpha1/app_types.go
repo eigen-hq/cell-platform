@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"slices"
+
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -282,9 +284,21 @@ type Port struct {
 	// +kubebuilder:validation:Maximum=65535
 	TargetPort int32 `json:"targetPort,omitempty"`
 	// Service whose pods take the port; default: access.service. May use
-	// placeholders.
+	// {{ .app.name }} and {{ .app.namespace }}, no other placeholder.
 	// +kubebuilder:validation:MaxLength=253
 	Service string `json:"service,omitempty"`
+}
+
+// CellPort tells whether the cell keeps port n of proto for itself: the
+// rules on Port refuse it. Keep both in step.
+func CellPort(proto string, n int32) bool {
+	if n >= 30000 && n <= 32767 {
+		return true
+	}
+	if proto == "UDP" {
+		return slices.Contains([]int32{3478, 8472, 41641, 51820, 51821}, n)
+	}
+	return slices.Contains([]int32{22, 25, 80, 443, 465, 993, 2379, 2380, 5001, 6443, 10250, 10256}, n)
 }
 
 // Target is the port the app listens on.

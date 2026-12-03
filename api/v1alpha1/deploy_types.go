@@ -234,7 +234,8 @@ type DeployList struct {
 func (s *DeployStart) Settle(spec *AppSpec) {
 	spec.Owner, spec.Access.Subdomain = s.Owner, s.Name
 	if s.Owner != "" {
-		spec.Access.Groups = nil
+		// Only its owner reaches it, through the cell login: no ports.
+		spec.Access.Groups, spec.Access.Ports = nil, nil
 		if spec.Access.Auth.Mode == "none" {
 			spec.Access.Auth.Mode = "proxy"
 		}

@@ -43,6 +43,8 @@ type Image struct {
 	Platforms []string
 	// Ports the image exposes over TCP, sorted.
 	Ports []int32
+	// UDPPorts it exposes over UDP, sorted.
+	UDPPorts []int32
 }
 
 // Resolver resolves image references. Client nil: SafeClient().
@@ -103,11 +105,16 @@ func parse(s string) (ref, error) {
 }
 
 // TCPPorts reads the TCP ports of an image config's ExposedPorts.
-func TCPPorts(exposed map[string]struct{}) []int32 {
+func TCPPorts(exposed map[string]struct{}) []int32 { return exposedPorts(exposed, "tcp") }
+
+// UDPPorts reads its UDP ports.
+func UDPPorts(exposed map[string]struct{}) []int32 { return exposedPorts(exposed, "udp") }
+
+func exposedPorts(exposed map[string]struct{}, want string) []int32 {
 	var ports []int32
 	for p := range exposed {
 		port, proto, _ := strings.Cut(p, "/")
-		if n, err := strconv.ParseUint(port, 10, 16); err == nil && n > 0 && (proto == "" || proto == "tcp") {
+		if n, err := strconv.ParseUint(port, 10, 16); err == nil && n > 0 && (proto == want || proto == "" && want == "tcp") {
 			ports = append(ports, int32(n))
 		}
 	}
@@ -221,9 +228,10 @@ func (r *Resolver) Resolve(ctx context.Context, s string) (*Image, error) {
 	if len(img.Platforms) == 0 && cfg.OS != "" {
 		img.Platforms = []string{cfg.OS + "/" + cfg.Architecture}
 	}
-	img.Ports = TCPPorts(cfg.Config.ExposedPorts)
+	img.Ports, img.UDPPorts = TCPPorts(cfg.Config.ExposedPorts), UDPPorts(cfg.Config.ExposedPorts)
 	sort.Strings(img.Platforms)
 	slices.Sort(img.Ports)
+	slices.Sort(img.UDPPorts)
 	return img, nil
 }
 

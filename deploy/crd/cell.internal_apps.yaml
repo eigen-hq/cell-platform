@@ -140,7 +140,7 @@ spec:
                         service:
                           description: |-
                             Service whose pods take the port; default: access.service. May use
-                            placeholders.
+                            {{ .app.name }} and {{ .app.namespace }}, no other placeholder.
                           maxLength: 253
                           type: string
                         targetPort:
