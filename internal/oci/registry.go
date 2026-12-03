@@ -214,7 +214,7 @@ func (r *Registry) PushManifest(ctx context.Context, repo, ref, media string, bo
 
 // Manifest reads the manifest digest names and checks it is that one.
 func (r *Registry) Manifest(ctx context.Context, repo, digest string) (*Manifest, error) {
-	if !validDigest(digest) {
+	if !ValidDigest(digest) {
 		return nil, fmt.Errorf("%w: digest %q", ErrPermanent, digest)
 	}
 	res, err := r.do(ctx, http.MethodGet, r.url(repo, "manifests/"+digest), nil, http.Header{"Accept": {MediaImage + ", " + MediaIndex}})
@@ -242,7 +242,7 @@ func (r *Registry) Manifest(ctx context.Context, repo, digest string) (*Manifest
 // Blob streams a blob; reading it to the end fails if the bytes do not
 // match the digest.
 func (r *Registry) Blob(ctx context.Context, repo string, d Descriptor) (io.ReadCloser, error) {
-	if !validDigest(d.Digest) {
+	if !ValidDigest(d.Digest) {
 		return nil, fmt.Errorf("%w: digest %q", ErrPermanent, d.Digest)
 	}
 	res, err := r.do(ctx, http.MethodGet, r.url(repo, "blobs/"+d.Digest), nil, nil)

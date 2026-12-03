@@ -488,11 +488,10 @@ type pusher struct {
 }
 
 func blobPath(digest string) (string, error) {
-	h, ok := strings.CutPrefix(digest, "sha256:")
-	if _, err := hex.DecodeString(h); !ok || len(h) != 64 || err != nil || h != strings.ToLower(h) {
+	if !oci.ValidDigest(digest) {
 		return "", fmt.Errorf("digest %q is not sha256:<64 hex>", digest)
 	}
-	return "blobs/sha256/" + h, nil
+	return "blobs/sha256/" + strings.TrimPrefix(digest, "sha256:"), nil
 }
 
 func readJSON(root *os.Root, name string, max int64) ([]byte, error) {
