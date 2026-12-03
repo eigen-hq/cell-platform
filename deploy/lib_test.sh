@@ -573,7 +573,10 @@ check "install.sh turns the server's watchdog on after the machines' rollout" "1
 # Signed releases (E-65): release.sh builds and signs one with a key made
 # here, get.sh's release checks it.
 rel=$tmp/rel
-mkdir -p "$rel/repo/deploy" "$rel/srv/test/cell/releases/download/v9.9.9"
+mkdir -p "$rel/repo/deploy" "$rel/srv/test/cell/releases/download/v9.9.9" "$rel/bin"
+# A fake registry: every image of the commit is there, with NO_IMAGE none.
+printf '#!/bin/sh\n[ -z "$NO_IMAGE" ] || exit 1\nprintf "Name:      %%s\\nDigest:    sha256:feed\\n" "$4"\n' >"$rel/bin/docker"
+chmod +x "$rel/bin/docker"
 ssh-keygen -q -t ed25519 -N '' -C test -f "$rel/key"
 ssh-keygen -q -t ed25519 -N '' -C test -f "$rel/other"
 signer() { printf 'cell-release namespaces="cell-release" %s' "$(cut -d' ' -f1,2 "$1")"; }
@@ -582,6 +585,7 @@ cp "$here/release.sh" "$rel/repo/deploy/"
 placeholder='cell-release namespaces="cell-release" ssh-ed25519 PLACEHOLDER-no-release-key-yet'
 echo "$placeholder" >"$rel/repo/deploy/release-signers"
 echo hello >"$rel/repo/README"
+echo PLATFORM_IMAGE=example.invalid/op >"$rel/repo/deploy/versions.env"
 g init -q
 g add -A
 g commit -qm placeholder
@@ -592,29 +596,37 @@ g tag v9.9.9
 out=$(CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" build v9.9.8 "$rel" 2>&1) && rc=0 || rc=$?
 check "release.sh signs nothing with the placeholder key" "1:1" "$rc:$(grep -c 'holds no key yet' <<<"$out")"
 mkdir "$rel/wrong"
-out=$(CELL_RELEASE_KEY=$rel/other "$rel/repo/deploy/release.sh" build v9.9.9 "$rel/wrong" 2>&1) && rc=0 || rc=$?
+out=$(PATH=$rel/bin:$PATH CELL_RELEASE_KEY=$rel/other "$rel/repo/deploy/release.sh" build v9.9.9 "$rel/wrong" 2>&1) && rc=0 || rc=$?
 check "release.sh refuses a key the release does not carry" "1:1" "$rc:$(grep -c 'does not match' <<<"$out")"
+mkdir "$rel/noimage"
+out=$(PATH=$rel/bin:$PATH NO_IMAGE=1 CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" build v9.9.9 "$rel/noimage" 2>&1) && rc=0 || rc=$?
+check "release.sh refuses a commit without its platform image" "1:1" "$rc:$(grep -c 'no image example.invalid/op:' <<<"$out")"
 pub=$rel/srv/test/cell/releases/download/v9.9.9
-CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" build v9.9.9 "$pub" 2>&1 && rc=0 || rc=$?
+PATH=$rel/bin:$PATH CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" build v9.9.9 "$pub" 2>&1 && rc=0 || rc=$?
 check "release.sh signs a tagged release" "0:yes" "$rc:$([ -f "$pub/cell-v9.9.9.tar.gz" ] && [ -f "$pub/SHA256SUMS" ] && [ -f "$pub/SHA256SUMS.sig" ] && [ ! -e "$pub/signers" ] && echo yes)"
+image=example.invalid/op:$(g rev-parse 'v9.9.9^{commit}')@sha256:feed
+check "release.sh names the platform image of the commit by digest, signed" "$image:2" "$(cat "$pub/cell-v9.9.9.image"):$(grep -c 'cell-v9.9.9' "$pub/SHA256SUMS")"
 
 # publish: the tag on the remote and the live installer's key checked, the
-# three files handed to gh, nothing left behind.
+# four files handed to gh, nothing left behind.
 git init -q --bare "$rel/origin.git"
 g remote add origin "$rel/origin.git"
 g push -q origin v9.9.9
-mkdir -p "$rel/bin" "$rel/published" "$rel/pubtmp"
-live() { printf '#!/bin/sh\nprintf "%%s\\n" %q\n' "signers='$1'" >"$rel/bin/curl"; }
+mkdir -p "$rel/published" "$rel/pubtmp"
+live() { printf '#!/bin/sh\nprintf "%%s\\n" %q %q\n' "signers='$1'" "${2-curl ... cell-\$v.image}" >"$rel/bin/curl"; }
 live "$(grep -v '^#' "$rel/repo/deploy/release-signers")"
 printf '#!/bin/sh\necho "$*" >"%s/gh-args"\nfor a; do [ -f "$a" ] && cp "$a" "%s/published/"; done\nexit 0\n' "$rel" "$rel" >"$rel/bin/gh"
 chmod +x "$rel/bin/curl" "$rel/bin/gh"
 out=$(PATH=$rel/bin:$PATH TMPDIR=$rel/pubtmp CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" publish v9.9.9 2>&1) && rc=0 || rc=$?
-check "release.sh publishes a tagged release and cleans up" "0:release create v9.9.9:3:" \
+check "release.sh publishes a tagged release and cleans up" "0:release create v9.9.9:4:" \
   "$rc:$(grep -o 'release create v9.9.9' "$rel/gh-args"):$(find "$rel/published" -type f | wc -l | tr -d ' '):$(ls "$rel/pubtmp")"
 rm "$rel/gh-args"
 live "$(signer "$rel/other.pub")"
 out=$(PATH=$rel/bin:$PATH TMPDIR=$rel/pubtmp CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" publish v9.9.9 2>&1) && rc=0 || rc=$?
 check "release.sh publishes nothing the live installer would refuse" "1:1:no:" "$rc:$(grep -c 'another release key' <<<"$out"):$([ -e "$rel/gh-args" ] && echo yes || echo no):$(ls "$rel/pubtmp")"
+live "$(grep -v '^#' "$rel/repo/deploy/release-signers")" ''
+out=$(PATH=$rel/bin:$PATH TMPDIR=$rel/pubtmp CELL_RELEASE_KEY=$rel/key "$rel/repo/deploy/release.sh" publish v9.9.9 2>&1) && rc=0 || rc=$?
+check "release.sh publishes nothing the live installer cannot install the image of" "1:1:no:" "$rc:$(grep -c 'does not install the platform image' <<<"$out"):$([ -e "$rel/gh-args" ] && echo yes || echo no):$(ls "$rel/pubtmp")"
 unset -f live
 
 check "get.sh carries the key of deploy/release-signers" "$(grep -v '^#' "$here/release-signers")" "$(sed -n "s/^signers='\(.*\)'$/\1/p" "$here/../get.sh")"
@@ -629,21 +641,34 @@ curl() {
   [ -f "$f" ] || return 22
   if [ -n "$o" ]; then cp "$f" "$o"; else cat "$f"; fi
 }
-# installs <version> prints "<exit>:<README there?>" and keeps the output.
+# installs <version> prints "<exit>:<README there?>" and keeps the output
+# and the release's IMAGE.
 installs() {
   local dl to
   dl=$(mktemp -d "$rel/dl.XXXXXX") to=$(mktemp -d "$rel/to.XXXXXX")
   (release "$1" "$dl" "$to") >"$rel/out" 2>&1 && rc=0 || rc=$?
+  cat "$to/IMAGE" >"$rel/image" 2>/dev/null || rm -f "$rel/image"
   echo "$rc:$([ -f "$to/README" ] && echo yes || echo no)"
 }
 signers=$(signer "$rel/key.pub")
 export signers
-check "a signed release installs" "0:yes" "$(installs v9.9.9)"
+check "a signed release installs, with its platform image" "0:yes:$image" "$(installs v9.9.9):$(cat "$rel/image")"
+# A signed release from before E-216 names no image: its installer builds one.
+old=$rel/srv/test/cell/releases/download/v9.9.7
+mkdir -p "$old"
+cp "$pub/cell-v9.9.9.tar.gz" "$old/cell-v9.9.7.tar.gz"
+printf '%s  cell-v9.9.7.tar.gz\n' "$(sha256 "$old/cell-v9.9.7.tar.gz")" >"$old/SHA256SUMS"
+ssh-keygen -Y sign -q -f "$rel/key" -n cell-release "$old/SHA256SUMS"
+check "a signed release without an image installs without IMAGE" "0:yes:no" "$(installs v9.9.7):$([ -f "$rel/image" ] && echo yes || echo no)"
 check "a signed release leaves no download behind" "" "$(rm -rf "$rel"/dl.*; installs v9.9.9 >/dev/null; ls -d "$rel"/dl.* 2>/dev/null)"
 cp "$pub/cell-v9.9.9.tar.gz" "$rel/good.tar.gz"
 printf x >>"$pub/cell-v9.9.9.tar.gz"
 check "a changed archive is refused" "1:no:1" "$(installs v9.9.9):$(grep -c 'does not match the signed checksums' "$rel/out")"
 cp "$rel/good.tar.gz" "$pub/cell-v9.9.9.tar.gz"
+cp "$pub/cell-v9.9.9.image" "$rel/good.image"
+echo example.invalid/evil:1 >"$pub/cell-v9.9.9.image"
+check "a changed image name is refused" "1:no:no:1" "$(installs v9.9.9):$([ -f "$rel/image" ] && echo yes || echo no):$(grep -c 'cell-v9.9.9.image does not match' "$rel/out")"
+cp "$rel/good.image" "$pub/cell-v9.9.9.image"
 mv "$pub/SHA256SUMS.sig" "$rel/sig"
 check "a release without signature is refused" "1:no" "$(installs v9.9.9)"
 mv "$rel/sig" "$pub/SHA256SUMS.sig"

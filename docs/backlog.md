@@ -301,7 +301,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Update of the platform to a release tag | running (E-59) | |
 | Install and join check free disk, memory and the OS before they start; today they check only ports and architecture | open | |
 | Short install address `get.eigen-platform.com` | running (E-59) | |
-| Prebuilt platform images from a public registry instead of building on the server | open; until then the server keeps the build images (2.3 GB in Docker on the test cell) and builds with Docker's legacy builder, which Docker deprecates for BuildKit | Image registry in the cell |
 
 ### The platform's own development on a cell
 
