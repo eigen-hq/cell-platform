@@ -169,6 +169,8 @@
       if (admin) {
         loadUsage();
         loadBudget();
+        // The open model shows when it runs.
+        loadModels();
       }
     }, 15000);
     return () => clearInterval(t);
@@ -500,7 +502,7 @@
       const body = { provider: f.provider, baseUrl: (own && f.baseUrl.trim()) || undefined, model: (own && f.model.trim()) || undefined, apiKey: (own && f.apiKey) || undefined, tokensPerHour: f.tokensPerHour || undefined };
       models = applied(await api.PUT("/v0/models", { body }));
       editingModels = false;
-      modelsNote = { text: own ? `The provider took the key. Agents use ${models.model} within a minute.` : `The cell starts ${models.model}. Its first start downloads it (2.5 GB); agents use it once it runs.` };
+      modelsNote = { text: own ? `The provider took the key. The switch runs in the background and takes about a minute: agents wait for ${models.model}, app calls may still go to the provider before, or fail, until it shows as running.` : `The cell starts ${models.model}. Its first start downloads it (2.5 GB); agents use it once it runs.` };
     } catch (err) {
       modelsNote = { text: msg(err), bad: true };
     } finally {
@@ -995,15 +997,15 @@
     <div class="sec-head">
       <h2 id="h-models">Models</h2>
       <span>the provider every agent and app of the cell uses</span>
-      <span class="end"><Button kind="outline" size="sm" onclick={editModels}>{models?.configured ? "Change" : "Set up"}</Button></span>
+      <span class="end"><Button kind="outline" size="sm" onclick={editModels}>{models?.configured || models?.pending ? "Change" : "Set up"}</Button></span>
     </div>
     {#if modelsNote && !editingModels}<p class="note" class:fail={modelsNote.bad} role="status">{modelsNote.text}</p>{/if}
     {#if modelsFailed}<p class="fail" role="alert">{modelsFailed}</p>{/if}
     <div class="panel">
       {#if models?.configured}
         <p class="line"><Tile icon="spark" tone="agent" size={28} /><span><Tag mono>{models.model}</Tag> {models.provider === "cell" ? "running in the cell" : `from ${models.provider === "openai" ? models.baseUrl : "Anthropic"}`}, for every agent and app of the cell, {models.tokensPerHour ? `at most ${tokens(models.tokensPerHour)} tokens an hour each` : "without a limit"}.</span></p>
-      {:else if models?.provider === "cell"}
-        <p class="line"><Tile icon="spark" size={28} /><span><Tag mono>{models.model}</Tag> is starting in the cell; its first start downloads it. Agent tasks wait until it runs.</span></p>
+      {:else if models?.pending}
+        <p class="line"><Tile icon="spark" size={28} /><span><Tag mono>{models.model}</Tag> {models.provider === "cell" ? "is starting in the cell; its first start downloads it" : `from ${models.provider === "openai" ? models.baseUrl : "Anthropic"} is starting in the model gateway`}. The switch runs in the background: agent tasks wait until it runs; app calls may reach the provider before, or fail, until then.</span></p>
       {:else}
         <p class="line"><Tile icon="spark" size={28} /><span>No model provider yet. Agent tasks wait until one is set.</span></p>
       {/if}
@@ -1186,7 +1188,7 @@
         {/if}
         <label class="field">Tokens per hour<input type="number" min="1" step="1" bind:value={modelsForm.tokensPerHour} placeholder="no limit" /><small>for each agent and app on its own</small></label>
         {#if modelsForm.provider !== "cell"}
-        <label class="field">Key<input type="password" bind:value={modelsForm.apiKey} autocomplete="new-password" placeholder={models?.configured && models.provider === modelsForm.provider && (models.baseUrl ?? "") === modelsForm.baseUrl.trim().replace(/\/$/, "") ? "empty keeps the key" : ""} /></label>
+        <label class="field">Key<input type="password" bind:value={modelsForm.apiKey} autocomplete="new-password" placeholder={(models?.configured || models?.pending) && models.provider === modelsForm.provider && (models.baseUrl ?? "") === modelsForm.baseUrl.trim().replace(/\/$/, "") ? "empty keeps the key" : ""} /></label>
         {/if}
         <div class="buttons">
           <Button type="submit" disabled={savingModels}>{modelsForm.provider === "cell" ? (savingModels ? "Saving" : "Save") : savingModels ? "Checking the key" : "Check and save"}</Button>
