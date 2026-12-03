@@ -5,6 +5,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	_ "embed"
@@ -164,7 +165,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.wg.Wait() // the tasks being worked on end with ctx
 	waiting := ""
 	for {
-		why, _, _, err := a.ready(ctx, true)
+		why, _, err := a.ready(ctx, "")
 		if err == nil && why != waiting {
 			if waiting = why; why != "" {
 				a.Log.Warn(why + ": tasks wait")
@@ -223,29 +224,58 @@ func poke(wake chan<- struct{}) {
 
 // ready is why the agent may make no model call now, or "": the cell has
 // no model provider, so the gateway serves no model, or the agent reached
-// its budget (E-169). Without provider only the budget counts: a task's
-// model may be another gateway, as the scripted one of the e2e tests.
-// counts tells whether the API counts usage: one older than the agent,
-// while a cell updates, refuses it in a transcript post.
-// own is the agent's model of its own, "" for the cell's (E-201).
-func (a *Agent) ready(ctx context.Context, provider bool) (why string, counts bool, own string, err error) {
-	var v struct {
-		Configured    bool    `json:"configured"`
-		BudgetReached *string `json:"budgetReached"`
-		AgentModel    string  `json:"agentModel"`
+// its budget (E-169). A running task waits for a pending provider; else
+// only the budget counts: a task's model may be another gateway, as the
+// scripted one of the e2e tests.
+// v tells the provider: BudgetReached set tells that the API counts usage
+// (one older than the agent, while a cell updates, refuses it in a
+// transcript post), AgentModel is the agent's model of its own (E-201).
+func (a *Agent) ready(ctx context.Context, running string) (why string, v modelsStatus, err error) {
+	v, err = a.models(ctx, running)
+	if err != nil {
+		return "", v, err
 	}
-	if err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v); err != nil {
-		return "", false, "", err
-	}
-	own = v.AgentModel
-	counts = v.BudgetReached != nil
 	switch {
-	case provider && !v.Configured:
-		return "no model provider set (PUT /v0/models)", counts, own, nil
-	case counts && *v.BudgetReached != "":
-		return "budget reached: " + *v.BudgetReached, counts, own, nil
+	case running == "" && v.Pending:
+		return "the model provider starts", v, nil
+	case running == "" && !v.Configured:
+		return "no model provider set (PUT /v0/models)", v, nil
+	case v.BudgetReached != nil && *v.BudgetReached != "":
+		return "budget reached: " + *v.BudgetReached, v, nil
 	}
-	return "", counts, own, nil
+	return "", v, nil
+}
+
+type modelsStatus struct {
+	Configured    bool    `json:"configured"`
+	Pending       bool    `json:"pending"`
+	Model         string  `json:"model"`
+	BudgetReached *string `json:"budgetReached"`
+	AgentModel    string  `json:"agentModel"`
+}
+
+// models reads the cell's model provider. While a provider is pending, the
+// gateway switches to it (E-211), a running task waits: its next call, a
+// retry too, goes to no provider before.
+func (a *Agent) models(ctx context.Context, running string) (modelsStatus, error) {
+	for {
+		var v modelsStatus
+		if err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v); err != nil {
+			return v, err
+		}
+		if running == "" || !v.Pending {
+			return v, nil
+		}
+		select {
+		case <-ctx.Done():
+			return v, ctx.Err()
+		case <-time.After(a.Poll):
+		}
+		// A person may stop it meanwhile (E-101).
+		if a.lost(ctx, running) {
+			return v, errors.New("the task ended while it waited for the model provider")
+		}
+	}
 }
 
 // resume takes up again the tasks of this agent that are still running
@@ -531,6 +561,19 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		return failed("tools: " + err.Error())
 	}
 	model := *a.Model
+	// The model a call goes to, as the API named it at the call's check:
+	// an answer without its model counts there, also when the provider
+	// changed while the call ran.
+	var billed string
+	// A retry asks as a next call does.
+	model.Wait = func(ctx context.Context) (string, error) {
+		why, v, err := a.ready(ctx, t.Name)
+		if err == nil && why != "" {
+			err = errors.New(why)
+		}
+		billed = cmp.Or(v.AgentModel, v.Model)
+		return cmp.Or(v.AgentModel, a.Model.Name), err
+	}
 	level := t.Effort
 	if _, ok := efforts[level]; !ok {
 		level = "high"
@@ -585,16 +628,14 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		// Asked before each call: the budget may run out mid-task (E-169).
 		// ponytail: each running task may spend one call past the budget;
 		// a gateway that prices calls would stop it exactly.
-		why, counts, own, err := a.ready(ctx, false)
+		why, v, err := a.ready(ctx, t.Name)
 		if err != nil {
 			return failed("models: " + err.Error())
 		}
 		// The gateway routes a model of the agent's own to the provider (E-201).
-		model.Name = a.Model.Name
-		if own != "" {
-			model.Name = own
-		}
-		tr.counts = counts
+		model.Name = cmp.Or(v.AgentModel, a.Model.Name)
+		billed = cmp.Or(v.AgentModel, v.Model)
+		tr.counts = v.BudgetReached != nil
 		if why != "" {
 			return failed(why)
 		}
@@ -607,7 +648,9 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		// goes on without any, which is allowed, and keeps it out.
 		var refused *statusError
 		if i == 0 && errors.As(err, &refused) && refused.Code == http.StatusBadRequest && unreason(msgs) {
-			reply, stop, used, err = model.complete(ctx, msgs, tools, level)
+			if model.Name, err = model.Wait(ctx); err == nil {
+				reply, stop, used, err = model.complete(ctx, msgs, tools, level)
+			}
 		}
 		if err != nil {
 			return failed("model: " + modelError(err))
@@ -617,7 +660,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		if tr.used.Call == "" && t.From != nil {
 			tr.used.Call = rand.Text()
 		}
-		tr.used.Model = used.Model
+		tr.used.Model = cmp.Or(used.Model, billed)
 		tr.used.Input += used.Input
 		tr.used.Output += used.Output
 		text := strings.TrimSpace(reply.Text)

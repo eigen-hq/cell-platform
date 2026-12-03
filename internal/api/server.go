@@ -212,6 +212,18 @@ type Server struct {
 	warnMu  sync.Mutex
 	// warnWaits is set while one warning waits for warnMu.
 	warnWaits atomic.Bool
+	// saved is the model provider an admin saved, told as pending until the
+	// operator tells the settings it wrote (E-211): an agent never reads the
+	// provider before after its switch.
+	// ponytail: in memory, in the one API replica.
+	savedMu sync.Mutex
+	saved   *savedModels
+}
+
+type savedModels struct {
+	// at is the settings version the save wrote.
+	at   string
+	view cell.ModelsView
 }
 
 // route is one operation of the API; the tests check the table against
