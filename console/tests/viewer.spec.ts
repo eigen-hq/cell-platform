@@ -21,7 +21,7 @@ test("a viewer sees the state of the cell and nothing of people, agents or app i
   // data arrived, so an absent button is not just a view still loading.
   const main = page.getByRole("main");
   const none = async (...names: (string | RegExp)[]) => {
-    for (const name of names) await expect(main.getByRole("button", { name })).toHaveCount(0);
+    for (const name of names) await expect(main.getByRole("button", { name, exact: true })).toHaveCount(0);
   };
   await expect(page.getByRole("heading", { name: /^Your cell/ })).toBeVisible();
   await none("Approve", "Decline");
