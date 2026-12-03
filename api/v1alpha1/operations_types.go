@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"text/template"
 
 	jsonpatch "github.com/evanphx/json-patch/v5"
 	corev1 "k8s.io/api/core/v1"
@@ -508,6 +509,57 @@ func Within(scope, groups []string) bool {
 		}
 	}
 	return len(groups) > 0
+}
+
+// ServiceName resolves the service an app's port reaches: the app's own
+// name when tmpl is empty, else tmpl as a template over what no change
+// moves, the app's name and namespace ({{ .app.name }}). A template that
+// reads more, say the version, is an error (E-206).
+func ServiceName(tmpl, app string) (string, error) {
+	if tmpl == "" {
+		return app, nil
+	}
+	t, err := template.New("service").Option("missingkey=error").Parse(tmpl)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	if err := t.Execute(&b, map[string]any{"app": map[string]any{"name": app, "namespace": "app-" + app}}); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+// OpensPorts tells whether app's access after holds a port that access
+// before does not, as it reaches it: a port opened or moved, also onto the
+// pods of another service, reaches past any department. Closing one,
+// describing it anew or spelling out a default opens nothing.
+func OpensPorts(app string, before, after Access) bool {
+	reach := func(a Access) []Port {
+		ps := make([]Port, 0, len(a.Ports))
+		for _, p := range a.Ports {
+			p.Description, p.TargetPort = "", p.Target()
+			if p.Protocol == "" {
+				p.Protocol = corev1.ProtocolTCP
+			}
+			if p.Service == "" {
+				p.Service = a.Service
+			}
+			// A name that does not resolve opens no port: its text stands.
+			if svc, err := ServiceName(p.Service, app); err == nil {
+				p.Service = svc
+			}
+			ps = append(ps, p)
+		}
+		return ps
+	}
+	was := reach(before)
+	for _, p := range reach(after) {
+		if !slices.Contains(was, p) {
+			return true
+		}
+	}
+	return false
 }
 
 type ChangeRequestStatus struct {

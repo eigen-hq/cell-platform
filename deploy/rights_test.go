@@ -30,7 +30,7 @@ var clusterWide = map[string][]string{
 		"cell.internal/agents:get,list,watch,patch", "cell.internal/agents/finalizers:update",
 		"apps/deployments:get,list,watch", "batch/jobs:get,list,watch",
 		"postgresql.cnpg.io/clusters:get,list,watch", "helm.toolkit.fluxcd.io/helmreleases:get,list,watch",
-		"networking.k8s.io/ingresses:list",
+		"networking.k8s.io/ingresses:list", "/services:list,watch",
 		"/namespaces:get,create,patch,delete", "/nodes:get,list,watch",
 		"rbac.authorization.k8s.io/rolebindings:create,patch",
 		"rbac.authorization.k8s.io/clusterroles#admin:bind",

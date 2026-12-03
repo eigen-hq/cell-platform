@@ -100,6 +100,81 @@ spec:
                   port:
                     format: int32
                     type: integer
+                  ports:
+                    description: |-
+                      Ports the app takes on the cell's address besides its web port
+                      (E-206): a call's media, a game server, a mail or chat protocol. They
+                      are open to everyone who reaches the address, the mesh's devices
+                      included; the app checks who talks to it. Templates see the address
+                      as {{ .cell.address }}.
+                    items:
+                      description: |-
+                        Port is one port of the cell's address that leads to the app. Ports the
+                        cell's machine uses itself are refused: the address is the machine's, and
+                        a port opened on it would take their traffic (SSH, the web, mail, the
+                        cluster, its network, its node ports and the mesh).
+                      properties:
+                        description:
+                          description: Description tells people what the port is for.
+                          maxLength: 200
+                          type: string
+                        name:
+                          description: 'Name of the port, short: also the name of
+                            its Service (port-<name>).'
+                          pattern: ^[a-z]([a-z0-9-]{0,13}[a-z0-9])?$
+                          type: string
+                        port:
+                          description: Port on the cell's address.
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                        protocol:
+                          default: TCP
+                          description: Protocol defines network protocols supported
+                            for things like container ports.
+                          enum:
+                          - TCP
+                          - UDP
+                          type: string
+                        service:
+                          description: |-
+                            Service whose pods take the port; default: access.service. May use
+                            placeholders.
+                          maxLength: 253
+                          type: string
+                        targetPort:
+                          description: 'TargetPort the app listens on; default: Port.'
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                      required:
+                      - name
+                      - port
+                      type: object
+                      x-kubernetes-validations:
+                      - message: TCP ports 22, 25, 80, 443, 465, 993, 2379, 2380,
+                          5001, 6443, 10250 and 10256 belong to the cell (SSH, web,
+                          mail, cluster)
+                        rule: self.protocol != 'TCP' || !(self.port in [22, 25, 80,
+                          443, 465, 993, 2379, 2380, 5001, 6443, 10250, 10256])
+                      - message: UDP ports 3478, 8472, 41641, 51820 and 51821 belong
+                          to the cell (mesh relay, cluster network, Tailscale)
+                        rule: self.protocol != 'UDP' || !(self.port in [3478, 8472,
+                          41641, 51820, 51821])
+                      - message: ports 30000 to 32767 belong to the cluster's node
+                          ports
+                        rule: self.port < 30000 || self.port > 32767
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: each port is opened once per protocol
+                      rule: self.all(p, self.exists_one(q, q.port == p.port && q.protocol
+                        == p.protocol))
                   service:
                     description: 'Service to route to; default: the app name. May
                       use placeholders.'
@@ -900,6 +975,10 @@ spec:
                 && (!has(self.access.groups) || size(self.access.groups) == 0) &&
                 !(has(self.needs.models) && self.needs.models) && self.access.auth.mode
                 == ''proxy'')'
+            - message: 'a personal app opens no ports: only its owner reaches it,
+                through the cell login; start it for the company'
+              rule: '!has(self.owner) || !has(self.access.ports) || size(self.access.ports)
+                == 0'
           status:
             properties:
               conditions:
@@ -1005,6 +1084,32 @@ spec:
                 - NeedsAttention
                 - Removing
                 type: string
+              ports:
+                description: Ports says for each port of access.ports whether it is
+                  open.
+                items:
+                  description: PortStatus is where a port of the app is reached, or
+                    why it is not.
+                  properties:
+                    address:
+                      description: Address the port is open on; empty unless Open.
+                      type: string
+                    message:
+                      type: string
+                    name:
+                      type: string
+                    state:
+                      description: 'State: Open, Internal, Waiting or Blocked; Message
+                        says why.'
+                      type: string
+                  required:
+                  - name
+                  - state
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               restartChecked:
                 description: |-
                   RestartChecked is the UID of the running restart change whose new

@@ -186,6 +186,15 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 				return ctrl.Result{}, err
 			}
 		}
+		// A port the machine took or a change moved closes also while the
+		// app waits.
+		cfg, err := cell.LoadConfig(ctx, r)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.closeChanged(ctx, &app, cfg); err != nil {
+			return ctrl.Result{}, err
+		}
 		if err := r.updateStatus(ctx, &app, before); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -353,6 +362,10 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	}
 	ns := Namespace(app.Name)
 	host := cfg.Host(app.Spec.Access.Subdomain)
+	// A changed port closes before any step of the change can hold it up.
+	if err := r.closeChanged(ctx, app, cfg); err != nil {
+		return false, "", err
+	}
 	// A taken host is a state, not an error: the app is checked again like
 	// an unhealthy one instead of backing off for minutes.
 	if wait, err := r.claimHost(ctx, app, host); err != nil || wait != "" {
@@ -388,7 +401,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 
 	data := map[string]any{
 		"app":    map[string]any{"name": app.Name, "version": app.Spec.Version, "digest": versionDigest(app), "namespace": ns},
-		"cell":   map[string]any{"domain": cfg.Domain, "caConfigMap": caConfigMap},
+		"cell":   map[string]any{"domain": cfg.Domain, "caConfigMap": caConfigMap, "address": cfg.PublicAddress},
 		"access": map[string]any{"host": host, "url": "https://" + host},
 	}
 	secrets := map[string]any{}
@@ -463,6 +476,9 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 			return false, err.Error(), nil
 		}
 	}
+	if err := r.ensurePorts(ctx, app, cfg, svc); err != nil {
+		return false, "", err
+	}
 	if err := ensureACMEAccount(ctx, r.Client, cfg, host); err != nil {
 		return false, "", err
 	}
@@ -471,7 +487,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		return false, "", err
 	}
 	// The routes left any earlier host: let it go.
-	if err := r.releaseHosts(ctx, app.Name, app.Spec.Access.Subdomain); err != nil {
+	if err := r.release(ctx, hostLabel, app.Name, "host-"+app.Spec.Access.Subdomain); err != nil {
 		return false, "", err
 	}
 	app.Status.URL = "https://" + host
@@ -909,12 +925,8 @@ const hostLabel = "cell.internal/host-of"
 
 // claimHost reserves the app's subdomain before anything is set up for it.
 // A host that another route serves (an app from before reservations, a
-// route added by hand) stays with it. The reservation is a ConfigMap named
-// after the subdomain: creating it is atomic, so of two apps that want one
-// host only one ever gets it, whatever their caches show. An app keeps its
-// hosts until its routes left them; the reservation belongs to the App, so
-// the garbage collector removes it with the App whatever the cache shows.
-// wait says why the app has to wait for its host.
+// route added by hand) stays with it. An app keeps its hosts until its
+// routes left them. wait says why the app has to wait for its host.
 func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host string) (wait string, err error) {
 	var ings networkingv1.IngressList
 	if err := r.List(ctx, &ings); err != nil {
@@ -932,49 +944,7 @@ func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host str
 			}
 		}
 	}
-	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
-		Name: "host-" + app.Spec.Access.Subdomain, Namespace: cell.SystemNamespace,
-		Labels: map[string]string{hostLabel: app.Name},
-		OwnerReferences: []metav1.OwnerReference{{
-			APIVersion: cellv1.GroupVersion.String(), Kind: "App", Name: app.Name, UID: app.UID,
-		}},
-	}}
-	switch err := r.Get(ctx, client.ObjectKeyFromObject(cm), cm); {
-	case apierrors.IsNotFound(err):
-		if err := r.Create(ctx, cm); apierrors.IsAlreadyExists(err) {
-			return "", fmt.Errorf("subdomain %s was just reserved, checking by whom", app.Spec.Access.Subdomain)
-		} else if err != nil {
-			return "", err
-		}
-	case err != nil:
-		return "", err
-	}
-	if owner := cm.Labels[hostLabel]; owner != app.Name {
-		return fmt.Sprintf("subdomain %s is taken by app %s", app.Spec.Access.Subdomain, owner), nil
-	}
-	if refs := cm.OwnerReferences; len(refs) != 1 || refs[0].UID != app.UID {
-		return fmt.Sprintf("subdomain %s is still reserved by an earlier installation of %s", app.Spec.Access.Subdomain, app.Name), nil
-	}
-	return "", nil
-}
-
-// releaseHosts gives up the hosts an app reserved except keep ("" for
-// all, when the app is removed).
-func (r *AppReconciler) releaseHosts(ctx context.Context, app, keep string) error {
-	var cms corev1.ConfigMapList
-	if err := r.List(ctx, &cms, client.InNamespace(cell.SystemNamespace), client.MatchingLabels{hostLabel: app}); err != nil {
-		return err
-	}
-	for i := range cms.Items {
-		cm := &cms.Items[i]
-		if cm.Name == "host-"+keep {
-			continue
-		}
-		if err := r.Delete(ctx, cm, client.Preconditions{UID: &cm.UID}); client.IgnoreNotFound(err) != nil {
-			return err
-		}
-	}
-	return nil
+	return r.reserve(ctx, app, "host-"+app.Spec.Access.Subdomain, hostLabel, "subdomain "+app.Spec.Access.Subdomain)
 }
 
 // remove deletes the running parts of an app and its login client but keeps
@@ -1003,6 +973,12 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 			before := app.Status.DeepCopy()
 			r.condition(app, condReady, false, "Removing", "waiting for "+holder+" to end")
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, r.updateStatus(ctx, app, before)
+		}
+	}
+	// Its ports close first: nothing else of the removal holds them up.
+	if hasNamespace {
+		if _, err := r.closePorts(ctx, app, nil); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 	if err := r.Identity.Delete(ctx, app.Name); err != nil {
@@ -1042,8 +1018,10 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		if err := r.Delete(ctx, outpost); client.IgnoreNotFound(err) != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.releaseHosts(ctx, app.Name, ""); err != nil {
-			return ctrl.Result{}, err
+		for _, label := range []string{hostLabel, portOfLabel} {
+			if err := r.release(ctx, label, app.Name); err != nil {
+				return ctrl.Result{}, err
+			}
 		}
 		controllerutil.RemoveFinalizer(app, finalizer)
 		return ctrl.Result{}, r.Update(ctx, app)
@@ -1116,8 +1094,10 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	if _, err := r.apply(ctx, namespaceObj(app, true)); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.releaseHosts(ctx, app.Name, ""); err != nil {
-		return ctrl.Result{}, err
+	for _, label := range []string{hostLabel, portOfLabel} {
+		if err := r.release(ctx, label, app.Name); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	controllerutil.RemoveFinalizer(app, finalizer)
 	return ctrl.Result{}, r.Update(ctx, app)

@@ -1225,8 +1225,9 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 			return true
 		}
 		// The app as the operator will make it, merged and read as it does.
+		// A port it opens reaches past the departments: an admin decides.
 		spec, err := checkPatch(a, cr.Spec.Patch.Raw)
-		return err == nil && within(spec.Access.Groups)
+		return err == nil && within(spec.Access.Groups) && !cellv1.OpensPorts(a.Name, a.Spec.Access, spec.Access)
 	}, scope, nil
 }
 
