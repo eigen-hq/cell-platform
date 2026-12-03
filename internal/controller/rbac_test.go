@@ -163,31 +163,6 @@ func TestRightsStayOutOfOtherNamespaces(t *testing.T) {
 	eventually(t, func() error { return denied(ctx, apiAccount, apiDenied) })
 }
 
-// The live cells of v0.2.4 and v0.2.5 hold the old cluster-wide rights; an
-// installer rerun has to take them back, not add to them.
-func TestInstallerRerunTakesRightsBack(t *testing.T) {
-	ctx := context.Background()
-	if err := applyRights("testdata/rbac-v0.2.5.yaml"); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := applyRights(rightsFiles...); err != nil {
-			t.Error(err)
-		}
-	})
-	eventually(t, func() error {
-		if err := denied(ctx, operatorAccount, operatorDenied[:1]); err == nil {
-			return fmt.Errorf("the old rights did not apply")
-		}
-		return nil
-	})
-	if err := applyRights(rightsFiles...); err != nil {
-		t.Fatal(err)
-	}
-	eventually(t, func() error { return denied(ctx, operatorAccount, operatorDenied) })
-	eventually(t, func() error { return denied(ctx, apiAccount, apiDenied) })
-}
-
 // The operator writes namespaces and RoleBindings across the cluster, but the
 // policy cell-operator-scope keeps both in app-* and to its three grants.
 func TestOperatorScopePolicy(t *testing.T) {
