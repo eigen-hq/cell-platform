@@ -187,9 +187,6 @@ func TestSetModels(t *testing.T) {
 	if p, ok := (Budget{Prices: map[string]Price{cell.OpenModel: {Input: 1}}}).price(cell.OpenModel); !ok || p != (Price{}) {
 		t.Errorf("the open model costs %v %v", p, ok)
 	}
-	if p, ok := (Budget{}).price(cell.OpenModelBefore); !ok || p != (Price{}) {
-		t.Errorf("the open model's name before costs %v %v", p, ok)
-	}
 }
 
 // The check lists models where the gateway sends: the Anthropic API under

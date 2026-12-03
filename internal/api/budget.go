@@ -203,8 +203,7 @@ func (b Budget) price(model string) (Price, bool) {
 		p, ok := b.Prices[m[1]]
 		return p, ok
 	}
-	// Usage recorded under the open model's name before (E-211).
-	return Price{}, model == cell.OpenModelBefore
+	return Price{}, false
 }
 
 // spent is what the agents spent of b this month.

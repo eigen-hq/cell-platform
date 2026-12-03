@@ -48,12 +48,10 @@ const (
 	ProviderOpenAI    = "openai"
 	// ProviderCell is the open model the cell runs itself (E-211): model
 	// OpenModel, served by Deployment OpenModelName at OpenModelURL.
-	ProviderCell = "cell"
-	OpenModel    = "cell-qwen3-4b-instruct-2507"
-	// OpenModelBefore is the open model's name before it became its own.
-	OpenModelBefore = "qwen3-4b-instruct-2507"
-	OpenModelName   = "cell-llm"
-	OpenModelURL    = "http://cell-llm.cell-system.svc.cluster.local/v1"
+	ProviderCell  = "cell"
+	OpenModel     = "cell-qwen3-4b-instruct-2507"
+	OpenModelName = "cell-llm"
+	OpenModelURL  = "http://cell-llm.cell-system.svc.cluster.local/v1"
 	// DefaultModel is the Anthropic model without one set (E-33).
 	DefaultModel = "claude-opus-5-5"
 )
@@ -92,7 +90,7 @@ func ReadModelProvider(data map[string][]byte) ModelProvider {
 	if p.Model == "" && p.Provider == ProviderAnthropic {
 		p.Model = DefaultModel
 	}
-	if (p.Model == "" || p.Model == OpenModelBefore) && p.Provider == ProviderCell {
+	if p.Model == "" && p.Provider == ProviderCell {
 		p.Model = OpenModel
 	}
 	return p
