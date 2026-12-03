@@ -216,7 +216,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
   const [, , a, b, d, e, f] = parts.map(decodeURIComponent); // /v0/<a>/<b>/<d>/<e>/<f>
   const now = new Date().toISOString();
   // models/usage and mail/revoking are the paths whose second part is no name.
-  const key = `${method} ${[a, b && (a === "models" || a === "mail" ? b : ":name"), d, e, f && ":id"].filter(Boolean).join("/")}`;
+  // models/cell/<name> is the one models path with a name in it.
+  const key = `${method} ${[a, b && (a === "models" || a === "mail" ? b : ":name"), d && (a === "models" && b === "cell" ? ":name" : d), e, f && ":id"].filter(Boolean).join("/")}`;
   if (role === "none" && !openToAll.includes(key)) throw new Refused(403, noRole);
   switch (key) {
     case "GET whoami":
@@ -348,6 +349,21 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       c.models = m;
       if (!cell) setTimeout(() => c.models === m && (c.models = { ...m, configured: true, pending: undefined }), 3000);
       return m;
+    }
+    case "GET models/cell":
+      return c.cellModels;
+    case "PUT models/cell/:name": {
+      const { file, memory, replicas = 1, storage } = body as { file: string; memory: string; replicas?: number; storage?: string };
+      const was = c.cellModels.find((m) => m.name === d);
+      const m: S["CellModel"] = { name: d, model: `cell-${d}`, file, memory, replicas, storage: was?.storage ?? storage ?? "8Gi", ready: was ? Math.min(was.ready, replicas) : 0, apps: was?.apps ?? [], agents: was?.agents ?? [] };
+      c.cellModels = [...c.cellModels.filter((x) => x.name !== d), m].sort((x, y) => x.name.localeCompare(y.name));
+      if (!was) setTimeout(() => c.cellModels.find((x) => x === m) && (m.ready = m.replicas), 3000);
+      return m;
+    }
+    case "DELETE models/cell/:name": {
+      if (!c.cellModels.some((m) => m.name === d)) throw new Refused(404, `No model ${d}.`);
+      c.cellModels = c.cellModels.filter((m) => m.name !== d);
+      return undefined;
     }
     case "GET models/usage":
       return c.modelsUsage;

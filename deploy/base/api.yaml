@@ -47,6 +47,11 @@ rules:
   - apiGroups: [cell.internal]
     resources: [remoteagents]
     verbs: [get, list, create, update, delete]
+  # Models the cell runs (E-230): an admin adds, changes and removes them
+  # through the API.
+  - apiGroups: [cell.internal]
+    resources: [models]
+    verbs: [create, update, delete]
   # Outside MCP servers (E-163): an admin registers them through the API.
   - apiGroups: [cell.internal]
     resources: [mcpservers]

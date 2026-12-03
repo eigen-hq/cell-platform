@@ -884,6 +884,61 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/models/cell:
+    get:
+      operationId: listCellModels
+      x-agent: true
+      description: |
+        The models the cell runs (E-230), with the apps and agents that ask
+        for each. Clients ask the model gateway for one by cell- and its
+        name. A copy no machine can take waits and says why.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The models.
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/CellModel"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/models/cell/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    put:
+      operationId: setCellModel
+      description: |
+        Adds a model the cell runs or changes it (E-230): the operator
+        downloads its GGUF file and serves it with llama.cpp in as many
+        copies as asked. Nothing is refused for lack of hardware: a copy no
+        machine can take waits and says why. The storage stays as the model
+        was made.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file, memory]
+              properties:
+                file: {type: string, maxLength: 2048, description: "The https address of the GGUF file, pinned to a commit, such as https://huggingface.co/<repo>/resolve/<commit>/<file>.gguf."}
+                replicas: {type: integer, format: int32, minimum: 0, description: "How many copies run; each answers one request at a time. Absent: 1."}
+                memory: {type: string, description: "The memory a copy needs for its file and context, such as 8Gi."}
+                storage: {type: string, description: "Room for the file, such as 8Gi; absent: 8Gi for a new model, as it was for one there."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The model., content: {application/json: {schema: {$ref: "#/components/schemas/CellModel"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeCellModel
+      description: Removes a model the cell runs, even one apps or agents ask for; their calls fail until they name another.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /v0/models/usage:
     get:
       operationId: getModelsUsage
@@ -3490,6 +3545,21 @@ components:
         tokensPerHour: {type: integer, format: int64, description: "Tokens each agent and app may use per hour; absent means no limit."}
         budgetReached: {type: string, description: "Only to an agent, always: why it may make no model call now, or empty (E-169)."}
         agentModel: {type: string, description: "Only to an agent: its model of its own, which it asks the gateway for at its next call; absent for the cell's model (E-201)."}
+    CellModel:
+      type: object
+      additionalProperties: false
+      required: [name, model, file, replicas, memory, storage, ready, apps, agents]
+      properties:
+        name: {type: string}
+        model: {type: string, description: "The name clients ask the model gateway for: cell- and the name."}
+        file: {type: string}
+        replicas: {type: integer, format: int32}
+        memory: {type: string, description: The memory each copy asks for.}
+        storage: {type: string}
+        ready: {type: integer, format: int32, description: The copies that answer.}
+        waiting: {type: string, description: "Why a copy does not run, such as no machine having the memory it asks for."}
+        apps: {type: array, items: {type: string}, description: The apps whose needs.models names it.}
+        agents: {type: array, items: {type: string}, description: The agents that run on it.}
     ModelsBudget:
       type: object
       additionalProperties: false
