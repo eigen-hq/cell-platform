@@ -13,9 +13,6 @@ A platform that runs any self-hostable software per customer in a "cell" of its 
 - No backward compatibility (E-226). Nothing keeps old releases, old settings, old data formats or what an earlier install left behind working: no migrations, no code paths for older releases, no cleanup of leftovers, no refusal of retired settings. Remove such code when you meet it. The test cell (the VPS) is moved by hand or reinstalled when a change breaks it; say in your report what to run there.
 - Pre-alpha ends with the first user. From then on every change keeps existing cells working and moves them itself.
 - Speed beats polish. Ship the working slice, then the next feature.
-- Quality assurance is secondary and happens now and then, not on every change: the daily review (security, bugs, cleanups) runs every night and fixes what it finds on main, and the user tests `main` on the VPS by deploying it.
-- You decide when a test run is worth its time. Run the least that proves the change works (see Testing). When a feature is fully done, test it once completely.
-- No CI and no pull request checks. They cost time and are not wanted.
 - This changes once there are paying customers. Until then, do not slow down for robustness nobody needs yet.
 
 ## Docs (read on demand, not up front)
@@ -34,42 +31,18 @@ Read a doc when the task needs it, and only the part you need. Never read all of
 
 ## How we work
 
-- Before the first code: a short implementation plan (files, order, risks), then build.
 - Features are in `docs/backlog.md`, with the line between the platform (technical operation) and the office UI (the work). A platform feature includes its logic and its screen in the console; both are built together. The console shows only what the API delivers.
-- Smallest working slice first. New logic gets a test first (red, then green); a trivial change needs none.
 - When something new runs: one line in `docs/status.md` (what runs, which test or demo step shows it).
 - A new architecture decision or a new dependency: an entry in `docs/decisions.md`.
 - Clean up when work is done: delete its merged branches locally and on the remote, remove its worktree, delete temporary files, and delete fully built rows from `docs/backlog.md` (`docs/status.md` holds what runs). Leave other sessions' branches and worktrees alone.
 - Assumptions (A-xx) may be used. If one turns out wrong or expensive: stop, state the finding and the alternative, do not rebuild silently.
 - Decide open points (O-xx) whose answer follows from the guardrails and earlier decisions; record them as E-xx, delete the O-xx row, and list them in your report. Ask only for real product or business choices (what customers pay, which customers, what comes first), as soon as they block the current work.
 
-## Testing
+## Speed: minimal checks, straight to main
 
-Run what the change needs, nothing more. Never start a cell (10+ minutes) to check a single change.
-
-| Change | Run |
-|---|---|
-| Docs only | Nothing |
-| Any code | `make check`: format, vet, lint, unit tests and build for the parts the change touches; seconds. The commit gate runs it on every commit. `BASE=origin/main make check` covers a whole branch |
-| Controller or policy logic (envtest) | `make test-pkg PKG=./internal/controller RUN=TestName`, only the tests you touched |
-| Console look, layout, texts | `make console-mock` (`http://localhost:5210`, made-up data in `console/mock/`, E-110); add fixtures there when a view lacks data, restart the mock after changing them |
-| Feature fully done | `make test` once (10-20 min). Only if the feature needs a running cell: `make cell-up`, then `make e2e RUN=TestName` for the touched flows |
-
-`make demo`, `make dr-test`, `make db-test` and `make vm-test` are for when you change exactly what they cover.
-
-## Commit review: optional
-
-The commit gate always runs the secrets scan and `make check`. The counterpart review on top (GPT 6.2 Sol at xhigh) is optional here: skip it whenever it is not worth the time. Stage first, then run exactly `COMMIT_REVIEW=skip git commit -m '<message>'` on its own (single quotes, no `-C`, nothing chained); the gate refuses any other form.
-
-Why: in the last two weeks a review took about 1 to 3 minutes when it passed and about 3 to 5 when it blocked. Blocks were frequent (over 250 blocked rounds), and each one costs another round of fixes and another review. That was about 15 hours of waiting in two weeks.
-
-Use the review only for critical code: authentication and authorization, secrets handling, input from AI agents or API callers that reaches the cluster or a shell, backup and restore, data loss paths. Skip it for everything else (features, console, docs, tests, refactors). The skip is refused while a review that blocked a commit is still open: fix those findings first.
-
-## Review findings: fix what is worth it
-
-A finding from any review (the commit gate, a counterpart review, the daily review) gets fixed when it can happen in realistic use and the fix is worth its code: simple, maintainable, efficient, no new tech debt. Do not build complicated code for an unrealistic edge case (a hostile caller, an exotic environment, a failing system call, a variant of a finding already fixed). Name such a finding and the reason in your report instead; a real but rare limit that stays goes into the matching E-xx.
-
-The number of review rounds does not matter. Keep going until the reviewer is satisfied, as long as each fix passes this bar.
+- Run only `make check`: format, vet, lint, unit tests and build for the packages the change touched, never their dependents; it must finish within a few minutes. No full suite, no cell, no counterpart review, no CI, unless the user asks. Helpers when useful: `make test-pkg PKG=... RUN=...` (envtest), `make console-mock` (console look, `http://localhost:5210`).
+- When the work is done, commit with `COMMIT_REVIEW=skip` (stage first, then exactly `COMMIT_REVIEW=skip git commit -m '<message>'` on its own; the gate refuses any other form), open the pull request and merge it into `main` yourself.
+- The real test happens when the user deploys `main` to the VPS. The nightly review catches the rest, and we fix what turns up then.
 
 ## Architecture guardrails
 
