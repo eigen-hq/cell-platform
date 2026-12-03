@@ -140,7 +140,12 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	if err := r.Get(ctx, system(cell.ModelKeys), &outside); err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
+	// A key at its budget is left out, so the gateway refuses it (E-232).
+	stopped := strings.Fields(outside.Annotations[cell.ModelKeysStopped])
 	for _, name := range slices.Sorted(maps.Keys(outside.Data)) {
+		if slices.Contains(stopped, name) {
+			continue
+		}
 		hash, _, _ := strings.Cut(outside.Data[name], " ")
 		keys = append(keys, modelsKey{account: cell.ClientPrefix + name, hash: hash})
 	}

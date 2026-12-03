@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -284,30 +285,39 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 // modelsUsage tells the tokens each account used, from the gateway's
 // metrics: they count since the gateway last started.
 func (s *Server) modelsUsage(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	ts, err := s.gatewayTokens(r.Context())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"accounts": perAccount(ts)})
+	return nil
+}
+
+// gatewayTokens reads the gateway's token sums by account and model.
+func (s *Server) gatewayTokens(ctx context.Context) (map[series]sums, error) {
 	u := s.ModelsMetrics
 	if u == "" {
 		u = cell.ModelsMetricsURL
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return errorf(http.StatusServiceUnavailable, "the model gateway does not answer: %v", err)
+		return nil, errorf(http.StatusServiceUnavailable, "the model gateway does not answer: %v", err)
 	}
 	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
-		return errorf(http.StatusServiceUnavailable, "the model gateway answered %d", res.StatusCode)
+		return nil, errorf(http.StatusServiceUnavailable, "the model gateway answered %d", res.StatusCode)
 	}
-	accounts, err := tokenUsage(io.LimitReader(res.Body, 8<<20))
+	ts, err := tokenSeries(io.LimitReader(res.Body, 8<<20))
 	if err != nil {
-		return fmt.Errorf("model gateway metrics: %w", err)
+		return nil, fmt.Errorf("model gateway metrics: %w", err)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"accounts": accounts})
-	return nil
+	return ts, nil
 }
 
 // AccountUsage is the tokens one account used.
@@ -317,13 +327,20 @@ type AccountUsage struct {
 	OutputTokens int64  `json:"outputTokens"`
 }
 
+// series is one account's calls to one model; sums are its input and
+// output tokens.
+type (
+	series struct{ account, model string }
+	sums   struct{ input, output int64 }
+)
+
 var metricLabel = regexp.MustCompile(`(\w+)="((?:[^"\\]|\\.)*)"`)
 
-// tokenUsage sums the gateway's token histogram per account, over models
-// and routes, sorted by account.
-func tokenUsage(in io.Reader) ([]AccountUsage, error) {
+// tokenSeries sums the gateway's token histogram per account and model,
+// over routes. The model is the one that answered, else the one asked for.
+func tokenSeries(in io.Reader) (map[series]sums, error) {
 	const name = "agentgateway_gen_ai_client_token_usage_sum{"
-	sums := map[string]*AccountUsage{}
+	out := map[series]sums{}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -348,31 +365,43 @@ func tokenUsage(in io.Reader) ([]AccountUsage, error) {
 			labels[m[1]] = m[2]
 		}
 		// Requests without a known key are refused before they reach a model.
-		account := labels["account"]
-		if account == "" {
+		if labels["account"] == "" {
 			continue
 		}
-		a := sums[account]
-		if a == nil {
-			a = &AccountUsage{Account: account}
-			sums[account] = a
-		}
+		k := series{labels["account"], cmp.Or(labels["gen_ai_response_model"], labels["gen_ai_request_model"])}
+		t := out[k]
 		switch labels["gen_ai_token_type"] {
 		case "input":
-			a.InputTokens += int64(v)
+			t.input += int64(v)
 		case "output":
-			a.OutputTokens += int64(v)
+			t.output += int64(v)
 		}
+		out[k] = t
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	out := make([]AccountUsage, 0, len(sums))
-	for _, a := range sums {
+	return out, nil
+}
+
+// perAccount sums the series per account, over models, sorted by account.
+func perAccount(ts map[series]sums) []AccountUsage {
+	by := map[string]*AccountUsage{}
+	for k, t := range ts {
+		a := by[k.account]
+		if a == nil {
+			a = &AccountUsage{Account: k.account}
+			by[k.account] = a
+		}
+		a.InputTokens += t.input
+		a.OutputTokens += t.output
+	}
+	out := make([]AccountUsage, 0, len(by))
+	for _, a := range by {
 		out = append(out, *a)
 	}
 	slices.SortFunc(out, func(a, b AccountUsage) int { return strings.Compare(a.Account, b.Account) })
-	return out, nil
+	return out
 }
 
 // checkModels lists the provider's models with the key. Only the status

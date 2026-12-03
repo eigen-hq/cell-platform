@@ -11,6 +11,8 @@ import (
 type usage interface {
 	RecordUsage(ctx context.Context, u Usage) error
 	Spent(ctx context.Context, since time.Time) ([]Spend, error)
+	RecordGatewayUsage(ctx context.Context, us []GatewayUsage) error
+	GatewaySpent(ctx context.Context, since time.Time) ([]GatewayUsage, error)
 }
 
 func TestMemoryUsage(t *testing.T) { testUsage(t, &Memory{}) }
@@ -28,7 +30,7 @@ func TestDBUsage(t *testing.T) {
 	t.Cleanup(db.Close)
 	// From scratch: another test leaves the schema at a version from the
 	// future.
-	if _, err := db.pool.Exec(ctx, "drop table if exists attachments, model_usage, context_entries, actions, notes, task_items, schema_version"); err != nil {
+	if _, err := db.pool.Exec(ctx, "drop table if exists gateway_usage, attachments, model_usage, context_entries, actions, notes, task_items, schema_version"); err != nil {
 		t.Fatal(err)
 	}
 	testUsage(t, db)
@@ -59,5 +61,25 @@ func testUsage(t *testing.T, s usage) {
 	}
 	if got, err := s.Spent(ctx, time.Now().Add(time.Minute)); err != nil || len(got) != 0 {
 		t.Errorf("spent since later: %v %v", got, err)
+	}
+
+	// What the gateway counted sums per account and model (E-232).
+	for _, us := range [][]GatewayUsage{
+		{{Account: "client-laptop", Model: "m", Input: 10, Output: 1}, {Account: "client-ci", Model: "m", Input: 3}},
+		{{Account: "client-laptop", Model: "m", Input: 5, Output: 2}},
+	} {
+		if err := s.RecordGatewayUsage(ctx, us); err != nil {
+			t.Fatal(err)
+		}
+	}
+	gw, err := s.GatewaySpent(ctx, start)
+	for i := range gw {
+		gw[i].At = time.Time{}
+	}
+	if want := []GatewayUsage{{Account: "client-ci", Model: "m", Input: 3}, {Account: "client-laptop", Model: "m", Input: 15, Output: 3}}; err != nil || !slices.Equal(gw, want) {
+		t.Fatalf("gateway spent: %v %v, want %v", gw, err, want)
+	}
+	if got, err := s.GatewaySpent(ctx, time.Now().Add(time.Minute)); err != nil || len(got) != 0 {
+		t.Errorf("gateway spent since later: %v %v", got, err)
 	}
 }
