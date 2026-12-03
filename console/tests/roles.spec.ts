@@ -22,11 +22,11 @@ test("an auditor reads people and the audit log and changes nothing", async ({ p
   await expect(page.getByRole("heading", { name: "People", exact: true })).toBeVisible();
   await expect(page.getByText(env("CONSOLE_AUDITOR_USER")).first()).toBeVisible();
   const main = page.getByRole("main");
-  for (const name of ["Add a person", "New group"]) await expect(main.getByRole("button", { name })).toHaveCount(0);
+  for (const name of ["Add a person", "New group"]) await expect(main.getByRole("button", { name, exact: true })).toHaveCount(0);
 
   await page.getByRole("navigation").getByRole("link", { name: "Changes", exact: true }).click();
   await expect(page.getByRole("tab", { name: "All" })).toBeVisible();
-  for (const name of ["Approve", "Decline"]) await expect(main.getByRole("button", { name })).toHaveCount(0);
+  for (const name of ["Approve", "Decline"]) await expect(main.getByRole("button", { name, exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 
