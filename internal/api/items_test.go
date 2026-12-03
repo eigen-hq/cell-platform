@@ -146,8 +146,8 @@ func TestReply(t *testing.T) {
 		{"asked", "agent", "2.0", 403},
 		{"asked", "admin", " ", 400},
 		{"asked", "admin", strings.Repeat("x", maxAsk+1), 400},
-		{"running", "admin", "And?", 409},
-		{"pending", "admin", "And?", 409},
+		{"running", "admin", "And?", 200},
+		{"pending", "admin", "And?", 200},
 		{"gone", "admin", "And?", 409},
 		{"again", "admin", "And?", 409},
 		{"deleting", "admin", "And?", 409},
@@ -163,6 +163,10 @@ func TestReply(t *testing.T) {
 		if code, body := reply(tc.task, tc.token, tc.text); code != tc.code {
 			t.Errorf("reply to %s as %s: %d %v, want %d", tc.task, tc.token, code, body, tc.code)
 		}
+	}
+	// A message while the agent works waits for its next call (E-218).
+	if code, body := h.do("GET", "/v0/tasks/running", "admin", nil); code != 200 || field(body, "phase") != "Running" || field(nth(field(body, "queued"), 0), "text") != "And?" {
+		t.Errorf("queued: %d %v", code, body)
 	}
 	code, body := h.do("GET", "/v0/tasks/asked", "admin", nil)
 	if code != 200 || field(body, "phase") != "Pending" || field(body, "assignee") != opsAccount || field(body, "finishedAt") != nil ||

@@ -1883,6 +1883,13 @@ func (in *TaskStatus) DeepCopyInto(out *TaskStatus) {
 		*out = new(TaskReply)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Queued != nil {
+		in, out := &in.Queued, &out.Queued
+		*out = make([]TaskReply, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
+	}
 	if in.Proposal != nil {
 		in, out := &in.Proposal, &out.Proposal
 		*out = new(TaskProposal)

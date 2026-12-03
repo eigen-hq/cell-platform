@@ -410,14 +410,16 @@
   let thread = $derived(turns(entries ?? []));
   let latest = $derived(thread.at(-1) ?? null);
   // A reply the agent has not read yet: no turn of the transcript opens with it.
-  let queued = $derived.by(() => {
+  let unread = $derived.by(() => {
     const r = t?.reply;
     if (!t || !r || !running(t)) return null;
     const at = new Date(r.at).getTime();
     return thread.some((x) => x.from && !x.from.first && new Date(x.from.at).getTime() >= at) ? null : r;
   });
+  // Messages sent while the agent works: it reads them before its next step (E-218).
+  let queued = $derived(t && running(t) ? (t.queued ?? []) : []);
   // Until the agent posts the reply it works on, every turn of the transcript is done.
-  let fresh = $derived(!!t && running(t) && (!!queued || (!!latest?.outcome && latest.outcome.kind !== "text")));
+  let fresh = $derived(!!t && running(t) && (!!unread || (!!latest?.outcome && latest.outcome.kind !== "text")));
   let current = $derived(fresh ? null : latest);
   let earlier = $derived(fresh ? thread : thread.slice(0, -1));
   // The answers the agent offered to its question: one click each.
@@ -480,7 +482,7 @@
             </li>
           {/if}
         {/snippet}
-        {#if earlier.length || (current?.from && !current.from.first) || queued}
+        {#if earlier.length || (current?.from && !current.from.first) || unread}
           <ol class="thread" aria-label="The conversation so far">
             {#each earlier as turn, i (i)}
               {#if turn.from && !turn.from.first}{@render said(turn.from, t.name)}{/if}
@@ -498,7 +500,7 @@
               </li>
             {/each}
             {#if current?.from && !current.from.first}{@render said(current.from, t.name)}{/if}
-            {#if queued}{@render said({ ...queued, files: queued.attachments ?? [] }, t.name, true)}{/if}
+            {#if unread}{@render said({ ...unread, files: unread.attachments ?? [] }, t.name, true)}{/if}
           </ol>
         {/if}
 
@@ -671,16 +673,19 @@
             <p class="fail" role="alert">{decideFailed.text}</p>
           {/if}
 
-          {#if !running(t)}
-            {#if toAgent(t)}
-              <!-- The parent's agent answers; a decision for a person shows as the parent's question (E-170). -->
-              <p class="reply">The agent of <a class="go mono" href={itemPath("/agents", t.parent ?? "")}>{t.parent}</a> answers this, and a question for you shows on that task. Reply here only to decide in its place.</p>
-            {/if}
-            <!-- keyed by the task: a draft for one task must not reach another -->
-            {#key t.name}
-              <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: t.phase === "WaitingForInput" }} big={false} onsent={reloadTask} /></div>
-            {/key}
+          {#if toAgent(t) && !running(t)}
+            <!-- The parent's agent answers; a decision for a person shows as the parent's question (E-170). -->
+            <p class="reply">The agent of <a class="go mono" href={itemPath("/agents", t.parent ?? "")}>{t.parent}</a> answers this, and a question for you shows on that task. Reply here only to decide in its place.</p>
           {/if}
+          {#if queued.length}
+            <ol class="thread queued" aria-label="Messages the agent reads next">
+              {#each queued as q, i (i)}{@render said({ ...q, files: q.attachments ?? [] }, t.name, true)}{/each}
+            </ol>
+          {/if}
+          <!-- keyed by the task: a draft for one task must not reach another. While the agent works, a message waits for its next step (E-218). -->
+          {#key t.name}
+            <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: t.phase === "WaitingForInput", working: running(t) }} big={false} onsent={reloadTask} /></div>
+          {/key}
 
           {#if names.length}
             <h3>{ans?.options?.length ? "Other changes it proposed" : "Changes it proposed"} <span>{names.length}</span></h3>
@@ -1202,6 +1207,9 @@
     margin: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+  }
+  .thread.queued {
+    margin: 0 0 10px;
   }
   .me.pending .bubble {
     border-style: dashed;

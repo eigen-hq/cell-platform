@@ -1148,8 +1148,11 @@ paths:
         An admin replies to the agent's question or follows up on its answer
         (E-99). The task is pending again, for the agent that worked on it;
         that agent reads the conversation back from the transcript and goes
-        on. 409 while the agent works, when the agent is gone or no longer
-        takes the task, or when the task has no transcript or the most steps.
+        on. While the agent works, the reply waits in queued and goes in
+        before the agent's next model call (E-218); a rejected proposal
+        waits for the agent to ask. 409 when 8 messages wait already, when
+        the agent is gone or no longer takes the task, or when the task has
+        no transcript or the most steps.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/TaskReplyRequest"}}}
@@ -2943,7 +2946,7 @@ components:
     Task:
       type: object
       additionalProperties: false
-      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, proposal, stopped, steps, attempt]
+      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, queued, proposal, stopped, steps, attempt]
       properties:
         name: {type: string}
         kind: {type: string, enum: [diagnose, package, ask]}
@@ -2982,6 +2985,18 @@ components:
             text: {type: string}
             change: {type: string, description: "The reply is the platform's news of this change: the answer to it carries a receipt for it."}
             attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}, description: "The files the person sent with the reply (E-209)."}
+        queued:
+          type: array
+          description: "People's messages sent while the agent works (E-218), oldest first: the agent reads them before its next model call. A run that ends with messages queued goes on with the first."
+          items:
+            type: object
+            additionalProperties: false
+            required: [by, at, text]
+            properties:
+              by: {type: string}
+              at: {type: string, format: date-time}
+              text: {type: string}
+              attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}}
         proposal:
           allOf: [{$ref: "#/components/schemas/TaskProposal"}]
           nullable: true
