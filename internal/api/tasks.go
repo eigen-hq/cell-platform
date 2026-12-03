@@ -336,7 +336,7 @@ func viewTask(t *cellv1.Task) taskView {
 // taskFor is task as caller sees it: an agent that does not hold it gets
 // neither its reply nor its proposal, which may carry the arguments and
 // the answer of a tool that agent may not call (E-203), nor its answer,
-// which may quote what its requester alone reads (E-226).
+// which may quote what its requester alone reads (E-227).
 func taskFor(ctx context.Context, c *Caller, t *cellv1.Task) taskView {
 	v := viewTask(t)
 	if agentOf(ctx) != nil && t.Status.Assignee != c.Username {

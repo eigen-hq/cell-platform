@@ -2236,7 +2236,7 @@ paths:
         shared with them; an agent, about what its task is about, what
         the admins shared with everyone or the admins and what the admins
         and the person who opened its task shared with that person
-        (E-226). Every word of q must
+        (E-227). Every word of q must
         appear in an entry's title or body, also as the start of a longer
         word (backup finds backups); "quotes" ask for a phrase, or for
         alternatives, -word excludes. Without q, the newest entries. The

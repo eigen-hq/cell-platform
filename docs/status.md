@@ -250,7 +250,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | A dot per outside tool server: its last call working or failing, the failure under its name (E-223) | `go test ./internal/api -run TestMCPServers`; `make console-mock`, account menu, Outside tools | passed locally (2026-12-03) |
 | Admins switch off kinds of task and tools of any agent, the built-in ones too; a release keeps it, the agent is no longer offered a switched-off tool and the API refuses it (E-224) | `go test ./internal/api -run TestAgentRoster`; `make console-mock`, Agents, Edit Ops | passed locally (2026-12-03) |
 | A shared context entry carries an optional review-by date; from that day the Knowledge list and the entry mark it as due (E-225) | `go test ./internal/store -run Context`; `make console-mock`, Knowledge, Release checklist for Forgejo | passed locally (2026-12-03) |
-| An agent reads the context entries the person who opened its task reads, written by an admin or that person (E-226) | `go test ./internal/api -run TestContext` | passed locally (2026-12-03) |
+| An agent reads the context entries the person who opened its task reads, written by an admin or that person (E-227) | `go test ./internal/api -run TestContext` | passed locally (2026-12-03) |
 | Act on an answer: *Correct me* on what the agent understood and *Ask* on a block, finding or step start the follow-up with a quote of it | `npm run check`; `make console-mock` (Nextcloud diagnosis) | passed locally (2026-12-01) |
 | Tokens | `TestTokens` | passed |
 | Types and contract | `make test` (`svelte-check`) | passed |

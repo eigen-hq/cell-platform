@@ -115,7 +115,7 @@ func TestContext(t *testing.T) {
 
 	// An agent reads, about the cell and its task's app, what is shared with
 	// everyone or the admins and what the person who opened its task reads:
-	// their private entry and what their department shares (E-226). And
+	// their private entry and what their department shares (E-227). And
 	// only what an admin or that person wrote: another person's text would
 	// steer it past their rights.
 	share("admin", "Runbook", "notes", "group:"+GroupAdmins)
