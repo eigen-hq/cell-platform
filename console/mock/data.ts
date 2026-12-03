@@ -25,6 +25,8 @@ export type Cell = {
   mail: S["Mail"];
   mailboxes: S["Mailboxes"];
   models: S["Models"];
+  cellModels: S["CellModel"][];
+  modelKeys: S["ModelKey"][];
   modelsUsage: S["ModelsUsage"];
   modelsBudget: S["ModelsBudgetView"];
   modelPrices: S["ModelPriceList"];
@@ -179,7 +181,7 @@ export function cell(now: number, domain: string): Cell {
       patch: {
         title: "n8n", version: "1.82.1", source: { image: { repository: "n8nio/n8n" } },
         access: { subdomain: "n8n", port: 5678, auth: { mode: "proxy" }, groups: ["finance"] },
-        needs: { database: { engine: "postgres", size: "2Gi" }, volumes: [{ name: "data", size: "5Gi" }], credentials: [{ name: "SMTP_PASSWORD" }], models: true },
+        needs: { database: { engine: "postgres", size: "2Gi" }, volumes: [{ name: "data", size: "5Gi" }], credentials: [{ name: "SMTP_PASSWORD" }], models: "default" },
       },
       approval: { required: true, at: null },
     }),
@@ -768,7 +770,12 @@ export function cell(now: number, domain: string): Cell {
       ],
     },
     models: { configured: true, provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", tokensPerHour: 2_000_000 },
-    modelsUsage: { accounts: [{ account: "ops", inputTokens: 412_300, outputTokens: 38_900 }, { account: "packer", inputTokens: 96_100, outputTokens: 21_400 }] },
+    cellModels: [
+      { name: "qwen", model: "cell-qwen", file: "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", replicas: 1, memory: "6Gi", storage: "8Gi", ready: 1, apps: ["wiki"], agents: [] },
+      { name: "coder", model: "cell-coder", file: "https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", replicas: 1, memory: "24Gi", storage: "24Gi", ready: 0, waiting: "No machine has 24Gi of memory free.", apps: [], agents: [] },
+    ],
+    modelKeys: [{ name: "laptop", created: at(5 * DAY), by: "anna" }],
+    modelsUsage: { accounts: [{ account: "ops", inputTokens: 412_300, outputTokens: 38_900 }, { account: "packer", inputTokens: 96_100, outputTokens: 21_400 }, { account: "client-laptop", inputTokens: 58_200, outputTokens: 12_700 }] },
     modelPrices: {
       source: "https://github.com/BerriAI/litellm",
       commit: "07cea9e2d4a1ef5b7bd9c981be824a7133718280",

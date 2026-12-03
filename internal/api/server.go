@@ -158,6 +158,9 @@ type Server struct {
 	// mcpLast keeps how each outside MCP server's last call went, by the
 	// endpoint ID of its save.
 	mcpLast sync.Map
+	// ModelsHost is where clients outside the cell reach its model gateway
+	// (E-231); empty leaves the addresses out of a new key's answer.
+	ModelsHost string
 	// Catalog holds <app>/manifest.yaml files.
 	Catalog fs.FS
 	OpenAPI []byte
@@ -300,6 +303,12 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/models/prices", RoleAdmin, s.getModelPrices},
 		{"GET", "/v0/models/budget", RoleAdmin, s.getBudget},
 		{"PUT", "/v0/models/budget", RoleAdmin, s.setBudget},
+		{"GET", "/v0/models/cell", RoleAgent, s.listLocalModels},
+		{"PUT", "/v0/models/cell/{name}", RoleAdmin, s.setLocalModel},
+		{"DELETE", "/v0/models/cell/{name}", RoleAdmin, s.removeLocalModel},
+		{"GET", "/v0/models/keys", RoleAdmin, s.listModelKeys},
+		{"POST", "/v0/models/keys", RoleAdmin, s.addModelKey},
+		{"DELETE", "/v0/models/keys/{name}", RoleAdmin, s.removeModelKey},
 		{"GET", "/v0/groups", RoleAdmin, s.listGroups},
 		{"POST", "/v0/groups", RoleAdmin, s.createGroup},
 		{"PATCH", "/v0/groups/{name}", RoleAdmin, s.setGroupStructure},

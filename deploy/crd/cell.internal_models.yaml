@@ -61,9 +61,10 @@ spec:
                 description: |-
                   File is the https address of the model's GGUF file. Pin it to a
                   commit, such as https://huggingface.co/<repo>/resolve/<commit>/<file>.gguf,
-                  so every copy runs the file that was tried.
+                  so every copy runs the file that was tried. No user or token in it:
+                  agents read the address.
                 maxLength: 2048
-                pattern: ^https://[^\s?#]+\.gguf$
+                pattern: ^https://[^\s?#@/]+/[^\s?#]*\.gguf$
                 type: string
               replicas:
                 default: 1

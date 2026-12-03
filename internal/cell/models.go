@@ -42,6 +42,14 @@ const (
 	// ModelsURL is where agents reach the gateway; it speaks the Anthropic
 	// Messages API and the OpenAI-compatible one.
 	ModelsURL = "http://cell-models.cell-system.svc.cluster.local"
+	// ModelKeys is the ConfigMap with the keys clients outside the cell
+	// reach the gateway with, at ModelsSubdomain (E-231): per name the
+	// key's sha256 hash, when it was made and by whom, space separated.
+	// Only the API writes it; the key itself is shown once.
+	ModelKeys = "cell-model-keys"
+	// ClientPrefix starts the gateway account of a key from outside.
+	ClientPrefix    = "client-"
+	ModelsSubdomain = "models"
 	// ModelAlias is the model name agents ask for; the gateway sends the
 	// configured model.
 	ModelAlias = "default"

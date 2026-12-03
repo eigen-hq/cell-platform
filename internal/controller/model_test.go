@@ -197,7 +197,7 @@ func TestModelsRouteModels(t *testing.T) {
 	for _, e := range m {
 		names = append(names, e.Name)
 	}
-	if !slices.Equal(names, []string{"cell-gemma", "cell-qwen", cell.OpenModel, "cell-*", cell.ModelAlias, "*", "*"}) {
+	if !slices.Equal(names, []string{"cell-gemma", "cell-qwen", cell.OpenModel, "cell-*", cell.ModelAlias, "*"}) {
 		t.Fatalf("models %v: a model's name comes before the provider's catch-all", names)
 	}
 	if m[1].Provider != "openAI" || m[1].Params["baseUrl"] != "http://cell-model-qwen.cell-system.svc.cluster.local/v1" || m[1].Params["model"] != "cell-qwen" || m[1].Params["apiKey"] != "" {
@@ -233,7 +233,7 @@ func TestModelAdmission(t *testing.T) {
 		name, file string
 		res        corev1.ResourceRequirements
 	}{{"Big", "https://x/m.gguf", mem}, {"plain", "http://x/m.gguf", mem},
-		{"query", "https://x/m.gguf?download=1", mem}, {"nomemory", "https://x/m.gguf", corev1.ResourceRequirements{}},
+		{"query", "https://x/m.gguf?download=1", mem}, {"user", "https://someone@x/m.gguf", mem}, {"nomemory", "https://x/m.gguf", corev1.ResourceRequirements{}},
 		{"zeromemory", "https://x/m.gguf", corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("0")}}}} {
 		if err := k8s.Create(ctx, &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: bad.name}, Spec: cellv1.ModelSpec{File: bad.file, Resources: bad.res}}); err == nil {
 			t.Errorf("%+v: admitted", bad)

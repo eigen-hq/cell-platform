@@ -47,6 +47,11 @@ rules:
   - apiGroups: [cell.internal]
     resources: [remoteagents]
     verbs: [get, list, create, update, delete]
+  # Models the cell runs (E-230): an admin adds, changes and removes them
+  # through the API.
+  - apiGroups: [cell.internal]
+    resources: [models]
+    verbs: [create, update, delete]
   # Outside MCP servers (E-163): an admin registers them through the API.
   - apiGroups: [cell.internal]
     resources: [mcpservers]
@@ -303,6 +308,14 @@ metadata:
   name: cell-machines-gone
   namespace: cell-system
 ---
+# The keys from outside to the model gateway (E-231): the API adds and
+# removes one, the operator gives the gateway their hashes. Ships without data.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cell-model-keys
+  namespace: cell-system
+---
 # How long backups are kept (E-174); ships without data like cell-budget.
 apiVersion: v1
 kind: ConfigMap
@@ -320,11 +333,11 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-models-status, cell-mail-dns, cell-budget, cell-mailboxes, cell-health, cell-machines-gone]
+    resourceNames: [cell-models-status, cell-mail-dns, cell-budget, cell-mailboxes, cell-health, cell-machines-gone, cell-model-keys]
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-budget, cell-mailboxes, cell-machines-gone]
+    resourceNames: [cell-budget, cell-mailboxes, cell-machines-gone, cell-model-keys]
     verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]

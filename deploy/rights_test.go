@@ -43,7 +43,7 @@ var clusterWide = map[string][]string{
 	},
 	"cell-api": {
 		"cell.internal/apps:get,list,watch,create,update", "cell.internal/backups:get,list,watch,create",
-		"cell.internal/restores:get,list,watch", "cell.internal/models:get,list,watch",
+		"cell.internal/restores:get,list,watch", "cell.internal/models:get,list,watch,create,update,delete",
 		"cell.internal/changerequests:get,list,watch,create,update",
 		"cell.internal/deploys:get,list,watch,create,update",
 		"cell.internal/tasks:get,list,watch,create,patch", "cell.internal/tasks/status:update",
