@@ -1339,3 +1339,51 @@ func (s *Server) rejectChange(w http.ResponseWriter, r *http.Request, c *Caller)
 	}
 	return s.decide(w, r, c, "Rejected", reason)
 }
+
+// undoChange puts back the manifest a finished update replaced (E-221): a
+// new update like any other, with a backup first and a rollback on
+// failure, approved by the admin who asks. Only while the app is as that
+// update left it, so no later change is lost.
+func (s *Server) undoChange(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	cr, err := s.change(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	if cr.Spec.Action != "update" || cr.Status.Phase != cellv1.RunSucceeded || cr.Status.PreviousSpec == nil || cr.Status.AppliedGeneration == 0 {
+		return errorf(http.StatusConflict, "change %s is no update that went through: nothing to undo", cr.Name)
+	}
+	app, err := s.app(r.Context(), cr.Spec.App)
+	if err != nil {
+		return err
+	}
+	if app.Generation != cr.Status.AppliedGeneration || cr.Status.AppUID != "" && cr.Status.AppUID != string(app.UID) {
+		return errorf(http.StatusConflict, "app %s changed after change %s: undo the later changes first, newest first", app.Name, cr.Name)
+	}
+	cur, err := json.Marshal(app.Spec)
+	if err != nil {
+		return err
+	}
+	prev := cr.Status.PreviousSpec.Raw
+	patch, err := jsonpatch.CreateMergePatch(cur, prev)
+	if err != nil {
+		return err
+	}
+	spec := cellv1.ChangeRequestSpec{App: app.Name, Action: "update", Reason: "Undo of " + cr.Name, Risk: patchRisk(patch),
+		Patch:     &apiextensionsv1.JSON{Raw: patch},
+		Requester: cellv1.Requester{Kind: "Human", Name: c.Username},
+		Approval:  cellv1.Approval{Required: true, Decision: "Approved", By: c.Username, At: &metav1.Time{Time: s.now()}}}
+	// A merge patch removes what it sets to null: one the old manifest
+	// held is written whole.
+	if got, err := jsonpatch.MergePatch(cur, patch); err != nil || !jsonpatch.Equal(got, prev) {
+		spec.Replace = &apiextensionsv1.JSON{Raw: prev}
+	}
+	undo := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{GenerateName: app.Name + "-update-",
+		Annotations: map[string]string{cellv1.AnnotationAppGeneration: strconv.FormatInt(app.Generation, 10), cellv1.AnnotationAppUID: string(app.UID)}}, Spec: spec}
+	affects(r.Context(), "app/"+app.Name)
+	if err := s.Kube.Create(r.Context(), undo); err != nil {
+		return err
+	}
+	affects(r.Context(), "change/"+undo.Name)
+	writeJSON(w, http.StatusAccepted, viewChange(undo))
+	return nil
+}
