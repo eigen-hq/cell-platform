@@ -2,6 +2,7 @@ package controller
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,7 +85,7 @@ func (r *DeployReconciler) resolve(ctx context.Context, ref string) (*oci.Image,
 	res := &oci.Resolver{}
 	if r.Builder != nil && r.Builder.Registry != nil {
 		// An image the cell built is read where nodes pull it from.
-		res.Mirrors = map[string]string{appRegistry: or(r.Builder.Registry.URL, oci.RegistryURL)}
+		res.Mirrors = map[string]string{appRegistry: cmp.Or(r.Builder.Registry.URL, oci.RegistryURL)}
 	}
 	return res.Resolve(ctx, ref)
 }
@@ -323,9 +324,9 @@ func (r *DeployReconciler) read(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 		}
 		spec, name = s, metaName
 		det.Port = s.Access.Port
-		summary = fmt.Sprintf("An App manifest for %s, version %s.", or(s.Title, metaName), s.Version)
+		summary = fmt.Sprintf("An App manifest for %s, version %s.", cmp.Or(s.Title, metaName), s.Version)
 		if in.Kind == "catalog" {
-			summary = fmt.Sprintf("%s %s from the catalog.", or(s.Title, in.Catalog), s.Version)
+			summary = fmt.Sprintf("%s %s from the catalog.", cmp.Or(s.Title, in.Catalog), s.Version)
 		}
 	case "compose":
 		services, project, err := composeServices(in.Text)
@@ -407,7 +408,7 @@ func (r *DeployReconciler) digest(ctx context.Context, name string, s *cellv1.Ap
 		}
 		return out, nil
 	}
-	tag, err := fill(or(img.Tag, s.Version))
+	tag, err := fill(cmp.Or(img.Tag, s.Version))
 	if err != nil {
 		return err
 	}
@@ -448,7 +449,7 @@ func (r *DeployReconciler) digest(ctx context.Context, name string, s *cellv1.Ap
 			c.Tag = tag
 			continue
 		}
-		repo, err := fill(or(c.Repository, img.Repository))
+		repo, err := fill(cmp.Or(c.Repository, img.Repository))
 		if err != nil {
 			return err
 		}
@@ -553,7 +554,7 @@ func unpinned(s *cellv1.AppSpec) string {
 	}
 	for _, c := range img.Containers {
 		if c.Tag != "" && !pinnedTag.MatchString(c.Tag) {
-			return or(c.Repository, img.Repository) + ":" + c.Tag
+			return cmp.Or(c.Repository, img.Repository) + ":" + c.Tag
 		}
 	}
 	return ""
@@ -599,7 +600,7 @@ func (r *DeployReconciler) architectures(ctx context.Context, platforms []string
 	if len(nodes.Items) == 0 {
 		return runs, "", nil
 	}
-	return nil, fmt.Sprintf("The image runs on %s; the cell's machines are %s.", or(strings.Join(platforms, ", "), "no known platform"), strings.Join(machines, ", ")), nil
+	return nil, fmt.Sprintf("The image runs on %s; the cell's machines are %s.", cmp.Or(strings.Join(platforms, ", "), "no known platform"), strings.Join(machines, ", ")), nil
 }
 
 // start runs what the person started: the packer for a Compose file, the
@@ -732,7 +733,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		Spec: cellv1.ChangeRequestSpec{
 			App: st.Name, Action: actionInstall, Patch: &apiextensionsv1.JSON{Raw: desired},
 			Requester: cellv1.Requester{Kind: "Human", Name: st.By},
-			Reason:    fmt.Sprintf("Deploy %s (%s): %s", d.Name, d.Spec.Input.Kind, or(d.Status.Summary, "install")),
+			Reason:    fmt.Sprintf("Deploy %s (%s): %s", d.Name, d.Spec.Input.Kind, cmp.Or(d.Status.Summary, "install")),
 			Risk:      "high",
 			Approval:  cellv1.Approval{Required: true},
 		},
@@ -791,7 +792,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 			return r.fail(d, "App "+st.Name+" exists already, and this deploy did not install it.")
 		}
 		if app.Spec.Owner != st.Owner {
-			return r.fail(d, "App "+st.Name+" belongs to "+or(app.Spec.Owner, "the company")+" now.")
+			return r.fail(d, "App "+st.Name+" belongs to "+cmp.Or(app.Spec.Owner, "the company")+" now.")
 		}
 		live, err := json.Marshal(app.Spec)
 		if err != nil {
@@ -1516,7 +1517,7 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 	}
 	switch cr.Status.Phase {
 	case "", cellv1.RunPending:
-		r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" waits to run: "+or(cr.Status.Message, "it starts soon")+".")
+		r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" waits to run: "+cmp.Or(cr.Status.Message, "it starts soon")+".")
 	case cellv1.RunWaitingForApproval:
 		r.to(d, cellv1.DeployWaitingForApproval, "An admin decides on change "+cr.Name+".")
 	case cellv1.RunRunning:
@@ -1592,7 +1593,7 @@ func (r *DeployReconciler) ready(ctx context.Context, d *cellv1.Deploy, cr *cell
 // asked.
 func (r *DeployReconciler) probe(ctx context.Context, app *cellv1.App) (string, error) {
 	host := strings.TrimPrefix(app.Status.URL, "https://")
-	path := or(app.Spec.Health.Path, "/")
+	path := cmp.Or(app.Spec.Health.Path, "/")
 	svc := app.Name
 	var err error
 	if app.Spec.Access.Service != "" {
@@ -1751,7 +1752,7 @@ func (r *DeployReconciler) stopPacker(ctx context.Context, d *cellv1.Deploy) err
 	default:
 		return nil
 	}
-	by := or(d.Spec.CancelledBy, "the operator")
+	by := cmp.Or(d.Spec.CancelledBy, "the operator")
 	now := metav1.NewTime(r.now())
 	t.Status.Phase, t.Status.FinishedAt, t.Status.Answer = cellv1.RunFailed, &now, nil
 	t.Status.Result = "Stopped by " + by + ": deploy " + d.Name + " was cancelled."
@@ -1800,7 +1801,7 @@ func parseManifest(text string) (*cellv1.AppSpec, string, error) {
 		return nil, "", err
 	}
 	spec.Owner = ""
-	return &spec, or(doc.Metadata.Name, spec.Title), nil
+	return &spec, cmp.Or(doc.Metadata.Name, spec.Title), nil
 }
 
 // composeServices lists a Compose file's services and its project name:
@@ -1821,7 +1822,7 @@ func composeServices(text string) ([]string, string, error) {
 		services = append(services, s)
 	}
 	sort.Strings(services)
-	return services, or(doc.Name, services[0]), nil
+	return services, cmp.Or(doc.Name, services[0]), nil
 }
 
 var notName = regexp.MustCompile(`[^a-z0-9-]+`)
@@ -1845,18 +1846,11 @@ func imageOf(s *cellv1.AppSpec) string {
 	if s.Source.Image == nil || s.Source.Image.Repository == "" {
 		return ""
 	}
-	img := s.Source.Image.Repository + ":" + or(s.Source.Image.Tag, s.Version)
+	img := s.Source.Image.Repository + ":" + cmp.Or(s.Source.Image.Tag, s.Version)
 	if dg := s.Digests[s.Version]; dg != "" {
 		img += "@" + string(dg)
 	}
 	return img
-}
-
-func or(s, otherwise string) string {
-	if s != "" {
-		return s
-	}
-	return otherwise
 }
 
 func firstLine(s string) string {
