@@ -625,6 +625,21 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		return failed("stopped before an answer (cut off twice in a row)")
 	}
 	for i := range effort.turns - made {
+		// What people sent while the agent worked goes in before its next
+		// call (E-218).
+		more, err := a.queued(ctx, t.Name)
+		if err != nil {
+			return failed(err.Error())
+		}
+		if len(more) > 0 {
+			if err := a.load(ctx, t.Name, more); err != nil {
+				return failed("files: " + err.Error())
+			}
+			msgs = append(msgs, more...)
+			if err := tr.add(ctx, more...); err != nil {
+				return failed(err.Error())
+			}
+		}
 		// Asked before each call: the budget may run out mid-task (E-169).
 		// ponytail: each running task may spend one call past the budget;
 		// a gateway that prices calls would stop it exactly.
@@ -816,6 +831,26 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 	}
 	more = append(more, message{Role: "user", Name: t.Reply.By, Text: text, Files: t.Reply.Attachments})
 	return append(msgs, more...), 0, tr.add(ctx, more...)
+}
+
+// queued are the messages people sent to task while it runs (E-218),
+// oldest first.
+func (a *Agent) queued(ctx context.Context, task string) ([]message, error) {
+	var v struct {
+		Queued []struct {
+			By          string `json:"by"`
+			Text        string `json:"text"`
+			Attachments []file `json:"attachments"`
+		} `json:"queued"`
+	}
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks/"+url.PathEscape(task), "", nil, &v); err != nil {
+		return nil, fmt.Errorf("task: %w", err)
+	}
+	out := make([]message, len(v.Queued))
+	for i, q := range v.Queued {
+		out[i] = message{Role: "user", Name: q.By, Text: q.Text, Files: q.Attachments}
+	}
+	return out, nil
 }
 
 // load reads the files of msgs from the API, each once (E-209); a file no

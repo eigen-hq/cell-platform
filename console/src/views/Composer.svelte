@@ -29,7 +29,7 @@
     title?: string;
     suggestions?: { text: string; icon: IconName }[];
     big?: boolean;
-    reply?: { task: string; asked: boolean };
+    reply?: { task: string; asked: boolean; working?: boolean };
     onsent?: () => void;
   } = $props();
   let input = $state("");
@@ -81,9 +81,11 @@
   const long = $derived([...input].length > MAX_ASK);
   const placeholder = $derived(
     reply
-      ? reply.asked
-        ? "Answer Ops."
-        : "Follow up: ask Ops more, or tell it what to do next."
+      ? reply.working
+        ? "Add to the task while Ops works: it reads this before its next step."
+        : reply.asked
+          ? "Answer Ops."
+          : "Follow up: ask Ops more, or tell it what to do next."
       : app
         ? `Ask Ops about ${title ?? app}, or hand off a task.`
         : "Ask anything about the cell or hand off a task.",
@@ -327,7 +329,7 @@
           </button>
         {/if}
         <button type="submit" class="go-btn" disabled={busy || !input.trim() || long || uploading || unsent} title={uploading ? "Wait for the files to upload" : unsent ? "Remove the files that were not sent" : undefined}>
-          {reply ? (busy ? "Sending" : "Reply") : busy ? "Handing off" : "Hand off"}<Icon name="arrow" size={14} stroke={2.2} />
+          {reply ? (busy ? "Sending" : reply.working ? "Send" : "Reply") : busy ? "Handing off" : "Hand off"}<Icon name="arrow" size={14} stroke={2.2} />
         </button>
       </div>
     </div>

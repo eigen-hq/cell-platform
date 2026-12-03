@@ -991,6 +991,62 @@ func TestFollowUp(t *testing.T) {
 	}
 }
 
+// A message a person sends while the agent works goes in before its next
+// model call; one sent after its last call starts the next run (E-218).
+func TestMessageWhileWorking(t *testing.T) {
+	var c *cell
+	c = newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		switch conv.Turn {
+		case 0:
+			if err := c.send("board-ask-1", "And its port?"); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
+		case 1:
+			if err := want(slices.Equal(conv.Notes, []string{"And its port?"}) && len(conv.Results) == 1, "notes %q, results %q", conv.Notes, conv.Results); err != nil {
+				return agenttest.Turn{}, err
+			}
+			if err := c.send("board-ask-1", "Thanks!"); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "Version 1.0, port 80."}, nil
+		case 2:
+			if err := want(slices.Equal(conv.Notes, []string{"Thanks!"}), "notes %q", conv.Notes); err != nil {
+				return agenttest.Turn{}, err
+			}
+			return agenttest.Turn{Text: "You are welcome."}, nil
+		}
+		return agenttest.Turn{}, fmt.Errorf("turn %d", conv.Turn)
+	}, board.DeepCopy(), askTask("Which version runs?"))
+	c.once(t)
+	got, _ := c.task(t, "board-ask-1")
+	if got.Status.Phase != cellv1.RunSucceeded || got.Status.Result != "You are welcome." || len(got.Status.Queued) != 0 ||
+		len(got.Status.Runs) != 1 || got.Status.Runs[0].Result != "Version 1.0, port 80." {
+		t.Errorf("task %+v", got.Status)
+	}
+}
+
+// send sends a person's message to the task through the API, as an admin
+// does.
+func (c *cell) send(name, text string) error {
+	req, err := http.NewRequest(http.MethodPost, c.api+"/v0/tasks/"+name+"/reply", strings.NewReader(fmt.Sprintf(`{"text":%q}`, text)))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("reply: %d %s", resp.StatusCode, b)
+	}
+	return nil
+}
+
 // The files a person sends (E-209) reach the model with the task and each
 // turn after it: images and PDFs as parts, text inline, a file no longer
 // kept as a note; the transcript keeps them as file parts.

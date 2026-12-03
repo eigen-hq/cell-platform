@@ -271,6 +271,7 @@ export function cell(now: number, domain: string): Cell {
     result: "",
     answer: null,
     reply: null,
+    queued: [],
     proposal: null,
     stopped: null,
     steps: [],

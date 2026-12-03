@@ -583,8 +583,14 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "POST tasks/:name/reply": {
       // As the API: a reply, an approval's too, drops the proposal and sends the agent on.
       const task = find(c.tasks, b!, "task");
-      if (task.phase === "Pending" || task.phase === "Running") throw new Refused(409, `task ${task.name} is ${task.phase}`);
       const approved = path.endsWith("/approve");
+      // As the API: a message while the agent works waits for its next call (E-218).
+      if (task.phase === "Pending" || task.phase === "Running") {
+        if (approved || body.proposal !== undefined) throw new Refused(409, `task ${task.name} is ${task.phase}`);
+        task.queued = [...(task.queued ?? []), { by: me.username, at: now, text: String(body.text ?? "") }];
+        tell({ type: "MODIFIED", kind: "Task", name: task.name, phase: task.phase });
+        return task;
+      }
       const step = approved ? body.step : body.proposal;
       if (step !== undefined && task.proposal?.step !== step) throw new Refused(409, `the proposal of task ${task.name} changed: look at it again`);
       // The mock applies only a mail proposal; the others stay as they are.
