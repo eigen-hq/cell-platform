@@ -26,6 +26,7 @@ export type Cell = {
   modelsBudget: S["ModelsBudgetView"];
   modelPrices: S["ModelPriceList"];
   backupTarget: S["BackupTarget"];
+  health: S["CellHealth"];
   backupSettings: S["BackupSettings"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
@@ -670,6 +671,22 @@ export function cell(now: number, domain: string): Cell {
       spent: { since: new Date(Date.UTC(new Date(now).getUTCFullYear(), new Date(now).getUTCMonth(), 1)).toISOString(), all: 131.42, agents: { ops: 92.18, packer: 39.24 }, unpriced: [], reached: false, agentsReached: [], nearly: false, agentsNearly: ["packer"] },
     },
     backupSettings: { retentionDays: 30 },
+    health: {
+      state: "degraded",
+      checked: at(20_000),
+      findings: [
+        {
+          id: "runtime/m3",
+          layer: "machine",
+          component: "m3",
+          severity: "fail",
+          detail: "app-paperless/paperless-7d9f4 does not stop; Readiness probe errored: container does not exist (vaultwarden-0)",
+          since: at(14 * MIN),
+          confirmed: true,
+        },
+        { id: "workloads/longhorn-system/longhorn-manager", layer: "platform", component: "longhorn-system", severity: "fail", detail: "longhorn-manager 2/3 available", since: at(3 * MIN), confirmed: false },
+      ],
+    },
     backupTarget: {
       configured: true,
       kind: "s3",

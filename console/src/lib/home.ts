@@ -40,8 +40,8 @@ const busy: Partial<Record<App["phase"], string>> = {
 /** Where the cell stands: it needs the admin, the platform is busy with it, or all is well. */
 export type Mood = "you" | "busy" | "good";
 
-/** The two lines at the top of Home and where the cell stands. */
-export function hero(apps: App[], changes: Change[], title: (app: string) => string): { lines: [string, string]; mood: Mood } {
+/** The two lines at the top of Home and where the cell stands; problems counts what the platform found under the apps. */
+export function hero(apps: App[], changes: Change[], title: (app: string) => string, problems = 0): { lines: [string, string]; mood: Mood } {
   const waiting = changes.filter((c) => c.phase === "WaitingForApproval");
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const wait = waiting.length ? `${plural(waiting.length, "change waits", "changes wait")} for your OK.` : "";
@@ -70,6 +70,7 @@ export function hero(apps: App[], changes: Change[], title: (app: string) => str
     const first = silent.length === 1 ? `${name(silent)} does not answer.` : `${silent.length} apps do not answer.`;
     return { lines: [first, wait || "The platform keeps checking and acts if this goes on."], mood: waiting.length ? "you" : "busy" };
   }
+  if (problems) return { lines: [problems === 1 ? "The cell has a problem." : `The cell has ${problems} problems.`, wait || "See Your cell below."], mood: "you" };
   if (waiting.length) return { lines: ["Everything is running.", wait], mood: "you" };
   if (!apps.length) return { lines: ["The cell is ready.", "Add the first app."], mood: "good" };
   return { lines: ["Everything is running.", "Nothing waits for you."], mood: "good" };

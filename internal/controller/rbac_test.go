@@ -140,7 +140,10 @@ var (
 		{Namespace: "default", Verb: "create", Resource: "deployments", Group: "apps"},
 		{Namespace: "default", Verb: "create", Resource: "jobs", Group: "batch"},
 		{Namespace: "default", Verb: "delete", Resource: "rolebindings", Group: "rbac.authorization.k8s.io"},
-		{Namespace: "kube-system", Verb: "list", Resource: "pods"},
+		// It lists pods and events for the cell's health (E-212), but reads
+		// no pod's log and changes no pod outside its apps.
+		{Namespace: "kube-system", Verb: "get", Resource: "pods", Subresource: "log"},
+		{Namespace: "kube-system", Verb: "delete", Resource: "pods"},
 		{Namespace: "default", Verb: "create", Resource: "events"},
 		{Namespace: "cell-system", Verb: "update", Resource: "secrets", Name: "identity"},
 		{Namespace: "cert-manager", Verb: "get", Resource: "secrets", Name: "letsencrypt"},

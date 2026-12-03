@@ -15,6 +15,8 @@ test("the headline names a down app and whether a fix waits", () => {
   assert.deepEqual(hero([app("wiki")], [change("wiki"), change("chat")], title).lines, ["Everything is running.", "2 changes wait for your OK."]);
   assert.deepEqual(hero([app("wiki")], [change("wiki", "Succeeded")], title), { lines: ["Everything is running.", "Nothing waits for you."], mood: "good" });
   assert.equal(hero([], [], title).lines[1], "Add the first app.");
+  assert.deepEqual(hero([app("wiki")], [], title, 1), { lines: ["The cell has a problem.", "See Your cell below."], mood: "you" });
+  assert.deepEqual(hero([], [change("wiki")], title, 2).lines, ["The cell has 2 problems.", "1 change waits for your OK."]);
 });
 
 test("reach counts the people who can open an app", () => {

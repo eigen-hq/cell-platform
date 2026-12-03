@@ -299,6 +299,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
     case "GET nodes":
       return c.nodes;
+    case "GET health":
+      return c.health;
     case "GET nodes/:name/usage": {
       const n = find(c.nodes, b!, "machine");
       return usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);
