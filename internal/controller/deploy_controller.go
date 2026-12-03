@@ -909,6 +909,20 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		cr.Spec.Approval = cellv1.Approval{Required: true, Decision: "Approved", By: cellv1.PolicyPersonal,
 			At: ptr(metav1.NewTime(r.now())), AppUID: cr.Spec.Approval.AppUID}
 	}
+	// A subdomain another app serves fails here rather than after the
+	// approval, on the access the change writes, as the API refuses it for
+	// an app's own change (E-227).
+	var apps cellv1.AppList
+	if err := r.List(ctx, &apps); err != nil {
+		return ctrl.Result{}, err
+	}
+	for _, a := range apps.Items {
+		for _, sub := range a.Spec.Access.Subdomains() {
+			if a.Name != st.Name && slices.Contains(newAccess.Subdomains(), sub) {
+				return r.fail(d, fmt.Sprintf("Subdomain %s is taken by app %s.", sub, a.Name))
+			}
+		}
+	}
 	cr.Spec.Reason += portsNote(st.Name, oldAccess, newAccess)
 	if err := r.Create(ctx, cr); err != nil && !apierrors.IsAlreadyExists(err) {
 		if apierrors.IsInvalid(err) || apierrors.IsForbidden(err) || apierrors.IsRequestEntityTooLargeError(err) {
@@ -1928,6 +1942,11 @@ func portsNote(app string, before, after cellv1.Access) string {
 			to += " of " + svc
 		}
 		list = append(list, to)
+	}
+	for _, h := range after.Hosts {
+		if cellv1.OpensPorts(app, before, cellv1.Access{Hosts: []cellv1.Host{h}, Service: after.Service, Port: after.Port}) {
+			list = append(list, "host "+h.Subdomain)
+		}
 	}
 	if len(list) == 0 {
 		return ""

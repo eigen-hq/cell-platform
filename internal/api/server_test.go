@@ -667,6 +667,10 @@ func TestAppChanges(t *testing.T) {
 	if code, _ = h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"patch": map[string]any{"access": map[string]any{"subdomain": "plain"}}}); code != 409 {
 		t.Errorf("move onto a taken subdomain: %d", code)
 	}
+	hosts := map[string]any{"access": map[string]any{"hosts": []map[string]any{{"name": "call", "subdomain": "plain"}}}}
+	if code, _ = h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"patch": hosts}); code != 409 {
+		t.Errorf("a host on a taken subdomain: %d", code)
+	}
 
 	// Access: a low-risk update; an app without login cannot have groups.
 	// It is no agent's tool (E-96): only admins set access.

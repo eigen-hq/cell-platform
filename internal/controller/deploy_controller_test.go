@@ -592,6 +592,26 @@ func TestDeployHumanManifest(t *testing.T) {
 	}
 }
 
+// A manifest with a host another app serves fails before an admin
+// approves it, not at install (E-227).
+func TestDeploySubdomainTaken(t *testing.T) {
+	ctx := context.Background()
+	manifest := `{"version":"2.0","source":{"image":{"repository":"ghcr.io/o/memo"}},"access":{"subdomain":"memo","port":8080,"hosts":[{"name":"call","subdomain":"call"}]}}`
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-taken"}, Spec: cellv1.DeploySpec{
+		Revision: 1, Manifest: &apiextensionsv1.JSON{Raw: []byte(manifest)},
+		ManifestBy: &cellv1.Requester{Kind: "Human", Name: "ada"},
+		Start:      &cellv1.DeployStart{By: "ada", Name: "memo"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou}}
+	chat := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "chat"}, Spec: cellv1.AppSpec{
+		Access: cellv1.Access{Subdomain: "chat", Hosts: []cellv1.Host{{Name: "rtc", Subdomain: "call"}}}}}
+	cl := fakeClient(k8s.Scheme(), d, chat)
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now,
+		Resolve: func(context.Context, string) (*oci.Image, error) { return &oci.Image{Digest: testDigest}, nil }}
+	if _, err := r.follow(ctx, d); err != nil || d.Status.Stage != cellv1.DeployFailed || !strings.Contains(d.Status.Summary, "call is taken by app chat") {
+		t.Fatalf("%v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+}
+
 // A manifest that asks for credentials waits for the person and records
 // its change once they are entered (E-199).
 func TestDeployWaitsForCredentials(t *testing.T) {
@@ -1519,7 +1539,7 @@ func TestCancelAfterUpdate(t *testing.T) {
 	}
 }
 
-// The approval names only the ports a change adds to the app.
+// The approval names only the ports and hosts a change adds to the app.
 func TestPortsNote(t *testing.T) {
 	had := cellv1.Access{Ports: []cellv1.Port{{Name: "rtc", Port: 7882, Protocol: "TCP"}}}
 	now := cellv1.Access{Ports: []cellv1.Port{{Name: "rtc", Port: 7882}, {Name: "media", Port: 17882, Protocol: "UDP"}}}
@@ -1533,6 +1553,15 @@ func TestPortsNote(t *testing.T) {
 	moved := cellv1.Access{Ports: []cellv1.Port{{Name: "rtc", Port: 7882, TargetPort: 7883, Service: "{{ .app.name }}-rtc"}}}
 	if got := portsNote("fu", had, moved); got != " Opens TCP 7882 to port 7883 of fu-rtc on the cell's address." {
 		t.Errorf("moved note %q", got)
+	}
+	// An extra host the change adds is named too, one it keeps is not.
+	hosts := now
+	hosts.Hosts = []cellv1.Host{{Name: "turn", Subdomain: "fu-turn", Kind: "tcp", Port: 5349}}
+	if got := portsNote("fu", now, hosts); got != " Opens host fu-turn on the cell's address." {
+		t.Errorf("host note %q", got)
+	}
+	if got := portsNote("fu", hosts, hosts); got != "" {
+		t.Errorf("kept host note %q", got)
 	}
 }
 

@@ -234,6 +234,8 @@ type Volume struct {
 
 // +kubebuilder:validation:XValidation:rule="!has(self.groups) || size(self.groups) == 0 || self.auth.mode != 'none'",message="groups need a login (auth mode oidc or proxy)"
 // +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'console'])",message="subdomains auth, api, mcp and console belong to the cell (identity, platform API, MCP gateway and console)"
+// +kubebuilder:validation:XValidation:rule="!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain && self.hosts.exists_one(g, g.subdomain == h.subdomain))",message="each host has a subdomain of its own, not the app's"
+// +kubebuilder:validation:XValidation:rule="!has(self.hosts) || size(self.hosts) == 0 || self.auth.mode != 'proxy'",message="an app behind the cell login (auth proxy) serves only its subdomain: another host would skip the login"
 type Access struct {
 	// Subdomain of the cell domain the app is reachable at.
 	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]*[a-z0-9])?$`
@@ -256,6 +258,40 @@ type Access struct {
 	// +kubebuilder:validation:MaxItems=16
 	// +kubebuilder:validation:XValidation:rule="self.all(p, self.exists_one(q, q.port == p.port && q.protocol == p.protocol))",message="each port is opened once per protocol"
 	Ports []Port `json:"ports,omitempty"`
+	// Hosts are names of the cell's domain the app serves besides its
+	// subdomain (E-227): a call's signalling, TURN over TLS. Like ports they
+	// skip the cell login; the app checks who talks to it. Templates see
+	// each as {{ .access.hosts.<name> }}.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=4
+	Hosts []Host `json:"hosts,omitempty"`
+}
+
+// Host is one more name of the cell's domain that leads to the app, with
+// the app's certificate. An http host is a web address like the app's
+// subdomain; on a tcp host the TLS ends at the cell's ingress (port 443)
+// and the app gets the plain TCP stream, for any protocol over TLS.
+// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'console'])",message="subdomains auth, api, mcp and console belong to the cell (identity, platform API, MCP gateway and console)"
+type Host struct {
+	// Name of the host in templates: letters and digits only.
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9]{0,14}$`
+	Name string `json:"name"`
+	// Subdomain of the cell domain.
+	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]*[a-z0-9])?$`
+	// +kubebuilder:validation:MaxLength=63
+	Subdomain string `json:"subdomain"`
+	// +kubebuilder:validation:Enum=http;tcp
+	// +kubebuilder:default=http
+	Kind string `json:"kind,omitempty"`
+	// Port of the service; default: access.port.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port,omitempty"`
+	// Service to route to; default: access.service. May use
+	// {{ .app.name }} and {{ .app.namespace }}, no other placeholder.
+	// +kubebuilder:validation:MaxLength=253
+	Service string `json:"service,omitempty"`
 }
 
 // Port is one port of the cell's address that leads to the app. Ports the
@@ -377,6 +413,10 @@ type AppStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Ports []PortStatus `json:"ports,omitempty"`
+	// Hosts says where each host of access.hosts is served, once it is.
+	// +listType=map
+	// +listMapKey=name
+	Hosts []HostStatus `json:"hosts,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -398,6 +438,13 @@ type PortStatus struct {
 	// Address the port is open on; empty unless Open.
 	Address string `json:"address,omitempty"`
 	Message string `json:"message,omitempty"`
+}
+
+// HostStatus is where a host of the app is reached: https://<host> for an
+// http host, <host>:443 for a tcp host.
+type HostStatus struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
 }
 
 type LastBackup struct {

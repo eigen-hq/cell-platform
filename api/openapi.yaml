@@ -2419,7 +2419,7 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, spec]
+      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, spec]
       properties:
         name: {type: string}
         uid: {type: string, description: "Tells this app from an earlier one of the name."}
@@ -2458,6 +2458,16 @@ components:
                 description: "Open: reachable on address. Internal: reachable only inside the cell (it has no outside address). Waiting: the cell has not opened it yet. Blocked: it cannot open; message says why."
               address: {type: string, description: "The outside address it is open on (with the port of access.ports); only when Open."}
               message: {type: string}
+        hosts:
+          type: array
+          description: "Where each host of access.hosts is served (E-227): https://<host> for an http host, <host>:443 for a tcp host. A host the operator has not served yet is absent."
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, address]
+            properties:
+              name: {type: string}
+              address: {type: string}
         spec: {type: object, additionalProperties: true, description: The app manifest (App spec).}
     InstallRequest:
       type: object

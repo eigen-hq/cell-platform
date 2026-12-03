@@ -233,6 +233,8 @@ export function grants(c: Change): { icon: "lock" | "users" | "globe" | "disk" |
   if (whole ? noGroups : "groups" in access && noGroups) out.push({ icon: "users", text: "Open to everyone in the cell", warn: !install });
   const ports = Array.isArray(access.ports) ? access.ports.map(obj) : [];
   if (ports.length) out.push({ icon: "globe", text: `Opens ${ports.map((p) => `${p.name} ${p.port}/${p.protocol || "TCP"}`).join(", ")} on the cell's address, past the sign-in`, warn: true });
+  const hosts = Array.isArray(access.hosts) ? access.hosts.map(obj) : [];
+  if (hosts.length) out.push({ icon: "globe", text: `Serves ${hosts.map((h) => `${h.subdomain} (${h.kind === "tcp" ? "TLS stream" : "web"})`).join(", ")} besides its own address, past the sign-in`, warn: true });
   const db = obj(needs.database);
   if (db.engine) out.push({ icon: "disk", text: `Keeps a ${db.engine} database${db.size ? ` of ${db.size}` : ""}` });
   const vols = Array.isArray(needs.volumes) ? needs.volumes.map(obj) : [];

@@ -184,8 +184,9 @@ if [[ $changed != *unchanged* ]] || configured "$gw" configmap/backup-gateway; t
 fi
 kubectl -n cell-system rollout status deployment/backup-gateway --timeout=5m >/dev/null
 
+step "Ingress"
+retry apply tls-options.yaml
 if [ "$CELL_INGRESS_IP" != 127.0.0.1 ]; then
-  step "Ingress"
   apply ingress-address.yaml
   ingress_on() { [ "$(kubectl -n kube-system get svc traefik -o jsonpath='{.spec.externalIPs[0]}')" = "$CELL_INGRESS_IP" ]; }
   retry ingress_on
