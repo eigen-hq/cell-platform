@@ -10,6 +10,9 @@
 #   CELL_ACME_SERVER   default: Let's Encrypt production
 #   CELL_INGRESS_IP    the only address the ingress takes 80/443 on (E-53;
 #                      default 127.0.0.1: the local cell, where k3d forwards)
+#   CELL_PUBLIC_IP     where devices reach CELL_INGRESS_IP, when a router in
+#                      front of it forwards (1:1 NAT); apps announce it for
+#                      their own ports (E-214; default CELL_INGRESS_IP)
 #   CELL_STORAGE       local-path (default) | longhorn
 #   CELL_JOIN_SERVER   address more machines join the cell on (optional; without
 #                      it, the cell takes no more machines, as the local one)
@@ -112,6 +115,10 @@ case $CELL_STORAGE in
   *) die "unknown CELL_STORAGE=$CELL_STORAGE" ;;
 esac
 
+# App ports open on the cell's address (E-214); the local cell has none, as
+# k3d forwards only 80 and 443 to it.
+address=
+[ "$CELL_INGRESS_IP" = 127.0.0.1 ] || address=$CELL_INGRESS_IP
 kubectl apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: ConfigMap
@@ -122,6 +129,8 @@ data:
   domain: "$CELL_DOMAIN"
   tls: "$CELL_TLS"
   storage: "$CELL_STORAGE"
+  address: "$address"
+  publicAddress: "${CELL_PUBLIC_IP:-$address}"
 EOF
 
 # The backup target: an S3 bucket from the environment, or any kind from the
@@ -358,6 +367,7 @@ kubectl -n cell-build rollout status deployment/cell-registry --timeout=5m >/dev
 step "Operator"
 kubectl apply --server-side -f "$here/crd/" >/dev/null
 apply operator.yaml
+apply host-ports.yaml
 kubectl -n cell-system rollout status deployment/cell-operator --timeout=5m >/dev/null
 [ -z "$backup_request" ] || request_backup_target
 

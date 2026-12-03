@@ -1,4 +1,4 @@
-// A made-up cell for `npm run mock`: three machines, six apps, agents at
+// A made-up cell for `npm run mock`: three machines, eight apps, agents at
 // work and a change that waits. Typed from the API description, so a change
 // to the API that the fixtures do not follow fails `npm run check`.
 import type { components } from "../src/lib/api/schema";
@@ -69,12 +69,40 @@ export function cell(now: number, domain: string): Cell {
     groups,
     lastBackup: { name: `${name}-nightly-0`, at: at(5 * HOUR) },
     conditions: ready,
+    ports: [],
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
     ...more,
   });
 
+  // Ports besides the web address (E-214), one of each state; forgejo's
+  // ssh port is declared but not yet handled by the operator.
+  const meetSource = { image: { repository: "docker.io/livekit/livekit-server" } };
+  const meetPorts = [
+    { name: "media", description: "Calls from browsers and phones", port: 7882, protocol: "UDP" },
+    { name: "rtc-tcp", description: "Calls where a network blocks UDP", port: 7881, protocol: "TCP" },
+    { name: "turns", description: "TURN over TLS for strict networks", port: 5349, protocol: "TCP" },
+    { name: "whip", description: "Streams from OBS and other encoders", port: 8085, protocol: "TCP", targetPort: 8080, service: "{{ .app.name }}-ingress" },
+  ];
+  const forgejoSource = { helm: { repo: "oci://code.forgejo.org/forgejo-helm", chart: "forgejo", version: "17.3.2" } };
+
   const apps = [
-    app("forgejo", "Forgejo", "15.0.11", { helm: { repo: "oci://code.forgejo.org/forgejo-helm", chart: "forgejo", version: "17.3.2" } }, ["engineering"]),
+    app("forgejo", "Forgejo", "15.0.11", forgejoSource, ["engineering"], {
+      spec: {
+        title: "Forgejo",
+        version: "15.0.11",
+        source: forgejoSource,
+        access: { subdomain: "forgejo", auth: { mode: "oidc" }, ports: [{ name: "ssh", description: "Git over SSH", port: 2222, protocol: "TCP", service: "{{ .app.name }}-ssh" }] },
+      },
+    }),
+    app("meet", "Meet", "1.9.4", meetSource, [], {
+      spec: { title: "Meet", version: "1.9.4", source: meetSource, access: { subdomain: "meet", auth: { mode: "oidc" }, ports: meetPorts } },
+      ports: [
+        { name: "media", state: "Open", address: "203.0.113.7" },
+        { name: "rtc-tcp", state: "Open", address: "203.0.113.7" },
+        { name: "turns", state: "Blocked", message: "the cell's machine listens on port 5349/tcp itself: opened, the app would take its traffic; pick another port" },
+        { name: "whip", state: "Waiting", message: "waiting for service meet-ingress" },
+      ],
+    }),
     app("nextcloud", "Nextcloud", "33.0.2", { helm: { repo: "https://nextcloud.github.io/helm", chart: "nextcloud", version: "9.1.4" } }),
     app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }),
     app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"]),
@@ -127,6 +155,11 @@ export function cell(now: number, domain: string): Cell {
       patch: { source: { helm: { values: { resources: { limits: { memory: "1Gi" }, requests: { memory: "640Mi" } } } } } },
       approval: { required: true, at: null },
       task: "diagnose-nextcloud-x4mq",
+    }),
+    change("meet-ports-4hd2", "meet", "update", "WaitingForApproval", 9 * MIN, {
+      reason: "Opens UDP 5060 (sip), from the console",
+      patch: { access: { ports: [...meetPorts, { name: "sip", description: "Phone calls through a SIP trunk", port: 5060, protocol: "UDP" }] } },
+      approval: { required: true, at: null },
     }),
     change("outline-update-9c1d", "outline", "update", "Running", 6 * MIN, {
       reason: "New release with the fix for shared links.",

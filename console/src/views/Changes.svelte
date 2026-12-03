@@ -92,7 +92,6 @@
   let picked = $state("");
   let shown = $derived(picked ? filtered.filter((c) => new Date(c.createdAt).toDateString() === picked) : filtered);
 
-  let recent = $derived(filtered.filter((c) => Date.now() - new Date(c.createdAt).getTime() < MONTH * 86400_000));
   // The month as stacked bars, one per day, scaled to the busiest day; bottom up: applied, failed, declined, under way.
   const TONES = [
     ["ok", "applied"],
@@ -106,7 +105,9 @@
     for (const c of list) n[ended(c).tone]++;
     return n;
   };
-  let month = $derived(lastDays(recent, (c) => c.createdAt, MONTH).map((d) => ({ ...d, n: tally(d.items) })));
+  let month = $derived(lastDays(filtered, (c) => c.createdAt, MONTH).map((d) => ({ ...d, n: tally(d.items) })));
+  // The totals count the chart's days, so every change counted has its bar.
+  let recent = $derived(month.flatMap((d) => d.items));
   let totals = $derived(tally(recent));
   let peak = $derived(Math.max(1, ...month.map((d) => d.items.length)));
   let hover = $state("");

@@ -13,6 +13,7 @@
   import { audience, authMode, tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import { cores, mb, type Container, type Pod } from "../lib/container";
+  import { askedPorts, portRows, portsChange, portsIn, proto, same, type Port, type PortRow, type Proto } from "../lib/ports";
   import { plural } from "../lib/text";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
@@ -21,6 +22,7 @@
   import EventList from "../lib/ui/EventList.svelte";
   import Icon from "../lib/ui/Icon.svelte";
   import Logo from "../lib/ui/Logo.svelte";
+  import Segmented from "../lib/ui/Segmented.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Spans from "../lib/ui/Spans.svelte";
   import Tile from "../lib/ui/Tile.svelte";
@@ -220,6 +222,65 @@
     asking = true;
     await act(async () => outcome(must(await api.POST("/v0/apps/{name}/restart", { ...path, body: { reason: "restarted from the console" } }))));
     asking = false;
+  }
+
+  // Ports besides the web address (E-214). The drawer edits a draft of the
+  // whole list, proposed as one change: the patch replaces the list, so a
+  // second change made from the same list would drop the first one's ports.
+  const asked = $derived(askedPorts(changes));
+  const rows = $derived(portRows(app, asked));
+  const declared = $derived(portsIn(app.spec) ?? []);
+  const address = $derived(rows.find((r) => r.address)?.address);
+  const blank = () => ({ port: null as number | null, protocol: "UDP" as Proto, name: "", description: "", targetPort: null as number | null, service: "" });
+  let draft = $state<Port[] | null>(null);
+  let adding = $state(blank());
+  const suggested = $derived(adding.port ? `${adding.protocol.toLowerCase()}-${adding.port}` : "");
+  const candidate = $derived.by((): Port | null => {
+    if (!adding.port) return null;
+    const p: Port = { name: adding.name.trim() || suggested, port: adding.port, protocol: adding.protocol };
+    if (adding.description.trim()) p.description = adding.description.trim();
+    if (adding.targetPort && adding.targetPort !== adding.port) p.targetPort = adding.targetPort;
+    if (adding.service.trim()) p.service = adding.service.trim();
+    return p;
+  });
+  const clash = $derived(candidate && draft?.find((d) => d.name === candidate.name || (d.port === candidate.port && proto(d) === proto(candidate))));
+  const drafted = $derived(draft ? portsChange(declared, draft) : "");
+  function editPorts() {
+    note = null;
+    adding = blank();
+    draft = declared.map((p) => ({ ...p }));
+  }
+  function addPort(e: SubmitEvent) {
+    e.preventDefault();
+    if (!candidate || clash || !draft) return;
+    draft = [...draft, candidate];
+    adding = blank();
+  }
+  async function savePorts() {
+    if (asking || !draft || !drafted) return;
+    asking = true;
+    const ports = draft;
+    await act(async () => {
+      const c = must(await api.PATCH("/v0/apps/{name}", { ...path, body: { patch: { access: { ports } }, reason: `${drafted.charAt(0).toUpperCase()}${drafted.slice(1)}, from the console` } }));
+      draft = null;
+      return outcome(c);
+    });
+    asking = false;
+  }
+  const portTone = (r: PortRow) => (r.closing ? "neutral" : r.state === "Open" ? "ok" : r.state === "Blocked" ? "warn" : "neutral");
+  const portWord = (r: PortRow) =>
+    r.closing ? "Closing" : ({ Open: "Open", Internal: "Inside the cell", Waiting: "Opening", Blocked: "Blocked", Asked: "Asked for" } as const)[r.state];
+  const leadsTo = (p: Port) => (p.service ? `to ${p.service}` : "to the app's web service");
+  // The address to hand out, copied in one click.
+  let copied = $state("");
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = text;
+      setTimeout(() => copied === text && (copied = ""), 1600);
+    } catch (e) {
+      note = { text: why(e), bad: true };
+    }
   }
 
   // One container up close, in a panel over the page. The panel keeps the
@@ -423,6 +484,51 @@
   </section>
 {/if}
 
+{#if rows.length || admin}
+  <section class="sec" aria-labelledby="h-ports">
+    <div class="sec-head">
+      <h2 id="h-ports">Ports</h2>
+      <span>{declared.length ? `${plural(declared.length, "port")} besides the web address` : "only the web address"}</span>
+      {#if admin && !app.owner}
+        <span class="end">
+          {#if asked}<span class="muted">A port change is on its way.</span>{:else}<button class="go" onclick={editPorts}>Change ports<Icon name="arrow" size={13} stroke={2.2} /></button>{/if}
+        </span>
+      {/if}
+    </div>
+    {#if rows.length}
+      <ul class="list ports">
+        {#each rows as r (`${r.state}:${r.name}`)}
+          <li class="port {portTone(r)}" class:closing={r.closing}>
+            <span class="plug">
+              <Tag mono>{r.protocol}</Tag><b class="num">{r.port}</b>
+              {#if r.targetPort && r.targetPort !== r.port}<Icon name="arrow" size={12} stroke={2} /><span class="num inner">{r.targetPort}</span>{/if}
+            </span>
+            <span class="txt">{r.name}<small>{r.description || leadsTo(r)}</small></span>
+            <span class="where">
+              {#if r.address && !r.closing}
+                <button class="addr" onclick={() => copy(`${r.address}:${r.port}`)} aria-label="Copy {r.address}:{r.port}">
+                  {r.address}:{r.port}<Icon name={copied === `${r.address}:${r.port}` ? "check" : "copy"} size={12} stroke={2} />
+                </button>
+              {/if}
+              <Tag tone={portTone(r)}>{portWord(r)}</Tag>
+            </span>
+            {#if !r.closing && (r.state === "Blocked" || r.state === "Internal" || (r.state === "Waiting" && r.message))}
+              <p class="why">{r.message || "An admin sees why."}</p>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+      {#if rows.some((r) => r.state === "Open")}
+        <p class="quiet-note tip">A firewall your provider runs in front of the machine must let open ports through as well.</p>
+      {/if}
+    {:else if app.owner}
+      <p class="empty plain">A personal app opens no ports: only its owner reaches it, through the cell's login. Make it a company app to open one.</p>
+    {:else}
+      <p class="empty plain">{title} is reached on its web address only. Calls, games, mail or devices that speak past the web need a port of their own.</p>
+    {/if}
+  </section>
+{/if}
+
 <div class="main" class:solo={!admin}>
   {#if admin}
     <div class="col">
@@ -584,6 +690,60 @@
   </Drawer>
 {/if}
 
+{#if admin && draft}
+  <Drawer title="Ports of {title}" subtitle="Each port opens on the cell's address{address ? ` ${address}` : ''} and leads into the app. The new list is a change: it applies once someone approves it." onclose={() => (draft = null)}>
+    <div class="form">
+      {#if draft.length}
+        <ul class="list drafted">
+          {#each draft as p (p.name)}
+            <li class="line">
+              <span class="plug"><Tag mono>{proto(p)}</Tag><b class="num">{p.port}</b></span>
+              <span class="txt">{p.name}<small>{p.description || leadsTo(p)}</small></span>
+              {#if !declared.some((d) => same(d, p))}<Tag>New</Tag>{/if}
+              <button class="x" aria-label="Close port {p.name}" onclick={() => (draft = draft!.filter((d) => d !== p))}><Icon name="x" size={14} stroke={2} /></button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="hint">No port besides the web address.</p>
+      {/if}
+
+      <form class="add" onsubmit={addPort}>
+        <h3>Add a port</h3>
+        <div class="pair">
+          <label class="field">Port <input class="mono" type="number" min="1" max="65535" required bind:value={adding.port} placeholder="7882" /></label>
+          <span class="field">Protocol <Segmented label="Protocol" bind:value={adding.protocol} options={[["UDP", "UDP"], ["TCP", "TCP"]]} /></span>
+        </div>
+        <label class="field">Name <input class="mono" bind:value={adding.name} placeholder={suggested || "media"} pattern={"[a-z]([a-z0-9\\-]{0,13}[a-z0-9])?"} maxlength="15" autocomplete="off" spellcheck="false" /></label>
+        <label class="field">What it is for <input bind:value={adding.description} maxlength="200" placeholder="Calls from browsers and phones" autocomplete="off" /></label>
+        <details>
+          <summary>The app listens on another port or service</summary>
+          <div class="pair">
+            <label class="field">Port in the app <input class="mono" type="number" min="1" max="65535" bind:value={adding.targetPort} placeholder={adding.port ? String(adding.port) : "same"} /></label>
+            <label class="field">Service <input class="mono" bind:value={adding.service} placeholder="the web service" autocomplete="off" spellcheck="false" /></label>
+          </div>
+          <p class="hint">For an app of several services, such as a chart: the service whose pods take the port. It may read {"{{ .app.name }}"}.</p>
+        </details>
+        {#if candidate}
+          <p class="route" aria-live="polite">
+            <span>{address ?? "cell address"}<b>:{candidate.port}</b>/{proto(candidate).toLowerCase()}</span>
+            <Icon name="arrow" size={13} stroke={2} />
+            <span>{candidate.service ?? title}<b>:{candidate.targetPort ?? candidate.port}</b></span>
+          </p>
+        {/if}
+        {#if clash}<p class="fail" role="alert">The list has {clash.name === candidate?.name ? `a port named ${clash.name}` : `${proto(clash)} ${clash.port}`} already.</p>{/if}
+        <Button type="submit" kind="outline" disabled={!candidate || !!clash}><Icon name="plus" size={14} stroke={2} />Add to the list</Button>
+      </form>
+
+      {#if drafted}<p class="hint">This {drafted}. A firewall your provider runs in front of the machine must let new ports through as well.</p>{/if}
+      {#if note?.bad}<p class="fail" role="alert">{note.text}</p>{/if}
+      <div class="actions">
+        <Button onclick={savePorts} disabled={!drafted || asking}>Propose</Button>
+        <Button kind="plain" onclick={() => (draft = null)}>Cancel</Button>
+      </div>
+    </div>
+  </Drawer>
+{/if}
 
 <style>
   .crumb {
@@ -939,6 +1099,167 @@
     flex-wrap: wrap;
     gap: 6px;
     margin: 0;
+  }
+  /* A port: its number on the cell's address, where it leads, how it stands. */
+  .port {
+    display: grid;
+    grid-template-columns: minmax(150px, auto) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 6px 18px;
+    padding: 12px 18px 12px 15px;
+    border-left: 3px solid transparent;
+  }
+  .port.ok {
+    border-left-color: var(--color-ok);
+  }
+  .port.warn {
+    border-left-color: var(--color-warn-edge);
+    background: color-mix(in srgb, var(--color-warn-bg) 45%, transparent);
+  }
+  .plug {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-muted);
+  }
+  .num {
+    font-family: var(--font-mono);
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-ink);
+  }
+  .num.inner {
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--color-text);
+  }
+  .closing .num {
+    color: var(--color-muted);
+    text-decoration: line-through;
+  }
+  .where {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    justify-self: end;
+  }
+  .addr {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 10px;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-chip);
+    background: var(--color-surface);
+    color: var(--color-ink);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    cursor: copy;
+  }
+  .addr:hover {
+    border-color: var(--color-line-strong);
+  }
+  .why {
+    grid-column: 2 / -1;
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--color-muted);
+  }
+  .why::first-letter {
+    text-transform: uppercase;
+  }
+  .warn .why {
+    color: var(--color-warn-text);
+  }
+  .muted {
+    color: var(--color-muted);
+  }
+  .x {
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: none;
+    color: var(--color-muted);
+  }
+  .x:hover {
+    background: var(--color-hover);
+    color: var(--color-ink);
+  }
+  .drafted,
+  .add {
+    justify-self: stretch;
+  }
+  .add {
+    display: grid;
+    gap: 12px;
+    padding: 16px 18px;
+    border: 1px dashed var(--color-line-strong);
+    border-radius: var(--radius-panel);
+  }
+  .add h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .add > :global(.btn) {
+    justify-self: start;
+  }
+  .pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 12px;
+  }
+  summary {
+    font-size: 13px;
+    color: var(--color-text);
+    cursor: pointer;
+  }
+  details[open] summary {
+    margin-bottom: 12px;
+  }
+  details .hint {
+    margin-top: 10px;
+  }
+  .route {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: var(--radius-control);
+    background: var(--color-surface-2);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .route b {
+    font-weight: 600;
+    color: var(--color-ink);
+  }
+  @media (max-width: 640px) {
+    .port {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .port .txt {
+      grid-row: 2;
+      grid-column: 1 / -1;
+    }
+    .port .where {
+      grid-row: 3;
+      grid-column: 1 / -1;
+      justify-self: start;
+    }
+    .why {
+      grid-column: 1 / -1;
+    }
   }
   .hint {
     margin: 0;

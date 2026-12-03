@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -20,6 +21,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // loadNamed creates the objects of a manifest in base/ with the given names:
@@ -71,9 +73,10 @@ func loadNamed(t *testing.T, k client.Client, file string, names ...string) {
 	}
 }
 
-// The policies on join keys (E-64): the API creates only join keys that
-// expire within an hour, the operator deletes only join keys.
-func TestJoinKeyPolicies(t *testing.T) {
+// apiServer starts a test API server; as is a client of a service account
+// in cell-system.
+func apiServer(t *testing.T) (admin client.Client, as func(sa string) client.Client) {
+	t.Helper()
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./deploy runs this)")
 	}
@@ -83,11 +86,11 @@ func TestJoinKeyPolicies(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = env.Stop() })
-	admin, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	admin, err = client.New(cfg, client.Options{Scheme: scheme.Scheme})
 	if err != nil {
 		t.Fatal(err)
 	}
-	as := func(sa string) client.Client {
+	return admin, func(sa string) client.Client {
 		c := rest.CopyConfig(cfg)
 		c.Impersonate = rest.ImpersonationConfig{UserName: "system:serviceaccount:cell-system:" + sa,
 			Groups: []string{"system:serviceaccounts", "system:authenticated"}}
@@ -97,6 +100,103 @@ func TestJoinKeyPolicies(t *testing.T) {
 		}
 		return k
 	}
+}
+
+// The API creates and changes in cell-system only the Secrets it names,
+// among them the mail passwords to revoke (E-215).
+func TestAPISecretPolicy(t *testing.T) {
+	admin, as := apiServer(t)
+	ctx := context.Background()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cell-system"}}); err != nil {
+		t.Fatal(err)
+	}
+	loadNamed(t, admin, "api.yaml", "cell-api-backup-target", "cell-api-models")
+	api := as("cell-api")
+	secret := func(name string) *corev1.Secret {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "cell-system"}, Type: corev1.SecretTypeOpaque,
+			Data: map[string][]byte{cell.MailRevokeNames: []byte(`["bob"]`)}}
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for err := api.Create(ctx, secret("cell-mail-other"), client.DryRunAll); err == nil || !strings.Contains(err.Error(), "cell-api-backup-target"); err = api.Create(ctx, secret("cell-mail-other"), client.DryRunAll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the API creates another secret in cell-system: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	revoke := secret("cell-mail-revoke")
+	if err := api.Create(ctx, revoke); err != nil {
+		t.Fatalf("the API creates the mail passwords to revoke: %v", err)
+	}
+	revoke.Data = nil
+	if err := api.Update(ctx, revoke); err != nil {
+		t.Errorf("the API empties the mail passwords to revoke: %v", err)
+	}
+	other := secret("cell-mail-admin")
+	if err := admin.Create(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	other.Data = nil
+	if err := api.Update(ctx, other); err == nil {
+		t.Error("the API changes the mail server's admin")
+	}
+}
+
+// The own mail server's gate reads the mail passwords to revoke and no
+// other Secret, and changes nothing (E-215). A Secret that is gone is
+// NotFound, not forbidden: only that opens the server.
+func TestMailGatePolicy(t *testing.T) {
+	admin, as := apiServer(t)
+	ctx := context.Background()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "cell-system"}}); err != nil {
+		t.Fatal(err)
+	}
+	loadNamed(t, admin, "mail.yaml", "mail-gate")
+	revoke := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: cell.MailRevoke, Namespace: "cell-system"},
+		Data: map[string][]byte{cell.MailRevokeNames: []byte(`["bob"]`)}}
+	other := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "cell-mail-admin", Namespace: "cell-system"},
+		Data: map[string][]byte{"password": []byte("x")}}
+	for _, s := range []client.Object{revoke, other} {
+		if err := admin.Create(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mail := as("mail")
+	read := func(name string) (*corev1.Secret, error) {
+		var s corev1.Secret
+		return &s, mail.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: name}, &s)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for _, err := read(cell.MailRevoke); err != nil; _, err = read(cell.MailRevoke) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the gate does not read the mail passwords to revoke: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if closed, err := cell.MailClosed(read(cell.MailRevoke)); !closed || err != nil {
+		t.Errorf("held names: closed %v, %v", closed, err)
+	}
+	if _, err := read("cell-mail-admin"); !apierrors.IsForbidden(err) {
+		t.Errorf("the gate reads the mail server's admin: %v", err)
+	}
+	if err := mail.List(ctx, &corev1.SecretList{}, client.InNamespace("cell-system")); !apierrors.IsForbidden(err) {
+		t.Errorf("the gate lists Secrets: %v", err)
+	}
+	revoke.Data = nil
+	if err := mail.Update(ctx, revoke); !apierrors.IsForbidden(err) {
+		t.Errorf("the gate empties the mail passwords to revoke: %v", err)
+	}
+	if err := admin.Delete(ctx, revoke); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := cell.MailClosed(read(cell.MailRevoke)); closed || err != nil {
+		t.Errorf("no Secret: closed %v, %v", closed, err)
+	}
+}
+
+// The policies on join keys (E-64): the API creates only join keys that
+// expire within an hour, the operator deletes only join keys.
+func TestJoinKeyPolicies(t *testing.T) {
+	admin, as := apiServer(t)
 	loadNamed(t, admin, "api.yaml", "cell-api-join-keys")
 	loadNamed(t, admin, "operator.yaml", "cell-operator-join-keys")
 	api, operator := as("cell-api"), as("cell-operator")
@@ -287,5 +387,87 @@ func TestChangeAndDeployPolicies(t *testing.T) {
 	d.Status.Stage = cellv1.DeployReading
 	if err := operator.Status().Update(ctx, d); err != nil {
 		t.Errorf("the operator writes a deploy's status: %v", err)
+	}
+
+	// The API only checks an app's change (a dry run); the operator
+	// applies it after approval.
+	loadNamed(t, admin, "api.yaml", "cell-api-dry-run")
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}, Spec: cellv1.AppSpec{Version: "1",
+		Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "example/notes"}},
+		Access: cellv1.Access{Subdomain: "notes", Port: 80, Auth: cellv1.Auth{Mode: "none"}}}}
+	if err := admin.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	// bump reads the app and changes its version, as the API would.
+	bump := func(opts ...client.UpdateOption) error {
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+			return err
+		}
+		app.Spec.Version += "1"
+		return api.Update(ctx, app, opts...)
+	}
+	deadline = time.Now().Add(30 * time.Second)
+	for err := bump(); err == nil || !strings.Contains(err.Error(), "cell-api-dry-run"); err = bump() {
+		if time.Now().After(deadline) {
+			t.Fatalf("the API changes an app past approval: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := bump(client.DryRunAll); err != nil {
+		t.Errorf("the API checks an app's change: %v", err)
+	}
+}
+
+// Only the operator gives a Service in an app's namespace an outside
+// address (E-214): an app's own chart could take any port of the machine.
+func TestExternalIPPolicy(t *testing.T) {
+	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
+		t.Skip("KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./deploy runs this)")
+	}
+	env := &envtest.Environment{}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = env.Stop() })
+	admin, err := client.New(cfg, client.Options{Scheme: scheme.Scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	as := func(user string) client.Client {
+		c := rest.CopyConfig(cfg)
+		c.Impersonate = rest.ImpersonationConfig{UserName: user, Groups: []string{"system:masters"}}
+		k, err := client.New(c, client.Options{Scheme: scheme.Scheme})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	loadNamed(t, admin, "operator.yaml", "cell-external-ips")
+	ctx := context.Background()
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-x"}}); err != nil {
+		t.Fatal(err)
+	}
+	svc := func(ns string) *corev1.Service {
+		return &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "ssh", Namespace: ns}, Spec: corev1.ServiceSpec{
+			ExternalIPs: []string{"10.0.0.5"}, Ports: []corev1.ServicePort{{Port: 22}}}}
+	}
+	chart := as("system:serviceaccount:app-x:helm-deployer")
+	deadline := time.Now().Add(30 * time.Second)
+	for err := chart.Create(ctx, svc("app-x"), client.DryRunAll); err == nil || !strings.Contains(err.Error(), "cell-external-ips"); err = chart.Create(ctx, svc("app-x"), client.DryRunAll) {
+		if time.Now().After(deadline) {
+			t.Fatalf("an app's chart takes a port of the machine: %v", err)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := as("system:serviceaccount:cell-system:cell-operator").Create(ctx, svc("app-x"), client.DryRunAll); err != nil {
+		t.Errorf("the operator opens a port: %v", err)
+	}
+	if err := chart.Create(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "app-x"},
+		Spec: corev1.ServiceSpec{Ports: []corev1.ServicePort{{Port: 80}}}}, client.DryRunAll); err != nil {
+		t.Errorf("an app's chart makes a plain service: %v", err)
+	}
+	if err := chart.Create(ctx, svc("kube-system"), client.DryRunAll); err != nil {
+		t.Errorf("the cell's own services outside the apps: %v", err)
 	}
 }

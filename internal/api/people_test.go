@@ -23,7 +23,17 @@ func (f *fakeIdentity) fakePerson(username string) (authentik.User, error) {
 	if !ok {
 		return u, fmt.Errorf("user %q: %w", username, authentik.ErrNotFound)
 	}
+	if u.Superuser {
+		return authentik.User{}, fmt.Errorf("user %q: %w", username, authentik.ErrSuperuser)
+	}
 	return u, nil
+}
+
+func (f *fakeIdentity) CheckPerson(_ context.Context, username string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, err := f.fakePerson(username)
+	return err
 }
 
 func (f *fakeIdentity) UpdateUser(_ context.Context, username string, name, email *string) (authentik.User, error) {

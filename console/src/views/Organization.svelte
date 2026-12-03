@@ -94,6 +94,34 @@
       mailFailed = e instanceof Error ? e.message : String(e);
     }
   }
+  // Whose mail passwords wait to be revoked (E-215), apart from the mail
+  // settings. One read at a time, so a slow one still lands; a refresh asked
+  // for meanwhile runs right after it.
+  let waiting = $state<string[]>([]);
+  let waitingFailed = $state("");
+  let reading = false;
+  let readAgain = false;
+  async function loadWaiting() {
+    if (reading) {
+      readAgain = true;
+      return;
+    }
+    reading = true;
+    try {
+      waiting = must(await api.GET("/v0/mail/revoking")).revoking;
+      waitingFailed = "";
+    } catch (e) {
+      waitingFailed = msg(e);
+    } finally {
+      reading = false;
+      if (readAgain) {
+        readAgain = false;
+        loadWaiting();
+      }
+    }
+  }
+  // A lock, reset or removal whose mail passwords wait for a mail server that is gone.
+  const mailLater = (waits?: boolean) => (waits ? " Their mail passwords are not revoked yet: no mail server runs, and the platform revokes them once one answers." : "");
   let modelsFailed = $state("");
   async function loadModels() {
     try {
@@ -160,6 +188,7 @@
     load();
     if (admin) {
       loadMail();
+      loadWaiting();
       loadModels();
       loadUsage();
       loadBudget();
@@ -167,6 +196,7 @@
     const t = setInterval(() => {
       load();
       if (admin) {
+        loadWaiting();
         loadUsage();
         loadBudget();
         // The open model shows when it runs.
@@ -351,8 +381,8 @@
     const path = { params: { path: { name: u.username } } };
     try {
       if (what === "lock") {
-        must(await api.POST("/v0/users/{name}/lock", path));
-        personNote = { text: `${who} is locked: no sign-in, and their sessions, app passwords and open invite ended.` };
+        const locked = must(await api.POST("/v0/users/{name}/lock", path));
+        personNote = { text: `${who} is locked: no sign-in, and their sessions, app passwords and open invite ended.${mailLater(locked.mailRevoking)}` };
       } else if (what === "unlock") {
         must(await api.POST("/v0/users/{name}/unlock", path));
         personNote = { text: `${who} can sign in again. Their old app passwords stay revoked.` };
@@ -361,14 +391,19 @@
         personNote = { text: `${who} is signed out of the cell. Apps keep their own sessions until those run out.` };
       } else {
         // The password ended with the devices: a reset link is the way back.
-        const n = must(await api.DELETE("/v0/users/{name}/authenticators", path)).removed;
-        const done = `${plural(n, "second-factor device")} of ${who} removed, the password, app passwords and sessions ended`;
-        if (!n) personNote = { text: `${who} had no second factor; nothing changed.` };
-        else if (!u.active) personNote = { text: `${done}. Unlock ${who}, then send a reset link.` };
-        else await issueInvite(u, `${done}. `);
+        const reset = must(await api.DELETE("/v0/users/{name}/authenticators", path));
+        const n = reset.removed;
+        const done = `${plural(n, "second-factor device")} of ${who} removed, the password, app passwords and sessions ended.${mailLater(reset.mailRevoking)}`;
+        if (!n) personNote = { text: reset.mailRevoking ? `${who} had no second factor.${mailLater(true)}` : `${who} had no second factor; nothing changed.` };
+        else if (!u.active) personNote = { text: `${done} Unlock ${who}, then send a reset link.` };
+        else await issueInvite(u, `${done} `);
       }
+      // Whose mail passwords wait, without waiting for the people list.
+      if (admin) loadWaiting();
       await load();
     } catch (err) {
+      // A failed lock or reset may also leave a name waiting.
+      if (admin) loadWaiting();
       tokenError = `${u.username}: ${msg(err)}`;
     } finally {
       minting = false;
@@ -389,12 +424,15 @@
     personNote = null;
     about = u.username;
     try {
-      must(await api.DELETE("/v0/users/{name}", { params: { path: { name: u.username } } }));
+      const gone = must(await api.DELETE("/v0/users/{name}", { params: { path: { name: u.username } } }));
       removing = null;
       about = null;
-      personNote = { text: `${u.name || u.username} is removed: their account, sessions and app passwords are gone.${hasBox(u.username) ? " Their mailbox and its mail stay under Mailboxes until you remove them." : ""}` };
+      personNote = { text: `${u.name || u.username} is removed: their account, sessions and app passwords are gone.${hasBox(u.username) ? " Their mailbox and its mail stay under Mailboxes until you remove them." : ""}${mailLater(gone?.mailRevoking)}` };
+      if (admin) loadWaiting();
       await load();
     } catch (err) {
+      // A failed removal may also leave a name waiting.
+      if (admin) loadWaiting();
       removing = null;
       tokenError = `${u.username}: ${msg(err)}`;
     } finally {
@@ -925,6 +963,8 @@
     </div>
     {#if mailNote && !editingMail}<p class="note" class:fail={mailNote.bad} role="status">{mailNote.text}</p>{/if}
     {#if mailFailed}<p class="fail" role="alert">{mailFailed}</p>{/if}
+    {#if waiting.length}<p class="fail" role="alert">The mail passwords of {waiting.join(", ")} are not revoked yet. The platform tries again every 30 seconds.</p>{/if}
+    {#if waitingFailed}<p class="fail" role="alert">{waitingFailed}</p>{/if}
     <div class="panel">
       {#if mail?.own}
         <p class="line"><Tile icon="mail" tone="ok" size={28} /><span><Tag mono>{mail.from}</Tag> from the cell's own mail server, straight to each receiver. Admins with a mail address hear when an app needs attention.</span></p>

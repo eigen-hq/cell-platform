@@ -11,7 +11,8 @@
 # (default: the source address of the default route); CELL_NODE_IP the
 # address other machines join on, in the network the machines share
 # (default: CELL_INGRESS_IP; with a private network, its address there,
-# E-57). All other settings as in bootstrap.sh and node.sh.
+# E-57). CELL_PUBLIC_IP (bootstrap.sh): a router's address that forwards
+# the apps' ports here. All other settings as in bootstrap.sh and node.sh.
 #
 # It builds the platform image here from the release (E-42, no registry).
 # OPERATOR_IMAGE with OPERATOR_IMAGE_TAR (an image archive, docker save)
@@ -29,7 +30,7 @@ source "$here/lib.sh"
 # One run at a time: a second one would change the cell under the first.
 hold_lock /run/cell-install.lock || die "another installation is running: follow it with sudo tail -f /var/log/cell-install.log, or stop it with sudo pkill -f 'deploy/(install|bootstrap).sh' and run again"
 settings=/etc/cell/install.env
-saved=(CELL_DOMAIN CELL_TLS CELL_ACME_EMAIL CELL_ACME_SERVER CELL_STORAGE CELL_NODE_IP CELL_INGRESS_IP)
+saved=(CELL_DOMAIN CELL_TLS CELL_ACME_EMAIL CELL_ACME_SERVER CELL_STORAGE CELL_NODE_IP CELL_INGRESS_IP CELL_PUBLIC_IP)
 if [ -f "$settings" ]; then
   # Saved settings fill in what this run does not set.
   while IFS='=' read -r key value; do
@@ -98,8 +99,10 @@ if [ "$CELL_TLS" = acme ] && [ -n "$CELL_DOMAIN" ]; then
   # fine behind a router that forwards the ports.
   got=$(getent ahostsv4 "dns-check.$CELL_DOMAIN" | awk 'NR == 1 {print $1}') || true
   [ -n "$got" ] || die "*.$CELL_DOMAIN has no DNS record. Add the record *.$CELL_DOMAIN A $CELL_INGRESS_IP at your DNS provider, wait a few minutes and run again."
-  [ "$got" = "$CELL_INGRESS_IP" ] ||
-    note "points to $got, not $CELL_INGRESS_IP: fine only if $got forwards ports 80 and 443 here"
+  # A proxy (Cloudflare) passes only the web ports: only a router that
+  # forwards the apps' ports too may be the address apps announce (E-214).
+  [ "$got" = "$CELL_INGRESS_IP" ] || [ "$got" = "${CELL_PUBLIC_IP:-}" ] ||
+    note "points to $got, not $CELL_INGRESS_IP: fine only if $got forwards ports 80 and 443 here. Is it a router that forwards the apps' ports too? Run again with CELL_PUBLIC_IP=$got"
 fi
 
 build=1
@@ -225,10 +228,6 @@ fi
 show_once /etc/cell/backup-shown "Backup key" cell-system backup-target password \
   "Shown only now. Keep it outside the cell: a restore into a new cell needs it." ||
   die "could not read the backup key (Secret cell-system/backup-target)"
-# The machine's watchdog (node.sh) only with a release that passed all its
-# checks: under the release an update goes back to, nobody mails what it did
-# (E-212).
-systemctl enable --now -q cell-watchdog.timer
 # The machines that joined get this update's node.sh, one after the other
 # (E-213); the same script as the join command's (deploy/deploy.go). Only
 # now, once the release passed all its checks: an update that goes back to
@@ -255,12 +254,18 @@ if [ "$run" != yes ]; then
     { NODE_SCRIPT_RUN=no; note "a machine is not ready: the machines get node.sh with the next update"; }
 fi
 apply node-update.yaml
-# The scripts the DaemonSet's revisions name stay: pods that wait for
-# their turn start with them.
-revisions=$(kubectl -n cell-system get controllerrevisions -l app.kubernetes.io/name=cell-node -o yaml)
-kubectl -n cell-system get configmap -o name | sed 's,^configmap/,,' |
+# From here on the machines take this release: nothing may fail the update
+# and send the server back. The scripts the DaemonSet's revisions name
+# stay: pods that wait for their turn start with them.
+{ revisions=$(kubectl -n cell-system get controllerrevisions -l app.kubernetes.io/name=cell-node -o yaml) &&
+  kubectl -n cell-system get configmap -o name | sed 's,^configmap/,,' |
   awk 'NR == FNR { used[$0]; next } /^cell-node-/ && !($0 in used)' \
     <(echo "cell-node-$NODE_SCRIPT_CHECKSUM"; grep -o 'cell-node-[0-9a-f]\{64\}' <<<"$revisions") - |
-  xargs -r kubectl -n cell-system delete configmap >/dev/null
+    xargs -r kubectl -n cell-system delete configmap >/dev/null; } ||
+  note "could not remove the scripts of earlier releases: the next update tries again"
+# The machine's watchdog (node.sh) only with a release that passed all its
+# checks: under the release an update goes back to, nobody mails what it did
+# (E-212).
+systemctl enable --now -q cell-watchdog.timer || note "could not turn on the watchdog: the next update tries again"
 step_end
 ui '\n'

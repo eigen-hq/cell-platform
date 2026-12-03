@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -31,7 +34,8 @@ type Mailboxes interface {
 	Remove(ctx context.Context, name string) error
 	AddPassword(ctx context.Context, name, description string) (stalwart.Password, string, error)
 	RemovePassword(ctx context.Context, name, id string) error
-	RevokePasswords(ctx context.Context, name string) error
+	// RevokePasswords returns the names it could not revoke, with their errors.
+	RevokePasswords(ctx context.Context, names ...string) map[string]error
 }
 
 // Ports mail clients use; deploy/base/mail.yaml opens them.
@@ -247,6 +251,14 @@ func (s *Server) createMailPassword(w http.ResponseWriter, r *http.Request, _ *C
 	if err != nil {
 		return err
 	}
+	// The next pass revokes every password of a held name, a new one too.
+	_, held, err := s.heldMail(r.Context())
+	if err != nil {
+		return errorf(http.StatusBadGateway, "whose mail passwords wait to be revoked is unknown: %v", err)
+	}
+	if slices.Contains(held, name) {
+		return errorf(http.StatusConflict, "the mail passwords of %s wait to be revoked; try again once the mail server has revoked them", name)
+	}
 	list, err := mb.List(r.Context())
 	if err != nil {
 		return mailboxError(err)
@@ -285,13 +297,160 @@ func (s *Server) removeMailPassword(w http.ResponseWriter, r *http.Request, _ *C
 }
 
 // revokeMail takes a person's mail passwords away when they are locked,
-// removed or start over with their second factor; the mail stays.
-func (s *Server) revokeMail(ctx context.Context, name, done string) error {
+// removed or start over with their second factor; the mail stays. The
+// caller held the name first (holdMail), so from before the change the
+// mail server starts in recovery mode, closed to mail apps (cmd/mailgate),
+// and DrainMail revokes the passwords later if this does not, also after the
+// API ended halfway (E-215). A revocation that works lets go of the name. A
+// mail server that does not answer is enough only with no pod of it left; a
+// running one still takes the passwords, so the answer is 502. True: the
+// passwords wait for a mail server that is gone, and the caller says so. A
+// client that goes away does not stop it.
+func (s *Server) revokeMail(ctx context.Context, name, done string) (bool, error) {
+	if s.Mailboxes == nil {
+		return false, nil
+	}
+	rctx, cancel := detached(ctx)
+	err := s.Mailboxes.RevokePasswords(rctx, name)[name]
+	cancel()
+	// What follows gets a time of its own: a mail server that used up the
+	// first must not stop it.
+	ctx, cancel = detached(ctx)
+	defer cancel()
+	if err == nil {
+		if uerr := s.unholdMail(ctx, name); uerr != nil {
+			// The name stays held until DrainMail lets go of it.
+			s.log().Error("let go of mail passwords that are revoked", "name", name, "error", uerr)
+		}
+		return false, nil
+	}
+	var pods corev1.PodList
+	if perr := s.Kube.List(ctx, &pods, client.InNamespace(cell.SystemNamespace), client.MatchingLabels{"app.kubernetes.io/name": cell.OwnMailApp}); perr != nil {
+		return false, errorf(http.StatusBadGateway, "%s; the platform revokes the mail passwords once the mail server answers, but could not check that no mail server runs: %v; %v", done, err, perr)
+	}
+	for _, p := range pods.Items {
+		if p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed {
+			return false, errorf(http.StatusBadGateway, "%s; the mail server runs but does not answer, so the mail passwords still work until it does; the platform keeps trying: %v", done, err)
+		}
+	}
+	return true, nil
+}
+
+// detached keeps a change to a person and their mail passwords going when
+// the client goes away halfway, for at most detachFor per step.
+func detached(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), detachFor)
+}
+
+// detachFor is a variable for the tests.
+var detachFor = time.Minute
+
+// holdMail adds a name to Secret cell.MailRevoke before the person changes:
+// from then on the mail server starts closed to mail apps, and DrainMail
+// revokes the passwords if revokeMail does not get to it. A failed hold
+// changes nothing, so the caller stops; a write it cannot confirm may still
+// have arrived, and then the next pass revokes the passwords.
+func (s *Server) holdMail(ctx context.Context, name string) error {
 	if s.Mailboxes == nil {
 		return nil
 	}
-	if err := s.Mailboxes.RevokePasswords(ctx, name); err != nil {
-		return errorf(http.StatusBadGateway, "%s; the mail passwords are still valid, try again: %v", done, err)
+	sec, names, err := s.heldMail(ctx)
+	if err != nil {
+		return errorf(http.StatusBadGateway, "nothing is changed: the platform could not note that the mail passwords of %s are to be revoked: %v", name, err)
+	}
+	if slices.Contains(names, name) {
+		return nil
+	}
+	if err := s.writeHeld(ctx, sec, append(names, name)); err != nil {
+		return errorf(http.StatusBadGateway, "%s is not changed, but their mail passwords may still be revoked: the platform could not confirm its note that they are to be revoked (%v). Check them and try again.", name, err)
 	}
 	return nil
 }
+
+// unholdMail takes a name out of Secret cell.MailRevoke.
+func (s *Server) unholdMail(ctx context.Context, name string) error {
+	sec, names, err := s.heldMail(ctx)
+	if err != nil {
+		return err
+	}
+	left := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == name })
+	if len(left) == len(names) {
+		return nil
+	}
+	return s.writeHeld(ctx, sec, left)
+}
+
+// heldMail is Secret cell.MailRevoke, new if there is none, and its names.
+func (s *Server) heldMail(ctx context.Context) (*corev1.Secret, []string, error) {
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MailRevoke}, Type: corev1.SecretTypeOpaque}
+	err := s.Kube.Get(ctx, client.ObjectKeyFromObject(sec), sec)
+	if apierrors.IsNotFound(err) {
+		return sec, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	names, err := cell.MailRevokeHeld(sec)
+	return sec, names, err
+}
+
+// writeHeld writes the names into Secret sec, as heldMail read it.
+func (s *Server) writeHeld(ctx context.Context, sec *corev1.Secret, names []string) error {
+	sec.Data = nil
+	if len(names) > 0 {
+		slices.Sort(names)
+		raw, err := json.Marshal(names)
+		if err != nil {
+			return err
+		}
+		sec.Data = map[string][]byte{cell.MailRevokeNames: raw}
+	}
+	if sec.ResourceVersion == "" {
+		return s.Kube.Create(ctx, sec)
+	}
+	// Update, not patch: a name added by another API meanwhile is a conflict.
+	return s.Kube.Update(ctx, sec)
+}
+
+// DrainMail revokes the mail passwords Secret cell.MailRevoke holds and
+// lets go of each name whose revocation worked: the mail server leaves
+// recovery mode at its next start with none held, which its liveness probe
+// brings. One call revokes all names (stalwart.Client.RevokePasswords:
+// one account list, a few at a time); a name that fails or does not answer
+// stays held, and the others are let go. It holds the mail lock for at
+// most twice drainFor: one for reading and revoking, one for writing; what
+// it could not confirm in time stays held.
+func (s *Server) DrainMail(ctx context.Context) error {
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	rctx, cancel := context.WithTimeout(ctx, drainFor)
+	defer cancel()
+	sec, names, err := s.heldMail(rctx)
+	if err != nil || len(sec.Data) == 0 {
+		return err
+	}
+	failed := s.Mailboxes.RevokePasswords(rctx, names...)
+	left := slices.Sorted(maps.Keys(failed))
+	var errs []error
+	for _, name := range left {
+		errs = append(errs, failed[name])
+	}
+	if len(left) < len(names) || len(names) == 0 {
+		wctx, cancel := context.WithTimeout(ctx, drainFor)
+		defer cancel()
+		if err := s.writeHeld(wctx, sec, left); err != nil {
+			return errors.Join(append(errs, err)...)
+		}
+	}
+	if len(left) > 0 {
+		return fmt.Errorf("the mail passwords of %s wait to be revoked: %w", strings.Join(left, ", "), errors.Join(errs...))
+	}
+	return nil
+}
+
+// drainFor is a variable for the tests.
+var drainFor = 30 * time.Second
+
+// heldFor is how long GET /v0/mail/revoking waits for the list; a variable
+// for the tests.
+var heldFor = 5 * time.Second

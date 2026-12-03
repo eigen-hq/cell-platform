@@ -76,7 +76,9 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Mail for apps: an SMTP login of the app's own with the sender bound to the app, never the cell's credential or an open relay | decided (E-113), open | System mail |
 | Further databases for apps (MariaDB, MySQL) | open | |
 | Object storage for apps (S3, a bucket of their own) | open | |
-| Ports other than HTTP (SMTP, SSH for a Git server, game or VoIP ports) | open | Reachability per app |
+| Port ranges for apps (WebRTC media over many ports): a TURN relay of the cell that apps declare (`needs.turn`, like `needs.cache`) instead of opening ranges; it also replaces an app's own TURN on UDP 3478, which the mesh holds | open | |
+| Outbound ports other than HTTP for apps: an app reaches the internet only on TCP 80 and 443 today (`appEgress`); declared outbound ports (SMTP 587, IMAP 993, STUN over UDP), approved by a person | open | |
+| A second host per app: Eigen Office's calls want a name of their own (`call.<domain>`) next to the app's, with its certificate for TURN over TLS | open | |
 | Grow a volume or database of an app; a rollback cannot shrink one, so growing is a one-way change a person approves | open | Approval policy |
 | Probes per container from the manifest (start, ready, live) for apps that answer slowly or not on HTTP | open | |
 | The packer reads Helm charts too, not only Compose files | open | O-15 |
@@ -278,7 +280,7 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 - Hardware load per machine and app
 - Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves
-- Fencing (E-212): on a cell with two or more machines, once the watchdog confirmed a reboot or power-off of a broken machine, the `out-of-service` taint moves its apps and volumes; removed when the machine is healthy again
+- Fencing (E-212): on a cell with two or more machines, once the watchdog confirmed a reboot of a broken machine, the `out-of-service` taint moves its apps and volumes; removed when the machine is healthy again. Needs a second Longhorn replica per volume on such cells first (E-14 keeps one)
 - Latency per site
 - Connection between the machines (WireGuard, E-42)
 - Access for people through the mesh (running, E-56); console shows how a device joins; apps reachable only in the mesh; connection to the company network

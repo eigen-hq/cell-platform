@@ -81,6 +81,7 @@ spec:
 | `access` | `subdomain` (not `auth`, `api` and `mcp`, which belong to the cell; only once per cell: a host that another route already serves stays with that route; otherwise the operator reserves the host atomically as ConfigMap `host-<subdomain>` in `cell-system` before it sets anything up; whoever reserves first keeps it until its routes have left it or the app is removed), `port`, `service` (default: app name), `auth`, `groups` |
 | `access.auth` | `mode`, `redirectPaths` (OIDC callback paths), `secretKeys` (key names in the client secret, as the chart or app expects them) |
 | `access.groups` | Groups of the identity service whose members may use the app; empty means all users of the cell. Needs a login (`oidc` or `proxy`); others are rejected at login |
+| `access.ports` | Ports other than the web one that clients reach from outside the cell, at most 16 (E-214): `name` (lowercase, at most 15 characters), `description`, `port` on the cell's address, `protocol` (`TCP` default, or `UDP`), `targetPort` (default `port`), `service` (default `access.service`; may use `{{ .app.name }}` and `{{ .app.namespace }}` only). Open to everyone who reaches the address, the mesh's devices included: the app checks who talks to it. The cell's own ports and 30000 to 32767 are refused; a port another app or the machine holds stays closed. Each port's state is in `status.ports`. An admin decides every port opened |
 | `health` | `path` (default `/`) and `timeoutSeconds` (default 300), see Status. Also the deadline within which an update must become healthy. An app that passes its own check and waits only for the login proxy gets 10 minutes more (E-75) |
 | `mcp` | `path` of the MCP endpoint of the app (Streamable HTTP on `access.port`). Once the app has been healthy, the MCP gateway of the cell offers its tools, with the app name in front (`notes_memo_list_memos`), only to accounts that may use the app (`access.groups`). The status shows the internal address (`mcpEndpoint`) |
 | `backup.schedule` | `none`, `hourly`, `daily` (default), `weekly`. Apps with a database or volumes are backed up, the first time right after installation. Retention is the cell's, 30 days at first (E-174) |
@@ -100,12 +101,12 @@ Not implemented yet and therefore not in the schema: backup hooks (O-10), `updat
 
 ## Placeholders
 
-Strings in `source` and `access.service` are Go templates. A placeholder that does not exist for the app (for example `.database.host` without a database) is an error and appears in the status. Passwords are never available as placeholders, only secret names.
+Strings in `source`, `access.service` and `access.ports[].service` are Go templates. A placeholder that does not exist for the app (for example `.database.host` without a database) is an error and appears in the status. Passwords are never available as placeholders, only secret names.
 
 | Placeholder | Content |
 |---|---|
 | `.app.name`, `.app.version`, `.app.namespace` | Name, version, namespace `app-<name>` |
-| `.cell.domain`, `.cell.caConfigMap` | Domain of the cell; ConfigMap with `ca.crt` (cell CA) and `ca-certificates.crt` (public roots plus cell CA) |
+| `.cell.domain`, `.cell.caConfigMap`, `.cell.address` | Domain of the cell; ConfigMap with `ca.crt` (cell CA) and `ca-certificates.crt` (public roots plus cell CA); the address clients reach `access.ports` at (empty on a local cell) |
 | `.access.host`, `.access.url` | Hostname and `https://` URL of the app |
 | `.database.host`, `.port`, `.name`, `.user`, `.secretName` | Database; the secret has `username` and `password` |
 | `.auth.issuer`, `.auth.discoveryUrl`, `.auth.clientId`, `.auth.secretName` | OIDC values; the secret has the keys from `secretKeys` |

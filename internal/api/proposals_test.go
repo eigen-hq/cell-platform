@@ -342,3 +342,10 @@ func TestBackupProposal(t *testing.T) {
 		t.Errorf("passed, switching: %d %v", code, body)
 	}
 }
+
+// A proposal of the cell's own model asks for no key.
+func TestProposeCellModel(t *testing.T) {
+	if _, need, err := proposeModels([]byte(`{"provider":"cell"}`)); err != nil || len(need) != 0 {
+		t.Errorf("cell model proposal: %v, %v", need, err)
+	}
+}

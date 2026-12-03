@@ -46,7 +46,7 @@ func TestAuditor(t *testing.T) {
 			t.Errorf("auditor reads %s: %d %v", path, code, body)
 		}
 	}
-	for _, path := range []string{"/v0/tasks", "/v0/notes", "/v0/mail", "/v0/models", "/v0/models/usage", "/v0/apps/notes/logs", "/v0/apps/notes/pods"} {
+	for _, path := range []string{"/v0/tasks", "/v0/notes", "/v0/mail", "/v0/mail/revoking", "/v0/models", "/v0/models/usage", "/v0/apps/notes/logs", "/v0/apps/notes/pods"} {
 		if code, _ := h.do("GET", path, "auditor", nil); code != 403 {
 			t.Errorf("auditor reads %s: %d", path, code)
 		}
@@ -105,6 +105,9 @@ func TestManagerDecides(t *testing.T) {
 		// the app, a patch of access without groups keeps them.
 		waiting("crm-case", "crm", "update", `{"Access":{"groups":[]}}`),
 		waiting("crm-port", "crm", "update", `{"access":{"port":8080}}`),
+		// A port it opens reaches past the department; closing all opens none.
+		waiting("crm-open-port", "crm", "update", `{"access":{"ports":[{"name":"rtc","port":17882,"protocol":"UDP"}]}}`),
+		waiting("crm-close-ports", "crm", "update", `{"access":{"ports":[]}}`),
 		waiting("crm-remove", "crm", "remove", ""),
 		waiting("shop-install", "shop", "install", `{"title":"Shop"}`),
 		fromDeploy,
@@ -129,7 +132,7 @@ func TestManagerDecides(t *testing.T) {
 			t.Errorf("manager sees %s: %v", name, c)
 		}
 	}
-	for name, want := range map[string]bool{"crm-update": true, "board-restart": true, "crm-restore": true, "crm-team": true, "crm-port": true, "crm-case": false,
+	for name, want := range map[string]bool{"crm-update": true, "board-restart": true, "crm-restore": true, "crm-team": true, "crm-port": true, "crm-close-ports": true, "crm-open-port": false, "crm-case": false,
 		"wiki-update": false, "ledger-update": false, "crm-open": false, "crm-unset": false, "crm-widen": false, "crm-remove": false, "shop-install": false, "crm-done": false, "crm-deploy": false} {
 		if may[name] != want {
 			t.Errorf("manager may decide %s: %v, want %v", name, may[name], want)
@@ -146,7 +149,7 @@ func TestManagerDecides(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/changes/crm-update/approve", "manager:sales-east", nil); code != 403 {
 		t.Errorf("team manager approves: %d", code)
 	}
-	for _, name := range []string{"wiki-update", "ledger-update", "crm-case", "crm-open", "crm-unset", "crm-widen", "crm-remove", "shop-install"} {
+	for _, name := range []string{"wiki-update", "ledger-update", "crm-open-port", "crm-case", "crm-open", "crm-unset", "crm-widen", "crm-remove", "shop-install"} {
 		if code, _ := h.do("POST", "/v0/changes/"+name+"/approve", "manager:sales", nil); code != 403 {
 			t.Errorf("manager approves %s: %d", name, code)
 		}

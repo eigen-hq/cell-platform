@@ -115,6 +115,19 @@ func TestBudget(t *testing.T) {
 	if _, body := h.do("GET", "/v0/models/budget", "admin", nil); field(body, "spent", "reached") != true {
 		t.Errorf("all reached: %v", body)
 	}
+	// A model that costs nothing passes the cap: the agents go on with the
+	// cell's open model once their money ran out (E-211).
+	status.Data[cell.ModelsStatusKey] = `{"configured":true,"provider":"cell","model":"` + cell.OpenModel + `"}`
+	if err := h.kube.Update(t.Context(), status); err != nil {
+		t.Fatal(err)
+	}
+	if r := reached("agent-other"); r != "" {
+		t.Errorf("open model: %q", r)
+	}
+	status.Data[cell.ModelsStatusKey] = `{"configured":true,"provider":"anthropic","model":"m1"}`
+	if err := h.kube.Update(t.Context(), status); err != nil {
+		t.Fatal(err)
+	}
 
 	// Tokens count at the model the gateway named; a dated version of a
 	// priced model has its price, another model of the same name does not.

@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // The server's answers become the adapter's errors: a taken name, an
@@ -50,10 +54,10 @@ func TestErrors(t *testing.T) {
 	if err := c.RemovePassword(ctx, "jane", "other"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("unknown password: %v", err)
 	}
-	if err := c.RevokePasswords(ctx, "nobody"); err != nil {
+	if err := c.RevokePasswords(ctx, "nobody")["nobody"]; err != nil {
 		t.Errorf("revoke without mailbox: %v", err)
 	}
-	if err := c.RevokePasswords(ctx, "jane"); err == nil {
+	if err := c.RevokePasswords(ctx, "jane")["jane"]; err == nil {
 		t.Error("unknown method: no error")
 	}
 	if _, err := c.certificate(ctx); !errors.Is(err, ErrNoCertificate) {
@@ -196,4 +200,103 @@ func TestCreateUndoesUnseenMailbox(t *testing.T) {
 	if !slices.Equal(destroyed, []string{"a9"}) {
 		t.Errorf("destroyed %v, want the new a9", destroyed)
 	}
+}
+
+// RevokePasswords reads the accounts once for all names and revokes at
+// most revokeAtOnce mailboxes at a time; one that does not answer holds up
+// neither the others nor the call past its time, and as many that do not
+// answer as it has slots keep no other mailbox waiting call after call.
+func TestRevokeMany(t *testing.T) {
+	names := []string{"bob", "carol", "dave", "erin", "frank", "gina"}
+	var list []string
+	for i, n := range names {
+		list = append(list, fmt.Sprintf(`{"id":"a%d","@type":"User","name":%q,"domainId":"b","credentials":{"0":{"credentialId":"c%d","@type":"AppPassword"}}}`, i, n, i))
+	}
+	var gets, now, most atomic.Int32
+	var mu sync.Mutex
+	revoked := map[string]bool{}
+	// bob's mailbox does not answer.
+	silent := map[string]bool{"a0": true}
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ MethodCalls [][3]json.RawMessage }
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var method string
+		_ = json.Unmarshal(req.MethodCalls[0][0], &method)
+		answer := `{}`
+		switch method {
+		case "x:Domain/get":
+			answer = `{"list":[{"id":"b","name":"example.org"}]}`
+		case "x:Account/get":
+			gets.Add(1)
+			answer = `{"list":[` + strings.Join(list, ",") + `]}`
+		case "x:AppPassword/set":
+			var args struct {
+				AccountID string `json:"accountId"`
+			}
+			_ = json.Unmarshal(req.MethodCalls[0][1], &args)
+			n := now.Add(1)
+			defer now.Add(-1)
+			for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+			}
+			mu.Lock()
+			quiet := silent[args.AccountID]
+			mu.Unlock()
+			if quiet {
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			revoked[args.AccountID] = true
+			mu.Unlock()
+		}
+		_, _ = w.Write([]byte(`{"methodResponses":[["` + method + `",` + answer + `,"0"]]}`))
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := &Client{URL: srv.URL, Password: "pw", Domain: "example.org", HTTP: srv.Client()}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	failed := c.RevokePasswords(ctx, append(names, "nobody")...)
+	if len(failed) != 1 || failed["bob"] == nil {
+		t.Errorf("not revoked: %v", failed)
+	}
+	mu.Lock()
+	if len(revoked) != len(names)-1 {
+		t.Errorf("revoked %d of the %d that answer", len(revoked), len(names)-1)
+	}
+	mu.Unlock()
+	if n := gets.Load(); n != 1 {
+		t.Errorf("the accounts read %d times", n)
+	}
+	if n := most.Load(); n > revokeAtOnce {
+		t.Errorf("%d revocations at once", n)
+	}
+
+	// The first revokeAtOnce mailboxes do not answer: frank and gina still
+	// get revoked within a few calls.
+	mu.Lock()
+	clear(revoked)
+	for i := range revokeAtOnce {
+		silent[fmt.Sprintf("a%d", i)] = true
+	}
+	mu.Unlock()
+	for range 20 {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		c.RevokePasswords(ctx, names...)
+		cancel()
+		mu.Lock()
+		done := revoked["a4"] && revoked["a5"]
+		mu.Unlock()
+		if done {
+			return
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Errorf("behind %d mailboxes that do not answer, revoked only %v", revokeAtOnce, revoked)
 }
