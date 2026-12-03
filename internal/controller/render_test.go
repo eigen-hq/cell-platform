@@ -298,7 +298,7 @@ func TestExtraContainers(t *testing.T) {
 				t.Errorf("%s: credential A not from its secret: %v", c.Name, c.Env)
 			}
 		}
-		if v := d.Spec.Template.Annotations[cellv1.GroupVersion.Group+"/credentials-version"]; v != "7" {
+		if v := d.Spec.Template.Annotations[cellv1.AnnotationCredentialsVersion]; v != "7" {
 			t.Errorf("credentials version %q", v)
 		}
 	}
