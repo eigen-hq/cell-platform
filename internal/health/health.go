@@ -54,6 +54,12 @@ type Result struct {
 	// reports show: it counts once a report came a grace after it began,
 	// not while an old report is still recent.
 	Seen time.Time `json:"-"`
+	// Heal, set, says the machine's watchdog heals the failure by
+	// restarting k3s, then by a reboot: pods that do not stop (E-212). A
+	// kill that failed leaves its pod so; a full disk a reboot does not
+	// heal. It is when the first of those pods was deleted, which names
+	// the failure: the watchdog heals each once.
+	Heal time.Time `json:"-"`
 }
 
 const (
@@ -126,7 +132,7 @@ func checkMachines(ctx context.Context, rd client.Reader, now time.Time) []Resul
 	eventsErr := rd.List(ctx, &events)
 
 	stuck, reported := map[string][]string{}, map[string][]string{}
-	seen := map[string]time.Time{}
+	seen, heal := map[string]time.Time{}, map[string]time.Time{}
 	// An app's sandbox that does not start can be the app's own (a runtime
 	// class the machine lacks); any other report speaks for the machine.
 	machineWide := map[string]bool{}
@@ -140,6 +146,9 @@ func checkMachines(ctx context.Context, rd client.Reader, now time.Time) []Resul
 		case p.DeletionTimestamp != nil && now.Sub(p.DeletionTimestamp.Time) > stuckAfter && p.Spec.NodeName != "" &&
 			p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed:
 			stuck[p.Spec.NodeName] = append(stuck[p.Spec.NodeName], p.Namespace+"/"+p.Name+" does not stop")
+			if h := heal[p.Spec.NodeName]; h.IsZero() || p.DeletionTimestamp.Time.Before(h) {
+				heal[p.Spec.NodeName] = p.DeletionTimestamp.Time
+			}
 		case p.DeletionTimestamp == nil && p.Status.Phase == corev1.PodPending && p.Spec.NodeName == "" && now.Sub(p.CreationTimestamp.Time) >= placeAfter:
 			unplaced = append(unplaced, p.Namespace+"/"+p.Name)
 			if !strings.HasPrefix(p.Namespace, "app-") {
@@ -181,6 +190,7 @@ func checkMachines(ctx context.Context, rd client.Reader, now time.Time) []Resul
 			all := slices.Concat(stuck[n.Name], reported[n.Name])
 			slices.Sort(all)
 			r.Severity, r.Detail = Fail, summary(slices.Compact(all))
+			r.Heal = heal[n.Name]
 			switch {
 			case len(stuck[n.Name]) > 0:
 			case machineWide[n.Name]:

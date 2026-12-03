@@ -31,7 +31,7 @@ var clusterWide = map[string][]string{
 		"apps/deployments:get,list,watch", "batch/jobs:get,list,watch",
 		"postgresql.cnpg.io/clusters:get,list,watch", "helm.toolkit.fluxcd.io/helmreleases:get,list,watch",
 		"networking.k8s.io/ingresses:list",
-		"/namespaces:get,create,patch,delete", "/nodes:get,list,watch",
+		"/namespaces:get,create,patch,delete", "/nodes:get,list,watch,patch",
 		"/pods:list", "/events:list", "apps/daemonsets:list", "storage.k8s.io/storageclasses:list",
 		"snapshot.storage.k8s.io/volumesnapshotclasses:list", "longhorn.io/volumes:list",
 		"cert-manager.io/clusterissuers:get", "cert-manager.io/certificates:get",

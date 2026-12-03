@@ -24,6 +24,8 @@ set -euo pipefail
 # shellcheck source=ui.sh
 declare -F step >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/ui.sh"
 [ "$(id -u)" -eq 0 ] || die "run as root (sudo)"
+# The machine's watchdog leaves k3s alone while this runs (watchdog_run).
+echo $$ >/run/cell-node.updating
 : "${K3S_VERSION:?K3S_VERSION must be set}" "${K3S_INSTALL_SHA256:?K3S_INSTALL_SHA256 must be set}" \
   "${K3S_SHA256_AMD64:?K3S_SHA256_AMD64 must be set}" "${K3S_SHA256_ARM64:?K3S_SHA256_ARM64 must be set}"
 CELL_STORAGE=${CELL_STORAGE:-longhorn}
@@ -195,6 +197,160 @@ if [ "$(k3s --version 2>/dev/null | awk 'NR==1{print $3}')" != "$K3S_VERSION" ] 
 elif [ "$changed" = 1 ]; then
   systemctl restart "$service"
 fi
+
+# The machine's watchdog (E-212): cell-watchdog.timer runs watchdog_run
+# every minute, from 10 minutes after a boot on. It checks that k3s runs,
+# the kubelet answers and the container runtime answers in time, and the
+# mark the operator sets on the Node when the cell's health checks find pods
+# there that do not stop (a runtime that lost track of its containers, which
+# answers all the same): "<began> <checked>", renewed with every check, so a
+# mark older than 5 minutes is no longer the operator's. It heals in steps: restart k3s; if that did not
+# heal within 10 minutes, reboot. node.sh writes the watchdog from these
+# functions; lib_test.sh tests watchdog_next.
+#
+# watchdog_next <now> <failures> <restarted> prints what the watchdog does
+# about a problem <failures> checks in a row found: wait, restart, reboot, or
+# stop when it rebooted within the hour or 3 times within the day (the reboot
+# times, one per line, on stdin; one it cannot read stops it).
+# <restarted> is when it restarted k3s for the problem, 0 before.
+watchdog_next() {
+  local counts
+  if [ "$2" -lt 3 ]; then
+    echo wait
+  elif [ "$3" = 0 ]; then
+    echo restart
+  elif [ $(($1 - $3)) -lt 600 ]; then
+    echo wait
+  else
+    counts=$(awk -v now="$1" 'now - $1 < 3600 {h++} now - $1 < 86400 {d++} END {print h + 0, d + 0}') || counts=
+    case $counts in
+      "0 0" | "0 1" | "0 2") echo reboot ;;
+      *) echo stop ;;
+    esac
+  fi
+}
+# watchdog_kubectl reaches the API as this machine's kubelet: it reads and
+# annotates its own Node, nothing else. On a machine that joined it goes to
+# the server of watchdog_run directly: the kubelet's own address is a proxy
+# of k3s-agent, gone while k3s-agent is.
+watchdog_kubectl() { timeout 30 k3s kubectl --kubeconfig /var/lib/rancher/k3s/agent/kubelet.kubeconfig ${server:+--server "$server"} --request-timeout=20s "$@"; }
+# watchdog_run <k3s service> [server] checks once and takes the next step.
+# On a machine that joined, server is the k3s server's address: while it
+# does not answer, a restart here cannot bring k3s back, and the server's
+# machine heals itself. What it did (a reboot, or a stop at its limit) it
+# leaves on its Node for the operator to mail (E-212). WATCHDOG_ROOT moves
+# its files for lib_test.sh.
+watchdog_run() {
+  local service=$1 server=${2:-} root=${WATCHDOG_ROOT:-}
+  local state=$root/var/lib/cell/watchdog run=$root/run/cell-watchdog
+  local now node problem='' mark='' began checked failures restarted
+  # node.sh restarts k3s itself while it runs; one that hangs for 15
+  # minutes counts as over.
+  if [ -n "$(find "$root/run/cell-node.updating" -mmin -15 2>/dev/null)" ] && kill -0 "$(cat "$root/run/cell-node.updating")" 2>/dev/null; then
+    return 0
+  fi
+  mkdir -p "$state" "$run"
+  now=$(date +%s)
+  node=$(hostname | tr '[:upper:]' '[:lower:]')
+  # Its reports wait in line until the operator mailed them, one at a time.
+  if [ -s "$state/reports" ] && [ "$(watchdog_kubectl get node "$node" -o jsonpath='{.metadata.annotations.cell\.internal/watchdog-mailed}')" = "$(head -n 1 "$state/reports")" ]; then
+    tail -n +2 "$state/reports" >"$state/reports.new" && mv "$state/reports.new" "$state/reports"
+  fi
+  [ ! -s "$state/reports" ] || watchdog_kubectl annotate --overwrite node "$node" "cell.internal/watchdog=$(head -n 1 "$state/reports")" >/dev/null
+  # k3s a person turned off stays off.
+  systemctl is-enabled -q "$service" || return 0
+  # A joined machine waits for the server's API: k3s-agent needs it ready
+  # to start, so a restart gets its 10 minutes from when the API is back.
+  if [ -n "$server" ]; then
+    if ! watchdog_kubectl get --raw /readyz >/dev/null 2>&1; then
+      touch "$run/waited"
+      return 0
+    fi
+    if [ -e "$run/waited" ]; then
+      rm "$run/waited"
+      [ ! -e "$run/restarted" ] || echo "$now" >"$run/restarted"
+    fi
+  fi
+  if ! systemctl is-active -q "$service"; then
+    problem="$service does not run"
+  elif ! curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:10248/healthz; then
+    problem="the kubelet does not answer"
+  elif ! timeout 30 k3s crictl --timeout 20s ps -q >/dev/null; then
+    problem="the container runtime does not answer"
+  elif [ -z "$server" ] && ! watchdog_kubectl get --raw /livez >/dev/null 2>&1; then
+    # The server's own API; a joined machine leaves it to the server's
+    # watchdog.
+    problem="the API does not answer"
+  else
+    # Without the API it cannot tell: it keeps what it counted.
+    mark=$(watchdog_kubectl get node "$node" -o jsonpath='{.metadata.annotations.cell\.internal/heal}') || return 0
+    read -r began checked _ <<<"$mark"
+    mark=''
+    if [[ $began =~ ^[1-9][0-9]*$ && $checked =~ ^[1-9][0-9]*$ ]] && [ $((now - checked)) -lt 300 ] &&
+      [ "$began" != "$(cat "$state/healed" 2>/dev/null)" ]; then
+      problem="pods on it do not stop" mark=$began
+    fi
+  fi
+  if [ -z "$problem" ]; then
+    rm -f "$run/failures" "$run/restarted" "$run/stopped" "$run/mark"
+    return 0
+  fi
+  # Stopped at its limits, it leaves the machine to a person until a check
+  # passes.
+  [ ! -e "$run/stopped" ] || return 0
+  # A k3s that the restart for a mark took down hides the mark.
+  if [ -n "$mark" ]; then echo "$mark" >"$run/mark"; else mark=$(cat "$run/mark" 2>/dev/null) || mark=; fi
+  failures=$(($(cat "$run/failures" 2>/dev/null || echo 0) + 1))
+  # The operator's checks saw it for 10 minutes already.
+  [ -z "$mark" ] || [ "$failures" -ge 3 ] || failures=3
+  echo "$failures" >"$run/failures"
+  restarted=$(cat "$run/restarted" 2>/dev/null || echo 0)
+  [ -e "$state/reboots" ] || : >"$state/reboots"
+  case $(watchdog_next "$now" "$failures" "$restarted" <"$state/reboots") in
+    restart)
+      echo "$problem: restarting $service"
+      echo "$now" >"$run/restarted"
+      systemctl --no-block restart "$service"
+      ;;
+    reboot)
+      # Without the record of this reboot, no reboot.
+      { awk -v now="$now" 'now - $1 < 86400' "$state/reboots" && echo "$now"; } >"$state/reboots.new" &&
+        mv "$state/reboots.new" "$state/reboots" && sync || return
+      echo "$mark" >"$state/healed"
+      echo "$now reboot $problem" >>"$state/reports"
+      sync
+      echo "$problem: restarting $service did not heal it, rebooting"
+      # A shutdown that hangs: systemd forces the reboot after 30 minutes.
+      systemctl reboot
+      ;;
+    stop)
+      touch "$run/stopped"
+      echo "$now stop $problem" >>"$state/reports"
+      echo "$problem: no reboot, the machine rebooted within the hour or 3 times today"
+      ;;
+  esac
+}
+# watchdog_script prints the watchdog's program.
+watchdog_script() {
+  printf '#!/usr/bin/env bash\n# The machine'"'"'s watchdog (E-212), written by node.sh.\nset -uo pipefail\n'
+  declare -f watchdog_next watchdog_kubectl watchdog_run
+  printf 'watchdog_run "$@"\n'
+}
+step "Machine watchdog"
+watch_args=$service
+[ "$role" = server ] || watch_args="$service https://$CELL_JOIN_SERVER:6443"
+reload=0
+# put <file> <content> writes the file when its content changed.
+put() { [ "$(cat "$1" 2>/dev/null)" = "$2" ] || { printf '%s\n' "$2" >"$1" && reload=1; }; }
+put /usr/local/sbin/cell-watchdog "$(watchdog_script)"
+chmod 755 /usr/local/sbin/cell-watchdog
+put /etc/systemd/system/cell-watchdog.service "$(printf '[Unit]\nDescription=Machine watchdog of the cell\n\n[Service]\nType=oneshot\nTimeoutStartSec=5min\nEnvironment=HOME=/root\nExecStart=/usr/local/sbin/cell-watchdog %s\n' "$watch_args")"
+put /etc/systemd/system/cell-watchdog.timer "$(printf '[Unit]\nDescription=Machine watchdog of the cell, every minute\n\n[Timer]\nOnBootSec=10min\nOnUnitActiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n')"
+[ "$reload" = 0 ] || systemctl daemon-reload
+# On the server install.sh turns it on once the release passed its checks:
+# the release an update goes back to would keep it.
+[ "$role" = server ] || systemctl enable --now -q cell-watchdog.timer
+rm -f /run/cell-node.updating
 if [ "${joined:-}" = 1 ]; then
   step_end
   ui '\n  %s%s✓ Joined%s The machine shows up in the console under Machines in a few minutes.\n\n' "$ui_bold" "$ui_ok" "$ui_off"

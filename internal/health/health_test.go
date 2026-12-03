@@ -208,6 +208,9 @@ func TestRuntimeOfAMachine(t *testing.T) {
 	if r.Severity != Fail || !strings.Contains(r.Detail, "app-a/a-1 does not stop") || !strings.Contains(r.Detail, "FailedKillPod on cell-system/mesh-0") {
 		t.Errorf("runtime of slider-1: %+v", r)
 	}
+	if r.Heal.Unix() != deleted.Unix() {
+		t.Errorf("pods that do not stop are not for the watchdog, from the first deletion: %+v", r)
+	}
 	// A report's message can quote the app, and a probe that errs can be
 	// the app's own.
 	if strings.Contains(r.Detail, "rpc error") || strings.Contains(r.Detail, "probe") {
@@ -228,6 +231,13 @@ func TestRuntimeOfAMachine(t *testing.T) {
 			Source: corev1.EventSource{Host: "server"}, InvolvedObject: corev1.ObjectReference{Namespace: "app-g", Name: "g-0"}, LastTimestamp: ago(time.Minute)}).Build(), now)
 	if r := byID(app, "runtime/server"); r.Severity != Warn {
 		t.Errorf("app sandbox: %+v", r)
+	}
+	// A full disk fails the machine, but a reboot does not heal it.
+	gc := checkMachines(context.Background(), fake.NewClientBuilder().WithObjects(node("server", corev1.ConditionTrue),
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "e"}, Type: corev1.EventTypeWarning, Reason: "ImageGCFailed",
+			Source: corev1.EventSource{Host: "server"}, InvolvedObject: corev1.ObjectReference{Name: "server"}, LastTimestamp: ago(time.Minute)}).Build(), now)
+	if r := byID(gc, "runtime/server"); r.Severity != Fail || !r.Heal.IsZero() {
+		t.Errorf("image GC: %+v", r)
 	}
 	// An app's pod no machine takes is the app's: it only warns.
 	if r := byID(rs, "scheduling"); r.Severity != Warn || !strings.Contains(r.Detail, "app-d/d-1") {

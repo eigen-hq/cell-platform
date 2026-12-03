@@ -225,4 +225,42 @@ fi
 show_once /etc/cell/backup-shown "Backup key" cell-system backup-target password \
   "Shown only now. Keep it outside the cell: a restore into a new cell needs it." ||
   die "could not read the backup key (Secret cell-system/backup-target)"
+# The machine's watchdog (node.sh) only with a release that passed all its
+# checks: under the release an update goes back to, nobody mails what it did
+# (E-212).
+systemctl enable --now -q cell-watchdog.timer
+# The machines that joined get this update's node.sh, one after the other
+# (E-213); the same script as the join command's (deploy/deploy.go). Only
+# now, once the release passed all its checks: an update that goes back to
+# the release before leaves them as they were, so their k3s is never newer
+# than the server's and their watchdog (E-212) never runs under an operator
+# that does not mail what it did. Not waited for: a machine that is away
+# must not stop the update; the health checks report it.
+step "Machines"
+BASE_DIR=$here/base
+node_script() { cat "$here/versions.env" "$here/ui.sh" "$here/node.sh"; }
+NODE_SCRIPT_CHECKSUM=$(node_script | sha256sum | cut -d' ' -f1)
+export NODE_SCRIPT_CHECKSUM BUSYBOX_VERSION NODE_SCRIPT_RUN=yes
+{ kubectl -n cell-system create configmap "cell-node-$NODE_SCRIPT_CHECKSUM" --from-file=node.sh=<(node_script) --dry-run=client -o yaml
+  echo 'immutable: true'; } | kubectl apply --server-side -f - >/dev/null
+# A new DaemonSet starts on all machines at once, and Kubernetes replaces
+# pods that are not ready all at once too. So it starts with pods that
+# only wait, and runs the script only once all of them are ready; until
+# then the health checks report the machine and the next update tries
+# again.
+run=$(kubectl -n cell-system get ds cell-node --ignore-not-found -o jsonpath='{.metadata.annotations.cell\.internal/node-script-run}')
+if [ "$run" != yes ]; then
+  NODE_SCRIPT_RUN=no apply node-update.yaml
+  kubectl -n cell-system rollout status ds/cell-node --timeout=2m >/dev/null ||
+    { NODE_SCRIPT_RUN=no; note "a machine is not ready: the machines get node.sh with the next update"; }
+fi
+apply node-update.yaml
+# The scripts the DaemonSet's revisions name stay: pods that wait for
+# their turn start with them.
+revisions=$(kubectl -n cell-system get controllerrevisions -l app.kubernetes.io/name=cell-node -o yaml)
+kubectl -n cell-system get configmap -o name | sed 's,^configmap/,,' |
+  awk 'NR == FNR { used[$0]; next } /^cell-node-/ && !($0 in used)' \
+    <(echo "cell-node-$NODE_SCRIPT_CHECKSUM"; grep -o 'cell-node-[0-9a-f]\{64\}' <<<"$revisions") - |
+  xargs -r kubectl -n cell-system delete configmap >/dev/null
+step_end
 ui '\n'

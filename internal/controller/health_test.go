@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -156,4 +157,107 @@ func healthScheme() *runtime.Scheme {
 	utilruntime.Must(clientgoscheme.AddToScheme(s))
 	utilruntime.Must(cellv1.AddToScheme(s))
 	return s
+}
+
+// The checker asks the watchdog of a ready machine whose pods do not stop
+// to heal it, takes the ask back once they stopped, and mails what a
+// watchdog did on its own once per report.
+func TestHealthCheckerTalksToWatchdogs(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 3, 9, 0, 0, 0, time.UTC)
+	deleted := metav1.NewTime(t0.Add(-20 * time.Minute))
+	stuck := func(name, node string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "app-a", Name: name, DeletionTimestamp: &deleted, Finalizers: []string{"x"}},
+			Spec: corev1.PodSpec{NodeName: node}}
+	}
+	node := func(name string, ready corev1.ConditionStatus) *corev1.Node {
+		return &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: ready}}}}
+	}
+	m := cell.Mail{Host: "smtp.example.com", Port: 587, From: "cell@example.com"}
+	c := fakeClient(healthScheme(),
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: "cell-config"}, Data: map[string]string{"domain": "example.com"}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: "cell-mail"}, Data: m.Data()},
+		node("slider-1", corev1.ConditionTrue), node("slider-2", corev1.ConditionFalse),
+		stuck("a-1", "slider-1"), stuck("a-2", "slider-2"))
+	var mails, admins []string
+	h := &HealthChecker{Client: c, Reader: c,
+		Recipients: func(context.Context) ([]string, error) { return admins, nil },
+		Send: func(_ context.Context, _ cell.Mail, to []string, subject, body string) error {
+			mails = append(mails, to[0]+"|"+subject+"|"+body)
+			return nil
+		}}
+	annotations := func(at time.Duration, name string) map[string]string {
+		t.Helper()
+		if err := h.Check(ctx, t0.Add(at)); err != nil {
+			t.Fatal(err)
+		}
+		var n corev1.Node
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, &n); err != nil {
+			t.Fatal(err)
+		}
+		return n.Annotations
+	}
+	began := strconv.FormatInt(deleted.Unix(), 10)
+	if got := annotations(0, "slider-1")[HealAnnotation]; got != began+" "+strconv.FormatInt(t0.Unix(), 10) {
+		t.Fatalf("heal mark: %q", got)
+	}
+	if got := annotations(time.Minute, "slider-1")[HealAnnotation]; got != began+" "+strconv.FormatInt(t0.Add(time.Minute).Unix(), 10) {
+		t.Fatalf("the checks do not renew the mark: %q", got)
+	}
+	if got := annotations(90*time.Second, "slider-2"); got[HealAnnotation] != "" {
+		t.Fatalf("a machine that is not ready gets a mark: %v", got)
+	}
+	// The restart of k3s the mark asked for takes Ready away for a while.
+	var n1 corev1.Node
+	if err := c.Get(ctx, client.ObjectKey{Name: "slider-1"}, &n1); err != nil {
+		t.Fatal(err)
+	}
+	n1.Status.Conditions[0].Status = corev1.ConditionFalse
+	if err := c.Update(ctx, &n1); err != nil {
+		t.Fatal(err)
+	}
+	if got := annotations(100*time.Second, "slider-1")[HealAnnotation]; got != began+" "+strconv.FormatInt(t0.Add(100*time.Second).Unix(), 10) {
+		t.Fatalf("a machine that turned not ready loses its mark: %q", got)
+	}
+	var pod corev1.Pod
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "app-a", Name: "a-1"}, &pod); err != nil {
+		t.Fatal(err)
+	}
+	pod.Finalizers = nil
+	if err := c.Update(ctx, &pod); err != nil {
+		t.Fatal(err)
+	}
+	if got := annotations(2*time.Minute, "slider-1"); got[HealAnnotation] != "" {
+		t.Fatalf("the mark stays once the pods stopped: %v", got)
+	}
+
+	report := func(r string) {
+		t.Helper()
+		var n corev1.Node
+		if err := c.Get(ctx, client.ObjectKey{Name: "slider-1"}, &n); err != nil {
+			t.Fatal(err)
+		}
+		n.Annotations = map[string]string{WatchdogAnnotation: r}
+		if err := c.Update(ctx, &n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rebooted := strconv.FormatInt(t0.Unix(), 10) + " reboot the kubelet does not answer"
+	report(rebooted)
+	if got := annotations(3*time.Minute, "slider-1")[WatchdogMailedAnnotation]; got != "" || len(mails) != 0 {
+		t.Fatalf("a report nobody got counts as mailed: %q %q", got, mails)
+	}
+	admins = []string{"it@example.com"}
+	annotations(3*time.Minute, "slider-1")
+	if got := annotations(4*time.Minute, "slider-1")[WatchdogMailedAnnotation]; got != rebooted || len(mails) != 1 ||
+		!strings.HasPrefix(mails[0], "it@example.com|Machine slider-1 rebooted itself (example.com)|") ||
+		!strings.Contains(mails[0], "at 2026-12-03T09:00:00Z: the kubelet does not answer") {
+		t.Fatalf("reboot mail: %q %q", got, mails)
+	}
+	report(strconv.FormatInt(t0.Unix(), 10) + " stop pods on it do not stop")
+	annotations(5*time.Minute, "slider-1")
+	if len(mails) != 2 || !strings.HasPrefix(mails[1], "it@example.com|Machine slider-1 needs a person (example.com)|") {
+		t.Fatalf("stop mail: %q", mails)
+	}
 }

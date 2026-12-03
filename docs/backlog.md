@@ -278,7 +278,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 - Hardware load per machine and app
 - Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves
-- Machine watchdog (E-212): a timer on every machine checks k3s, the kubelet and the container runtime and heals in steps (restart k3s with a hard stop, then reboot, at most 1 reboot per hour and 3 per day, a mail each time); also on the operator's mark from cell health; systemd's hardware watchdog
 - Fencing (E-212): on a cell with two or more machines, once the watchdog confirmed a reboot or power-off of a broken machine, the `out-of-service` taint moves its apps and volumes; removed when the machine is healthy again
 - Latency per site
 - Connection between the machines (WireGuard, E-42)
