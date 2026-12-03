@@ -42,6 +42,39 @@ spec:
     name: cell
     kind: ClusterIssuer
 ---
+# The server's gate (E-215) reads which people wait for their mail
+# passwords to be revoked, and nothing else.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mail
+  namespace: cell-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mail-gate
+  namespace: cell-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [cell-mail-revoke]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mail-gate
+  namespace: cell-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mail-gate
+subjects:
+  - kind: ServiceAccount
+    name: mail
+    namespace: cell-system
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -60,7 +93,9 @@ spec:
       labels:
         app.kubernetes.io/name: mail
     spec:
-      automountServiceAccountToken: false
+      # For the gate's read only (Role mail-gate).
+      serviceAccountName: mail
+      automountServiceAccountToken: true
       # On the server, like the API: the host ports below are on its
       # address, which SPF, MX and PTR name.
       nodeSelector:
@@ -74,9 +109,32 @@ spec:
         sysctls:
           - name: net.ipv4.ip_unprivileged_port_start
             value: "0"
+      # The gate (cmd/mailgate) comes from the platform image, which is built
+      # on this machine; the server's image has no cluster client.
+      initContainers:
+        - name: gate
+          image: ${OPERATOR_IMAGE}
+          imagePullPolicy: IfNotPresent
+          command: [/mailgate, copy, /gate]
+          volumeMounts:
+            - name: gate
+              mountPath: /gate
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
       containers:
         - name: stalwart
           image: ${MAIL_IMAGE}:${STALWART_VERSION}
+          # At every start, the gate reads fresh from the cluster whether
+          # people wait for their mail passwords to be revoked (E-215); if
+          # they do, or it cannot tell, the server starts in recovery mode:
+          # no mail port, only the management API on 8080, which only the
+          # platform API reaches.
+          command: [/gate/mailgate, /usr/local/bin/stalwart, --config, /etc/stalwart/config.json]
           env:
             - name: MAIL_ADMIN_PASSWORD
               valueFrom:
@@ -108,13 +166,17 @@ spec:
             httpGet: {path: /healthz/ready, port: manage}
             periodSeconds: 10
           # The server binds a new listener only when it starts: the first
-          # time the API adds the internal one (587), this restarts it.
+          # time the API adds the internal one (587), this restarts it. It
+          # also ends recovery mode (E-215), which leaves 587 closed.
           livenessProbe:
             tcpSocket: {port: submission}
             initialDelaySeconds: 120
             periodSeconds: 30
             failureThreshold: 3
           volumeMounts:
+            - name: gate
+              mountPath: /gate
+              readOnly: true
             - name: config
               mountPath: /etc/stalwart
               readOnly: true
@@ -138,6 +200,8 @@ spec:
               drop: [ALL]
               add: [NET_BIND_SERVICE]
       volumes:
+        - name: gate
+          emptyDir: {sizeLimit: 128Mi}
         - name: config
           configMap:
             name: mail-config
@@ -174,7 +238,9 @@ spec:
       targetPort: manage
 ---
 # Anyone reaches the public ports; only cell-system reaches the plain
-# submission port, which sends without a login, and the management API.
+# submission port, which sends without a login, and only the platform API
+# the management API, which also takes people's mail passwords, in recovery
+# mode too (E-215).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -199,4 +265,12 @@ spec:
               kubernetes.io/metadata.name: cell-system
       ports:
         - port: 587
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cell-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-api
+      ports:
         - port: 8080

@@ -147,6 +147,12 @@ func TestAccountHelp(t *testing.T) {
 		if _, err := c.EndSessions(ctx, user); !errors.Is(err, want) {
 			t.Errorf("sessions of %s: %v", user, err)
 		}
+		if err := c.CheckPerson(ctx, user); !errors.Is(err, want) {
+			t.Errorf("checking %s: %v", user, err)
+		}
+	}
+	if err := c.CheckPerson(ctx, "alice"); err != nil {
+		t.Errorf("checking alice: %v", err)
 	}
 	if len(deleted) > 0 {
 		t.Fatalf("refused calls deleted %v", deleted)
