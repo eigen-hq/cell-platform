@@ -1059,7 +1059,7 @@ func TestAsk(t *testing.T) {
 		switch conv.Turn {
 		case 0:
 			return agenttest.Turn{Calls: []agenttest.Call{{Tool: "ask", Input: map[string]any{"question": " "}},
-				{Tool: "ask", Input: map[string]any{"question": "To which version?"}}, {Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
+				{Tool: "ask", Input: map[string]any{"question": "To which version?", "options": []any{"2.0", "1.9"}}}, {Tool: "getApp", Input: map[string]any{"name": "board"}}}}, nil
 		case 1:
 			if err := want(len(conv.Results) == 3 && conv.Results[0] == "ERROR ask needs a question" &&
 				conv.Results[1] == "Asked; the reply comes as the next message." && strings.Contains(conv.Results[2], `"board"`) &&
