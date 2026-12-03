@@ -2398,7 +2398,7 @@ components:
         conditions: {type: array, items: {$ref: "#/components/schemas/Condition"}}
         ports:
           type: array
-          description: "How each port of access.ports stands (E-206); a port the operator has not handled yet is absent."
+          description: "How each port of access.ports stands (E-214); a port the operator has not handled yet is absent."
           items:
             type: object
             additionalProperties: false

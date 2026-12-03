@@ -70,7 +70,7 @@ func portObjects(app *cellv1.App, p cellv1.Port, address string, selector map[st
 	return []client.Object{svc, np}
 }
 
-// ensurePorts opens the app's ports (E-206) on the pods behind each port's
+// ensurePorts opens the app's ports (E-214) on the pods behind each port's
 // service (default web, the web service) and closes the ones it no longer
 // declares. A port another app holds, or one whose service is missing,
 // stays closed without holding up the app; app.Status.Ports says why. Only
@@ -242,7 +242,7 @@ func (r *AppReconciler) skipsLogin(ctx context.Context, app *cellv1.App, web str
 }
 
 // hostPorts reads what the cell's machine listens on itself at the cell's
-// address (E-206), as cmd/hostports last reported it: an app port there
+// address (E-214), as cmd/hostports last reported it: an app port there
 // would take its traffic. holds says whether the machine keeps port p closed
 // and why: it listens on it, or has not reported yet. A local cell opens no
 // port on the machine.

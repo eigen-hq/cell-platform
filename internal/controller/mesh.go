@@ -31,7 +31,7 @@ const (
 
 // MeshReconciler writes the mesh's access rules (E-56): the people's
 // devices reach each other, and of the cell's address the web ports and the
-// ports apps open (E-206), nothing else of the machine. The router gets its
+// ports apps open (E-214), nothing else of the machine. The router gets its
 // route without a manual approval.
 type MeshReconciler struct {
 	client.Client

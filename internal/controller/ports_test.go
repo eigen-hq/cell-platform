@@ -406,7 +406,7 @@ func TestPortFollowsService(t *testing.T) {
 }
 
 // A port's service reads the app's name only, so no change moves the port
-// onto other pods behind an approver's back (E-206).
+// onto other pods behind an approver's back (E-214).
 func TestPortServiceStable(t *testing.T) {
 	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "moving"}, Spec: cellv1.AppSpec{Version: "1.0", Access: cellv1.Access{
 		Ports: []cellv1.Port{{Name: "media", Port: 17889, Protocol: corev1.ProtocolUDP, Service: "media-{{ .app.version }}"}}}}}

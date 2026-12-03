@@ -247,7 +247,7 @@ type Access struct {
 	// +kubebuilder:validation:MaxItems=32
 	Groups []string `json:"groups,omitempty"`
 	// Ports the app takes on the cell's address besides its web port
-	// (E-206): a call's media, a game server, a mail or chat protocol. They
+	// (E-214): a call's media, a game server, a mail or chat protocol. They
 	// are open to everyone who reaches the address, the mesh's devices
 	// included; the app checks who talks to it. Templates see the address
 	// as {{ .cell.address }}.

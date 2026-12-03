@@ -12,7 +12,7 @@
 #                      default 127.0.0.1: the local cell, where k3d forwards)
 #   CELL_PUBLIC_IP     where devices reach CELL_INGRESS_IP, when a router in
 #                      front of it forwards (1:1 NAT); apps announce it for
-#                      their own ports (E-206; default CELL_INGRESS_IP)
+#                      their own ports (E-214; default CELL_INGRESS_IP)
 #   CELL_STORAGE       local-path (default) | longhorn
 #   CELL_JOIN_SERVER   address more machines join the cell on (optional; without
 #                      it, the cell takes no more machines, as the local one)
@@ -115,7 +115,7 @@ case $CELL_STORAGE in
   *) die "unknown CELL_STORAGE=$CELL_STORAGE" ;;
 esac
 
-# App ports open on the cell's address (E-206); the local cell has none, as
+# App ports open on the cell's address (E-214); the local cell has none, as
 # k3d forwards only 80 and 443 to it.
 address=
 [ "$CELL_INGRESS_IP" = 127.0.0.1 ] || address=$CELL_INGRESS_IP

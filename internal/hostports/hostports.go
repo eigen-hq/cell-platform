@@ -1,5 +1,5 @@
 // Package hostports lists the ports a machine listens on itself, read from
-// /proc/net in the machine's network namespace (E-206).
+// /proc/net in the machine's network namespace (E-214).
 package hostports
 
 import (

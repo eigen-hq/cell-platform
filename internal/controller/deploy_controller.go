@@ -1890,7 +1890,7 @@ func imageOf(s *cellv1.AppSpec) string {
 }
 
 // udpPorts puts the UDP ports an image declares into the plan as ports of
-// the cell's address (E-206) and says which ones it leaves out.
+// the cell's address (E-214) and says which ones it leaves out.
 func udpPorts(spec *cellv1.AppSpec, ports []int32) string {
 	// An app holds at most 16 ports; more is a range, which the cell does
 	// not open yet.

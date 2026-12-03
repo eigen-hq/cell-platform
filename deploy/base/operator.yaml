@@ -44,7 +44,7 @@ rules:
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [get, list, watch]
-  # The mesh admits the ports the apps' port Services hold open (E-206).
+  # The mesh admits the ports the apps' port Services hold open (E-214).
   - apiGroups: [""]
     resources: [services]
     verbs: [list, watch]
@@ -297,7 +297,7 @@ spec:
   policyName: cell-operator-scope
   validationActions: [Deny]
 ---
-# Ports of the cell's address (E-206): a Service with externalIPs takes its
+# Ports of the cell's address (E-214): a Service with externalIPs takes its
 # port on that address for the whole machine (CVE-2020-8554). In an app's
 # namespace only the operator sets them, for the ports the app declares, so
 # an app's chart cannot take the machine's SSH or the ingress.

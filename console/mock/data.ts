@@ -74,7 +74,7 @@ export function cell(now: number, domain: string): Cell {
     ...more,
   });
 
-  // Ports besides the web address (E-206), one of each state; forgejo's
+  // Ports besides the web address (E-214), one of each state; forgejo's
   // ssh port is declared but not yet handled by the operator.
   const meetSource = { image: { repository: "docker.io/livekit/livekit-server" } };
   const meetPorts = [

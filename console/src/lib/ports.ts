@@ -1,5 +1,5 @@
 // The ports an app opens on the cell's address besides its web address
-// (E-206): what the manifest declares, joined with how each one stands.
+// (E-214): what the manifest declares, joined with how each one stands.
 import type { components } from "./api/schema";
 import { obj, open, type Change } from "./change.ts";
 

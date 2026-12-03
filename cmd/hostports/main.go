@@ -1,4 +1,4 @@
-// The machine's own ports (E-206): every 10 seconds, what the cell's machine
+// The machine's own ports (E-214): every 10 seconds, what the cell's machine
 // listens on at the cell's address (CELL_ADDRESS) goes to the config map
 // cell-host-ports with that address, where the operator keeps app ports off
 // it. It runs in

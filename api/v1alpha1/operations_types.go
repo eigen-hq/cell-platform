@@ -514,7 +514,7 @@ func Within(scope, groups []string) bool {
 // ServiceName resolves the service an app's port reaches: the app's own
 // name when tmpl is empty, else tmpl as a template over what no change
 // moves, the app's name and namespace ({{ .app.name }}). A template that
-// reads more, say the version, is an error (E-206).
+// reads more, say the version, is an error (E-214).
 func ServiceName(tmpl, app string) (string, error) {
 	if tmpl == "" {
 		return app, nil

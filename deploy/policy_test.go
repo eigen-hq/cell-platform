@@ -319,7 +319,7 @@ func TestChangeAndDeployPolicies(t *testing.T) {
 }
 
 // Only the operator gives a Service in an app's namespace an outside
-// address (E-206): an app's own chart could take any port of the machine.
+// address (E-214): an app's own chart could take any port of the machine.
 func TestExternalIPPolicy(t *testing.T) {
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
 		t.Skip("KUBEBUILDER_ASSETS is not set (make test-pkg PKG=./deploy runs this)")

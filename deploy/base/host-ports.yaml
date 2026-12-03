@@ -1,4 +1,4 @@
-# What the cell's machine listens on itself at the cell's address (E-206):
+# What the cell's machine listens on itself at the cell's address (E-214):
 # an app port there would take that traffic, so the operator keeps such
 # ports closed. The reporter sees the machine's sockets from its network
 # namespace and holds no other right; it writes only cell-host-ports.

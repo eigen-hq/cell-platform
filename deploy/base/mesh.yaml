@@ -123,7 +123,7 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/headscale}
             - {name: oidc, mountPath: /etc/headscale/oidc}
-            # The access rules: the operator writes them (E-206) and
+            # The access rules: the operator writes them (E-214) and
             # restarts the mesh when they change.
             - {name: policy, mountPath: /etc/headscale/policy}
             - {name: data, mountPath: /var/lib/headscale}

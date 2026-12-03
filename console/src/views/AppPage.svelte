@@ -224,7 +224,7 @@
     asking = false;
   }
 
-  // Ports besides the web address (E-206). The drawer edits a draft of the
+  // Ports besides the web address (E-214). The drawer edits a draft of the
   // whole list, proposed as one change: the patch replaces the list, so a
   // second change made from the same list would drop the first one's ports.
   const asked = $derived(askedPorts(changes));

@@ -23,7 +23,7 @@ const (
 	SystemNamespace = "cell-system"
 	// HostPortsConfigMap holds, in "ports", what the cell's machine listens
 	// on itself at the cell's address ("tcp/22 udp/5353"), as cmd/hostports
-	// last saw it (E-206).
+	// last saw it (E-214).
 	HostPortsConfigMap = "cell-host-ports"
 	// Issuer is the ClusterIssuer every cell certificate comes from.
 	Issuer = "cell"
@@ -101,7 +101,7 @@ type Config struct {
 	TLS     string // selfsigned | acme
 	Storage string // local-path | longhorn
 	// Address is the cell's address on its network, where app ports open
-	// (E-206); empty on a local cell, whose apps are reached inside it only.
+	// (E-214); empty on a local cell, whose apps are reached inside it only.
 	Address string
 	// PublicAddress is where devices reach Address: the same, or the
 	// router's address in front of it (1:1 NAT).
