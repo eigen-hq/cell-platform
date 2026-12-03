@@ -2460,7 +2460,7 @@ components:
               message: {type: string}
         hosts:
           type: array
-          description: "Where each host of access.hosts is served (E-227): https://<host> for an http host, <host>:443 for a tcp host. A host the operator has not served yet is absent."
+          description: "Where each host of access.hosts is served (E-228): https://<host> for an http host, <host>:443 for a tcp host. A host the operator has not served yet is absent."
           items:
             type: object
             additionalProperties: false

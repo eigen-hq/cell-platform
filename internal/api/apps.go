@@ -679,7 +679,7 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 }
 
 // subdomainFree refuses a subdomain another app serves, as its own or as an
-// extra host (E-227). The deploy controller checks a deploy's manifest the
+// extra host (E-228). The deploy controller checks a deploy's manifest the
 // same way, and the operator enforces it for changes approved side by side.
 func (s *Server) subdomainFree(ctx context.Context, app string, subs ...string) error {
 	var apps cellv1.AppList

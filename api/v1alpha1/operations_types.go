@@ -541,7 +541,7 @@ func (a Access) Subdomains() []string {
 }
 
 // OpensPorts tells whether app's access after holds a port or an extra
-// host (E-227) that access before does not, as it reaches it: one opened or
+// host (E-228) that access before does not, as it reaches it: one opened or
 // moved, also onto the pods of another service, skips the cell login and
 // reaches past any department. Closing one, describing or naming it anew
 // or spelling out a default opens nothing.

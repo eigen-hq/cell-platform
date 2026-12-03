@@ -593,7 +593,7 @@ func TestDeployHumanManifest(t *testing.T) {
 }
 
 // A manifest with a host another app serves fails before an admin
-// approves it, not at install (E-227).
+// approves it, not at install (E-228).
 func TestDeploySubdomainTaken(t *testing.T) {
 	ctx := context.Background()
 	manifest := `{"version":"2.0","source":{"image":{"repository":"ghcr.io/o/memo"}},"access":{"subdomain":"memo","port":8080,"hosts":[{"name":"call","subdomain":"call"}]}}`

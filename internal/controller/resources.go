@@ -391,7 +391,7 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credent
 }
 
 // servicePorts are the web port of an image app's service, each other port
-// an extra host reaches on it (E-227) and the ports its published routes
+// an extra host reaches on it (E-228) and the ports its published routes
 // still reach: routes follow once the changed workload is ready, so a moved
 // host or web port keeps its old port until then.
 func servicePorts(app *cellv1.App, routed []int32) []corev1.ServicePort {

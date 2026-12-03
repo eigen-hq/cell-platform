@@ -101,7 +101,7 @@ export function cell(now: number, domain: string): Cell {
       },
     }),
     app("meet", "Meet", "1.9.4", meetSource, [], {
-      // TURN over TLS rides port 443 on a name of its own (E-227).
+      // TURN over TLS rides port 443 on a name of its own (E-228).
       spec: {
         title: "Meet",
         version: "1.9.4",

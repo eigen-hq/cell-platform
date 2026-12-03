@@ -259,7 +259,7 @@ type Access struct {
 	// +kubebuilder:validation:XValidation:rule="self.all(p, self.exists_one(q, q.port == p.port && q.protocol == p.protocol))",message="each port is opened once per protocol"
 	Ports []Port `json:"ports,omitempty"`
 	// Hosts are names of the cell's domain the app serves besides its
-	// subdomain (E-227): a call's signalling, TURN over TLS. Like ports they
+	// subdomain (E-228): a call's signalling, TURN over TLS. Like ports they
 	// skip the cell login; the app checks who talks to it. Templates see
 	// each as {{ .access.hosts.<name> }}.
 	// +listType=map

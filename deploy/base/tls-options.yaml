@@ -1,5 +1,5 @@
 # TLS on 443 also accepts TURN's ALPN (RFC 7443) for an app's tcp hosts
-# (E-227): Traefik refuses a client whose ALPN list it does not share. The
+# (E-228): Traefik refuses a client whose ALPN list it does not share. The
 # TLSOption named default applies to every router.
 apiVersion: traefik.io/v1alpha1
 kind: TLSOption

@@ -911,7 +911,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	}
 	// A subdomain another app serves fails here rather than after the
 	// approval, on the access the change writes, as the API refuses it for
-	// an app's own change (E-227).
+	// an app's own change (E-228).
 	var apps cellv1.AppList
 	if err := r.List(ctx, &apps); err != nil {
 		return ctrl.Result{}, err

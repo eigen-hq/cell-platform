@@ -430,7 +430,7 @@ func TestRolledOut(t *testing.T) {
 }
 
 // A host pinned to the web port keeps that port while the web port moves:
-// the service keeps the ports the published routes reach (E-227).
+// the service keeps the ports the published routes reach (E-228).
 func TestServicePortsKeepRouted(t *testing.T) {
 	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "x"}, Spec: cellv1.AppSpec{Access: cellv1.Access{Port: 9000,
 		Hosts: []cellv1.Host{{Name: "a", Subdomain: "a", Port: 8080}, {Name: "b", Subdomain: "b", Port: 7000, Service: "other"}}}}}
