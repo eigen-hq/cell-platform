@@ -108,6 +108,7 @@ type Identity interface {
 	CreateUser(ctx context.Context, u authentik.User, password string) (authentik.User, error)
 	RemoveUser(ctx context.Context, username string) error
 	UpdateUser(ctx context.Context, username string, name, email *string) (authentik.User, error)
+	CheckPerson(ctx context.Context, username string) error
 	LockUser(ctx context.Context, username string) (authentik.User, error)
 	UnlockUser(ctx context.Context, username string) (authentik.User, error)
 	EndSessions(ctx context.Context, username string) (int, error)
@@ -241,6 +242,7 @@ type route struct {
 func (s *Server) routes() []route {
 	return []route{
 		{"GET", "/healthz", "", s.healthz},
+		{"GET", "/readyz", "", s.healthz},
 		{"GET", "/openapi.yaml", "", s.openapi},
 		{"GET", "/v0/login", "", s.getLogin},
 		{"GET", "/v0/whoami", RoleNone, s.whoami},
@@ -287,6 +289,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},
 		{"PUT", "/v0/login-policy", RoleAdmin, s.setLoginPolicy},
 		{"GET", "/v0/mail", RoleAdmin, s.getMail},
+		{"GET", "/v0/mail/revoking", RoleAdmin, s.getRevoking},
 		{"PUT", "/v0/mail", RoleAdmin, s.setMail},
 		{"GET", "/v0/models", RoleAgent, s.getModels},
 		{"PUT", "/v0/models", RoleAdmin, s.setModels},

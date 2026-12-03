@@ -64,6 +64,7 @@ A cell is a k3s cluster with everything a customer needs, on one or more machine
 | Images between machines | Machines share the images they pulled; the platform image comes from ghcr.io (E-216) | built-in mirror of k3s (Spegel, E-42) |
 | Network for people | Access to the cell, connection to the company network | Headscale in the cell (E-43, E-56) |
 | Ingress and TLS | Every app on its own subdomain | Traefik from k3s, cert-manager |
+| Ports of apps | Ports other than HTTP on the cell's address | Services with `externalIPs` and kube-proxy, a reporter of the machine's own ports (E-214) |
 | App operator | Read the manifest, create and keep the state | Own development, Go with Kubebuilder (assumption) |
 | Identity | One account for all apps, groups, agent accounts | authentik (assumption) |
 | Databases | One Postgres database per app, continuous backup | CloudNativePG (assumption) |

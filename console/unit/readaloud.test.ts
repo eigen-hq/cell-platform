@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { reader, type Reading } from "../src/lib/readaloud.ts";
 
 let plays = 0;
+let refuse = false; // the browser holds the next play, as Safari after a slow voice
 Object.assign(globalThis, {
   Audio: class {
     src: string;
@@ -12,6 +13,10 @@ Object.assign(globalThis, {
       this.src = src;
     }
     async play() {
+      if (refuse) {
+        refuse = false;
+        throw new DOMException("not allowed", "NotAllowedError");
+      }
       plays++;
     }
     pause() {}
@@ -23,7 +28,7 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 /** A reader whose voice comes when the test says so. */
 function start() {
   const asks: Array<{ signal: AbortSignal; resolve(b: Blob): void; reject(e: Error): void }> = [];
-  let last: Reading = { playing: false, fetching: false, failed: "" };
+  let last: Reading = { playing: false, fetching: false, held: false, failed: "" };
   const r = reader(
     (_, signal) => new Promise<Blob>((resolve, reject) => asks.push({ signal, resolve, reject })),
     (s) => (last = s),
@@ -40,7 +45,7 @@ test("a voice that comes after hush is not played", async () => {
   asks[0]!.resolve(new Blob(["wav"]));
   await tick();
   assert.equal(plays, 0);
-  assert.deepEqual(now(), { playing: false, fetching: false, failed: "" });
+  assert.deepEqual(now(), { playing: false, fetching: false, held: false, failed: "" });
 });
 
 test("a request that fails after hush shows no failure", async () => {
@@ -49,7 +54,7 @@ test("a request that fails after hush shows no failure", async () => {
   r.hush();
   asks[0]!.reject(new Error("aborted"));
   await tick();
-  assert.deepEqual(now(), { playing: false, fetching: false, failed: "" });
+  assert.deepEqual(now(), { playing: false, fetching: false, held: false, failed: "" });
 });
 
 test("a stopped request leaves the next one alone", async () => {
@@ -59,5 +64,19 @@ test("a stopped request leaves the next one alone", async () => {
   void r.toggle("new task");
   asks[0]!.reject(new Error("aborted"));
   await tick();
-  assert.deepEqual(now(), { playing: false, fetching: true, failed: "" });
+  assert.deepEqual(now(), { playing: false, fetching: true, held: false, failed: "" });
+});
+
+test("a voice the browser holds plays on the next press", async () => {
+  plays = 0;
+  refuse = true;
+  const { r, asks, now } = start();
+  void r.toggle("hello");
+  asks[0]!.resolve(new Blob(["wav"]));
+  await tick();
+  assert.deepEqual(now(), { playing: false, fetching: false, held: true, failed: "" });
+  await r.toggle("hello");
+  assert.equal(plays, 1);
+  assert.equal(asks.length, 1, "no second request");
+  assert.deepEqual(now(), { playing: true, fetching: false, held: false, failed: "" });
 });

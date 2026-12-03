@@ -5,14 +5,19 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"mime"
 	"net"
 	"net/smtp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // MailSettings is the Secret in SystemNamespace with the SMTP server the
@@ -35,6 +40,59 @@ const OwnMailHost = "mail.cell-system.svc.cluster.local"
 
 // OwnMailPort is the submission port of the cell's own mail server.
 const OwnMailPort = 587
+
+// OwnMailApp is the app.kubernetes.io/name label of the own mail server's
+// pods.
+const OwnMailApp = "mail"
+
+// MailRevoke is the Secret in SystemNamespace with the people whose mail
+// passwords the API is revoking or could not revoke yet (E-215); the API
+// writes a name there before it changes the person. Key MailRevokeNames
+// holds their usernames as a JSON array. The own mail server reads it at
+// every start (cmd/mailgate) and starts in recovery mode, closed to mail
+// apps, unless MailClosed says otherwise.
+const (
+	MailRevoke      = "cell-mail-revoke"
+	MailRevokeNames = "names"
+)
+
+// MailRevokeHeld is the usernames Secret MailRevoke holds. A key
+// MailRevokeNames that is not a JSON array of names is an error: null, an
+// empty value, and a null or empty name in the array included.
+func MailRevokeHeld(sec *corev1.Secret) ([]string, error) {
+	b, ok := sec.Data[MailRevokeNames]
+	if !ok {
+		return nil, nil
+	}
+	var names []string
+	err := json.Unmarshal(b, &names)
+	switch {
+	case err != nil:
+	case names == nil:
+		err = errors.New("null, not an array")
+	case slices.Contains(names, ""):
+		// A null in the array decodes as "", which no mailbox has.
+		err = errors.New("a null or empty name")
+	}
+	if err != nil {
+		return nil, fmt.Errorf("secret %s/%s, key %s, needs a JSON array of names: %w", SystemNamespace, MailRevoke, MailRevokeNames, err)
+	}
+	return names, nil
+}
+
+// MailClosed decides from a read of Secret MailRevoke (its result and
+// error) whether the own mail server starts closed to mail apps. Only a
+// Secret that is gone or holds nobody opens it; an error closes it.
+func MailClosed(sec *corev1.Secret, err error) (bool, error) {
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
+	}
+	names, err := MailRevokeHeld(sec)
+	return err != nil || len(names) > 0, err
+}
 
 // Mail is the SMTP server the cell sends through. TLS means implicit TLS
 // (usually port 465); otherwise the connection must offer STARTTLS.

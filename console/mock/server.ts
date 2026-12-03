@@ -214,8 +214,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
   if (parts.length > 7 || parts.slice(1).includes("")) throw new Refused(404, `No route ${method} ${path}.`);
   const [, , a, b, d, e, f] = parts.map(decodeURIComponent); // /v0/<a>/<b>/<d>/<e>/<f>
   const now = new Date().toISOString();
-  // models/usage is the one path whose second part is no name.
-  const key = `${method} ${[a, b && (a === "models" ? b : ":name"), d, e, f && ":id"].filter(Boolean).join("/")}`;
+  // models/usage and mail/revoking are the paths whose second part is no name.
+  const key = `${method} ${[a, b && (a === "models" || a === "mail" ? b : ":name"), d, e, f && ":id"].filter(Boolean).join("/")}`;
   if (role === "none" && !openToAll.includes(key)) throw new Refused(403, noRole);
   switch (key) {
     case "GET whoami":
@@ -325,6 +325,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.groups;
     case "GET mail":
       return c.mail;
+    case "GET mail/revoking":
+      return { revoking: [] };
     case "GET models":
       return c.models;
     case "PUT models": {

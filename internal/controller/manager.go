@@ -16,7 +16,7 @@ import (
 )
 
 // ManagerOptions fit the operator's cache to its rights (E-70). The secret
-// watch covers only the system namespace; the types the operator reads
+// and config map watches cover only the system namespace; the types the operator reads
 // without watching them come straight from the API server, and a cached read
 // of any other type fails instead of starting a cluster-wide watch the
 // operator may not hold.
@@ -26,13 +26,15 @@ func ManagerOptions(scheme *runtime.Scheme) ctrl.Options {
 		Metrics: metricsserver.Options{BindAddress: "0"},
 		Cache: cache.Options{
 			ByObject: map[client.Object]cache.ByObject{
-				&corev1.Secret{}: {Namespaces: map[string]cache.Config{cell.SystemNamespace: {}}},
+				&corev1.Secret{}:    {Namespaces: map[string]cache.Config{cell.SystemNamespace: {}}},
+				&corev1.ConfigMap{}: {Namespaces: map[string]cache.Config{cell.SystemNamespace: {}}},
 			},
 			ReaderFailOnMissingInformer: true,
 		},
 		Client: client.Options{Cache: &client.CacheOptions{DisableFor: []client.Object{
 			&corev1.Secret{}, &corev1.ConfigMap{}, &corev1.Pod{}, &corev1.PersistentVolumeClaim{}, &corev1.Namespace{},
 			&appsv1.StatefulSet{}, &batchv1.CronJob{}, &networkingv1.Ingress{}, &cellv1.Task{},
+			&corev1.Service{}, &networkingv1.NetworkPolicy{},
 		}}},
 	}
 }

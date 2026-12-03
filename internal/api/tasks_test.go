@@ -639,3 +639,61 @@ func (endless) Read(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// A change to an app goes past the cluster's rules first, with a dry run,
+// so a port the cell cannot open is refused before anyone approves it.
+func TestUpdateChecksManifest(t *testing.T) {
+	var updated []string
+	conflicts, respec := 0, false
+	h := newHarnessWith(t, interceptor.Funcs{Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+		app, ok := obj.(*cellv1.App)
+		if !ok {
+			return c.Update(ctx, obj, opts...)
+		}
+		o := &client.UpdateOptions{}
+		o.ApplyOptions(opts)
+		if !slices.Contains(o.DryRun, metav1.DryRunAll) {
+			updated = append(updated, app.Name)
+		}
+		// The operator wrote the app's status since the API read it.
+		if conflicts > 0 {
+			conflicts--
+			// Or someone changed its spec.
+			if respec {
+				var live cellv1.App
+				if err := c.Get(ctx, client.ObjectKeyFromObject(app), &live); err != nil {
+					return err
+				}
+				live.Generation++
+				if err := c.Update(ctx, &live); err != nil {
+					return err
+				}
+			}
+			return apierrors.NewConflict(schema.GroupResource{Group: "cell.internal", Resource: "apps"}, app.Name, errors.New("the object has been modified"))
+		}
+		for _, p := range app.Spec.Access.Ports {
+			if p.Port >= 30000 && p.Port <= 32767 {
+				return apierrors.NewInvalid(schema.GroupKind{Group: "cell.internal", Kind: "App"}, app.Name,
+					fieldpath.ErrorList{fieldpath.Invalid(fieldpath.NewPath("spec", "access", "ports"), p.Port, "the cell keeps 30000-32767 for itself")})
+			}
+		}
+		return c.Update(ctx, obj, opts...)
+	}}, installed("notes", "oidc"))
+	port := func(n int) map[string]any {
+		return map[string]any{"patch": map[string]any{"access": map[string]any{"ports": []any{map[string]any{"name": "media", "port": n, "protocol": "UDP"}}}}}
+	}
+	if code, body := h.do("PATCH", "/v0/apps/notes", "admin", port(30080)); code != 400 || !strings.Contains(field(body, "error").(string), "30000-32767") {
+		t.Errorf("a port the cell keeps: %d %v", code, body)
+	}
+	conflicts = 1
+	if code, body := h.do("PATCH", "/v0/apps/notes", "admin", port(7882)); code != 202 {
+		t.Errorf("a free port: %d %v", code, body)
+	}
+	conflicts, respec = 1, true
+	if code, body := h.do("PATCH", "/v0/apps/notes", "admin", port(7882)); code != 409 {
+		t.Errorf("a spec changed meanwhile: %d %v", code, body)
+	}
+	if len(updated) != 0 {
+		t.Errorf("the API updated apps: %v", updated)
+	}
+}

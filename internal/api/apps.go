@@ -163,19 +163,20 @@ type condition struct {
 }
 
 type appView struct {
-	Name           string          `json:"name"`
-	UID            string          `json:"uid"`
-	Title          string          `json:"title,omitempty"`
-	Version        string          `json:"version"`
-	RunningVersion string          `json:"runningVersion,omitempty"`
-	Phase          string          `json:"phase"`
-	URL            string          `json:"url,omitempty"`
-	Owner          string          `json:"owner,omitempty"`
-	ExpiresAt      *time.Time      `json:"expiresAt,omitempty"`
-	Groups         []string        `json:"groups"`
-	LastBackup     *lastBackup     `json:"lastBackup"`
-	Conditions     []condition     `json:"conditions"`
-	Spec           json.RawMessage `json:"spec"`
+	Name           string              `json:"name"`
+	UID            string              `json:"uid"`
+	Title          string              `json:"title,omitempty"`
+	Version        string              `json:"version"`
+	RunningVersion string              `json:"runningVersion,omitempty"`
+	Phase          string              `json:"phase"`
+	URL            string              `json:"url,omitempty"`
+	Owner          string              `json:"owner,omitempty"`
+	ExpiresAt      *time.Time          `json:"expiresAt,omitempty"`
+	Groups         []string            `json:"groups"`
+	LastBackup     *lastBackup         `json:"lastBackup"`
+	Conditions     []condition         `json:"conditions"`
+	Ports          []cellv1.PortStatus `json:"ports"`
+	Spec           json.RawMessage     `json:"spec"`
 }
 
 type lastBackup struct {
@@ -185,7 +186,13 @@ type lastBackup struct {
 
 func viewApp(a *cellv1.App) (appView, error) {
 	v := appView{Name: a.Name, UID: string(a.UID), Title: a.Spec.Title, Version: a.Spec.Version, RunningVersion: a.Status.Version,
-		Phase: string(a.Status.Phase), URL: a.Status.URL, Groups: a.Spec.Access.Groups, Conditions: []condition{}}
+		Phase: string(a.Status.Phase), URL: a.Status.URL, Groups: a.Spec.Access.Groups, Conditions: []condition{},
+		Ports: []cellv1.PortStatus{}}
+	// Port states follow names: until the operator has seen this spec, a
+	// changed port number would show the old one's state.
+	if a.Status.ObservedGeneration == a.Generation {
+		v.Ports = append(v.Ports, a.Status.Ports...)
+	}
 	if v.Groups == nil {
 		v.Groups = []string{}
 	}
@@ -236,6 +243,9 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 	}
 	for i := range v.Conditions {
 		v.Conditions[i].Message = ""
+	}
+	for i := range v.Ports {
+		v.Ports[i].Message = ""
 	}
 	v.Spec, err = json.Marshal(map[string]any{"access": a.Spec.Access})
 	return v, err
@@ -713,6 +723,30 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 	}
 	spec, err := checkPatch(app, req.Patch)
 	if err != nil {
+		return err
+	}
+	// The cluster checks the changed app first (its ports, ...), so a
+	// change it would refuse is refused before anyone approves it.
+	// The operator writes the app's status meanwhile: a conflict checks
+	// again on a fresh copy.
+	next := app.DeepCopy()
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		next.Spec = *spec
+		err := s.Kube.Update(r.Context(), next, client.DryRunAll)
+		if apierrors.IsConflict(err) {
+			if err := s.Kube.Get(r.Context(), client.ObjectKeyFromObject(app), next); err != nil {
+				return err
+			}
+			// Only the status may have moved: the patch was built on this spec.
+			if next.UID != app.UID || next.Generation != app.Generation {
+				return errorf(http.StatusConflict, "app %s changed meanwhile: load it again", app.Name)
+			}
+		}
+		return err
+	})
+	if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+		return errorf(http.StatusBadRequest, "manifest: %v", err)
+	} else if err != nil {
 		return err
 	}
 	if spec.Access.Subdomain != app.Spec.Access.Subdomain {
@@ -1225,8 +1259,9 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 			return true
 		}
 		// The app as the operator will make it, merged and read as it does.
+		// A port it opens reaches past the departments: an admin decides.
 		spec, err := checkPatch(a, cr.Spec.Patch.Raw)
-		return err == nil && within(spec.Access.Groups)
+		return err == nil && within(spec.Access.Groups) && !cellv1.OpensPorts(a.Name, a.Spec.Access, spec.Access)
 	}, scope, nil
 }
 

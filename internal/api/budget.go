@@ -253,6 +253,11 @@ func (s *Server) budgetReached(ctx context.Context, agent, model string) (string
 	if err != nil {
 		return "", err
 	}
+	// A model that costs nothing passes no cap: an agent whose money ran
+	// out goes on with the cell's open model (E-211).
+	if p, ok := b.price(model); ok && p.Input == 0 && p.Output == 0 {
+		return "", nil
+	}
 	own := b.Agents[agent]
 	if b.Monthly == 0 && own == 0 {
 		return "", nil

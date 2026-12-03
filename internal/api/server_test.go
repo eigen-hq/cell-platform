@@ -91,7 +91,7 @@ func (f *fakeIdentity) CreateUser(_ context.Context, u authentik.User, _ string)
 func (f *fakeIdentity) RemoveUser(_ context.Context, username string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if username == "akadmin" { // a superuser in the fake
+	if username == "akadmin" || f.users[username].Superuser { // a superuser in the fake
 		return fmt.Errorf("removing %q: %w", username, authentik.ErrSuperuser)
 	}
 	if username == "cell-agent-ops" {
@@ -454,6 +454,9 @@ func TestAuthentication(t *testing.T) {
 	h := newHarness(t)
 	if code, _ := h.do("GET", "/healthz", "", nil); code != 200 {
 		t.Errorf("healthz: %d", code)
+	}
+	if code, _ := h.do("GET", "/readyz", "", nil); code != 200 {
+		t.Errorf("readyz: %d", code)
 	}
 	if code, _ := h.do("GET", "/v0/apps", "", nil); code != 401 {
 		t.Errorf("no token: %d", code)

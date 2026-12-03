@@ -46,6 +46,7 @@ func TestViewerRedaction(t *testing.T) {
 	app := installed("notes", "oidc")
 	app.Spec.Source.Image.Env = []corev1.EnvVar{{Name: "SMTP_PASSWORD", Value: "hunter2"}}
 	app.Status.Conditions[0].Message = "rendering env SMTP_PASSWORD=hunter2"
+	app.Status.Ports = []cellv1.PortStatus{{Name: "media", State: "Blocked", Message: "service hunter2 is gone"}}
 	cr := func(name, kind, reason string) *cellv1.ChangeRequest {
 		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name},
 			Spec: cellv1.ChangeRequestSpec{App: "notes", Risk: "low", Reason: reason, Requester: cellv1.Requester{Kind: kind, Name: "x"},
@@ -82,6 +83,9 @@ func TestViewerRedaction(t *testing.T) {
 	if spec, _ := json.Marshal(field(body, "spec")); string(spec) != `{"access":{"auth":{"mode":"oidc","secretKeys":{}},"port":80,"subdomain":"notes"}}` {
 		t.Errorf("viewer spec %s", spec)
 	}
+	if p := nth(field(body, "ports"), 0); field(p, "state") != "Blocked" || field(p, "message") != nil {
+		t.Errorf("viewer ports %v", field(body, "ports"))
+	}
 	_, body = h.do("GET", "/v0/apps", "viewer", nil)
 	if field(body.([]any)[0], "spec", "source") != nil {
 		t.Errorf("viewer list spec %v", field(body.([]any)[0], "spec"))
@@ -111,5 +115,19 @@ func TestViewerRedaction(t *testing.T) {
 		if code, _ := h.do("GET", path, "viewer", nil); code != 403 {
 			t.Errorf("viewer reads %s: %d", path, code)
 		}
+	}
+}
+
+// Port states belong to the spec the operator last saw.
+func TestViewAppHidesStalePorts(t *testing.T) {
+	app := installed("notes", "oidc")
+	app.Status.Ports = []cellv1.PortStatus{{Name: "media", State: "Open"}}
+	app.Generation, app.Status.ObservedGeneration = 2, 1
+	if v, err := viewApp(app); err != nil || len(v.Ports) != 0 {
+		t.Errorf("stale ports %v %v", v.Ports, err)
+	}
+	app.Status.ObservedGeneration = 2
+	if v, _ := viewApp(app); len(v.Ports) != 1 {
+		t.Errorf("current ports %v", v.Ports)
 	}
 }

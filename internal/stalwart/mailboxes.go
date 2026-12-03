@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -181,25 +183,55 @@ func (c *Client) RemovePassword(ctx context.Context, name, id string) error {
 	return err
 }
 
-// RevokePasswords takes all of a mailbox's app passwords away, so no mail
-// client gets in; the mail stays. No mailbox, nothing to do.
-func (c *Client) RevokePasswords(ctx context.Context, name string) error {
-	a, err := c.account(ctx, name)
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
+// RevokePasswords takes all app passwords of the mailboxes names away, so
+// no mail client gets in; the mail stays. A name without a mailbox has
+// nothing to revoke. It reads the accounts once for all names and revokes
+// at most revokeAtOnce mailboxes at a time, so a mailbox that does not
+// answer holds up only its own slot. It returns the names it could not
+// revoke, each with its error.
+func (c *Client) RevokePasswords(ctx context.Context, names ...string) map[string]error {
+	failed := map[string]error{}
+	as, err := c.accounts(ctx)
 	if err != nil {
-		return err
+		for _, name := range names {
+			failed[name] = err
+		}
+		return failed
 	}
-	ids := []string{}
-	for _, p := range a.mailbox().Passwords {
-		ids = append(ids, p.ID)
+	var (
+		mu   sync.Mutex
+		wg   sync.WaitGroup
+		slot = make(chan struct{}, revokeAtOnce)
+	)
+	// A new order each call: mailboxes that do not answer cannot keep the
+	// same others from a slot call after call.
+	names = slices.Clone(names)
+	rand.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+	for _, name := range names {
+		i := slices.IndexFunc(as, func(a account) bool { return a.Name == name })
+		if i < 0 {
+			continue
+		}
+		ids := []string{}
+		for _, p := range as[i].mailbox().Passwords {
+			ids = append(ids, p.ID)
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		slot <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-slot }()
+			if _, err := c.set(ctx, "AppPassword", map[string]any{"accountId": as[i].ID, "destroy": ids}); err != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				failed[name] = fmt.Errorf("revoking the mail passwords of %s: %w", name, err)
+			}
+		})
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	if _, err := c.set(ctx, "AppPassword", map[string]any{"accountId": a.ID, "destroy": ids}); err != nil {
-		return fmt.Errorf("revoking the mail passwords of %s: %w", name, err)
-	}
-	return nil
+	wg.Wait()
+	return failed
 }
+
+// revokeAtOnce is how many mailboxes RevokePasswords revokes at a time.
+const revokeAtOnce = 4

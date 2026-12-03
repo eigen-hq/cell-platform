@@ -563,6 +563,12 @@ call=$(grep '"$here/node.sh"' "$here/install.sh")
 for v in $(grep -oE '\$\{K3S_[A-Z0-9_]+:\?' "$here/node.sh" | tr -d '${:?' | sort -u); do
   check "install.sh passes $v to node.sh" "1" "$(grep -c "$v=\$$v " <<<"$call")"
 done
+# Once the machines take this release, install.sh cannot fail any more: a
+# failure would send the server back and leave them ahead (E-213). The
+# server's watchdog turns on only after that (E-212).
+after=$(awk '/^apply node-update.yaml$/ { n = NR } { line[NR] = $0 } END { for (i = n + 1; i <= NR; i++) print line[i] }' "$here/install.sh")
+check "install.sh does not die after the machines' rollout" "0" "$(grep -c 'die ' <<<"$after")"
+check "install.sh turns the server's watchdog on after the machines' rollout" "1" "$(grep -c '^systemctl enable --now -q cell-watchdog.timer ||' <<<"$after")"
 
 # Signed releases (E-65): release.sh builds and signs one with a key made
 # here, get.sh's release checks it.

@@ -45,7 +45,7 @@ data:
         write_ahead_log: true
     policy:
       mode: file
-      path: /etc/headscale/policy.json
+      path: /etc/headscale/policy/policy.json
     dns:
       magic_dns: true
       base_domain: mesh.internal
@@ -68,18 +68,6 @@ data:
     unix_socket_permission: "0770"
     logtail:
       enabled: false
-  # The people's devices reach each other, and the cell's apps (80/443 of
-  # the cell address) through the router, nothing else of the machine. The
-  # router gets its route without a manual approval.
-  policy.json: |
-    {
-      "tagOwners": {"tag:cell": []},
-      "autoApprovers": {"routes": {"${CELL_INGRESS_IP}/32": ["tag:cell"]}},
-      "acls": [
-        {"action": "accept", "src": ["autogroup:member"], "dst": ["autogroup:member:*"]},
-        {"action": "accept", "src": ["autogroup:member"], "dst": ["${CELL_INGRESS_IP}/32:80,443"]}
-      ]
-    }
   # Trust for the mesh and the identity: the system's roots plus, in cells
   # with their own CA, that CA (ConfigMap cell-ca, optional).
   bundle.sh: |
@@ -135,6 +123,9 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/headscale}
             - {name: oidc, mountPath: /etc/headscale/oidc}
+            # The access rules: the operator writes them (E-214) and
+            # restarts the mesh when they change.
+            - {name: policy, mountPath: /etc/headscale/policy}
             - {name: data, mountPath: /var/lib/headscale}
             - {name: run, mountPath: /var/run/headscale}
             - {name: certs, mountPath: /certs}
@@ -146,6 +137,8 @@ spec:
           configMap: {name: cell-mesh}
         - name: oidc
           secret: {secretName: mesh-oidc}
+        - name: policy
+          configMap: {name: cell-mesh-policy}
         - name: data
           persistentVolumeClaim: {claimName: cell-mesh}
         - name: run

@@ -85,7 +85,7 @@ func TestResolve(t *testing.T) {
 		t.Fatal(err)
 	}
 	if img.Digest != digest(index) || img.Repository != host+"/o/app" || img.Tag != "1.0" ||
-		!slices.Equal(img.Platforms, []string{"linux/amd64", "linux/arm64"}) || !slices.Equal(img.Ports, []int32{3000, 8080}) {
+		!slices.Equal(img.Platforms, []string{"linux/amd64", "linux/arm64"}) || !slices.Equal(img.Ports, []int32{3000, 8080}) || !slices.Equal(img.UDPPorts, []int32{53}) {
 		t.Errorf("got %+v", img)
 	}
 	// A digest the registry does not send back is refused.

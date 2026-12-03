@@ -1,6 +1,8 @@
 package v1alpha1
 
 import (
+	"slices"
+
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -29,6 +31,7 @@ type App struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.source.image) || !has(self.source.image.containers) || self.source.image.containers.all(c, !has(c.mounts) || c.mounts.all(m, has(self.needs) && has(self.needs.volumes) && self.needs.volumes.exists(v, v.name == m.volume)))",message="a container mounts a volume that needs.volumes does not declare"
 // +kubebuilder:validation:XValidation:rule="has(self.owner) == has(oldSelf.owner) && (!has(self.owner) || self.owner == oldSelf.owner)",message="owner is set once, at install, and never changes"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !(has(self.needs.models) && self.needs.models) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups or model access"
+// +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
 type AppSpec struct {
 	// Owner makes the app personal (E-189): the identity username of the one
 	// person who may reach it. Set at install, never changed.
@@ -243,6 +246,67 @@ type Access struct {
 	// every user of the cell.
 	// +kubebuilder:validation:MaxItems=32
 	Groups []string `json:"groups,omitempty"`
+	// Ports the app takes on the cell's address besides its web port
+	// (E-214): a call's media, a game server, a mail or chat protocol. They
+	// are open to everyone who reaches the address, the mesh's devices
+	// included; the app checks who talks to it. Templates see the address
+	// as {{ .cell.address }}.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	// +kubebuilder:validation:XValidation:rule="self.all(p, self.exists_one(q, q.port == p.port && q.protocol == p.protocol))",message="each port is opened once per protocol"
+	Ports []Port `json:"ports,omitempty"`
+}
+
+// Port is one port of the cell's address that leads to the app. Ports the
+// cell's machine uses itself are refused: the address is the machine's, and
+// a port opened on it would take their traffic (SSH, the web, mail, the
+// cluster, its network, its node ports and the mesh).
+// +kubebuilder:validation:XValidation:rule="self.protocol != 'TCP' || !(self.port in [22, 25, 80, 443, 465, 993, 2379, 2380, 5001, 6443, 10250, 10256])",message="TCP ports 22, 25, 80, 443, 465, 993, 2379, 2380, 5001, 6443, 10250 and 10256 belong to the cell (SSH, web, mail, cluster)"
+// +kubebuilder:validation:XValidation:rule="self.protocol != 'UDP' || !(self.port in [3478, 8472, 41641, 51820, 51821])",message="UDP ports 3478, 8472, 41641, 51820 and 51821 belong to the cell (mesh relay, cluster network, Tailscale)"
+// +kubebuilder:validation:XValidation:rule="self.port < 30000 || self.port > 32767",message="ports 30000 to 32767 belong to the cluster's node ports"
+type Port struct {
+	// Name of the port, short: also the name of its Service (port-<name>).
+	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]{0,13}[a-z0-9])?$`
+	Name string `json:"name"`
+	// Description tells people what the port is for.
+	// +kubebuilder:validation:MaxLength=200
+	Description string `json:"description,omitempty"`
+	// Port on the cell's address.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port"`
+	// +kubebuilder:validation:Enum=TCP;UDP
+	// +kubebuilder:default=TCP
+	Protocol corev1.Protocol `json:"protocol,omitempty"`
+	// TargetPort the app listens on; default: Port.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	TargetPort int32 `json:"targetPort,omitempty"`
+	// Service whose pods take the port; default: access.service. May use
+	// {{ .app.name }} and {{ .app.namespace }}, no other placeholder.
+	// +kubebuilder:validation:MaxLength=253
+	Service string `json:"service,omitempty"`
+}
+
+// CellPort tells whether the cell keeps port n of proto for itself: the
+// rules on Port refuse it. Keep both in step.
+func CellPort(proto string, n int32) bool {
+	if n >= 30000 && n <= 32767 {
+		return true
+	}
+	if proto == "UDP" {
+		return slices.Contains([]int32{3478, 8472, 41641, 51820, 51821}, n)
+	}
+	return slices.Contains([]int32{22, 25, 80, 443, 465, 993, 2379, 2380, 5001, 6443, 10250, 10256}, n)
+}
+
+// Target is the port the app listens on.
+func (p Port) Target() int32 {
+	if p.TargetPort != 0 {
+		return p.TargetPort
+	}
+	return p.Port
 }
 
 // +kubebuilder:validation:XValidation:rule="self.mode == oldSelf.mode",message="changing the login mode is not supported; remove and reinstall the app"
@@ -309,9 +373,31 @@ type AppStatus struct {
 	ExpiresAt *metav1.Time `json:"expiresAt,omitempty"`
 	// ExpiryWarned is the expiresAt the owner was warned of.
 	ExpiryWarned *metav1.Time `json:"expiryWarned,omitempty"`
+	// Ports says for each port of access.ports whether it is open.
+	// +listType=map
+	// +listMapKey=name
+	Ports []PortStatus `json:"ports,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// States of an app's port.
+const (
+	PortOpen     = "Open"     // on Address
+	PortInternal = "Internal" // the cell has no outside address: reached inside it only
+	PortWaiting  = "Waiting"  // for its service
+	PortBlocked  = "Blocked"  // another app holds it, or its service cannot take it
+)
+
+// PortStatus is where a port of the app is reached, or why it is not.
+type PortStatus struct {
+	Name string `json:"name"`
+	// State: Open, Internal, Waiting or Blocked; Message says why.
+	State string `json:"state"`
+	// Address the port is open on; empty unless Open.
+	Address string `json:"address,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 type LastBackup struct {

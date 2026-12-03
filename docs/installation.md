@@ -250,6 +250,7 @@ You can run the installation again at any time; it changes only what is missing.
 | 25/TCP outbound | The cell to the internet | The cell's own mail server delivers mail; many providers open it only on request |
 | 25/TCP | Internet | Only for mailboxes: other mail servers deliver mail to the cell |
 | 465, 993/TCP | Internet | Only for mailboxes: mail apps send (465) and read (993) mail, both with TLS |
+| Ports of apps | Internet | Only what an app declares (`access.ports`) and an admin approved; the app's page names each one. A firewall of your provider in front of the machine must let them through as well |
 | 6443, 5001/TCP, 51820/UDP | Other machines of the cell only | Traffic between the machines (private network or public addresses). Never open to the internet. |
 
 ### Settings
@@ -270,6 +271,7 @@ The installation saves them in `/etc/cell/install.env`; later runs do not need t
 | `CELL_ACME_EMAIL` | Email for Let's Encrypt | asked for; empty: self-signed certificates |
 | `CELL_INGRESS_IP` | Public address of the cell | address of the default route |
 | `CELL_NODE_IP` | Address for traffic between the machines | address in the private network, otherwise `CELL_INGRESS_IP` |
+| `CELL_PUBLIC_IP` | Where devices reach the cell, when a router in front of it forwards ports to `CELL_INGRESS_IP` (1:1 NAT); apps announce it for their ports (E-214) | `CELL_INGRESS_IP` |
 | `CELL_BACKUP_S3_*` | Backup target already at installation (`ENDPOINT`, `REGION`, `BUCKET`, `ACCESS_KEY`, `SECRET_KEY`); on a later run another target goes through the same check and switch as one set in the console, and the run waits for it | none, set it up in the console |
 | `CELL_BACKUP_S3_PRIVATE_NETWORK` | `true` allows an `http://` endpoint, only with a private IP address as its host (no host name); otherwise the endpoint must be `https://` | `false` |
 | `CELL_BACKUP_PASSWORD` | Backup key; a later run with another one stops, the key encrypts the backups | generated |

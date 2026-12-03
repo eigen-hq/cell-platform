@@ -282,6 +282,9 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 					return end(cellv1.RunFailed, err.Error())
 				}
 				ok = cellv1.Within(scope, spec.Access.Groups)
+				if ok && cellv1.OpensPorts(app.Name, now.Spec.Access, spec.Access) {
+					return end(cellv1.RunFailed, "the change opens a port of app "+app.Name+", which reaches past the departments of "+cr.Spec.Approval.By+", who approved: propose the change again for an admin")
+				}
 			}
 			if !ok {
 				return end(cellv1.RunFailed, "app "+app.Name+" is no longer open only to the departments of "+cr.Spec.Approval.By+", who approved: propose the change again for an admin")

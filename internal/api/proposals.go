@@ -176,6 +176,10 @@ func proposeModels(body []byte) (any, []string, error) {
 	if q.BaseURL == "" && q.Provider == cell.ProviderAnthropic {
 		q.BaseURL = anthropicURL
 	}
+	// The cell's own model takes no key.
+	if q.Provider == cell.ProviderCell {
+		return q, nil, nil
+	}
 	return q, []string{"apiKey"}, nil
 }
 
