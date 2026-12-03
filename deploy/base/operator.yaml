@@ -295,7 +295,8 @@ spec:
 ---
 # Join keys: once a machine has joined, the operator deletes every join key
 # made before it (E-64). It lists the k3s join tokens in kube-system and
-# deletes nothing else there (policy cell-operator-join-keys).
+# deletes nothing else there (policy cell-operator-join-keys). On a Node it
+# sets the annotations the machine's watchdog reads and it reads (E-212).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -303,7 +304,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [get, list, watch]
+    verbs: [get, list, watch, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

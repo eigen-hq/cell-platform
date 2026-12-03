@@ -4,10 +4,10 @@
 # server runs node.sh in install.sh. node.sh is idempotent: a pod that starts
 # again (a reboot) only checks the machine. A failed run keeps the pod from
 # getting ready, which the cell's health checks report (E-212), and stops the
-# rollout to the next machine. bootstrap.sh puts node.sh into the immutable
+# rollout to the next machine. install.sh puts node.sh into the immutable
 # ConfigMap cell-node-<checksum>: a changed node.sh rolls the pods, and each
 # pod runs the script of its own revision. A new DaemonSet starts its pods on
-# all machines at once, so bootstrap.sh creates it with NODE_SCRIPT_RUN=no
+# all machines at once, so install.sh creates it with NODE_SCRIPT_RUN=no
 # (its pods only wait) and rolls it to the real one once all are ready.
 apiVersion: apps/v1
 kind: DaemonSet
