@@ -20,7 +20,7 @@ import (
 // HealthChecker checks the platform and Kubernetes layers of the cell every
 // minute and keeps what it found in the cell-health ConfigMap (E-212); the
 // API, the console and cellctl read it there. An incident it hands to the
-// ops agent (E-213).
+// ops agent.
 type HealthChecker struct {
 	client.Client
 	// Reader reads uncached: the checks list what the cache does not hold.
