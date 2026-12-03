@@ -689,10 +689,19 @@ func (s *Server) finishTask(w http.ResponseWriter, r *http.Request, c *Caller) e
 		if req.Waiting {
 			t.Status.Phase = cellv1.RunWaitingForInput
 		}
-		// Messages sent while it worked start the next run (E-218).
+		// Messages sent while it worked start the next run (E-218), when
+		// the task may go on; otherwise they go with the run.
 		if len(t.Status.Queued) > 0 {
-			t.Status.GoOn(nil)
-			t.Status.Proposal = nil
+			why, err := cell.CannotGoOn(r.Context(), s.Kube, t)
+			if err != nil {
+				return err
+			}
+			if why != "" {
+				t.Status.Queued = nil
+			} else {
+				t.Status.GoOn(nil)
+				t.Status.Proposal = nil
+			}
 		}
 		err = s.Kube.Status().Update(r.Context(), t)
 		if apierrors.IsInvalid(err) {
@@ -1198,6 +1207,8 @@ func (s *Server) stopOne(ctx context.Context, c *Caller, name string, check func
 		t.Status.Phase, t.Status.FinishedAt, t.Status.Answer = cellv1.RunFailed, &now, nil
 		t.Status.Result = "Stopped by " + c.Username + "."
 		t.Status.Stopped = &cellv1.TaskStop{By: c.Username, At: now}
+		// What people sent while it ran is stopped with it (E-218).
+		t.Status.Queued = nil
 		return s.Kube.Status().Update(ctx, t)
 	})
 	return t, err
