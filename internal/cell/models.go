@@ -3,7 +3,9 @@ package cell
 import (
 	"fmt"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 )
 
 // The model gateway (E-80). Every agent reaches its model through one
@@ -48,15 +50,30 @@ const (
 	ProviderOpenAI    = "openai"
 	// ProviderCell is the open model the cell runs itself (E-211): model
 	// OpenModel, served by Deployment OpenModelName at OpenModelURL.
-	ProviderCell = "cell"
-	OpenModel    = "cell-qwen3-4b-instruct-2507"
-	// OpenModelBefore is the open model's name before it became its own.
-	OpenModelBefore = "qwen3-4b-instruct-2507"
-	OpenModelName   = "cell-llm"
-	OpenModelURL    = "http://cell-llm.cell-system.svc.cluster.local/v1"
+	ProviderCell  = "cell"
+	OpenModel     = "cell-qwen3-4b-instruct-2507"
+	OpenModelName = "cell-llm"
+	OpenModelURL  = "http://cell-llm.cell-system.svc.cluster.local/v1"
 	// DefaultModel is the Anthropic model without one set (E-33).
 	DefaultModel = "claude-opus-5-5"
 )
+
+// ModelPrefix and a Model's name name the StatefulSet and the Service of
+// its copies in the system namespace (E-230).
+const ModelPrefix = "cell-model-"
+
+// LocalModelPrefix starts the gateway's name of every model the cell runs:
+// cell- and a Model's name, and OpenModel. No such name reaches a hosted
+// provider, even when no model of that name runs (E-230).
+const LocalModelPrefix = "cell-"
+
+// LocalModelName matches a Model's name, as its resource checks it.
+var LocalModelName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`)
+
+// ModelURL is where the gateway reaches a Model's copies.
+func ModelURL(name string) string {
+	return "http://" + ModelPrefix + name + "." + SystemNamespace + ".svc.cluster.local/v1"
+}
 
 // ModelsView is what the cell tells about its model provider.
 type ModelsView struct {
@@ -92,7 +109,7 @@ func ReadModelProvider(data map[string][]byte) ModelProvider {
 	if p.Model == "" && p.Provider == ProviderAnthropic {
 		p.Model = DefaultModel
 	}
-	if (p.Model == "" || p.Model == OpenModelBefore) && p.Provider == ProviderCell {
+	if p.Model == "" && p.Provider == ProviderCell {
 		p.Model = OpenModel
 	}
 	return p
@@ -102,6 +119,9 @@ func ReadModelProvider(data map[string][]byte) ModelProvider {
 func (p ModelProvider) Check() error {
 	switch p.Provider {
 	case ProviderAnthropic, ProviderOpenAI:
+		if strings.HasPrefix(p.Model, LocalModelPrefix) {
+			return fmt.Errorf("model: names starting with %s are the cell's own models", LocalModelPrefix)
+		}
 	case ProviderCell:
 		if p.Model != OpenModel || p.BaseURL != "" || p.APIKey != "" {
 			return fmt.Errorf("provider %s: runs %s in the cell, without address or key", ProviderCell, OpenModel)

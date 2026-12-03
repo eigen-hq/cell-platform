@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -271,6 +272,56 @@ func (m *Model) post(ctx context.Context, body func() ([]byte, error)) ([]byte, 
 			m.Name = name
 		}
 	}
+}
+
+// lists tells whether the gateway lists name among its models. It asks
+// again, as post does, while the gateway is busy or unreachable: one that
+// restarts for another key cuts the request.
+func (m *Model) lists(ctx context.Context, name string) (bool, error) {
+	for attempt := 0; ; attempt++ {
+		ids, retry, err := m.listed(ctx)
+		if err == nil {
+			return slices.Contains(ids, name), nil
+		}
+		if !retry || attempt >= m.Retries {
+			return false, err
+		}
+		select {
+		case <-ctx.Done():
+			return false, ctx.Err()
+		case <-time.After(time.Duration(500<<attempt) * time.Millisecond):
+		}
+	}
+}
+
+// listed asks the gateway once for its models; retry tells whether asking
+// again may help.
+func (m *Model) listed(ctx context.Context) (ids []string, retry bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(m.URL, "/")+"/v1/models", nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Authorization", "Bearer "+m.Key)
+	res, err := m.HTTP.Do(req)
+	if err != nil {
+		return nil, true, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return nil, res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= http.StatusInternalServerError, fmt.Errorf("the gateway's model list: HTTP %d", res.StatusCode)
+	}
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&list); err != nil {
+		return nil, true, fmt.Errorf("the gateway's model list: %w", err)
+	}
+	for _, d := range list.Data {
+		ids = append(ids, d.ID)
+	}
+	return ids, false, nil
 }
 
 // statusError is an answer of the gateway other than 200.

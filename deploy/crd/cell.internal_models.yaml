@@ -1,0 +1,181 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: models.cell.internal
+spec:
+  group: cell.internal
+  names:
+    kind: Model
+    listKind: ModelList
+    plural: models
+    singular: model
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.replicas
+      name: Replicas
+      type: integer
+    - jsonPath: .status.ready
+      name: Ready
+      type: integer
+    - jsonPath: .status.waiting
+      name: Waiting
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Model is a language model the cell runs as a building block (E-230):
+          the operator serves its file with llama.cpp, as many copies as asked, and
+          the model gateway sends every request for cell- and the model's name to
+          them, from apps, agents and outside clients alike. The same file may run under
+          several names. It holds no data: its file is downloaded again, never
+          backed up.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            properties:
+              file:
+                description: |-
+                  File is the https address of the model's GGUF file. Pin it to a
+                  commit, such as https://huggingface.co/<repo>/resolve/<commit>/<file>.gguf,
+                  so every copy runs the file that was tried.
+                maxLength: 2048
+                pattern: ^https://[^\s?#]+\.gguf$
+                type: string
+              replicas:
+                default: 1
+                description: |-
+                  Replicas is how many copies run; each answers one request at a time
+                  and holds its own copy of the file.
+                format: int32
+                minimum: 0
+                type: integer
+              resources:
+                description: |-
+                  Resources of each copy: the memory for the file and its context,
+                  which every model states; later GPUs. The platform refuses none: a copy
+                  no machine can take waits and says why.
+                properties:
+                  claims:
+                    description: |-
+                      Claims lists the names of resources, defined in spec.resourceClaims,
+                      that are used by this container.
+
+                      This field depends on the
+                      DynamicResourceAllocation feature gate.
+
+                      This field is immutable. It can only be set for containers.
+                    items:
+                      description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                      properties:
+                        name:
+                          description: |-
+                            Name must match the name of one entry in pod.spec.resourceClaims of
+                            the Pod where this field is used. It makes that resource available
+                            inside a container.
+                          type: string
+                        request:
+                          description: |-
+                            Request is the name chosen for a request in the referenced claim.
+                            If empty, everything from the claim is made available, otherwise
+                            only the result of this request.
+                          type: string
+                      required:
+                      - name
+                      type: object
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  limits:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Limits describes the maximum amount of compute resources allowed.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                  requests:
+                    additionalProperties:
+                      anyOf:
+                      - type: integer
+                      - type: string
+                      pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                      x-kubernetes-int-or-string: true
+                    description: |-
+                      Requests describes the minimum amount of compute resources required.
+                      If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                      otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                      More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                    type: object
+                type: object
+              storage:
+                anyOf:
+                - type: integer
+                - type: string
+                default: 8Gi
+                description: |-
+                  Storage holds a copy's file. It stays as it is, since a StatefulSet
+                  keeps the size of its volumes; remove the model and add it again.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: the storage of a model stays as it is; remove the model
+                    and add it again
+                  rule: self == oldSelf
+            required:
+            - file
+            type: object
+            x-kubernetes-validations:
+            - message: resources.requests.memory is the memory a copy needs, so it
+                starts only on a machine that has it
+              rule: has(self.resources) && has(self.resources.requests) && 'memory'
+                in self.resources.requests && quantity(string(self.resources.requests['memory'])).isGreaterThan(quantity('0'))
+          status:
+            properties:
+              ready:
+                description: Ready counts the copies that answer.
+                format: int32
+                type: integer
+              waiting:
+                description: |-
+                  Waiting tells why a copy does not run, such as no machine having the
+                  memory it asks for.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: a model's name is a lowercase name of at most 40 characters
+          rule: self.metadata.name.matches('^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

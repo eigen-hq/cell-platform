@@ -191,9 +191,9 @@ var dated = regexp.MustCompile(`^(.+)-(\d{4}-\d{2}-\d{2}|\d{8})$`)
 // price is the price of a model a provider named: its own, or that of the
 // name without the date of its version.
 func (b Budget) price(model string) (Price, bool) {
-	// The open model in the cell (E-211) costs no tokens, whatever a
+	// The models in the cell (E-211, E-230) cost no tokens, whatever a
 	// provider's model of the name cost.
-	if model == cell.OpenModel {
+	if strings.HasPrefix(model, cell.LocalModelPrefix) {
 		return Price{}, true
 	}
 	if p, ok := b.Prices[model]; ok {
@@ -203,8 +203,7 @@ func (b Budget) price(model string) (Price, bool) {
 		p, ok := b.Prices[m[1]]
 		return p, ok
 	}
-	// Usage recorded under the open model's name before (E-211).
-	return Price{}, model == cell.OpenModelBefore
+	return Price{}, false
 }
 
 // spent is what the agents spent of b this month.

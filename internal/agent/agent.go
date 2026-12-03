@@ -233,7 +233,11 @@ func (a *Agent) ready(ctx context.Context, running string) (why string, v models
 	if err != nil {
 		return "", v, err
 	}
+	local := strings.HasPrefix(v.AgentModel, localModelPrefix)
 	switch {
+	// The API tells whether a model the cell runs answers (E-230).
+	case running == "" && local && (v.Pending || !v.Configured):
+		return "its model " + v.AgentModel + " does not answer yet", v, nil
 	case running == "" && v.Pending:
 		return "the model provider starts", v, nil
 	case running == "" && !v.Configured:
@@ -244,6 +248,12 @@ func (a *Agent) ready(ctx context.Context, running string) (why string, v models
 	return "", v, nil
 }
 
+// localModelPrefix is cell.LocalModelPrefix, kept apart so the agent does
+// not link the Kubernetes client the cell package brings.
+// ponytail: duplicated constant; move it to a package without imports if a
+// third copy appears.
+const localModelPrefix = "cell-"
+
 type modelsStatus struct {
 	Configured    bool   `json:"configured"`
 	Pending       bool   `json:"pending"`
@@ -252,14 +262,25 @@ type modelsStatus struct {
 	AgentModel    string `json:"agentModel"`
 }
 
-// models reads the cell's model provider. While a provider is pending, the
-// gateway switches to it (E-211), a running task waits: its next call, a
-// retry too, goes to no provider before.
+// models reads the cell's model provider. While it is pending, a running
+// task waits: its next call, a retry too, goes to no provider before. A
+// provider is pending while the gateway switches to it (E-211), the agent's
+// model of the cell until the gateway lists it.
 func (a *Agent) models(ctx context.Context, running string) (modelsStatus, error) {
 	for {
 		var v modelsStatus
 		if err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v); err != nil {
 			return v, err
+		}
+		// A model's route reaches the running gateway by reload, which may
+		// come after the model answers: it is pending until the gateway
+		// lists it (E-230).
+		if v.Configured && strings.HasPrefix(v.AgentModel, localModelPrefix) {
+			listed, err := a.Model.lists(ctx, v.AgentModel)
+			if err != nil {
+				return v, err
+			}
+			v.Pending = !listed
 		}
 		if running == "" || !v.Pending {
 			return v, nil

@@ -98,6 +98,16 @@ var ErrRefused = errors.New("refused")
 func Serve(script Script) *Model {
 	m := &Model{}
 	m.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+			m.mu.Lock()
+			data := []map[string]string{}
+			for _, id := range m.listed {
+				data = append(data, map[string]string{"id": id})
+			}
+			m.mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/chat/completions" {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
@@ -125,9 +135,17 @@ func Serve(script Script) *Model {
 // Model is a scripted model server.
 type Model struct {
 	*httptest.Server
-	mu   sync.Mutex
-	n    int
-	errs []error
+	mu     sync.Mutex
+	n      int
+	errs   []error
+	listed []string
+}
+
+// List sets the names GET /v1/models lists, as the gateway lists its routes.
+func (m *Model) List(names ...string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.listed = names
 }
 
 // Errors are the script's failures so far.

@@ -13,7 +13,7 @@ metadata:
   name: cell-api
 rules:
   - apiGroups: [cell.internal]
-    resources: [apps, backups, restores]
+    resources: [apps, backups, restores, models]
     verbs: [get, list, watch]
   - apiGroups: [cell.internal]
     resources: [backups]

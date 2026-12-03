@@ -28,6 +28,7 @@ var clusterWide = map[string][]string{
 		"cell.internal/tasks:get,list,watch,create,patch", "cell.internal/tasks/status:update",
 		"cell.internal/deploys:get,list,watch", "cell.internal/deploys/status:update",
 		"cell.internal/agents:get,list,watch,patch", "cell.internal/agents/finalizers:update",
+		"cell.internal/models:get,list,watch", "cell.internal/models/status:patch", "cell.internal/models/finalizers:update",
 		"apps/deployments:get,list,watch", "batch/jobs:get,list,watch",
 		"postgresql.cnpg.io/clusters:get,list,watch", "helm.toolkit.fluxcd.io/helmreleases:get,list,watch",
 		"networking.k8s.io/ingresses:list", "traefik.io/ingressroutetcps:list", "/services:list,watch",
@@ -42,7 +43,7 @@ var clusterWide = map[string][]string{
 	},
 	"cell-api": {
 		"cell.internal/apps:get,list,watch,create,update", "cell.internal/backups:get,list,watch,create",
-		"cell.internal/restores:get,list,watch",
+		"cell.internal/restores:get,list,watch", "cell.internal/models:get,list,watch",
 		"cell.internal/changerequests:get,list,watch,create,update",
 		"cell.internal/deploys:get,list,watch,create,update",
 		"cell.internal/tasks:get,list,watch,create,patch", "cell.internal/tasks/status:update",
