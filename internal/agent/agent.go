@@ -883,9 +883,12 @@ var ask = tool{
 	Description: "Ask the person who gave you the task one question you cannot go on without: information or a decision only they have. " +
 		"In a task another agent asked for, the question goes to that agent, which asks the person in turn if it must. " +
 		"Your turn ends after this call's turn and the task waits for their reply, which comes as the next message. " +
-		"Never ask to approve a change: propose it, an admin approves it.",
+		"Never ask to approve a change: propose it, an admin approves it. " +
+		"When the answer is a choice, give the choices as options: the person picks one with a click or writes their own.",
 	Params: map[string]any{"type": "object", "required": []string{"question"}, "properties": map[string]any{
-		"question": map[string]any{"type": "string", "description": "The question, in plain text, at most 2000 characters."}}},
+		"question": map[string]any{"type": "string", "description": "The question, in plain text, at most 2000 characters."},
+		"options": map[string]any{"type": "array", "maxItems": maxOptions, "description": "Two to four answers the person can pick, each a few words, the one you recommend first. Leave out for an open question.",
+			"items": map[string]any{"type": "string", "maxLength": 80}}}},
 	Run: func(_ context.Context, args json.RawMessage) (string, error) {
 		if _, err := question(args); err != nil {
 			return "", err
@@ -894,10 +897,14 @@ var ask = tool{
 	},
 }
 
+// maxOptions caps the answers an ask offers to pick from.
+const maxOptions = 4
+
 // question is the question of a call of ask.
 func question(args json.RawMessage) (string, error) {
 	var in struct {
-		Question string `json:"question"`
+		Question string   `json:"question"`
+		Options  []string `json:"options"`
 	}
 	if err := json.Unmarshal(args, &in); err != nil {
 		return "", fmt.Errorf("arguments: %w", err)
@@ -908,6 +915,15 @@ func question(args json.RawMessage) (string, error) {
 	}
 	if n := utf8.RuneCountInString(q); n > 2000 {
 		return "", fmt.Errorf("the question has %d characters, at most 2000", n)
+	}
+	// The console shows them as buttons that send the option as the reply.
+	if len(in.Options) > maxOptions {
+		return "", fmt.Errorf("%d options, at most %d", len(in.Options), maxOptions)
+	}
+	for _, o := range in.Options {
+		if o = strings.TrimSpace(o); o == "" || utf8.RuneCountInString(o) > 80 {
+			return "", fmt.Errorf("option %q: give a few words, at most 80 characters", o)
+		}
 	}
 	return q, nil
 }

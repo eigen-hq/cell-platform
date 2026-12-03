@@ -450,6 +450,57 @@ export function cell(now: number, domain: string): Cell {
         { type: "message", role: "assistant", parts: text("I propose to replace the rota on the wiki page On call. Approve it and I check the page.") },
       ] satisfies S["TranscriptItem"][]
     ).map((item, seq) => ({ seq, at: at(9 * MIN - seq * 20_000), item })),
+    // Two turns: a question answered with one click, then the next question.
+    "package-plane-h3tz": (
+      [
+        { type: "message", role: "user", parts: text("Package this Compose file as an app named plane.") },
+        { type: "reasoning", text: "Plane needs Postgres, Valkey and object storage. The catalog may already have a package to start from." },
+        { type: "function_call", callId: "p1", name: "list_catalog", arguments: "{}" },
+        { type: "function_call_output", callId: "p1", output: '[step 1] [{"name":"outline"},{"name":"nextcloud"},{"name":"forgejo"}]' },
+        {
+          type: "function_call",
+          callId: "p2",
+          name: "ask",
+          arguments: JSON.stringify({ question: "Plane stores its files in object storage. Shall it use the cell's storage, which is backed up, or a folder on its machine?", options: ["The cell's storage", "A folder on its machine"] }),
+        },
+        { type: "function_call_output", callId: "p2", output: "Asked. The task waits for the reply." },
+        { type: "message", role: "user", name: "anna", parts: text("The cell's storage") },
+        { type: "function_call", callId: "p3", name: "get_catalog_app", arguments: '{"name":"outline"}' },
+        { type: "function_call_output", callId: "p3", output: '[step 2] {"name":"outline","uses":["postgres","valkey","s3"]}' },
+        {
+          type: "function_call",
+          callId: "p4",
+          name: "ask",
+          arguments: JSON.stringify({
+            question: "The Compose file brings its own Valkey. Shall Plane use the one the platform runs, which is backed up with the cell, or keep its own?",
+            options: ["Use the platform's Valkey", "Keep its own"],
+          }),
+        },
+        { type: "function_call_output", callId: "p4", output: "Asked. The task waits for the reply." },
+      ] satisfies S["TranscriptItem"][]
+    ).map((item, seq) => ({ seq, at: at(40 * MIN - seq * 25_000), item })),
+    // A follow-up the agent works on now.
+    "ask-m3-disk-p9wn": (
+      [
+        { type: "message", role: "user", parts: text("What fills m3?") },
+        { type: "function_call", callId: "m1", name: "list_nodes", arguments: "{}" },
+        { type: "function_call_output", callId: "m1", output: '[step 1] [{"name":"m3","disk":"91% used"}]' },
+        { type: "function_call", callId: "m2", name: "get_node_usage", arguments: '{"node":"m3","range":"7d"}' },
+        { type: "function_call_output", callId: "m2", output: "[step 2] app-paperless 38 GiB, growing 2 GiB a day" },
+        {
+          type: "function_call",
+          callId: "m3",
+          name: "answer",
+          arguments: JSON.stringify({ summary: "Paperless fills m3: its local backups take 38 GiB and grow by 2 GiB a day." }),
+        },
+        { type: "function_call_output", callId: "m3", output: "Answered." },
+        { type: "message", role: "user", name: "anna", parts: text("Can you keep only the last 7 backups?") },
+        { type: "reasoning", text: "The backup schedule lives on the app. Read it before proposing a retention." },
+        { type: "function_call", callId: "m4", name: "get_app", arguments: '{"name":"paperless"}' },
+        { type: "function_call_output", callId: "m4", output: '[step 3] {"name":"paperless","backup":{"schedule":"0 2 * * *","keep":0}}' },
+        { type: "function_call", callId: "m5", name: "list_backups", arguments: '{"name":"paperless"}' },
+      ] satisfies S["TranscriptItem"][]
+    ).map((item, seq) => ({ seq, at: at(110_000 - seq * 8_000), item })),
   };
 
   const notes: S["Note"][] = [

@@ -37,6 +37,7 @@
   } from "../lib/task";
   import { reader, type Reading } from "../lib/readaloud";
   import { plural } from "../lib/text";
+  import { lasted, turns } from "../lib/thread";
   import { ago, stamp } from "../lib/time";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
@@ -49,9 +50,10 @@
   import Tile from "../lib/ui/Tile.svelte";
   import AgentDrawer from "./AgentDrawer.svelte";
   import AnswerBlocks from "./AnswerBlocks.svelte";
-import Composer from "./Composer.svelte";
+  import Composer from "./Composer.svelte";
   import Memory from "./Memory.svelte";
   import Slip from "./Slip.svelte";
+  import Work from "./Work.svelte";
 
   type App = components["schemas"]["App"];
   type Entry = components["schemas"]["TranscriptEntry"];
@@ -394,13 +396,46 @@ import Composer from "./Composer.svelte";
 
   // The answer: its summary large, in parts below (E-100); an answer as text
   // has its first paragraph large, the rest under it.
-  let ans = $derived(t?.answer ?? null);
+  // While the agent works on a reply its earlier answer is one of the turns above.
+  let ans = $derived(t && !running(t) ? t.answer : null);
   let scoped = $derived((ans?.affected?.length ?? 0) + (ans?.healthy?.length ?? 0) + (ans?.unchecked?.length ?? 0));
   let answer = $derived.by(() => {
     if (ans) return { first: ans.summary, rest: "" };
-    const parts = (t?.result ?? "").trim().split(/\n\s*\n/);
+    const parts = (t && !running(t) ? t.result : "").trim().split(/\n\s*\n/);
     return { first: parts[0] ?? "", rest: parts.slice(1).join("\n\n") };
   });
+
+  // The task as a conversation: a person's reply opens a turn. The turns
+  // before the last show above the card, the card is the last one.
+  let thread = $derived(turns(entries ?? []));
+  let latest = $derived(thread.at(-1) ?? null);
+  // A reply the agent has not read yet: no turn of the transcript opens with it.
+  let queued = $derived.by(() => {
+    const r = t?.reply;
+    if (!t || !r || !running(t)) return null;
+    const at = new Date(r.at).getTime();
+    return thread.some((x) => x.from && !x.from.first && new Date(x.from.at).getTime() >= at) ? null : r;
+  });
+  // Until the agent posts the reply it works on, every turn of the transcript is done.
+  let fresh = $derived(!!t && running(t) && (!!queued || (!!latest?.outcome && latest.outcome.kind !== "text")));
+  let current = $derived(fresh ? null : latest);
+  let earlier = $derived(fresh ? thread : thread.slice(0, -1));
+  // The answers the agent offered to its question: one click each.
+  let choices = $derived(t && asking(t) && current?.outcome?.kind === "ask" ? current.outcome.options : []);
+  let choosing = $state("");
+  let chooseFailed = $state("");
+  async function choose(task: string, text: string) {
+    choosing = text;
+    chooseFailed = "";
+    try {
+      must(await api.POST("/v0/tasks/{name}/reply", { params: { path: { name: task } }, body: { text } }));
+      await reloadTask();
+    } catch (e) {
+      chooseFailed = msg(e);
+    } finally {
+      choosing = "";
+    }
+  }
 </script>
 
 {#snippet changeRow(n: string)}
@@ -425,7 +460,6 @@ import Composer from "./Composer.svelte";
   {#if t}
     {@const a = agentFor(t)}
     {@const s = taskState(t, toAgent(t))}
-    {@const last = t.steps.at(-1)}
     <div class="page">
       <div class="main">
         <p class="asked">
@@ -435,6 +469,38 @@ import Composer from "./Composer.svelte";
         </p>
         <h1>{line(t, title(t.app))}</h1>
         {#if t.attachments?.length}<div class="sent"><Files task={t.name} files={t.attachments} /></div>{/if}
+
+        {#snippet said(f: { by: string; text: string; at: string; files: FileChip[]; news?: boolean }, task: string, pending = false)}
+          {#if f.news}
+            <li class="news"><Tile icon="cell" tone="operator" size={20} /><span><strong>News from the platform</strong> {f.text}</span></li>
+          {:else}
+            <li class="me" class:pending>
+              <div class="bubble"><p>{f.text}</p>{#if f.files.length}<Files {task} files={f.files} />{/if}</div>
+              <span class="meta">{f.by}, {pending ? "the agent reads it next" : ago(f.at)}</span>
+            </li>
+          {/if}
+        {/snippet}
+        {#if earlier.length || (current?.from && !current.from.first) || queued}
+          <ol class="thread" aria-label="The conversation so far">
+            {#each earlier as turn, i (i)}
+              {#if turn.from && !turn.from.first}{@render said(turn.from, t.name)}{/if}
+              <li class="them">
+                <Tile icon={agentIcon(a.name)} tone="agent" size={24} />
+                <div class="body">
+                  {#if turn.steps.length}<Work steps={turn.steps} took={lasted(turn)} />{/if}
+                  {#if turn.outcome}
+                    <p class="out">{turn.outcome.text}</p>
+                    {#if turn.outcome.kind === "ask"}<span class="asked-you"><Tag tone="agent">Asked you</Tag></span>{/if}
+                  {:else}
+                    <p class="out none">Ended without an answer.</p>
+                  {/if}
+                </div>
+              </li>
+            {/each}
+            {#if current?.from && !current.from.first}{@render said(current.from, t.name)}{/if}
+            {#if queued}{@render said({ ...queued, files: queued.attachments ?? [] }, t.name, true)}{/if}
+          </ol>
+        {/if}
 
         <section class="card" aria-labelledby="t-answer">
           <div class="who">
@@ -462,11 +528,26 @@ import Composer from "./Composer.svelte";
             </ol>
           {/if}
 
+          {#if running(t) || current?.steps.length}
+            <div class="work"><Work steps={current?.steps ?? []} live={running(t)} took={running(t) || !current ? "" : lasted(current)} status={s.label} /></div>
+          {/if}
+
           {#if answer.first}
             <p class="lead">{answer.first}</p>
             {#if answer.rest}<p class="more">{answer.rest}</p>{/if}
           {:else if !running(t)}
             <p class="more">The agent left no answer.</p>
+          {/if}
+          {#if choices.length}
+            <div class="choices" role="group" aria-label="Answer with one click">
+              {#each choices as c, i (i)}
+                <button type="button" class="choice" class:rec={i === 0} disabled={!!choosing} onclick={() => t && choose(t.name, c)}>
+                  {#if choosing === c}<span class="spinner" aria-hidden="true"></span>{/if}{c}{#if i === 0}<small>Recommended</small>{/if}
+                </button>
+              {/each}
+              <span class="or">or write your own below</span>
+            </div>
+            {#if chooseFailed}<p class="fail" role="alert">{chooseFailed}</p>{/if}
           {/if}
           {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}{#if !running(t)} <button type="button" class="ref" onclick={() => about(`You understood: "${ans?.understood}". I mean: `)}>Correct me</button>{/if}</p>{/if}
           {#if ans?.receipt}
@@ -590,17 +671,7 @@ import Composer from "./Composer.svelte";
             <p class="fail" role="alert">{decideFailed.text}</p>
           {/if}
 
-          {#if running(t)}
-            <div class="live">
-              <div class="now">
-                <span class="spinner" aria-hidden="true"></span>
-                <span class="txt"><strong>Still working</strong> <span class="shimmer">{s.label}</span></span>
-                {#if last}<span class="mono">{stamp(last.at)}</span>{/if}
-              </div>
-              {#if last}<p class="call mono">{last.call}</p>{/if}
-              <div class="track"><div class="flow"></div></div>
-            </div>
-          {:else}
+          {#if !running(t)}
             {#if toAgent(t)}
               <!-- The parent's agent answers; a decision for a person shows as the parent's question (E-170). -->
               <p class="reply">The agent of <a class="go mono" href={itemPath("/agents", t.parent ?? "")}>{t.parent}</a> answers this, and a question for you shows on that task. Reply here only to decide in its place.</p>
@@ -1102,43 +1173,137 @@ import Composer from "./Composer.svelte";
     font-size: 12px;
     color: var(--color-muted);
   }
-  .live {
-    margin-top: 18px;
-    padding: 14px 16px 0;
-    border-radius: var(--radius-box);
-    background: var(--color-agent-wash);
-    overflow: hidden;
+  /* The conversation: a person's words on the right, the agent's on the left. */
+  .thread {
+    display: grid;
+    gap: 14px;
+    margin: 4px 0 18px;
+    padding: 0;
+    list-style: none;
   }
-  .live .now {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    font-size: 13.5px;
+  .thread .me {
+    display: grid;
+    justify-items: end;
+    gap: 4px;
+    margin-left: 18%;
   }
-  .live .txt strong {
-    display: inline;
-    font-size: 13.5px;
-    font-weight: 500;
-    color: var(--color-agent-ink);
+  .bubble {
+    display: grid;
+    gap: 8px;
+    padding: 10px 14px;
+    border-radius: 16px 16px 4px 16px;
+    background: var(--color-surface-2);
+    border: 1px solid var(--color-hairline);
+    font-size: 14px;
+    line-height: 1.5;
+    color: var(--color-ink);
   }
-  .live .now > .mono {
-    flex: none;
-    font-size: 12px;
-    color: var(--color-text);
-  }
-  .call {
-    margin: 6px 0 0 28px;
-    font-size: 12px;
-    color: var(--color-text);
+  .bubble p {
+    margin: 0;
+    white-space: pre-wrap;
     overflow-wrap: anywhere;
   }
-  .track {
-    height: 2px;
-    margin: 12px -16px 0;
-    background: var(--color-agent-edge);
+  .me.pending .bubble {
+    border-style: dashed;
+    background: transparent;
   }
-  .track .flow {
-    height: 100%;
+  .meta {
+    font-size: 12px;
+    color: var(--color-muted);
+  }
+  .thread .them {
+    display: grid;
+    grid-template-columns: 24px 1fr;
+    gap: 12px;
+    align-items: start;
+  }
+  .them .body {
+    display: grid;
+    gap: 6px;
+    min-width: 0;
+    margin-left: -8px;
+  }
+  .out {
+    margin: 0 0 0 8px;
+    font-size: 14px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    color: var(--color-ink);
+  }
+  .out.none {
+    color: var(--color-muted);
+  }
+  .asked-you {
+    margin-left: 8px;
+  }
+  .thread .news {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: var(--radius-box);
+    background: var(--color-surface-2);
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .news strong {
+    font-weight: 500;
+    color: var(--color-ink);
+  }
+  .card .work {
+    margin: 14px 0 4px -8px;
+  }
+  /* The answers the agent offered: a click sends one. */
+  .choices {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 14px;
+  }
+  .choice {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--color-line-strong);
+    background: var(--color-surface);
+    font: inherit;
+    font-size: 13.5px;
+    color: var(--color-ink);
+    cursor: pointer;
+    transition:
+      border-color 120ms,
+      background 120ms,
+      transform 120ms;
+  }
+  .choice:hover:not(:disabled) {
+    border-color: var(--color-agent);
+    background: var(--color-agent-wash);
+  }
+  .choice:active:not(:disabled) {
+    transform: scale(0.98);
+  }
+  .choice:focus-visible {
+    outline: 2px solid var(--color-agent);
+    outline-offset: 2px;
+  }
+  .choice:disabled {
+    cursor: default;
+    opacity: 0.6;
+  }
+  .choice.rec {
+    border-color: var(--color-agent-edge);
+    background: var(--color-agent-wash);
+  }
+  .choice small {
+    font-size: 11px;
+    color: var(--color-agent-ink);
+  }
+  .choices .or {
+    font-size: 12px;
+    color: var(--color-muted);
   }
   .card h3 {
     display: flex;
