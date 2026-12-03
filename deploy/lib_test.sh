@@ -647,7 +647,7 @@ installs() {
 signers=$(signer "$rel/key.pub")
 export signers
 check "a signed release installs, with its platform image" "0:yes:$image" "$(installs v9.9.9):$(cat "$rel/image")"
-# A signed release from before E-215 names no image: its installer builds one.
+# A signed release from before E-216 names no image: its installer builds one.
 old=$rel/srv/test/cell/releases/download/v9.9.7
 mkdir -p "$old"
 cp "$pub/cell-v9.9.9.tar.gz" "$old/cell-v9.9.7.tar.gz"

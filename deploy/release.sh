@@ -4,7 +4,7 @@
 #   make release VERSION=v0.3.0
 #
 # The tag must exist here and on GitHub, on the commit to release, and
-# the workflow platform-image must have built that commit (E-215). The
+# the workflow platform-image must have built that commit (E-216). The
 # release carries cell-<version>.tar.gz (git archive of the tag),
 # cell-<version>.image (the platform image of the commit, by digest),
 # SHA256SUMS and SHA256SUMS.sig; get.sh installs it only when the
@@ -69,7 +69,7 @@ publish() {
   live=$(sed -n "s/^signers='\(.*\)'$/\1/p" <<<"$installer")
   [ "$live" = "$(git -C "$root" show "$commit:deploy/release-signers" | grep -v '^#')" ] ||
     fail "get.eigen-platform.com has another release key: update its copy of get.sh (branch pages) first"
-  # Without the image file the release would not install (E-215).
+  # Without the image file the release would not install (E-216).
   [[ $installer == *"cell-\$v.image"* ]] ||
     fail "get.eigen-platform.com does not install the platform image of a release: update its copy of get.sh (branch pages) first"
   gh release create "$v" --verify-tag --generate-notes "$out/cell-$v.tar.gz" "$out/cell-$v.image" "$out/SHA256SUMS" "$out/SHA256SUMS.sig"
