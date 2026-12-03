@@ -1,4 +1,6 @@
-# Cells with a public domain: Let's Encrypt via HTTP-01 on Traefik.
+# Cells with a public domain: Let's Encrypt via HTTP-01 on Traefik. The
+# challenge routes stay on port 80: on 443 they would take an app's tcp host
+# from its TCP route while a certificate renews (E-228).
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
 metadata:
@@ -13,3 +15,7 @@ spec:
       - http01:
           ingress:
             ingressClassName: traefik
+            ingressTemplate:
+              metadata:
+                annotations:
+                  traefik.ingress.kubernetes.io/router.entrypoints: web

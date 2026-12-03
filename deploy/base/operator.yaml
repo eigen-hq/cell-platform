@@ -60,6 +60,9 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [list]
+  - apiGroups: [traefik.io]
+    resources: [ingressroutetcps]
+    verbs: [list]
   # Cell health (E-212): what runs on each machine, the platform's
   # workloads, storage and certificates, read once a minute.
   - apiGroups: [""]
@@ -148,7 +151,7 @@ rules:
     resources: [helmrepositories, ocirepositories]
     verbs: [get, list, create, update, patch, delete]
   - apiGroups: [traefik.io]
-    resources: [middlewares]
+    resources: [middlewares, ingressroutetcps]
     verbs: [get, list, create, update, patch, delete]
   - apiGroups: [cert-manager.io]
     resources: [certificates]

@@ -97,6 +97,60 @@ spec:
                       type: string
                     maxItems: 32
                     type: array
+                  hosts:
+                    description: |-
+                      Hosts are names of the cell's domain the app serves besides its
+                      subdomain (E-228): a call's signalling, TURN over TLS. Like ports they
+                      skip the cell login; the app checks who talks to it. Templates see
+                      each as {{ .access.hosts.<name> }}.
+                    items:
+                      description: |-
+                        Host is one more name of the cell's domain that leads to the app, with
+                        the app's certificate. An http host is a web address like the app's
+                        subdomain; on a tcp host the TLS ends at the cell's ingress (port 443)
+                        and the app gets the plain TCP stream, for any protocol over TLS.
+                      properties:
+                        kind:
+                          default: http
+                          enum:
+                          - http
+                          - tcp
+                          type: string
+                        name:
+                          description: 'Name of the host in templates: letters and
+                            digits only.'
+                          pattern: ^[a-z][a-z0-9]{0,14}$
+                          type: string
+                        port:
+                          description: 'Port of the service; default: access.port.'
+                          format: int32
+                          maximum: 65535
+                          minimum: 1
+                          type: integer
+                        service:
+                          description: |-
+                            Service to route to; default: access.service. May use
+                            {{ .app.name }} and {{ .app.namespace }}, no other placeholder.
+                          maxLength: 253
+                          type: string
+                        subdomain:
+                          description: Subdomain of the cell domain.
+                          maxLength: 63
+                          pattern: ^[a-z]([a-z0-9-]*[a-z0-9])?$
+                          type: string
+                      required:
+                      - name
+                      - subdomain
+                      type: object
+                      x-kubernetes-validations:
+                      - message: subdomains auth, api, mcp and console belong to the
+                          cell (identity, platform API, MCP gateway and console)
+                        rule: '!(self.subdomain in [''auth'', ''api'', ''mcp'', ''console''])'
+                    maxItems: 4
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   port:
                     format: int32
                     type: integer
@@ -196,6 +250,13 @@ spec:
                 - message: subdomains auth, api, mcp and console belong to the cell
                     (identity, platform API, MCP gateway and console)
                   rule: '!(self.subdomain in [''auth'', ''api'', ''mcp'', ''console''])'
+                - message: each host has a subdomain of its own, not the app's
+                  rule: '!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain
+                    && self.hosts.exists_one(g, g.subdomain == h.subdomain))'
+                - message: 'an app behind the cell login (auth proxy) serves only
+                    its subdomain: another host would skip the login'
+                  rule: '!has(self.hosts) || size(self.hosts) == 0 || self.auth.mode
+                    != ''proxy'''
               architectures:
                 description: |-
                   Architectures are the CPU architectures the app's images run on; its
@@ -1050,6 +1111,26 @@ spec:
                 description: ExpiryWarned is the expiresAt the owner was warned of.
                 format: date-time
                 type: string
+              hosts:
+                description: Hosts says where each host of access.hosts is served,
+                  once it is.
+                items:
+                  description: |-
+                    HostStatus is where a host of the app is reached: https://<host> for an
+                    http host, <host>:443 for a tcp host.
+                  properties:
+                    address:
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - address
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               lastBackup:
                 description: LastBackup is the newest completed backup.
                 properties:

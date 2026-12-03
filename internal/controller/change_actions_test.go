@@ -459,6 +459,18 @@ func TestHostCollision(t *testing.T) {
 	if o := reserved("manual"); o != "" {
 		t.Errorf("host served by another route reserved by %s", o)
 	}
+	// So does a Traefik TCP route of a chart.
+	tcp := obj(gvkRouteTCP, "default", "chart-tcp").(*unstructured.Unstructured)
+	tcp.Object["spec"] = map[string]any{"entryPoints": []any{"websecure"}, "routes": []any{map[string]any{
+		"match": "HostSNI(`" + strings.Replace(ing.Spec.Rules[0].Host, "shared.", "sni.", 1) + "`)", "services": []any{map[string]any{"name": "x", "port": int64(1)}},
+	}}}
+	if err := k8s.Create(ctx, tcp); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = k8s.Delete(ctx, tcp) }()
+	sni := create("sni", "sni")
+	defer removeApp(t, sni)
+	stopped("sni", "served by default/chart-tcp")
 
 	ghost := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "host-racy", Labels: map[string]string{hostLabel: "ghost"}}}
 	if err := k8s.Create(ctx, ghost); err != nil {
@@ -1231,7 +1243,7 @@ func TestApprovalWithinScope(t *testing.T) {
 	const outside = "no longer open only to the departments of lena"
 	refused(approved("scoped-other", "restart", "", app.UID, "finance"), outside)
 	refused(approved("scoped-widen", "update", `{"access":{"groups":["sales","finance"]}}`, app.UID, "sales"), outside)
-	refused(approved("scoped-port", "update", `{"access":{"ports":[{"name":"rtc","port":17882,"protocol":"UDP"}]}}`, app.UID, "sales"), "opens a port of app scoped")
+	refused(approved("scoped-port", "update", `{"access":{"ports":[{"name":"rtc","port":17882,"protocol":"UDP"}]}}`, app.UID, "sales"), "opens a port or a host of app scoped")
 	update(func(a *cellv1.App) { a.Spec.Version = "1.1" })
 	approved("scoped-in", "restart", "", app.UID, "sales", "sales-east")
 	eventually(t, func() error {

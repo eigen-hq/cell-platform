@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
@@ -42,6 +44,7 @@ const (
 	appNetwork    = "cell-ingress"
 	appEgress     = "cell-egress"
 	cacheName     = "cell-cache"
+	hostRoutes    = "cell-hosts"
 	cachePort     = 6379
 )
 
@@ -236,8 +239,9 @@ func digestSuffix(app *cellv1.App) string {
 // imageWorkload is the Deployment, Service, volumes and files of an image app.
 // bridgeImage, if set, adds the loopback bridge of local cells (see bridge.go).
 // credentials is the version of the app's credentials Secret: pods start
-// again when it changes.
-func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credentials string) []client.Object {
+// again when it changes. routed are the service ports the app's published
+// routes still reach.
+func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credentials string, routed []int32) []client.Object {
 	var objs []client.Object
 	tag := src.Tag
 	if tag == "" {
@@ -379,11 +383,31 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credent
 				Selector: selector,
 				// By number: any container of the pod may serve it (a web
 				// server in front of the app).
-				Ports: []corev1.ServicePort{{Name: "http", Port: app.Spec.Access.Port, TargetPort: intstr.FromInt32(app.Spec.Access.Port)}},
+				Ports: servicePorts(app, routed),
 			},
 		},
 	)
 	return objs
+}
+
+// servicePorts are the web port of an image app's service, each other port
+// an extra host reaches on it (E-228) and the ports its published routes
+// still reach: routes follow once the changed workload is ready, so a moved
+// host or web port keeps its old port until then.
+func servicePorts(app *cellv1.App, routed []int32) []corev1.ServicePort {
+	var want []int32
+	for _, h := range app.Spec.Access.Hosts {
+		if svc, err := cellv1.ServiceName(cmp.Or(h.Service, app.Spec.Access.Service), app.Name); err == nil && svc == app.Name {
+			want = append(want, cmp.Or(h.Port, app.Spec.Access.Port))
+		}
+	}
+	ports := []corev1.ServicePort{{Name: "http", Port: app.Spec.Access.Port, TargetPort: intstr.FromInt32(app.Spec.Access.Port)}}
+	for _, port := range append(want, routed...) {
+		if !slices.ContainsFunc(ports, func(p corev1.ServicePort) bool { return p.Port == port }) {
+			ports = append(ports, corev1.ServicePort{Name: fmt.Sprintf("port-%d", port), Port: port, TargetPort: intstr.FromInt32(port)})
+		}
+	}
+	return ports
 }
 
 // envRef matches $(VAR), or $$, which escapes a dollar ($$(VAR) is no reference).
@@ -589,25 +613,56 @@ func sourceName(app *cellv1.App, parts ...string) string {
 	return app.Name + "-" + hex.EncodeToString(h[:])[:8]
 }
 
-// certificate for the app's host from the cell issuer. The operator owns it
+// certificate for the app's hosts from the cell issuer. The operator owns it
 // (instead of the ingress annotation) so it can wait for its issuance.
-func certificate(app *cellv1.App, host string) *unstructured.Unstructured {
+func certificate(app *cellv1.App, hosts []string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
 		"metadata": map[string]any{"name": app.Name + "-tls", "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
 		"spec": map[string]any{
 			"secretName": app.Name + "-tls",
-			"dnsNames":   []any{host},
+			"dnsNames":   toAnySlice(hosts),
 			"issuerRef":  map[string]any{"kind": "ClusterIssuer", "name": cell.Issuer},
 		},
 	}}
 }
 
-// ingress publishes the app under its subdomain with its certificate. Proxy apps get the authentik forward-auth middleware and a
-// route for the outpost endpoints on their host.
-func ingress(app *cellv1.App, host, svc string) []client.Object {
+// extraHost is a host of access.hosts as the routes serve it.
+type extraHost struct {
+	cellv1.Host
+	FQDN, Service string
+	// PortName names the TCP port of a service the app makes, when it has
+	// a name.
+	PortName string
+}
+
+// extraHosts resolves the app's hosts of access.hosts: their names, kinds,
+// ports and services. A host's service reads the app's name only, like a
+// port's: no change moves a host onto other pods. wait says what is wrong.
+func extraHosts(app *cellv1.App, cfg cell.Config) (hosts []extraHost, wait string) {
+	for _, h := range app.Spec.Access.Hosts {
+		tmpl := cmp.Or(h.Service, app.Spec.Access.Service)
+		svc, err := cellv1.ServiceName(tmpl, app.Name)
+		if err != nil {
+			return nil, "host " + h.Name + ": service " + tmpl + " reads only the app's name and namespace: " + err.Error()
+		}
+		if errs := validation.IsDNS1123Label(svc); len(errs) > 0 {
+			return nil, "host " + h.Name + ": " + svc + " is not a service name: " + strings.Join(errs, "; ")
+		}
+		h.Kind, h.Port = cmp.Or(h.Kind, "http"), cmp.Or(h.Port, app.Spec.Access.Port)
+		hosts = append(hosts, extraHost{Host: h, FQDN: cfg.Host(h.Subdomain), Service: svc})
+	}
+	return hosts, ""
+}
+
+// ingress publishes the app under its subdomain and its extra hosts with its
+// certificate: http hosts on its Ingress, tcp hosts on a TCP route whose TLS
+// ends at the ingress. Proxy apps (never with extra hosts) get the
+// authentik forward-auth middleware and a route for the outpost endpoints
+// on their host.
+func ingress(app *cellv1.App, host, svc string, extra []extraHost) []client.Object {
 	prefix := networkingv1.PathTypePrefix
-	rule := func(path, service string, port int32) networkingv1.IngressRule {
+	rule := func(host, path, service string, port int32) networkingv1.IngressRule {
 		return networkingv1.IngressRule{Host: host, IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
 			Paths: []networkingv1.HTTPIngressPath{{Path: path, PathType: &prefix, Backend: networkingv1.IngressBackend{
 				Service: &networkingv1.IngressServiceBackend{Name: service, Port: networkingv1.ServiceBackendPort{Number: port}},
@@ -619,11 +674,44 @@ func ingress(app *cellv1.App, host, svc string) []client.Object {
 		Spec: networkingv1.IngressSpec{
 			IngressClassName: ptr("traefik"),
 			TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: app.Name + "-tls"}},
-			Rules:            []networkingv1.IngressRule{rule("/", svc, app.Spec.Access.Port)},
+			Rules:            []networkingv1.IngressRule{rule(host, "/", svc, app.Spec.Access.Port)},
 		},
 	}
+	names := []string{host}
+	var routes []any
+	for _, h := range extra {
+		names = append(names, h.FQDN)
+		if h.Kind == "tcp" {
+			port := any(int64(h.Port))
+			if h.PortName != "" {
+				port = h.PortName
+			}
+			routes = append(routes, map[string]any{
+				"match":    "HostSNI(`" + h.FQDN + "`)",
+				"services": []any{map[string]any{"name": h.Service, "port": port}},
+			})
+			continue
+		}
+		r := rule(h.FQDN, "/", h.Service, h.Port)
+		if h.PortName != "" {
+			r.HTTP.Paths[0].Backend.Service.Port = networkingv1.ServiceBackendPort{Name: h.PortName}
+		}
+		ing.Spec.Rules = append(ing.Spec.Rules, r)
+		ing.Spec.TLS[0].Hosts = append(ing.Spec.TLS[0].Hosts, h.FQDN)
+	}
+	objs := []client.Object{certificate(app, names), ing}
+	if routes != nil {
+		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRouteTCP",
+			"metadata": map[string]any{"name": hostRoutes, "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
+			"spec": map[string]any{
+				"entryPoints": []any{"websecure"},
+				"routes":      routes,
+				"tls":         map[string]any{"secretName": app.Name + "-tls"},
+			},
+		}})
+	}
 	ing.Annotations = map[string]string{}
-	objs := []client.Object{certificate(app, host), ing}
 	if app.Spec.Access.Auth.Mode != "proxy" {
 		return objs
 	}
@@ -642,7 +730,7 @@ func ingress(app *cellv1.App, host, svc string) []client.Object {
 			Annotations: map[string]string{"traefik.ingress.kubernetes.io/router.tls": "true"}},
 		Spec: networkingv1.IngressSpec{
 			IngressClassName: ptr("traefik"),
-			Rules:            []networkingv1.IngressRule{rule("/outpost.goauthentik.io", authentikSvc, 80)},
+			Rules:            []networkingv1.IngressRule{rule(host, "/outpost.goauthentik.io", authentikSvc, 80)},
 		},
 	}
 	return append(objs, outpost)

@@ -9,8 +9,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -58,6 +60,7 @@ var (
 	gvkHelmRepo    = schema.GroupVersionKind{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "HelmRepository"}
 	gvkOCIRepo     = schema.GroupVersionKind{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "OCIRepository"}
 	gvkMiddleware  = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "Middleware"}
+	gvkRouteTCP    = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRouteTCP"}
 )
 
 // Identity manages login clients; implemented by *authentik.Client.
@@ -356,6 +359,11 @@ func (r *AppReconciler) condition(app *cellv1.App, typ string, ok bool, reason, 
 // install brings every part of the app to its desired state, in order, and
 // reports whether the app answers its health check.
 func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *backupTarget) (bool, string, error) {
+	// A changed spec shows its hosts once their routes and certificate are
+	// ready: a host whose backend changes keeps its name and address.
+	if app.Status.ObservedGeneration != app.Generation {
+		app.Status.Hosts = nil
+	}
 	cfg, err := cell.LoadConfig(ctx, r)
 	if err != nil {
 		return false, "", err
@@ -368,7 +376,11 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	}
 	// A taken host is a state, not an error: the app is checked again like
 	// an unhealthy one instead of backing off for minutes.
-	if wait, err := r.claimHost(ctx, app, host); err != nil || wait != "" {
+	extra, wait := extraHosts(app, cfg)
+	if wait != "" {
+		return false, wait, nil
+	}
+	if wait, err := r.claimHost(ctx, app, host, extra); err != nil || wait != "" {
 		return false, wait, err
 	}
 	cellCA, err := cell.LoadCA(ctx, r, cfg)
@@ -402,7 +414,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	data := map[string]any{
 		"app":    map[string]any{"name": app.Name, "version": app.Spec.Version, "digest": versionDigest(app), "namespace": ns},
 		"cell":   map[string]any{"domain": cfg.Domain, "caConfigMap": caConfigMap, "address": cfg.PublicAddress},
-		"access": map[string]any{"host": host, "url": "https://" + host},
+		"access": map[string]any{"host": host, "url": "https://" + host, "hosts": hostNames(extra)},
 	}
 	secrets := map[string]any{}
 	for _, name := range app.Spec.Needs.Secrets {
@@ -482,18 +494,75 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if err := ensureACMEAccount(ctx, r.Client, cfg, host); err != nil {
 		return false, "", err
 	}
-	published, err := r.apply(ctx, ingress(app, host, svc)...)
+	keep := []string{"host-" + app.Spec.Access.Subdomain}
+	var own networkingv1.IngressList
+	if err := r.List(ctx, &own, client.InNamespace(ns)); err != nil {
+		return false, "", err
+	}
+	var ownTCP unstructured.UnstructuredList
+	ownTCP.SetGroupVersionKind(gvkRouteTCP.GroupVersion().WithKind(gvkRouteTCP.Kind + "List"))
+	if err := r.List(ctx, &ownTCP, client.InNamespace(ns)); err != nil && !apimeta.IsNoMatchError(err) {
+		return false, "", err
+	}
+	for i, h := range extra {
+		if err := ensureACMEAccount(ctx, r.Client, cfg, h.FQDN); err != nil {
+			return false, "", err
+		}
+		keep = append(keep, "host-"+h.Subdomain)
+		// The health check reaches only the web service: a host whose
+		// service or TCP port is missing fails the app instead of routing
+		// nowhere.
+		var s corev1.Service
+		if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: h.Service}, &s); err != nil {
+			if apierrors.IsNotFound(err) {
+				return false, fmt.Sprintf("host %s: the app has no service %s", h.Name, h.Service), nil
+			}
+			return false, "", err
+		}
+		at := slices.IndexFunc(s.Spec.Ports, func(p corev1.ServicePort) bool { return p.Port == h.Port && p.Protocol == corev1.ProtocolTCP })
+		if at < 0 {
+			return false, fmt.Sprintf("host %s: service %s has no TCP port %d", h.Name, h.Service, h.Port), nil
+		}
+		// Traefik takes the first port of a number, UDP too (TURN serves
+		// DTLS on its TLS port): a named port of the app's service is
+		// reached by its name. The operator's services hold one port of a
+		// number, and the name of the web port moves with it: by number.
+		if s.Labels["app.kubernetes.io/managed-by"] != "cell-operator" {
+			extra[i].PortName = s.Spec.Ports[at].Name
+		}
+		// Traefik prefers an HTTPS router of a name to a TCP route of it and
+		// picks among routes of a name by rule length, so a host has the
+		// app's one route on 443; certificate challenges stay on port 80.
+		for _, ing := range own.Items {
+			if ing.Name != app.Name && ing.Annotations["traefik.ingress.kubernetes.io/router.entrypoints"] != "web" && slices.ContainsFunc(ing.Spec.Rules, func(r networkingv1.IngressRule) bool { return r.Host == h.FQDN }) {
+				return false, fmt.Sprintf("host %s: ingress %s of the app serves %s over HTTPS", h.Name, ing.Name, h.FQDN), nil
+			}
+		}
+		for _, rt := range ownTCP.Items {
+			if rt.GetName() != hostRoutes && matchesSNI(rt, h.FQDN) {
+				return false, fmt.Sprintf("host %s: TCP route %s of the app serves %s", h.Name, rt.GetName(), h.FQDN), nil
+			}
+		}
+	}
+	published, err := r.apply(ctx, ingress(app, host, svc, extra)...)
 	if err != nil {
 		return false, "", err
 	}
+	if findKind(published, "IngressRouteTCP") == nil {
+		// The last tcp host went: its route goes.
+		if err := r.deleteOwn(ctx, obj(gvkRouteTCP, ns, hostRoutes)); err != nil {
+			return false, "", err
+		}
+	}
 	// The routes left any earlier host: let it go.
-	if err := r.release(ctx, hostLabel, app.Name, "host-"+app.Spec.Access.Subdomain); err != nil {
+	if err := r.release(ctx, hostLabel, app.Name, keep...); err != nil {
 		return false, "", err
 	}
 	app.Status.URL = "https://" + host
 	if ok, msg, err := readyCondition(findKind(published, "Certificate")); err != nil || !ok {
 		return false, "certificate: " + msg, err
 	}
+	app.Status.Hosts = hostStates(extra)
 
 	path := app.Spec.Health.Path
 	if path == "" {
@@ -775,7 +844,11 @@ func (r *AppReconciler) ensureWorkload(ctx context.Context, app *cellv1.App, cfg
 		if cell.InDomain(cfg.Domain, "localhost") {
 			bridge = r.BridgeImage
 		}
-		applied, err := r.apply(ctx, imageWorkload(app, img, bridge, credentials)...)
+		routed, err := r.routedPorts(ctx, app)
+		if err != nil {
+			return false, "", err
+		}
+		applied, err := r.apply(ctx, imageWorkload(app, img, bridge, credentials, routed)...)
 		if err != nil {
 			return false, "", err
 		}
@@ -923,11 +996,16 @@ func (r *AppReconciler) probe(ctx context.Context, url, host string) error {
 // hostLabel names the app that reserved a host.
 const hostLabel = "cell.internal/host-of"
 
-// claimHost reserves the app's subdomain before anything is set up for it.
-// A host that another route serves (an app from before reservations, a
-// route added by hand) stays with it. An app keeps its hosts until its
-// routes left them. wait says why the app has to wait for its host.
-func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host string) (wait string, err error) {
+// claimHost reserves the app's subdomain and extra hosts before anything is
+// set up for them. A host that another route serves (an app from before
+// reservations, a route added by hand) stays with it. An app keeps its
+// hosts until its routes left them. wait says why the app has to wait for
+// a host.
+func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host string, extra []extraHost) (wait string, err error) {
+	subs := map[string]string{host: app.Spec.Access.Subdomain}
+	for _, h := range extra {
+		subs[h.FQDN] = h.Subdomain
+	}
 	var ings networkingv1.IngressList
 	if err := r.List(ctx, &ings); err != nil {
 		return "", err
@@ -939,12 +1017,127 @@ func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host str
 			continue
 		}
 		for _, rule := range ing.Spec.Rules {
-			if rule.Host == host {
-				return fmt.Sprintf("host %s is served by %s/%s", host, ing.Namespace, ing.Name), nil
+			if _, ok := subs[rule.Host]; ok {
+				return fmt.Sprintf("host %s is served by %s/%s", rule.Host, ing.Namespace, ing.Name), nil
 			}
 		}
 	}
-	return r.reserve(ctx, app, "host-"+app.Spec.Access.Subdomain, hostLabel, "subdomain "+app.Spec.Access.Subdomain)
+	// A Traefik TCP route of a chart takes its name on 443 as well.
+	var tcp unstructured.UnstructuredList
+	tcp.SetGroupVersionKind(gvkRouteTCP.GroupVersion().WithKind(gvkRouteTCP.Kind + "List"))
+	if err := r.List(ctx, &tcp); err != nil && !apimeta.IsNoMatchError(err) {
+		return "", err
+	}
+	for _, rt := range tcp.Items {
+		for fqdn := range subs {
+			if rt.GetNamespace() != Namespace(app.Name) && matchesSNI(rt, fqdn) {
+				return fmt.Sprintf("host %s is served by %s/%s", fqdn, rt.GetNamespace(), rt.GetName()), nil
+			}
+		}
+	}
+	for _, sub := range slices.Sorted(maps.Values(subs)) {
+		if wait, err := r.reserve(ctx, app, "host-"+sub, hostLabel, "subdomain "+sub); err != nil || wait != "" {
+			return wait, err
+		}
+	}
+	return "", nil
+}
+
+// matchesSNI tells whether a Traefik TCP route matches fqdn by SNI.
+func matchesSNI(rt unstructured.Unstructured, fqdn string) bool {
+	routes, _, _ := unstructured.NestedSlice(rt.Object, "spec", "routes")
+	for _, x := range routes {
+		m, _ := x.(map[string]any)
+		if match, _ := m["match"].(string); strings.Contains(match, "`"+fqdn+"`") {
+			return true
+		}
+	}
+	return false
+}
+
+// routedPorts are the ports of the app's own service that its published
+// routes reach.
+func (r *AppReconciler) routedPorts(ctx context.Context, app *cellv1.App) ([]int32, error) {
+	ns := Namespace(app.Name)
+	var ports []int32
+	var ing networkingv1.Ingress
+	switch err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: app.Name}, &ing); {
+	case err == nil:
+		for _, rule := range ing.Spec.Rules {
+			if rule.HTTP == nil {
+				continue
+			}
+			for _, p := range rule.HTTP.Paths {
+				if b := p.Backend.Service; b != nil && b.Name == app.Name && b.Port.Number != 0 {
+					ports = append(ports, b.Port.Number)
+				}
+			}
+		}
+	case !apierrors.IsNotFound(err):
+		return nil, err
+	}
+	route := obj(gvkRouteTCP, ns, hostRoutes).(*unstructured.Unstructured)
+	switch err := r.Get(ctx, client.ObjectKeyFromObject(route), route); {
+	case err == nil:
+		routes, _, _ := unstructured.NestedSlice(route.Object, "spec", "routes")
+		for _, rt := range routes {
+			m, _ := rt.(map[string]any)
+			services, _, _ := unstructured.NestedSlice(m, "services")
+			for _, s := range services {
+				if s, _ := s.(map[string]any); s["name"] == app.Name {
+					if n, ok := s["port"].(int64); ok {
+						ports = append(ports, int32(n))
+					}
+				}
+			}
+		}
+	case !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err):
+		return nil, err
+	}
+	return ports, nil
+}
+
+// deleteOwn deletes o if the operator made it; one of that name the app or
+// a person made stays.
+func (r *AppReconciler) deleteOwn(ctx context.Context, o client.Object) error {
+	if err := r.Get(ctx, client.ObjectKeyFromObject(o), o); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if o.GetLabels()["app.kubernetes.io/managed-by"] != "cell-operator" {
+		return nil
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, o))
+}
+
+// obj names an object of a kind the operator has no Go type for.
+func obj(gvk schema.GroupVersionKind, ns, name string) client.Object {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(gvk)
+	u.SetNamespace(ns)
+	u.SetName(name)
+	return u
+}
+
+// hostNames maps each extra host's name to its host, for templates.
+// hostStates are the addresses the app's extra hosts serve.
+func hostStates(extra []extraHost) []cellv1.HostStatus {
+	var states []cellv1.HostStatus
+	for _, h := range extra {
+		addr := "https://" + h.FQDN
+		if h.Kind == "tcp" {
+			addr = h.FQDN + ":443"
+		}
+		states = append(states, cellv1.HostStatus{Name: h.Name, Address: addr})
+	}
+	return states
+}
+
+func hostNames(extra []extraHost) map[string]any {
+	m := map[string]any{}
+	for _, h := range extra {
+		m[h.Name] = h.FQDN
+	}
+	return m
 }
 
 // remove deletes the running parts of an app and its login client but keeps
@@ -1026,13 +1219,6 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		controllerutil.RemoveFinalizer(app, finalizer)
 		return ctrl.Result{}, r.Update(ctx, app)
 	}
-	obj := func(gvk schema.GroupVersionKind, ns, name string) client.Object {
-		u := &unstructured.Unstructured{}
-		u.SetGroupVersionKind(gvk)
-		u.SetNamespace(ns)
-		u.SetName(name)
-		return u
-	}
 	if err := r.deleteOtherSources(ctx, app, ""); err != nil && !apimeta.IsNoMatchError(err) {
 		return ctrl.Result{}, err
 	}
@@ -1060,6 +1246,9 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		if err := r.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err) {
 			return ctrl.Result{}, fmt.Errorf("delete %T %s: %w", o, o.GetName(), err)
 		}
+	}
+	if err := r.deleteOwn(ctx, obj(gvkRouteTCP, ns, hostRoutes)); err != nil && !apimeta.IsNoMatchError(err) {
+		return ctrl.Result{}, err
 	}
 	// Flux uninstalls the chart before the HelmRelease disappears. Until then
 	// the app keeps running and must not be reported as removed.

@@ -75,6 +75,7 @@ export function cell(now: number, domain: string): Cell {
     lastBackup: { name: `${name}-nightly-0`, at: at(5 * HOUR) },
     conditions: ready,
     ports: [],
+    hosts: [],
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
     ...more,
   });
@@ -100,7 +101,14 @@ export function cell(now: number, domain: string): Cell {
       },
     }),
     app("meet", "Meet", "1.9.4", meetSource, [], {
-      spec: { title: "Meet", version: "1.9.4", source: meetSource, access: { subdomain: "meet", auth: { mode: "oidc" }, ports: meetPorts } },
+      // TURN over TLS rides port 443 on a name of its own (E-228).
+      spec: {
+        title: "Meet",
+        version: "1.9.4",
+        source: meetSource,
+        access: { subdomain: "meet", auth: { mode: "oidc" }, ports: meetPorts, hosts: [{ name: "turn", subdomain: "meet-turn", kind: "tcp", port: 5349 }] },
+      },
+      hosts: [{ name: "turn", address: `meet-turn.${domain}:443` }],
       ports: [
         { name: "media", state: "Open", address: "203.0.113.7" },
         { name: "rtc-tcp", state: "Open", address: "203.0.113.7" },

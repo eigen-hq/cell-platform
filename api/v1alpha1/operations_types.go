@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"cmp"
 	"encoding/json"
 	"regexp"
 	"slices"
@@ -534,11 +535,38 @@ func ServiceName(tmpl, app string) (string, error) {
 	return b.String(), nil
 }
 
-// OpensPorts tells whether app's access after holds a port that access
-// before does not, as it reaches it: a port opened or moved, also onto the
-// pods of another service, reaches past any department. Closing one,
-// describing it anew or spelling out a default opens nothing.
+// Subdomains are the app's subdomain and those of its extra hosts.
+func (a Access) Subdomains() []string {
+	subs := []string{a.Subdomain}
+	for _, h := range a.Hosts {
+		subs = append(subs, h.Subdomain)
+	}
+	return subs
+}
+
+// OpensPorts tells whether app's access after holds a port or an extra
+// host (E-228) that access before does not, as it reaches it: one opened or
+// moved, also onto the pods of another service, skips the cell login and
+// reaches past any department. Closing one, describing or naming it anew
+// or spelling out a default opens nothing.
 func OpensPorts(app string, before, after Access) bool {
+	hosts := func(a Access) []Host {
+		hs := make([]Host, 0, len(a.Hosts))
+		for _, h := range a.Hosts {
+			h.Name, h.Kind, h.Port = "", cmp.Or(h.Kind, "http"), cmp.Or(h.Port, a.Port)
+			if svc, err := ServiceName(cmp.Or(h.Service, a.Service), app); err == nil {
+				h.Service = svc
+			}
+			hs = append(hs, h)
+		}
+		return hs
+	}
+	had := hosts(before)
+	for _, h := range hosts(after) {
+		if !slices.Contains(had, h) {
+			return true
+		}
+	}
 	reach := func(a Access) []Port {
 		ps := make([]Port, 0, len(a.Ports))
 		for _, p := range a.Ports {
