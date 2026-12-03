@@ -58,7 +58,7 @@ function asRead(e: Cell["context"][number], c: Cell) {
 // Ids only grow, as the database's: past the highest ever given.
 let lastEntry = 0;
 const seen = (c: Cell) => (lastEntry = Math.max(lastEntry, ...c.context.map((x) => +x.id)));
-const fields = ["title", "body", "ref", "app", "readers"];
+const fields = ["title", "body", "ref", "app", "readers", "reviewBy"];
 const APP = /^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/;
 // Go's url.Parse (1.27), as far as the API's check of a ref needs it:
 // whether an http or https URL parses with a host.
@@ -114,7 +114,7 @@ export function goRef(ref: string) {
 // the platform's. JSON null is no value, as in Go.
 function written(x: Record<string, unknown>, c: Cell, kept: string[] = []) {
   const s = (k: string) => (typeof x[k] === "string" ? x[k] : "");
-  const [title, body, ref, app] = [trimSpace(s("title")), storedBody(s("body")), trimSpace(s("ref")), s("app")];
+  const [title, body, ref, app, reviewBy] = [trimSpace(s("title")), storedBody(s("body")), trimSpace(s("ref")), s("app"), s("reviewBy")];
   const readers: unknown[] = [...new Set(Array.isArray(x.readers) ? x.readers : [])];
   const refused = (
     [
@@ -125,6 +125,7 @@ function written(x: Record<string, unknown>, c: Cell, kept: string[] = []) {
       [!!ref && (bytes(ref) > 2048 || !goRef(ref)), "ref: an http or https URL of at most 2048 bytes"],
       [!body && !ref, "an entry needs a body, a ref or both"],
       [!!app && !APP.test(app), `app ${app} is no app name`],
+      [!!reviewBy && !/^\d{4}-\d{2}-\d{2}$/.test(reviewBy), "reviewBy: a day as 2006-01-02"],
       [readers.length > 50 || readers.some((r) => typeof r !== "string" || !/^(\*|(group|user):[^\x00-\x1f\x7f]{1,150})$/u.test(r)), "readers: *, group:<name> or user:<username>, at most 50"],
     ] as const
   ).find(([bad]) => bad);
@@ -135,7 +136,7 @@ function written(x: Record<string, unknown>, c: Cell, kept: string[] = []) {
     if (!c.users.some((u) => u.username === r.slice(5))) throw new Refused(400, `reader ${r}: there is no person ${r.slice(5)}`);
     return `user:id-${r.slice(5)}`;
   });
-  return { title, readers: [...new Set(accounts)].sort(), ...(body ? { body } : {}), ...(ref ? { ref } : {}), ...(app ? { app } : {}) };
+  return { title, readers: [...new Set(accounts)].sort(), ...(body ? { body } : {}), ...(ref ? { ref } : {}), ...(app ? { app } : {}), ...(reviewBy ? { reviewBy } : {}) };
 }
 
 // What the API opens to an account without a console role.

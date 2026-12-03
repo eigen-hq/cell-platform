@@ -3676,6 +3676,7 @@ components:
         names: {type: object, additionalProperties: {type: string}, description: "The usernames of the persons among the readers, by reader."}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
+        reviewBy: {type: string, format: date, description: "The day its owner looks at it again; past it, it may be stale (E-225)."}
         snippet: {type: string, description: "Where the body matched the search, as plain text."}
     ContextEntryRequest:
       type: object
@@ -3687,6 +3688,7 @@ components:
         ref: {type: string, maxLength: 2048, description: "An http or https URL."}
         app: {type: string, maxLength: 40, description: "The app it is about; empty for the whole cell."}
         readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|(group|user):[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>, user:<username> to add a person, user:<account id> to keep one as read; none keeps it yours alone."}
+        reviewBy: {type: string, pattern: "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$", description: "The day to look at it again, as 2006-01-02; empty for none."}
     ContextEntryChange:
       type: object
       additionalProperties: false
@@ -3697,4 +3699,5 @@ components:
         ref: {type: string, maxLength: 2048, description: "An http or https URL."}
         app: {type: string, maxLength: 40, description: "The app it is about; empty for the whole cell."}
         readers: {type: array, maxItems: 50, items: {type: string, pattern: "^(\\*|(group|user):[^\\x00-\\x1f\\x7f]{1,150})$"}, description: "Who may read it besides you: * for everyone, group:<name>, user:<username> to add a person, user:<account id> to keep one as read; none keeps it yours alone."}
+        reviewBy: {type: string, pattern: "^([0-9]{4}-[0-9]{2}-[0-9]{2})?$", description: "The day to look at it again, as 2006-01-02; empty for none."}
         updatedAt: {type: string, format: date-time, description: "The entry's updatedAt as read; 409 if it changed since."}

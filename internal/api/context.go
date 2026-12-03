@@ -126,6 +126,8 @@ type contextRequest struct {
 	Ref     string   `json:"ref"`
 	App     string   `json:"app"`
 	Readers []string `json:"readers"`
+	// ReviewBy is the day to look at the entry again, as 2006-01-02.
+	ReviewBy string `json:"reviewBy"`
 }
 
 // contextChange is a change: what an entry says now and the version it
@@ -288,6 +290,7 @@ func entry(req contextRequest, c *Caller) (store.ContextEntry, error) {
 	e := store.ContextEntry{
 		Title: strings.TrimSpace(req.Title), Body: strings.TrimSpace(strings.ReplaceAll(req.Body, "\x00", "�")),
 		Ref: strings.TrimSpace(req.Ref), App: req.App, Owner: c.Username, OwnerID: c.ID, Readers: slices.Compact(slices.Sorted(slices.Values(req.Readers))),
+		ReviewBy: req.ReviewBy,
 	}
 	if e.Readers == nil {
 		e.Readers = []string{}
@@ -312,6 +315,9 @@ func entry(req contextRequest, c *Caller) (store.ContextEntry, error) {
 	}
 	if e.App != "" && !appName.MatchString(e.App) {
 		return e, errorf(http.StatusBadRequest, "app %q is no app name", e.App)
+	}
+	if _, err := time.Parse(time.DateOnly, e.ReviewBy); e.ReviewBy != "" && err != nil {
+		return e, errorf(http.StatusBadRequest, "reviewBy: a day as 2006-01-02")
 	}
 	if len(e.Readers) > maxEntryReaders {
 		return e, errorf(http.StatusBadRequest, "readers: at most %d; share with a group instead", maxEntryReaders)

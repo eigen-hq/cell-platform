@@ -131,6 +131,8 @@ var migrations = []string{
 		data bytea not null,
 		at timestamptz not null default now());
 	create index attachments_task on attachments (task)`,
+	// The day to look at an entry again (E-225).
+	`alter table context_entries add column review_by date`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
