@@ -47,9 +47,10 @@ test("signing out drops the console's token and ends its session at the identity
   await page.waitForURL((u) => u.origin !== baseURL);
   await page.unroute("**/v0/login");
   await expect(page.getByText(/logged out/i).first()).toBeVisible();
-  // The identity's own single sign-on stays, as for every app of the cell (E-40).
+  // The sign-out ends the identity's session too: the console asks for the password again (E-40).
   await page.goto("/");
-  await expect(page.getByRole("button", { name: `Account of ${user}` })).toBeVisible();
+  await page.waitForURL(/\/realms\/cell\//);
+  await expect(page.locator('input[name="password"]')).toBeVisible();
 });
 
 test("a sign-out that cannot reach the login says so and keeps no token", async ({ page }) => {
