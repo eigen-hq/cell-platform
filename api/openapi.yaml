@@ -197,9 +197,9 @@ paths:
         another machine, so the app moves off a dead machine on its own and
         loses nothing (E-244). Off by default: it costs as much disk again
         as the app's `data.size` and every write goes to both machines; the
-        change names that cost. 409 for a personal app, on a cell without
-        Longhorn (the app has no `data`) and with fewer than two ready
-        machines the app can run on.
+        change names that cost. 409 for a personal app, an app without
+        volumes, on a cell without Longhorn (the app has no `data`) and with
+        fewer than two ready machines the app can run on.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/UpdateRequest"}}}

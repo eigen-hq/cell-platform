@@ -46,7 +46,9 @@ func goodCopies(ctx context.Context, rd client.Reader) (map[string]map[string]st
 }
 
 // keepCopies sets how many copies each of the app's Longhorn volumes
-// keeps: two with spec.secondCopy, else one (E-244). Claims made later (a
+// keeps: two with spec.secondCopy, else one (E-244); a personal app keeps
+// one. Only claims bound to their volume count, so a claim cannot name
+// another app's volume. Claims made later (a
 // move, a restore) get theirs on the next pass. Turned off, it removes the
 // copy away from the machine the volume is used on, as Longhorn may keep
 // it. It records the app's data in its status. Cells without Longhorn keep
@@ -65,14 +67,15 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 	if err != nil {
 		return err
 	}
+	on := app.Spec.SecondCopy && app.Spec.Owner == ""
 	want := int64(1)
-	if app.Spec.SecondCopy {
+	if on {
 		want = 2
 	}
 	d := &cellv1.DataStatus{SecondCopy: cellv1.CopyOff}
 	var errs []error
 	for _, p := range pvcs.Items {
-		if p.Spec.VolumeName == "" || !p.DeletionTimestamp.IsZero() {
+		if p.Status.Phase != corev1.ClaimBound || !p.DeletionTimestamp.IsZero() {
 			continue
 		}
 		v := &unstructured.Unstructured{}
@@ -114,7 +117,7 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 		}
 	}
 	switch {
-	case !app.Spec.SecondCopy:
+	case !on:
 	case d.Copied == d.Volumes:
 		d.SecondCopy = cellv1.CopyOn
 	default:
@@ -144,7 +147,9 @@ func (h *HealthChecker) moveCopied(ctx context.Context, cfg cell.Config, now tim
 	if err := h.List(ctx, &apps); err != nil {
 		return err
 	}
-	apps.Items = slices.DeleteFunc(apps.Items, func(a cellv1.App) bool { return !a.Spec.SecondCopy || !a.DeletionTimestamp.IsZero() })
+	apps.Items = slices.DeleteFunc(apps.Items, func(a cellv1.App) bool {
+		return !a.Spec.SecondCopy || a.Spec.Owner != "" || !a.DeletionTimestamp.IsZero()
+	})
 	if len(apps.Items) == 0 {
 		return nil
 	}

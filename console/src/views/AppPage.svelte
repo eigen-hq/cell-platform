@@ -578,7 +578,7 @@
   </section>
 {/if}
 
-{#if data && !app.owner}
+{#if data && data.volumes > 0 && !app.owner}
   <section class="sec" aria-labelledby="h-copy">
     <div class="sec-head">
       <h2 id="h-copy">Second copy</h2>

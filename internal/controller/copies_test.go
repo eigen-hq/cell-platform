@@ -2,11 +2,14 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -33,6 +36,7 @@ func machine(name string, ready corev1.ConditionStatus) *corev1.Node {
 
 func sized(p *corev1.PersistentVolumeClaim, size string) *corev1.PersistentVolumeClaim {
 	p.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse(size)}
+	p.Status.Phase = corev1.ClaimBound
 	return p
 }
 
@@ -46,6 +50,8 @@ func TestKeepCopies(t *testing.T) {
 	c := fakeClient(healthScheme(), longhornCell(), machine("m1", corev1.ConditionTrue), machine("m2", corev1.ConditionTrue),
 		sized(claim("app-notes", "files", "pv-a", nil), "1Gi"), sized(claim("app-notes", "db-1", "pv-b", nil), "2Gi"),
 		volume("pv-a", 1, "m1"), volume("pv-b", 2, ""),
+		// A claim that names another app's volume binds to nothing.
+		claim("app-notes", "stray", "pv-x", nil), volume("pv-x", 1, "m1"),
 		replica("pv-a", "m1", ""), replica("pv-b", "m1", ""), replica("pv-b", "m2", ""))
 	r := &AppReconciler{Client: c}
 	replicas := func(name string) int64 {
@@ -68,8 +74,8 @@ func TestKeepCopies(t *testing.T) {
 	}
 	size := resource.MustParse("3Gi")
 	keep(cellv1.DataStatus{Size: size, Volumes: 2, Copied: 1, SecondCopy: cellv1.CopyCopying})
-	if replicas("pv-a") != 2 || replicas("pv-b") != 2 {
-		t.Fatalf("copies: %d %d", replicas("pv-a"), replicas("pv-b"))
+	if replicas("pv-a") != 2 || replicas("pv-b") != 2 || replicas("pv-x") != 1 {
+		t.Fatalf("copies: %d %d %d", replicas("pv-a"), replicas("pv-b"), replicas("pv-x"))
 	}
 	// An app that runs on arm64 only has no second machine here.
 	app.Spec.Architectures = []cellv1.Architecture{"arm64"}
@@ -99,6 +105,44 @@ func TestKeepCopies(t *testing.T) {
 	slices.Sort(left)
 	if !slices.Equal(left, []string{"pv-a-m1", "pv-b-m1", "pv-b-m2"}) {
 		t.Errorf("copies left: %v", left)
+	}
+	// A personal app keeps one copy, whatever its spec says.
+	app.Spec.SecondCopy, app.Spec.Owner = true, "alice"
+	keep(cellv1.DataStatus{Size: size, Volumes: 2, Copied: 1, SecondCopy: cellv1.CopyOff})
+	if replicas("pv-a") != 1 {
+		t.Errorf("a personal app's copies: %d", replicas("pv-a"))
+	}
+}
+
+// The operator has the rights the second copy needs, and only where it
+// needs them: Longhorn's volumes and replicas, and the pods of its apps.
+func TestSecondCopyRights(t *testing.T) {
+	ctx := context.Background()
+	if err := k8s.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-copies"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Namespace: "app-copies", Name: "cell-operator"},
+		RoleRef:  rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "cell-operator-app"},
+		Subjects: []rbacv1.Subject{{Kind: "ServiceAccount", Name: "cell-operator", Namespace: cell.SystemNamespace}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range []authorizationv1.ResourceAttributes{
+		{Namespace: "longhorn-system", Verb: "patch", Group: "longhorn.io", Resource: "volumes"},
+		{Namespace: "longhorn-system", Verb: "delete", Group: "longhorn.io", Resource: "replicas"},
+		{Namespace: "app-copies", Verb: "delete", Resource: "pods"},
+	} {
+		eventually(t, func() error {
+			if ok, err := allowed(ctx, operatorAccount, a); err != nil || ok {
+				return err
+			}
+			return fmt.Errorf("the operator may not %s %s in %s", a.Verb, a.Resource, a.Namespace)
+		})
+	}
+	if err := denied(ctx, operatorAccount, []authorizationv1.ResourceAttributes{
+		{Namespace: "kube-system", Verb: "delete", Resource: "pods"},
+		{Namespace: "longhorn-system", Verb: "delete", Group: "longhorn.io", Resource: "volumes"},
+	}); err != nil {
+		t.Error(err)
 	}
 }
 

@@ -833,6 +833,9 @@ func (s *Server) secondCopy(ctx context.Context, app *cellv1.App, spec *cellv1.A
 	if app.Status.Data == nil {
 		return "", errorf(http.StatusConflict, "app %s keeps its data on one machine's own disk: a second copy needs a cell with Longhorn storage", app.Name)
 	}
+	if app.Status.Data.Volumes == 0 {
+		return "", errorf(http.StatusConflict, "app %s keeps no data on volumes: there is nothing to copy", app.Name)
+	}
 	n, err := cell.Machines(ctx, s.Kube, spec.Architectures)
 	if err != nil {
 		return "", err

@@ -20,12 +20,13 @@ func TestSecondCopy(t *testing.T) {
 			Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}}
 	}
 	data := &cellv1.DataStatus{Size: resource.MustParse("10Gi"), Volumes: 1, SecondCopy: cellv1.CopyOff}
-	notes, plain, own := installed("notes", "oidc"), installed("plain", "oidc"), installed("diary", "oidc")
+	notes, plain, own, empty := installed("notes", "oidc"), installed("plain", "oidc"), installed("diary", "oidc"), installed("web", "oidc")
 	notes.Status.Data, own.Status.Data, own.Spec.Owner = data, data, "alice"
+	empty.Status.Data = &cellv1.DataStatus{SecondCopy: cellv1.CopyOff}
 	on := map[string]any{"patch": map[string]any{"secondCopy": true}}
-	h := newHarness(t, notes, plain, own, node("m1"))
+	h := newHarness(t, notes, plain, own, empty, node("m1"))
 	for _, c := range []struct{ app, want string }{
-		{"plain", "Longhorn"}, {"diary", "personal app"}, {"notes", "the cell has 1"},
+		{"plain", "Longhorn"}, {"diary", "personal app"}, {"web", "nothing to copy"}, {"notes", "the cell has 1"},
 	} {
 		if code, body := h.do("PATCH", "/v0/apps/"+c.app, "admin", on); code != 409 || !strings.Contains(field(body, "error").(string), c.want) {
 			t.Errorf("%s: %d %v", c.app, code, body)
