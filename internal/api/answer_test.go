@@ -191,6 +191,14 @@ func TestRenderScope(t *testing.T) {
 	}
 }
 
+func TestRenderUnmarks(t *testing.T) {
+	got := render(&cellv1.TaskAnswer{Summary: "Notes is **down: `OOMKilled`**, **skips `**/c/**`**.", Findings: []cellv1.TaskFinding{{Claim: "It ran `**/x/**`.", Status: "confirmed", Quote: "a **b**"}}, Healthy: []cellv1.TaskChecked{{What: "`**/x/**`"}}})
+	want := "Notes is down: OOMKilled, skips **/c/**.\n\nFound:\n- [confirmed] It ran **/x/**. \"a **b**\"\n\nChecked and healthy:\n- **/x/**"
+	if got != want {
+		t.Errorf("render = %q\nwant %q", got, want)
+	}
+}
+
 func TestCut(t *testing.T) {
 	for _, c := range []struct {
 		in   string

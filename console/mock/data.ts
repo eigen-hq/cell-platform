@@ -387,7 +387,7 @@ export function cell(now: number, domain: string): Cell {
       input: "nextcloud restarted 4 times in 24 hours",
       result: "Nextcloud runs out of memory when it makes previews. I propose to raise its limit to 1 GiB.",
       answer: {
-        summary: "Nextcloud was ended four times because it needed more memory than it may use. Raising its limit from 512 MiB to 1 GiB stops this; the machine has the room.",
+        summary: "Nextcloud was ended four times because it needed more memory than its **512 MiB** limit. Raising the limit to **1 GiB** stops this; the machine has the room.",
         understood: "Find out why Nextcloud restarted four times since yesterday and what stops it.",
         findings: [
           { claim: "The container was ended for using more than its 512 MiB limit (OOMKilled), each time while the preview generator ran.", status: "confirmed", steps: [2, 4], quote: "Last State: Terminated, Reason: OOMKilled, Exit Code: 137" },
@@ -427,7 +427,7 @@ export function cell(now: number, domain: string): Cell {
       input: "What changed this week?",
       result: "Five changes ran this week. Four went through; the Vaultwarden update rolled back by itself.",
       answer: {
-        summary: "Five changes ran this week. Four went through. The Vaultwarden update to 1.36.1 failed its health check and rolled back by itself; nothing was lost.",
+        summary: "Five changes ran this week and four went through. The Vaultwarden update to `1.36.1` **failed its health check and rolled back by itself**; nothing was lost.\n\n- Forgejo: updated to `15.0.11`, healthy since [step 4]\n- Paperless-ngx: restarted once, healthy\n- vaultwarden-update-0e4b: rolled back, `1.36.0` runs again [step 3]",
         understood: "List the changes of the last seven days and say which need a look.",
         findings: [
           { claim: "Forgejo was updated to 15.0.11 and Paperless-ngx restarted; both passed their health checks.", status: "confirmed", steps: [1, 4] },

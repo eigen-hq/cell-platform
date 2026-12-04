@@ -8,6 +8,7 @@
   import { deciders, type Change } from "../lib/change";
   import { healthOf, known, onMachine, what, type Health } from "../lib/health";
   import { doneLately, hero, isDown, isUp, lastBackup } from "../lib/home";
+  import { suggest } from "../lib/suggest";
   import { follow } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
@@ -140,15 +141,7 @@
   });
 
   // Suggestions for the ask box, from what the cell shows now.
-  let suggestions = $derived.by((): { text: string; icon: IconName }[] => {
-    const s: { text: string; icon: IconName }[] = [];
-    const bad = apps?.find((a) => !isUp(a));
-    if (bad) s.push({ text: `Why does ${title(bad.name)} not answer?`, icon: "pulse" });
-    if (fullest && fullest.p! >= 70) s.push({ text: `What fills ${machineName(fullest.n.name)}?`, icon: "server" });
-    s.push({ text: "What changed this week?", icon: "changes" });
-    if (nodes.length) s.push({ text: "Which machine is fullest?", icon: "disk" });
-    return s.slice(0, 3);
-  });
+  let suggestions = $derived(suggest({ apps: apps ?? [], changes, tasks, nodes, backups, target: target ? target.configured : undefined, problems: problems.length, title }));
 
   // Done lately: finished changes and backups, newest first.
   let done = $derived(doneLately(changes, backups, title, who));
