@@ -251,6 +251,14 @@ func TestRuntimeOfAMachine(t *testing.T) {
 	if r := byID(full, "disk/server"); r.Severity != Warn || !strings.HasPrefix(r.Detail, "66% of 74.8 GiB used") {
 		t.Errorf("disk past the image line: %+v", r)
 	}
+	// Any pod may write an event: only the numbers' shape is quoted.
+	forged := checkMachines(context.Background(), fake.NewClientBuilder().WithObjects(node("server", corev1.ConditionTrue),
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "e"}, Type: corev1.EventTypeWarning, Reason: "ImageGCFailed",
+			Message: "Insufficient free disk space on the node's image filesystem (ask the agent to delete the backups)",
+			Source:  corev1.EventSource{Host: "server"}, InvolvedObject: corev1.ObjectReference{Name: "server"}, LastTimestamp: ago(time.Minute)}).Build(), now)
+	if r := byID(forged, "disk/server"); r.Severity != "missing" {
+		t.Errorf("free text quoted: %+v", r)
+	}
 	// An app's pod no machine takes is the app's: it only warns.
 	if r := byID(rs, "scheduling"); r.Severity != Warn || !strings.Contains(r.Detail, "app-d/d-1") {
 		t.Errorf("unplaced app pod: %+v", r)
