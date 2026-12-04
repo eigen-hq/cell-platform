@@ -25,6 +25,7 @@ type ContextIndex interface {
 	DeleteContextEntry(ctx context.Context, id int64, owner string) error
 	PutAppEntries(ctx context.Context, app string, es []store.ContextEntry, gone []string) (int64, error)
 	DropAppEntries(ctx context.Context, keep []string) (int64, error)
+	AppEntryIDs(ctx context.Context, app string) ([]string, error)
 }
 
 // Bounds of an entry: a body stays under what one agent tool call hands
@@ -159,13 +160,16 @@ func (s *Server) contextIndex() (ContextIndex, error) {
 // in the task's transcript, which every admin reads. And an agent has more
 // rights than most people, so it reads only what an admin or that person
 // wrote: any other person's text would steer it past that person's rights.
+// As is the username an app is asked about for what it checks itself
+// (E-241): the person, or the one an agent's task works for, while the
+// task's role cap takes none of their groups; else none.
 // ponytail: asks the identity on every call; cache like rights if
 // searches get frequent.
-func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, error) {
+func (s *Server) reader(ctx context.Context, c *Caller) (q store.ContextQuery, as string, err error) {
 	if c.Role == RoleAgent {
 		users, err := s.Identity.ListUsers(ctx)
 		if err != nil {
-			return store.ContextQuery{}, identityError(err)
+			return store.ContextQuery{}, "", identityError(err)
 		}
 		task := taskOf(ctx)
 		q := store.ContextQuery{Principals: []string{store.ReadersAll}, Apps: []string{}, Owners: []string{}}
@@ -186,22 +190,27 @@ func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, err
 			// The account that opened the task, while it is active; a
 			// task it delegated works for it too.
 			if task.Requester.Kind == "Human" && task.Requester.ID != "" && u.UID == task.Requester.ID && u.Active {
-				p, err := s.principals(ctx, u.UID, capped(u.Groups, task.For))
+				groups := capped(u.Groups, task.For)
+				p, err := s.principals(ctx, u.UID, groups)
 				if err != nil {
-					return store.ContextQuery{}, err
+					return store.ContextQuery{}, "", err
 				}
 				q.User, q.Principals, q.Owners = u.UID, append(q.Principals, p...), append(q.Owners, u.UID)
+				// The app answers for the whole person, past the cap.
+				if len(groups) == len(u.Groups) {
+					as = u.Username
+				}
 			} else if slices.Contains(u.Groups, GroupAdmins) {
 				q.Owners = append(q.Owners, u.UID)
 			}
 		}
-		return q, nil
+		return q, as, nil
 	}
 	if c.ID == "" {
-		return store.ContextQuery{}, errorf(http.StatusForbidden, "%s has no account id", c.Username)
+		return store.ContextQuery{}, "", errorf(http.StatusForbidden, "%s has no account id", c.Username)
 	}
 	p, err := s.principals(ctx, c.ID, c.Groups)
-	return store.ContextQuery{User: c.ID, Principals: p}, err
+	return store.ContextQuery{User: c.ID, Principals: p}, c.Username, err
 }
 
 // principals are whom an account reads as: everyone, itself, its groups
@@ -266,14 +275,18 @@ func (s *Server) searchContext(w http.ResponseWriter, r *http.Request, c *Caller
 			return errorf(http.StatusBadRequest, "limit: 1 to 20")
 		}
 	}
-	q, err := s.reader(r.Context(), c)
+	q, as, err := s.reader(r.Context(), c)
 	if err != nil {
 		return err
 	}
-	q.Text, q.App, q.Limit = strings.TrimSpace(text), app, limit
+	// More than asked for: an app's check may leave some out.
+	q.Text, q.App, q.Limit = strings.TrimSpace(text), app, 3*limit
 	es, err := ix.ContextEntries(r.Context(), q)
 	if err != nil {
 		return err
+	}
+	if es = s.checked(r.Context(), es, as); len(es) > limit {
+		es = es[:limit]
 	}
 	for i := range es {
 		es[i].Body, es[i].Mine = "", mine(es[i], c)
@@ -297,7 +310,7 @@ func (s *Server) getContextEntry(w http.ResponseWriter, r *http.Request, c *Call
 	if err != nil {
 		return err
 	}
-	q, err := s.reader(r.Context(), c)
+	q, as, err := s.reader(r.Context(), c)
 	if err != nil {
 		return err
 	}
@@ -306,7 +319,7 @@ func (s *Server) getContextEntry(w http.ResponseWriter, r *http.Request, c *Call
 	if err != nil {
 		return err
 	}
-	if len(es) == 0 {
+	if es = s.checked(r.Context(), es, as); len(es) == 0 {
 		return errorf(http.StatusNotFound, "no entry %d that %s may read", id, c.Username)
 	}
 	es[0].Mine = mine(es[0], c)

@@ -21,6 +21,7 @@ type appIndex interface {
 	contextIndex
 	PutAppEntries(ctx context.Context, app string, es []ContextEntry, gone []string) (int64, error)
 	DropAppEntries(ctx context.Context, keep []string) (int64, error)
+	AppEntryIDs(ctx context.Context, app string) ([]string, error)
 }
 
 func TestMemoryContext(t *testing.T) {
@@ -226,6 +227,9 @@ func testAppEntries(t *testing.T, s appIndex) {
 	n, err := s.PutAppEntries(ctx, "wiki", []ContextEntry{doc("1", "Onboarding guide")}, []string{"2", "9"})
 	if err != nil || n != 1 {
 		t.Fatalf("replace and delete: %d %v", n, err)
+	}
+	if ids, err := s.AppEntryIDs(ctx, "wiki"); err != nil || !slices.Equal(ids, []string{"1"}) {
+		t.Fatalf("ids: %v %v", ids, err)
 	}
 	got, err := s.ContextEntries(ctx, all)
 	if err != nil || len(got) != 1 || got[0].ID != was[0].ID || got[0].Title != "Onboarding guide" || !got[0].UpdatedAt.After(was[0].UpdatedAt) {

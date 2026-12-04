@@ -1,9 +1,13 @@
 package api
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,6 +40,10 @@ type appDocument struct {
 	Readers []string `json:"readers"`
 	// Refs are the ids of the app's other documents it names.
 	Refs []string `json:"refs"`
+	// Check, for an app that cannot say who reads a document, has the app
+	// answer at each read whether the person may (E-241): its contextCheck.
+	// Readers are then ignored; the app's access bounds who is asked.
+	Check bool `json:"check"`
 }
 
 type appDocuments struct {
@@ -96,6 +104,25 @@ func (s *Server) putAppDocuments(w http.ResponseWriter, r *http.Request, _ *Call
 	return nil
 }
 
+// listAppDocuments lists the ids an app's entries have in the index, so
+// it can delete those it no longer holds (E-241).
+func (s *Server) listAppDocuments(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	ix, err := s.contextIndex()
+	if err != nil {
+		return err
+	}
+	name := r.PathValue("name")
+	if _, err := s.writingApp(r.Context(), name, r.Header.Get("Authorization")); err != nil {
+		return err
+	}
+	ids, err := ix.AppEntryIDs(r.Context(), name)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"ids": ids})
+	return nil
+}
+
 // writingApp is app name, if it may write to the index and auth is its key.
 func (s *Server) writingApp(ctx context.Context, name, auth string) (*cellv1.App, error) {
 	denied := errorf(http.StatusUnauthorized, "not the key of an app %q with needs.context", name)
@@ -126,6 +153,95 @@ func (s *Server) writingApp(ctx context.Context, name, auth string) (*cellv1.App
 		return nil, denied
 	}
 	return &app, nil
+}
+
+// appCheckClient asks an app what a person may read: briefly, and it does
+// not follow redirects.
+var appCheckClient = &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+// checked leaves out the entries their app checks per person (E-241) that
+// it does not let as read. No one to ask, or an app that does not answer,
+// leaves them all out.
+func (s *Server) checked(ctx context.Context, es []store.ContextEntry, as string) []store.ContextEntry {
+	ask := map[string][]string{}
+	for _, e := range es {
+		if slices.Contains(e.Readers, store.ReadersCheck) {
+			ask[e.App] = append(ask[e.App], e.ExternalID)
+		}
+	}
+	may := map[string]map[string]bool{}
+	for app, ids := range ask {
+		if as == "" {
+			break
+		}
+		ok, err := s.askApp(ctx, app, as, ids)
+		if err != nil {
+			s.log().Warn("context index: an app's check", "app", app, "error", err)
+		}
+		may[app] = ok
+	}
+	return slices.DeleteFunc(es, func(e store.ContextEntry) bool {
+		return slices.Contains(e.Readers, store.ReadersCheck) && !may[e.App][e.ExternalID]
+	})
+}
+
+// askApp asks app which of ids as may read, at the address its manifest
+// names, never one an entry names, with the app's context key.
+func (s *Server) askApp(ctx context.Context, name, as string, ids []string) (map[string]bool, error) {
+	var app cellv1.App
+	if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &app); err != nil {
+		return nil, err
+	}
+	c := app.Spec.ContextCheck
+	if c == nil || !app.Spec.Needs.Context || app.DeletionTimestamp != nil {
+		return nil, fmt.Errorf("the app names no contextCheck")
+	}
+	var sec corev1.Secret
+	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: "app-" + name, Name: cell.AppContextSecret}, &sec); err != nil {
+		return nil, err
+	}
+	key := sec.Data[cell.AppContextKey]
+	if len(key) == 0 {
+		return nil, fmt.Errorf("no context key")
+	}
+	base := s.Apps
+	if base == "" {
+		svc, err := cellv1.ServiceName(app.Spec.Access.Service, name)
+		if err != nil {
+			return nil, err
+		}
+		base = fmt.Sprintf("http://%s.app-%s.svc.cluster.local:%d", svc, name, cmp.Or(c.Port, app.Spec.Access.Port))
+	}
+	body, err := json.Marshal(map[string]any{"user": as, "ids": ids})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+c.Path, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+string(key))
+	res, err := appCheckClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("answered %s", res.Status)
+	}
+	var out struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&out); err != nil {
+		return nil, err
+	}
+	// Only what was asked: an app answers for its own entries.
+	may := map[string]bool{}
+	for _, id := range out.IDs {
+		may[id] = slices.Contains(ids, id)
+	}
+	return may, nil
 }
 
 // appEntries checks the documents as entries and turns the app's names
@@ -175,11 +291,20 @@ func (s *Server) appEntries(ctx context.Context, app *cellv1.App, docs []appDocu
 		if cellNames && ids[d.Author] != "" {
 			owner, ownerID = d.Author, ids[d.Author]
 		}
+		if d.Check {
+			if app.Spec.ContextCheck == nil {
+				return nil, bad("check: the app's manifest names no contextCheck")
+			}
+			d.Readers = []string{store.ReadersAll}
+		}
 		e, err := entry(contextRequest{Title: d.Title, Body: d.Body, Ref: d.URL, App: app.Name, Readers: d.Readers}, &Caller{Username: owner, ID: ownerID})
 		if err != nil {
 			return nil, bad("%v", err)
 		}
 		readers := []string{}
+		if d.Check {
+			readers = append(readers, store.ReadersCheck)
+		}
 		for _, rd := range e.Readers {
 			switch name, isUser := strings.CutPrefix(rd, person); {
 			case rd == store.ReadersAll && len(app.Spec.Access.Groups) > 0:

@@ -290,6 +290,26 @@ spec:
                     - weekly
                     type: string
                 type: object
+              contextCheck:
+                description: |-
+                  ContextCheck is where the app answers which of its documents marked
+                  check a person may read (E-241), for an app that cannot say who reads
+                  them when it writes them to the context index.
+                properties:
+                  path:
+                    pattern: ^/[A-Za-z0-9._~/-]*$
+                    type: string
+                  port:
+                    description: |-
+                      Port of the service; default: access.port. An image app's service
+                      gets it.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                required:
+                - path
+                type: object
               digests:
                 additionalProperties:
                   description: Digest is a sha256 digest of an image index.
@@ -1080,6 +1100,10 @@ spec:
                 through the cell login; start it for the company'
               rule: '!has(self.owner) || !has(self.access.ports) || size(self.access.ports)
                 == 0'
+            - message: contextCheck needs needs.context and a login with the cell's
+                accounts (auth oidc or proxy)
+              rule: '!has(self.contextCheck) || (has(self.needs) && has(self.needs.context)
+                && self.needs.context && self.access.auth.mode != ''none'')'
           status:
             properties:
               conditions:

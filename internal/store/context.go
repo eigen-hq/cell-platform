@@ -52,6 +52,11 @@ type ContextEntry struct {
 // ReadersAll stands for every person of the cell.
 const ReadersAll = "*"
 
+// ReadersCheck, among an app's entry's readers, makes the app say at each
+// read whether the person may read it (E-241); the other readers bound who
+// is asked. No person's or app's reader is written so.
+const ReadersCheck = "check"
+
 // Group names a group's members as readers.
 func Group(name string) string { return "group:" + name }
 
@@ -150,6 +155,20 @@ func (d *DB) PutAppEntries(ctx context.Context, app string, es []ContextEntry, g
 		return err
 	})
 	return n, err
+}
+
+// AppEntryIDs are the ids of what the app app wrote, so it finds those it
+// deleted (E-241).
+// ponytail: all in one answer; page when an app holds 100,000s.
+func (d *DB) AppEntryIDs(ctx context.Context, app string) ([]string, error) {
+	if err := d.migrate(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := d.pool.Query(ctx, "select external_id from context_entries where app = $1 and external_id <> '' order by external_id", app)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // DropAppEntries deletes what apps wrote that are not among keep: an app
@@ -313,6 +332,19 @@ func (m *Memory) PutAppEntries(_ context.Context, app string, es []ContextEntry,
 		return e.App == app && e.ExternalID != "" && slices.Contains(gone, e.ExternalID)
 	})
 	return int64(n - len(m.entries)), nil
+}
+
+func (m *Memory) AppEntryIDs(_ context.Context, app string) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ids := []string{}
+	for _, e := range m.entries {
+		if e.App == app && e.ExternalID != "" {
+			ids = append(ids, e.ExternalID)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
 }
 
 func (m *Memory) DropAppEntries(_ context.Context, keep []string) (int64, error) {
