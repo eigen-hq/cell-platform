@@ -189,6 +189,10 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title string, validi
 		"standardFlowEnabled": gateway, "directAccessGrantsEnabled": !gateway, "consentRequired": gateway,
 		"implicitFlowEnabled": false, "serviceAccountsEnabled": false,
 		"redirectUris": []string{}, "webOrigins": []string{}, "attributes": attrs,
+		// The gateway lets a token use a restricted app by the app's access
+		// role in resource_access; Keycloak leaves roles out of the tokens of
+		// a client with consent unless it is told otherwise.
+		"fullScopeAllowed": true,
 	}
 	mappers := []map[string]any{groupsMapper, audienceMapper("platform audience", PlatformClient)}
 	if gateway {
