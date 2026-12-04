@@ -23,6 +23,8 @@ type ContextIndex interface {
 	AddContextEntry(ctx context.Context, e store.ContextEntry) (store.ContextEntry, error)
 	UpdateContextEntry(ctx context.Context, e store.ContextEntry) (store.ContextEntry, error)
 	DeleteContextEntry(ctx context.Context, id int64, owner string) error
+	PutAppEntries(ctx context.Context, app string, es []store.ContextEntry, gone []string) (int64, error)
+	DropAppEntries(ctx context.Context, keep []string) (int64, error)
 }
 
 // Bounds of an entry: a body stays under what one agent tool call hands
@@ -224,6 +226,9 @@ func (s *Server) principals(ctx context.Context, id string, groups []string) ([]
 	return out, nil
 }
 
+// mine is whether c changes e: its owner, unless an app wrote it.
+func mine(e store.ContextEntry, c *Caller) bool { return e.OwnerID == c.ID && e.ExternalID == "" }
+
 func entryID(r *http.Request) (int64, error) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -271,7 +276,7 @@ func (s *Server) searchContext(w http.ResponseWriter, r *http.Request, c *Caller
 		return err
 	}
 	for i := range es {
-		es[i].Body, es[i].Mine = "", es[i].OwnerID == c.ID
+		es[i].Body, es[i].Mine = "", mine(es[i], c)
 	}
 	if err := s.name(r.Context(), es); err != nil {
 		return err
@@ -304,7 +309,7 @@ func (s *Server) getContextEntry(w http.ResponseWriter, r *http.Request, c *Call
 	if len(es) == 0 {
 		return errorf(http.StatusNotFound, "no entry %d that %s may read", id, c.Username)
 	}
-	es[0].Mine = es[0].OwnerID == c.ID
+	es[0].Mine = mine(es[0], c)
 	if err := s.name(r.Context(), es); err != nil {
 		return err
 	}

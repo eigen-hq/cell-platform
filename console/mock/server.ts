@@ -53,7 +53,7 @@ function asRead(e: Cell["context"][number], c: Cell) {
   for (const u of c.users) names[`user:id-${u.username}`] = u.username;
   const readers = e.readers.filter((r) => !r.startsWith("user:") || names[r]);
   const named = Object.fromEntries(readers.filter((r) => names[r]).map((r) => [r, names[r]]));
-  return { ...e, readers, ...(Object.keys(named).length ? { names: named } : {}), mine: e.owner === me.username };
+  return { ...e, readers, ...(Object.keys(named).length ? { names: named } : {}), mine: e.owner === me.username && !e.externalId };
 }
 // Ids only grow, as the database's: past the highest ever given.
 let lastEntry = 0;
@@ -519,7 +519,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     }
     case "PUT context/:name":
     case "DELETE context/:name": {
-      const i = c.context.findIndex((e) => e.id === b && e.owner === me.username);
+      const i = c.context.findIndex((e) => e.id === b && e.owner === me.username && !e.externalId);
       seen(c);
       if (i < 0) throw new Refused(404, `No entry ${b} of ${me.username}: only its owner changes an entry.`);
       if (method === "DELETE") return void c.context.splice(i, 1);

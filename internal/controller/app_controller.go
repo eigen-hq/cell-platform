@@ -433,6 +433,13 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		}
 		data["models"] = map[string]any{"url": cell.ModelsURL, "openaiUrl": cell.ModelsURL + "/v1", "secretName": cell.AppModelsSecret, "model": app.Spec.Needs.Models}
 	}
+	if app.Spec.Needs.Context {
+		// The API reads the key from here at each write (E-239).
+		if _, err := r.ensureSecret(ctx, ns, cell.AppContextSecret, corev1.SecretTypeOpaque, map[string]string{cell.AppContextKey: token()}); err != nil {
+			return false, "", err
+		}
+		data["context"] = map[string]any{"url": cell.AppDocumentsURL(app.Name), "secretName": cell.AppContextSecret}
+	}
 	volumes := map[string]any{}
 	for _, v := range app.Spec.Needs.Volumes {
 		volumes[v.Name] = map[string]any{"claim": v.Name}

@@ -30,7 +30,7 @@ type App struct {
 
 // +kubebuilder:validation:XValidation:rule="!has(self.source.image) || !has(self.source.image.containers) || self.source.image.containers.all(c, !has(c.mounts) || c.mounts.all(m, has(self.needs) && has(self.needs.volumes) && self.needs.volumes.exists(v, v.name == m.volume)))",message="a container mounts a volume that needs.volumes does not declare"
 // +kubebuilder:validation:XValidation:rule="has(self.owner) == has(oldSelf.owner) && (!has(self.owner) || self.owner == oldSelf.owner)",message="owner is set once, at install, and never changes"
-// +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups or model access"
+// +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups, model access or writing to the context index"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
 type AppSpec struct {
 	// Owner makes the app personal (E-189): the identity username of the one
@@ -214,6 +214,12 @@ type Needs struct {
 	// Cache gives the app a Valkey (Redis protocol) of its own; templates
 	// see {{ .cache.host }}, {{ .cache.port }} and {{ .cache.secretName }}.
 	Cache *Cache `json:"cache,omitempty"`
+	// Context gives the app a key to write what it holds (documents,
+	// tickets, people) to the cell's context index (E-239), where people
+	// and agents find it; templates see {{ .context.url }} and
+	// {{ .context.secretName }} (key "key"). The app's entries go when
+	// this is unset or the app is removed.
+	Context bool `json:"context,omitempty"`
 }
 
 type Credential struct {

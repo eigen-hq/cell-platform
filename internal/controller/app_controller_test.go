@@ -372,6 +372,9 @@ func TestImageAppLifecycle(t *testing.T) {
 					{Name: "ISSUER", Value: "{{ .auth.issuer }}"},
 					{Name: "LLM_URL", Value: "{{ .models.openaiUrl }}"},
 					{Name: "LLM_MODEL", Value: "{{ .models.model }}"},
+					{Name: "INDEX_URL", Value: "{{ .context.url }}"},
+					{Name: "INDEX_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "{{ .context.secretName }}"}, Key: "key"}}},
 					{Name: "LLM_KEY", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 						LocalObjectReference: corev1.LocalObjectReference{Name: "{{ .models.secretName }}"}, Key: "apiKey"}}},
 					{Name: "ADMIN_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
@@ -384,6 +387,7 @@ func TestImageAppLifecycle(t *testing.T) {
 				Volumes:  []cellv1.Volume{{Name: "data", Size: resource.MustParse("1Gi"), MountPath: "/data"}},
 				Secrets:  []string{"admin"},
 				Models:   "cell-qwen",
+				Context:  true,
 			},
 			Access: cellv1.Access{Subdomain: "notes", Port: 8080, Auth: cellv1.Auth{Mode: "oidc", RedirectPaths: []string{"/cb"}}},
 			Health: cellv1.Health{Path: "/health", TimeoutSeconds: 300},
@@ -418,12 +422,17 @@ func TestImageAppLifecycle(t *testing.T) {
 		env["ISSUER"].Value != "https://auth.cell.localhost/realms/cell" ||
 		env["ADMIN_PASSWORD"].ValueFrom.SecretKeyRef.Name != "secret-admin" ||
 		env["LLM_URL"].Value != "http://cell-models.cell-system.svc.cluster.local/v1" || env["LLM_MODEL"].Value != "cell-qwen" ||
-		env["LLM_KEY"].ValueFrom.SecretKeyRef.Name != "cell-models" {
+		env["LLM_KEY"].ValueFrom.SecretKeyRef.Name != "cell-models" ||
+		env["INDEX_URL"].Value != "http://cell-api.cell-system.svc.cluster.local/v0/apps/notes/documents" || env["INDEX_KEY"].ValueFrom.SecretKeyRef.Name != "cell-context" {
 		t.Errorf("placeholders not filled: %+v", env)
 	}
 	var modelKey corev1.Secret
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: "cell-models"}, &modelKey); err != nil || len(modelKey.Data["apiKey"]) < 32 {
 		t.Errorf("model key: %v", err)
+	}
+	var indexKey corev1.Secret
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: "cell-context"}, &indexKey); err != nil || len(indexKey.Data["key"]) < 32 {
+		t.Errorf("context index key: %v", err)
 	}
 	if pod.Containers[0].Image != "example/notes:1.0" {
 		t.Errorf("image %s", pod.Containers[0].Image)

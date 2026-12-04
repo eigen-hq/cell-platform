@@ -345,6 +345,14 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                     type: object
+                  context:
+                    description: |-
+                      Context gives the app a key to write what it holds (documents,
+                      tickets, people) to the cell's context index (E-239), where people
+                      and agents find it; templates see {{ .context.url }} and
+                      {{ .context.secretName }} (key "key"). The app's entries go when
+                      this is unset or the app is removed.
+                    type: boolean
                   credentials:
                     description: |-
                       Credentials are values only a person knows, such as another service's
@@ -1062,10 +1070,12 @@ spec:
               rule: has(self.owner) == has(oldSelf.owner) && (!has(self.owner) ||
                 self.owner == oldSelf.owner)
             - message: a personal app (owner set) runs an image behind the cell login
-                (auth proxy), without MCP, access groups or model access
+                (auth proxy), without MCP, access groups, model access or writing
+                to the context index
               rule: '!has(self.owner) || (has(self.source.image) && !has(self.mcp)
                 && (!has(self.access.groups) || size(self.access.groups) == 0) &&
-                !has(self.needs.models) && self.access.auth.mode == ''proxy'')'
+                !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode
+                == ''proxy'')'
             - message: 'a personal app opens no ports: only its owner reaches it,
                 through the cell login; start it for the company'
               rule: '!has(self.owner) || !has(self.access.ports) || size(self.access.ports)
