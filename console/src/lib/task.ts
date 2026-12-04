@@ -80,7 +80,7 @@ export function transcriptHolds(seen: Task | null, now: Task): boolean {
     !now.stopped &&
     seen.name === now.name &&
     seen.phase === now.phase &&
-    seen.steps.length === now.steps.length &&
+    seen.stepCount === now.stepCount &&
     seen.finishedAt === now.finishedAt &&
     (seen.reply?.at ?? "") === (now.reply?.at ?? "")
   );
@@ -127,7 +127,7 @@ export function taskState(t: Task, toAgent = false): { label: string; tone: "ok"
     case "Pending":
       return { label: t.reply ? "Reply sent, waiting for the agent" : "Waiting for an agent", tone: "wait" };
     case "Running":
-      return { label: `Working, ${t.steps.length} ${t.steps.length === 1 ? "step" : "steps"} so far`, tone: "wait" };
+      return { label: `Working, ${t.stepCount} ${t.stepCount === 1 ? "step" : "steps"} so far`, tone: "wait" };
     case "Succeeded":
       return { label: "Done", tone: "ok" };
     case "Failed":

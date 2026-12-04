@@ -146,6 +146,19 @@ var migrations = []string{
 	`alter table context_entries add column external_id text not null default '',
 		add column kind text not null default '', add column refs text[] not null default '{}';
 	create unique index context_entries_external on context_entries (app, external_id) where external_id <> ''`,
+	// The steps of a task (E-245): every API call of its agent, with the
+	// start and end of its response.
+	`create table task_steps (
+		task text not null,
+		n integer not null,
+		run integer not null,
+		at timestamptz not null,
+		call text not null,
+		key text not null default '',
+		code integer not null default 0,
+		excerpt text not null default '',
+		primary key (task, n));
+	create index task_steps_key on task_steps (task, key) where key <> ''`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
@@ -230,6 +243,118 @@ func (d *DB) Items(ctx context.Context, task string) ([]Item, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[Item])
+}
+
+// Step is one API call of an agent in a task (E-245), recorded before the
+// API serves it: its number in the task, the run it belongs to, its key in
+// the run (E-184), the status it was answered with (0 until then) and an
+// excerpt of its response, the part the model saw.
+type Step struct {
+	N       int       `json:"n"`
+	Run     int32     `json:"run"`
+	At      time.Time `json:"at"`
+	Call    string    `json:"call"`
+	Key     string    `json:"key,omitempty"`
+	Code    int       `json:"code"`
+	Excerpt string    `json:"excerpt,omitempty"`
+}
+
+// StepCount is how many steps a task has, and its last.
+type StepCount struct {
+	N    int
+	Last Step
+}
+
+var (
+	// ErrRunFull is a step past the most a run holds.
+	ErrRunFull = errors.New("the run holds the most steps it can")
+	// ErrStepRan is a call whose key ran before.
+	ErrStepRan = errors.New("the call ran before")
+)
+
+// AddStep records st as the next step of task (its UID) and returns its
+// number. A run holds at most max steps (ErrRunFull). A key that ran before
+// returns that step too: with ErrStepRan and nothing recorded, unless
+// repeat says the call may run again.
+func (d *DB) AddStep(ctx context.Context, task string, st Step, max int, repeat bool) (n int, prior *Step, err error) {
+	if err := d.migrate(ctx); err != nil {
+		return 0, nil, err
+	}
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock(3, hashtext($1))", task); err != nil {
+			return err
+		}
+		var inRun int
+		if err := tx.QueryRow(ctx, "select count(*), coalesce(max(n), 0) from task_steps where task = $1 and run = $2", task, st.Run).Scan(&inRun, new(int)); err != nil {
+			return err
+		}
+		if inRun >= max {
+			return ErrRunFull
+		}
+		if st.Key != "" {
+			rows, err := tx.Query(ctx, "select n, run, at, call, key, code, '' from task_steps where task = $1 and key = $2 order by n limit 1", task, st.Key)
+			if err != nil {
+				return err
+			}
+			found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[Step])
+			if err != nil {
+				return err
+			}
+			if len(found) > 0 {
+				prior = &found[0]
+				if !repeat {
+					return ErrStepRan
+				}
+			}
+		}
+		if err := tx.QueryRow(ctx, "select coalesce(max(n), 0) + 1 from task_steps where task = $1", task).Scan(&n); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "insert into task_steps (task, n, run, at, call, key) values ($1, $2, $3, $4, $5, $6)", task, n, st.Run, st.At, st.Call, st.Key)
+		return err
+	})
+	return n, prior, err
+}
+
+// AnswerStep records the status and the excerpt of step n of task.
+func (d *DB) AnswerStep(ctx context.Context, task string, n, code int, excerpt string) error {
+	if err := d.migrate(ctx); err != nil {
+		return err
+	}
+	_, err := d.pool.Exec(ctx, "update task_steps set code = $3, excerpt = $4 where task = $1 and n = $2", task, n, code, excerpt)
+	return err
+}
+
+// Steps are the steps of task in order, with their excerpts if asked.
+func (d *DB) Steps(ctx context.Context, task string, excerpts bool) ([]Step, error) {
+	if err := d.migrate(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := d.pool.Query(ctx, "select n, run, at, call, key, code, case when $2 then excerpt else '' end from task_steps where task = $1 order by n", task, excerpts)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Step])
+}
+
+// StepCounts are, by task, how many steps it has and its last.
+func (d *DB) StepCounts(ctx context.Context, tasks []string) (map[string]StepCount, error) {
+	if err := d.migrate(ctx); err != nil {
+		return nil, err
+	}
+	rows, err := d.pool.Query(ctx, `select distinct on (task) task, n, run, at, call, key, code
+		from task_steps where task = any($1) order by task, n desc`, tasks)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]StepCount{}
+	var task string
+	var st Step
+	_, err = pgx.ForEachRow(rows, []any{&task, &st.N, &st.Run, &st.At, &st.Call, &st.Key, &st.Code}, func() error {
+		out[task] = StepCount{N: st.N, Last: st}
+		return nil
+	})
+	return out, err
 }
 
 // Scope is what a note is about: the whole cell, or one app by its name. A
@@ -504,6 +629,7 @@ func (d *DB) DeleteNote(ctx context.Context, id int64) error {
 type Memory struct {
 	mu      sync.Mutex
 	items   map[string][]Item
+	steps   map[string][]Step
 	notes   []Note
 	actions []Action
 	entries []ContextEntry
@@ -536,6 +662,71 @@ func (m *Memory) Items(_ context.Context, task string) ([]Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]Item{}, m.items[task]...), nil
+}
+
+func (m *Memory) AddStep(_ context.Context, task string, st Step, max int, repeat bool) (int, *Step, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	have := m.steps[task]
+	inRun := 0
+	for _, x := range have {
+		if x.Run == st.Run {
+			inRun++
+		}
+	}
+	if inRun >= max {
+		return 0, nil, ErrRunFull
+	}
+	var prior *Step
+	if i := slices.IndexFunc(have, func(x Step) bool { return st.Key != "" && x.Key == st.Key }); i >= 0 {
+		p := have[i]
+		p.Excerpt = ""
+		prior = &p
+		if !repeat {
+			return 0, prior, ErrStepRan
+		}
+	}
+	st.N, st.Code, st.Excerpt = len(have)+1, 0, ""
+	if m.steps == nil {
+		m.steps = map[string][]Step{}
+	}
+	m.steps[task] = append(have, st)
+	return st.N, prior, nil
+}
+
+func (m *Memory) AnswerStep(_ context.Context, task string, n, code int, excerpt string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if have := m.steps[task]; n >= 1 && n <= len(have) {
+		have[n-1].Code, have[n-1].Excerpt = code, excerpt
+	}
+	return nil
+}
+
+func (m *Memory) Steps(_ context.Context, task string, excerpts bool) ([]Step, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := slices.Clone(m.steps[task])
+	if !excerpts {
+		for i := range out {
+			out[i].Excerpt = ""
+		}
+	}
+	return out, nil
+}
+
+func (m *Memory) StepCounts(_ context.Context, tasks []string) (map[string]StepCount, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]StepCount{}
+	for _, t := range tasks {
+		if have := m.steps[t]; len(have) > 0 {
+			last := have[len(have)-1]
+			last.Excerpt = ""
+			out[t] = StepCount{N: len(have), Last: last}
+		}
+	}
+	return out, nil
 }
 
 func (m *Memory) Notes(_ context.Context, scopes []Scope, retired bool) ([]Note, error) {

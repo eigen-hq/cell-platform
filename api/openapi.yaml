@@ -3193,7 +3193,7 @@ components:
     Task:
       type: object
       additionalProperties: false
-      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, queued, proposal, stopped, steps, attempt]
+      required: [name, kind, app, input, requester, phase, assignee, createdAt, startedAt, finishedAt, result, answer, reply, queued, proposal, stopped, stepCount, lastStep, attempt]
       properties:
         name: {type: string}
         kind: {type: string, enum: [diagnose, package, ask]}
@@ -3259,16 +3259,15 @@ components:
           properties:
             by: {type: string}
             at: {type: string, format: date-time}
+        stepCount: {type: integer, description: "How many API calls the agent made in the task, over all its runs (E-245)."}
+        lastStep:
+          allOf: [{$ref: "#/components/schemas/TaskStep"}]
+          nullable: true
+          description: The agent's latest API call in the task.
         steps:
           type: array
-          description: The agent's API calls in the task, recorded before they were served.
-          items:
-            type: object
-            additionalProperties: false
-            required: [at, call]
-            properties:
-              at: {type: string, format: date-time}
-              call: {type: string}
+          description: "Single task only: the agent's API calls in the task, recorded before they were served (E-245)."
+          items: {$ref: "#/components/schemas/TaskStep"}
         changes: {type: array, items: {type: string}, description: Changes proposed in the task (single task only).}
         notes:
           type: array
@@ -3276,6 +3275,13 @@ components:
           description: "Only in the answer to a claim: the live notes the task reads (E-105), the cell's first, then the app's, oldest first."
         from: {type: integer, description: "Only in the answer to a claim: where the run starts in the task's transcript (E-184). A claim of a task that runs for the caller takes the run up again after a restart, at most 3 times."}
         attempt: {type: integer, description: "How often a run of the task was taken up again after its agent restarted (E-184), over the task's life; its agent sends it in the header X-Cell-Attempt."}
+    TaskStep:
+      type: object
+      additionalProperties: false
+      required: [at, call]
+      properties:
+        at: {type: string, format: date-time}
+        call: {type: string}
     TaskRequest:
       type: object
       additionalProperties: false

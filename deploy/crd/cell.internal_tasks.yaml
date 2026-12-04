@@ -204,6 +204,15 @@ spec:
                         component from the catalog and its properties. It shows what one step
                         of the task read; the console reads it again with the viewer's rights.
                       properties:
+                        at:
+                          format: date-time
+                          type: string
+                        call:
+                          description: |-
+                            Call and At are the step's call and when it ran, set by the API as it
+                            accepts the answer: the steps live in the platform database (E-245).
+                          maxLength: 1024
+                          type: string
                         component:
                           enum:
                           - UsageChart
@@ -693,38 +702,6 @@ spec:
               startedAt:
                 format: date-time
                 type: string
-              steps:
-                description: |-
-                  Steps are the agent's API calls, recorded by the API before it
-                  serves them.
-                items:
-                  properties:
-                    at:
-                      format: date-time
-                      type: string
-                    call:
-                      description: Call is the method and path (with query) of the
-                        API call.
-                      maxLength: 1024
-                      type: string
-                    code:
-                      description: |-
-                        Code is the HTTP status the API answered the call with; 0 while it
-                        serves the call.
-                      format: int32
-                      type: integer
-                    key:
-                      description: |-
-                        Key names a change call within the run's transcript, so the API
-                        refuses to run it twice when the agent restarts (E-184).
-                      maxLength: 64
-                      type: string
-                  required:
-                  - at
-                  - call
-                  type: object
-                maxItems: 200
-                type: array
               stopped:
                 description: |-
                   Stopped tells who stopped the task and when (E-101); a reply clears

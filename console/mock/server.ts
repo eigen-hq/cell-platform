@@ -37,6 +37,11 @@ let assistants = 2; // signed in with the person's account (E-140)
 const streams = new Set<ServerResponse>();
 const tell = (e: object) => streams.forEach((s) => s.write(`data: ${JSON.stringify(e)}\n\n`));
 
+// A task as the API shows it: its steps only when read alone (E-245).
+function taskView({ steps, ...t }: Cell["tasks"][number], alone = false) {
+  return { ...t, stepCount: steps.length, lastStep: steps.at(-1) ?? null, ...(alone ? { steps } : {}) };
+}
+
 function find<T extends { name: string }>(list: T[], name: string, what: string): T {
   const hit = list.find((x) => x.name === name);
   if (!hit) throw new Refused(404, `There is no ${what} ${name}.`);
@@ -321,9 +326,9 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET changes/:name":
       return find(c.changes, b!, "change");
     case "GET tasks":
-      return c.tasks;
+      return c.tasks.map((t) => taskView(t));
     case "GET tasks/:name":
-      return find(c.tasks, b!, "task");
+      return taskView(find(c.tasks, b!, "task"), true);
     case "GET tasks/:name/items":
       return c.items[b!] ?? [];
     case "GET catalog":

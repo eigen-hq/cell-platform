@@ -15,12 +15,16 @@ import (
 	"k8s.io/client-go/util/retry"
 )
 
-// Transcripts keeps the items of task transcripts in the platform database
-// (E-98); a task is named by its UID, so a new task of the same name starts
-// empty.
+// Transcripts keeps the items of task transcripts (E-98) and their steps
+// (E-245) in the platform database; a task is named by its UID, so a new
+// task of the same name starts empty.
 type Transcripts interface {
 	Append(ctx context.Context, task string, from int, items []json.RawMessage) error
 	Items(ctx context.Context, task string) ([]store.Item, error)
+	AddStep(ctx context.Context, task string, st store.Step, max int, repeat bool) (int, *store.Step, error)
+	AnswerStep(ctx context.Context, task string, n, code int, excerpt string) error
+	Steps(ctx context.Context, task string, excerpts bool) ([]store.Step, error)
+	StepCounts(ctx context.Context, tasks []string) (map[string]store.StepCount, error)
 }
 
 // appending orders a transcript post after or before a claim that takes
@@ -30,8 +34,9 @@ type Transcripts interface {
 // Postgres advisory lock per task when the API runs more than one.
 var appending sync.Mutex
 
-// The bounds of a transcript: a task has at most 200 steps and 40 model
-// turns, and a tool result reaches the model with at most 30000 bytes.
+// The bounds of a run of a task (E-245): at most 200 steps, 2000 items and
+// 40 model turns, and a tool result reaches the model with at most 30000
+// bytes.
 const (
 	maxItems    = 2000
 	maxItemSize = 256 << 10
@@ -125,6 +130,14 @@ func (s *Server) transcripts() (Transcripts, error) {
 	return s.Transcripts, nil
 }
 
+// runStart is the position in task's transcript where its run starts.
+func runStart(t *cellv1.Task) int {
+	if t.Status.From == nil {
+		return 0
+	}
+	return int(*t.Status.From)
+}
+
 // transcriptOf is the key of task's transcript.
 func transcriptOf(t *cellv1.Task) (string, error) {
 	if t.UID == "" {
@@ -144,8 +157,8 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	if len(req.Items) == 0 || req.From < 0 || req.From+len(req.Items) > maxItems {
-		return errorf(http.StatusBadRequest, "send 1 or more items at positions 0 to %d", maxItems-1)
+	if len(req.Items) == 0 || req.From < 0 {
+		return errorf(http.StatusBadRequest, "send 1 or more items at positions from 0")
 	}
 	// A bound far above any model call's keeps sums from overflowing.
 	if u := req.Usage; u != nil && (u.Input < 0 || u.Output < 0 || u.Input > 1e9 || u.Output > 1e9 || len(u.Call) > 64) {
@@ -172,6 +185,9 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	}
 	if t.Status.Assignee != c.Username {
 		return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", t.Name, t.Status.Phase, t.Status.Assignee)
+	}
+	if run := runStart(t); req.From+len(req.Items)-run > maxItems {
+		return errorf(http.StatusConflict, "task %s: a run holds at most %d items; this one starts at position %d", t.Name, maxItems, run)
 	}
 	key, err := transcriptOf(t)
 	if err != nil {

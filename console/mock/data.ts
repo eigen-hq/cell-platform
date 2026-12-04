@@ -8,13 +8,16 @@ type S = components["schemas"];
 // The x-agent operations of api/openapi.yaml, as GET /v0/agents spells out "*".
 const agentTools = "appEvents appLogs appUsage askAgent callAppTool callMCPTool cellHealth createNote deleteNote getAgentTask getApp getBackupTarget getCatalogEntry getChange getContextEntry getDeploy getModels getRemoteTask installApp listApps listAppTools listBackups listCatalog listChanges listDeployFiles listMCPServers listMCPTools listNodes listPods listRemoteAgents nodeUsage removeApp restartApp restoreApp searchContext sendRemoteMessage setBackupTarget setDeployManifest setMail setModels updateApp updateNote".split(" ");
 
+// A task keeps all its steps; the server shows them as the API does (E-245).
+type MockTask = Omit<S["Task"], "stepCount" | "lastStep" | "steps"> & { steps: S["TaskStep"][] };
+
 export type Cell = {
   apps: S["App"][];
   catalog: S["CatalogEntry"][];
   changes: S["ChangeRequest"][];
   backups: S["Backup"][];
   nodes: S["Node"][];
-  tasks: S["Task"][];
+  tasks: MockTask[];
   deploys: S["Deploy"][];
   items: Record<string, S["TranscriptEntry"][]>;
   notes: S["Note"][];
@@ -289,7 +292,7 @@ export function cell(now: number, domain: string): Cell {
     node("m4", { address: "10.0.0.14", ready: false, apps: [], cpuUsed: undefined, memoryUsed: undefined, diskUsed: undefined, cpu: 4, memory: 16 * GB, disk: 240 * GB, joined: at(20 * DAY), since: at(2 * 3600_000) }),
   ];
 
-  const task = (name: string, kind: S["Task"]["kind"], a: string, phase: S["Task"]["phase"], ago: number, more: Partial<S["Task"]> = {}): S["Task"] => ({
+  const task = (name: string, kind: S["Task"]["kind"], a: string, phase: S["Task"]["phase"], ago: number, more: Partial<Cell["tasks"][number]> = {}): Cell["tasks"][number] => ({
     name,
     kind,
     app: a,

@@ -581,7 +581,7 @@
                   {#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About "${f.claim}": `)}>Ask about this</button>{/if}
                   <span class="refs">
                     {#each f.steps ?? [] as n, j (j)}
-                      <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
+                      <button type="button" class="ref mono" title={t.steps?.[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
                     {:else}
                       {#if f.status !== "suspected"}<span class="none">No evidence named</span>{/if}
                     {/each}
@@ -604,7 +604,7 @@
                   <span class="claim">{h.what}</span>
                   <span class="refs">
                     {#each h.steps ?? [] as n, j (j)}
-                      <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
+                      <button type="button" class="ref mono" title={t.steps?.[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
                     {:else}
                       <span class="none">No evidence named</span>
                     {/each}
@@ -736,8 +736,8 @@
 
           {#if reaches(depth, "evidence")}
           <div class="steps">
-            <h3>Every step <span>{plural(t.steps.length, "API call")}, recorded before they were served</span></h3>
-            {#if t.steps.length}
+            <h3>Every step <span>{plural(t.stepCount, "API call")}, recorded before they were served</span></h3>
+            {#if t.steps?.length}
               <ol>
                 {#each t.steps as st, i (i)}
                   <li id="step-{i + 1}" class:hit={jump?.task === t.name && jump.step === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code>{#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About step ${i + 1}, ${st.call}: `)}>Ask</button>{/if}</li>
@@ -856,7 +856,7 @@
       <ul class="list">
         {#each working as x (x.name)}
           {@const a = agentFor(x)}
-          {@const last = x.steps.at(-1)}
+          {@const last = x.lastStep}
           <li>
             <a class="task row" href={itemPath("/agents", x.name)}>
               <span class="who">

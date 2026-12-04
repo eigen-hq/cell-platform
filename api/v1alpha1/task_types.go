@@ -92,10 +92,6 @@ type TaskStatus struct {
 	Assignee   string       `json:"assignee,omitempty"`
 	StartedAt  *metav1.Time `json:"startedAt,omitempty"`
 	FinishedAt *metav1.Time `json:"finishedAt,omitempty"`
-	// Steps are the agent's API calls, recorded by the API before it
-	// serves them.
-	// +kubebuilder:validation:MaxItems=200
-	Steps []TaskStep `json:"steps,omitempty"`
 	// From is the position in the task's transcript where the current run
 	// starts: an agent that restarts takes the run up again from there
 	// (E-184).
@@ -214,8 +210,9 @@ func (s *TaskStatus) EndRun() {
 	}
 }
 
-// MaxSteps is the most steps a task holds (status.steps MaxItems): it
-// keeps a runaway agent from growing a task without end.
+// MaxSteps is the most steps a run of a task holds (E-245): it keeps a
+// runaway agent from going on without end. The steps live in the platform
+// database.
 const MaxSteps = 200
 
 type TaskStop struct {
@@ -292,6 +289,11 @@ type TaskBlock struct {
 	// contain it.
 	// +kubebuilder:validation:MaxLength=200
 	Find string `json:"find,omitempty"`
+	// Call and At are the step's call and when it ran, set by the API as it
+	// accepts the answer: the steps live in the platform database (E-245).
+	// +kubebuilder:validation:MaxLength=1024
+	Call string       `json:"call,omitempty"`
+	At   *metav1.Time `json:"at,omitempty"`
 }
 
 // TaskReceipt says whether a change did what the agent proposed it for:
@@ -388,20 +390,6 @@ type TaskProposal struct {
 	// Outcome is what the sent call answered, or how it failed, when the
 	// agent did not hear of it: a person passes it on in a reply.
 	Outcome string `json:"outcome,omitempty"`
-}
-
-type TaskStep struct {
-	At metav1.Time `json:"at"`
-	// Call is the method and path (with query) of the API call.
-	// +kubebuilder:validation:MaxLength=1024
-	Call string `json:"call"`
-	// Code is the HTTP status the API answered the call with; 0 while it
-	// serves the call.
-	Code int32 `json:"code,omitempty"`
-	// Key names a change call within the run's transcript, so the API
-	// refuses to run it twice when the agent restarts (E-184).
-	// +kubebuilder:validation:MaxLength=64
-	Key string `json:"key,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -16,7 +16,6 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -97,6 +96,8 @@ type taskRef struct {
 	// Key names the step's call in the run (E-184); Ran says how the call
 	// of that key already ran, for an app tool that may only read.
 	Key, Ran string
+	// UID keys the task's steps and transcript.
+	UID string
 }
 
 // callAnnotation names, on a child task, the key of the call that asked for
@@ -156,65 +157,74 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 	if len(key) > 64 {
 		return nil, errorf(http.StatusBadRequest, "header %s has at most 64 characters", CallHeader)
 	}
-	backoff := wait.Backoff{Steps: 10, Duration: 10 * time.Millisecond, Factor: 1.5, Jitter: 0.5}
-	var ref taskRef
-	err := retry.RetryOnConflict(backoff, func() error {
-		t, err := s.task(r.Context(), name)
-		if err != nil {
-			return err
-		}
-		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors, Effort: t.Spec.Effort, For: ranUnder(t), Private: t.IsPrivate()}
-		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
-			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", name, t.Status.Phase, t.Status.Assignee)
-		}
-		if err := superseded(r, t); err != nil {
-			return err
-		}
-		if len(t.Status.Steps) >= maxSteps {
-			return errorf(http.StatusConflict, "task %s has %d steps, the most a task can have: finish it", name, maxSteps)
-		}
-		if i := slices.IndexFunc(t.Status.Steps, func(st cellv1.TaskStep) bool { return key != "" && st.Key == key }); i >= 0 {
-			ran := fmt.Sprintf("HTTP %d", t.Status.Steps[i].Code)
-			if c := t.Status.Steps[i].Code; c == 0 || c >= 500 {
-				ran = "its answer is unknown: it may or may not have run"
-			}
-			var all cellv1.TaskList
-			if err := s.Kube.List(r.Context(), &all); err != nil {
-				return err
-			}
-			for _, x := range all.Items {
-				if x.Spec.Parent == t.Name && x.Annotations[callAnnotation] == key {
-					ran += fmt.Sprintf("; it asked agent %s for task %s: read it with getAgentTask", x.Spec.Agent, x.Name)
-				}
-			}
-			if s.Actions != nil {
-				found, err := s.Actions.Actions(r.Context(), store.ActionFilter{Task: t.Name, Target: "call/" + key, Limit: 1})
-				if err != nil {
-					return err
-				}
-				for _, a := range found {
-					for _, tg := range a.Targets {
-						if ra, id, ok := fromTarget("remote-task", tg); ok {
-							ran += fmt.Sprintf("; it started remote task %s of agent %s: read it with getRemoteTask", id, ra)
-						}
-					}
-				}
-			}
-			ran = fmt.Sprintf("this call already ran as step %d (%s) before the agent restarted: check what it did before you call it again", i+1, ran)
-			// Only the app knows whether its tool reads: callAppTool decides.
-			if r.Pattern != "POST /v0/apps/{name}/tools/{tool}" {
-				return errorf(http.StatusConflict, "%s", ran)
-			}
-			ref.Ran = ran
-		}
-		ref.At = s.now().Truncate(time.Second)
-		t.Status.Steps = append(t.Status.Steps, cellv1.TaskStep{At: metav1.NewTime(ref.At), Call: call, Key: key})
-		ref.Step, ref.Key = len(t.Status.Steps), key
-		return s.Kube.Status().Update(r.Context(), t)
-	})
+	ts, err := s.transcripts()
 	if err != nil {
 		return nil, err
 	}
+	// A claim that takes the run up again holds the same lock: a call of
+	// the run's older process is recorded before that claim or refused
+	// after it (E-184).
+	appending.Lock()
+	defer appending.Unlock()
+	t, err := s.task(r.Context(), name)
+	if err != nil {
+		return nil, err
+	}
+	ref := taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors, Effort: t.Spec.Effort, For: ranUnder(t), Private: t.IsPrivate()}
+	if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
+		return nil, errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", name, t.Status.Phase, t.Status.Assignee)
+	}
+	if err := superseded(r, t); err != nil {
+		return nil, err
+	}
+	if ref.UID, err = transcriptOf(t); err != nil {
+		return nil, err
+	}
+	ref.At = s.now().Truncate(time.Second)
+	// Only the app knows whether its tool reads: callAppTool decides.
+	appTool := r.Pattern == "POST /v0/apps/{name}/tools/{tool}"
+	n, prior, err := ts.AddStep(r.Context(), ref.UID, store.Step{Run: t.Status.Run(), At: ref.At, Call: call, Key: key}, maxSteps, appTool)
+	if errors.Is(err, store.ErrRunFull) {
+		return nil, errorf(http.StatusConflict, "task %s has %d steps in this run, the most a run can have: finish it", name, maxSteps)
+	}
+	if err != nil && !errors.Is(err, store.ErrStepRan) {
+		return nil, err
+	}
+	if prior != nil {
+		ran := fmt.Sprintf("HTTP %d", prior.Code)
+		if c := prior.Code; c == 0 || c >= 500 {
+			ran = "its answer is unknown: it may or may not have run"
+		}
+		var all cellv1.TaskList
+		if err := s.Kube.List(r.Context(), &all); err != nil {
+			return nil, err
+		}
+		for _, x := range all.Items {
+			if x.Spec.Parent == t.Name && x.Annotations[callAnnotation] == key {
+				ran += fmt.Sprintf("; it asked agent %s for task %s: read it with getAgentTask", x.Spec.Agent, x.Name)
+			}
+		}
+		if s.Actions != nil {
+			found, err := s.Actions.Actions(r.Context(), store.ActionFilter{Task: t.Name, Target: "call/" + key, Limit: 1})
+			if err != nil {
+				return nil, err
+			}
+			for _, a := range found {
+				for _, tg := range a.Targets {
+					if ra, id, ok := fromTarget("remote-task", tg); ok {
+						ran += fmt.Sprintf("; it started remote task %s of agent %s: read it with getRemoteTask", id, ra)
+					}
+				}
+			}
+		}
+		ran = fmt.Sprintf("this call already ran as step %d (%s) before the agent restarted: check what it did before you call it again", prior.N, ran)
+		if !appTool {
+			return nil, errorf(http.StatusConflict, "%s", ran)
+		}
+		ref.Ran = ran
+	}
+	ref.Step, ref.Key = n, key
+	s.grown.send(t.Name)
 	return context.WithValue(r.Context(), taskKey{}, ref), nil
 }
 
@@ -228,20 +238,36 @@ func (s *Server) answered(ctx context.Context, sw *statusWriter) {
 	if code == 0 {
 		code = http.StatusOK
 	}
-	err := retry.RetryOnConflict(retry.DefaultBackoff, func() error {
-		t, err := s.task(ctx, ref.Name)
-		if err != nil {
-			return err
-		}
-		if ref.Step > len(t.Status.Steps) {
-			return nil
-		}
-		t.Status.Steps[ref.Step-1].Code = int32(code)
-		return s.Kube.Status().Update(ctx, t)
-	})
+	err := s.answerStep(ctx, ref, code, sw.excerpt())
 	if err != nil {
 		s.log().Error("recording a step's answer failed", "task", ref.Name, "step", ref.Step, "error", err)
 	}
+}
+
+func (s *Server) answerStep(ctx context.Context, ref taskRef, code int, excerpt string) error {
+	ts, err := s.transcripts()
+	if err != nil {
+		return err
+	}
+	if err := ts.AnswerStep(ctx, ref.UID, ref.Step, code, excerpt); err != nil {
+		return err
+	}
+	s.grown.send(ref.Name)
+	return nil
+}
+
+// steps are task's steps in the platform database (E-245), with their
+// excerpts if asked.
+func (s *Server) steps(ctx context.Context, t *cellv1.Task, excerpts bool) ([]store.Step, error) {
+	ts, err := s.transcripts()
+	if err != nil {
+		return nil, err
+	}
+	uid, err := transcriptOf(t)
+	if err != nil {
+		return nil, err
+	}
+	return ts.Steps(ctx, uid, excerpts)
 }
 
 func (s *Server) task(ctx context.Context, name string) (*cellv1.Task, error) {
@@ -287,8 +313,13 @@ type taskView struct {
 	// (E-202).
 	Proposal *proposalView `json:"proposal"`
 	// Stopped: who stopped the task, while it stays stopped (E-101).
-	Stopped *stopView  `json:"stopped"`
-	Steps   []stepView `json:"steps"`
+	Stopped *stopView `json:"stopped"`
+	// StepCount is how many API calls the agent made in the task, over all
+	// its runs; LastStep is the last. Steps lists them all, on a single
+	// task (E-245).
+	StepCount int        `json:"stepCount"`
+	LastStep  *stepView  `json:"lastStep"`
+	Steps     []stepView `json:"steps,omitempty"`
 	// Attempt is how often the run was taken up again; its agent sends it
 	// back in AttemptHeader (E-184).
 	Attempt int32 `json:"attempt"`
@@ -323,7 +354,7 @@ func viewTask(t *cellv1.Task) taskView {
 		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
 		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
-		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Steps: []stepView{}, Attempt: t.Status.Attempts, Attachments: t.Spec.Attachments, Private: t.IsPrivate()}
+		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Attempt: t.Status.Attempts, Attachments: t.Spec.Attachments, Private: t.IsPrivate()}
 	if v.Phase == "" {
 		v.Phase = string(cellv1.RunPending)
 	}
@@ -336,9 +367,6 @@ func viewTask(t *cellv1.Task) taskView {
 	}
 	if st := t.Status.Stopped; st != nil {
 		v.Stopped = &stopView{By: st.By, At: st.At.Time}
-	}
-	for _, st := range t.Status.Steps {
-		v.Steps = append(v.Steps, stepView{At: st.At.Time, Call: st.Call})
 	}
 	return v
 }
@@ -386,6 +414,27 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request, c *Caller) er
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	ts, err := s.transcripts()
+	if err != nil {
+		return err
+	}
+	uids := map[string]string{}
+	for _, t := range list.Items {
+		uids[t.Name] = string(t.UID)
+	}
+	keys := make([]string, len(out))
+	for i, v := range out {
+		keys[i] = uids[v.Name]
+	}
+	counts, err := ts.StepCounts(r.Context(), keys)
+	if err != nil {
+		return err
+	}
+	for i := range out {
+		if n, ok := counts[keys[i]]; ok {
+			out[i].StepCount, out[i].LastStep = n.N, &stepView{At: n.Last.At, Call: n.Last.Call}
+		}
+	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
 }
@@ -399,6 +448,17 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request, c *Caller) erro
 		return mayTakeTask(agentOf(r.Context()), t)
 	}
 	v := taskFor(r.Context(), c, t)
+	steps, err := s.steps(r.Context(), t, false)
+	if err != nil {
+		return err
+	}
+	v.Steps, v.StepCount = []stepView{}, len(steps)
+	for _, st := range steps {
+		v.Steps = append(v.Steps, stepView{At: st.At, Call: st.Call})
+	}
+	if len(v.Steps) > 0 {
+		v.LastStep = &v.Steps[len(v.Steps)-1]
+	}
 	var changes cellv1.ChangeRequestList
 	if err := s.Kube.List(r.Context(), &changes); err != nil {
 		return err
@@ -786,13 +846,17 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		return nil
 	}
 	bad := func(format string, args ...any) error { return errorf(http.StatusBadRequest, format, args...) }
+	all, err := s.steps(ctx, t, true)
+	if err != nil {
+		return err
+	}
 	steps := func(what string, ns []int32) error {
 		if len(ns) > 20 {
 			return bad("%s names more than 20 steps", what)
 		}
 		for _, n := range ns {
-			if n < 1 || int(n) > len(t.Status.Steps) {
-				return bad("%s names step %d; the task has steps 1 to %d", what, n, len(t.Status.Steps))
+			if n < 1 || int(n) > len(all) {
+				return bad("%s names step %d; the task has steps 1 to %d", what, n, len(all))
 			}
 		}
 		return nil
@@ -895,7 +959,7 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 	if recommended > 1 {
 		return bad("at most one option is recommended")
 	}
-	if err := s.checkBlocks(ctx, t, a.Blocks); err != nil {
+	if err := s.checkBlocks(ctx, t, a.Blocks, all); err != nil {
 		return err
 	}
 	return s.checkReceipt(ctx, t, a.Receipt)
