@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -87,6 +88,8 @@ type taskRef struct {
 	Parent    string
 	Ancestors []string
 	Effort    string
+	// For is the role the task ran under (E-234).
+	For string
 	// At is when the step was recorded, to the second as it is stored.
 	At time.Time
 	// Key names the step's call in the run (E-184); Ran says how the call
@@ -158,7 +161,7 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 		if err != nil {
 			return err
 		}
-		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors, Effort: t.Spec.Effort}
+		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors, Effort: t.Spec.Effort, For: ranUnder(t)}
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", name, t.Status.Phase, t.Status.Assignee)
 		}
@@ -486,6 +489,9 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 		if p.Key != "" {
 			t.Annotations = map[string]string{callAnnotation: p.Key}
 		}
+		if p.For != "" {
+			metav1.SetMetaDataAnnotation(&t.ObjectMeta, forAnnotation, p.For)
+		}
 	}
 	metav1.SetMetaDataAnnotation(&t.ObjectMeta, assistantAnnotation, strconv.FormatBool(c.Via != ""))
 	if err := s.Kube.Create(ctx, t); err != nil {
@@ -560,10 +566,40 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		}
 		return errorf(http.StatusConflict, "task %s: %v", t.Name, err)
 	}
+	// A person's task runs only while their account is active and keeps the
+	// role it first ran under, and reads the notes only when they are an
+	// admin: a viewer reads none (E-234).
+	readsNotes := true
+	if t.Spec.Requester.Kind == "Human" {
+		u, err := s.requesterOf(r.Context(), t.Spec.Requester)
+		if err != nil {
+			return err
+		}
+		why := ""
+		switch {
+		case u == nil:
+			why = "who has no active account"
+		case rank[RoleOf(u.Groups)] < rank[ranUnder(t)]:
+			why = "who lost the role (" + ranUnder(t) + ") it ran under"
+		}
+		if why != "" {
+			t.Status.Phase, t.Status.FinishedAt = cellv1.RunFailed, &now
+			t.Status.Result = "Task " + t.Name + " works for " + t.Spec.Requester.Name + ", " + why + ": nothing runs for them."
+			t.Status.Answer = nil
+			if err := s.Kube.Status().Update(r.Context(), t); err != nil && !apierrors.IsConflict(err) {
+				return err
+			}
+			return errorf(http.StatusConflict, "task %s works for %s, %s", t.Name, t.Spec.Requester.Name, why)
+		}
+		t.Status.For = cmp.Or(ranUnder(t), RoleOf(u.Groups))
+		readsNotes = t.Status.For == RoleAdmin
+	}
 	// Read before the claim: without its notes, the task stays pending.
-	notes, err := s.notesFor(r.Context(), t.Spec.App)
-	if err != nil {
-		return err
+	notes := []store.Note{}
+	if readsNotes {
+		if notes, err = s.notesFor(r.Context(), t.Spec.App); err != nil {
+			return err
+		}
 	}
 	if resume {
 		t.Status.Attempts++

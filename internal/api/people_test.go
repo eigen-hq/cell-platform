@@ -153,6 +153,7 @@ func TestSecurity(t *testing.T) {
 		h.do("POST", "/v0/users", "admin", map[string]any{"username": u, "name": u})
 	}
 	f := h.server.Identity.(*fakeIdentity)
+	delete(f.users, "admin-user") // the harness's requester
 	now := h.server.now()
 	recent, old := now.Add(-24*time.Hour), now.Add(-100*24*time.Hour)
 	f.mu.Lock()

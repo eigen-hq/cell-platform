@@ -1273,7 +1273,7 @@ func TestApprovalWithinScope(t *testing.T) {
 	// only the app the deploy pins (E-195).
 	dep := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-scoped"}, Spec: cellv1.DeploySpec{
 		Input: cellv1.DeployInput{Kind: "image", URL: "ghcr.io/o/scoped"}, Cancelled: true, CancelledBy: "admin", Requester: cellv1.Requester{Kind: "Human", Name: "admin"},
-		Start: &cellv1.DeployStart{By: "admin", At: metav1.Now(), Name: "scoped", Mode: "company", AppUID: string(decided)}}}
+		Start: &cellv1.DeployStart{ByID: "uid-ada", By: "admin", At: metav1.Now(), Name: "scoped", Mode: "company", AppUID: string(decided)}}}
 	if err := k8s.Create(ctx, dep); err != nil {
 		t.Fatal(err)
 	}

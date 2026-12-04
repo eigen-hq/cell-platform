@@ -166,10 +166,16 @@ func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, err
 			return store.ContextQuery{}, identityError(err)
 		}
 		task := taskOf(ctx)
-		q := store.ContextQuery{Principals: []string{store.ReadersAll, store.Group(GroupAdmins)}, Apps: []string{}, Owners: []string{}}
+		q := store.ContextQuery{Principals: []string{store.ReadersAll}, Apps: []string{}, Owners: []string{}}
 		read, _ := noteScopes(task.App)
 		for _, sc := range read {
 			q.Apps = append(q.Apps, sc.Name)
+		}
+		// A task no person opened reads what the admins read; a person's
+		// task reads only what that person reads, so what is shared with
+		// the admins reaches only an admin's (E-234).
+		if task.Requester.Kind != "Human" {
+			q.Principals = append(q.Principals, store.Group(GroupAdmins))
 		}
 		for _, u := range users {
 			if u.UID == "" {
@@ -178,7 +184,7 @@ func (s *Server) reader(ctx context.Context, c *Caller) (store.ContextQuery, err
 			// The account that opened the task, while it is active; a
 			// task it delegated works for it too.
 			if task.Requester.Kind == "Human" && task.Requester.ID != "" && u.UID == task.Requester.ID && u.Active {
-				p, err := s.principals(ctx, u.UID, u.Groups)
+				p, err := s.principals(ctx, u.UID, capped(u.Groups, task.For))
 				if err != nil {
 					return store.ContextQuery{}, err
 				}

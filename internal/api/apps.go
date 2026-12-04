@@ -230,7 +230,9 @@ func (s *Server) app(ctx context.Context, name string) (*cellv1.App, error) {
 // Of the spec they keep how the app is reached; phases and reasons stay.
 // Every person but an admin reads as a viewer, so a new role sees no more
 // until it is given more.
-func forViewer(c *Caller) bool { return c.Role != RoleAdmin && c.Role != RoleAgent }
+func forViewer(c *Caller) bool {
+	return c.Role != RoleAdmin && c.Role != RoleAgent || c.For != "" && c.For != RoleAdmin
+}
 
 // viewAppFor is a as c reads it. What an agent reads reaches the model
 // provider: a secret's value in the spec stays back (E-103), and updateApp
@@ -332,7 +334,7 @@ var proposing sync.Mutex
 // undo (E-95, E-205). A change pinned to an app runs on that app as it was
 // read, or not at all.
 func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, spec cellv1.ChangeRequestSpec, pin ...*cellv1.App) error {
-	spec.Requester = cellv1.Requester{Kind: "Human", Name: c.Username}
+	spec.Requester = cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}
 	spec.Approval = cellv1.Approval{Required: true}
 	if c.Role == RoleAgent {
 		// An agent proposes changes only for the app its task is about.
@@ -477,26 +479,15 @@ func (s *Server) appliesItself(ctx context.Context, spec cellv1.ChangeRequestSpe
 	if via, err := s.viaAssistant(ctx, task.Name); err != nil || via {
 		return false, err
 	}
-	requester := task.Requester
-	switch requester.Kind {
+	switch task.Requester.Kind {
 	case "Operator":
 		return true, nil
 	case "Human":
-		groups, err := s.Identity.ListGroups(ctx)
-		if err != nil {
-			return false, identityError(err)
-		}
-		i := slices.IndexFunc(groups, func(g keycloak.Group) bool { return g.Name == GroupAdmins })
-		if i < 0 || !slices.Contains(groups[i].Members, requester.Name) {
-			return false, nil
-		}
-		// A locked admin keeps their groups.
-		users, err := s.Identity.ListUsers(ctx)
-		if err != nil {
-			return false, identityError(err)
-		}
-		// A machine account in the admins is no person who could decide.
-		return slices.ContainsFunc(users, func(u keycloak.User) bool { return u.Username == requester.Name && u.Active && !u.Machine }), nil
+		// A locked admin keeps their groups: requesterOf counts only an
+		// active account. A machine account in the admins is no person who
+		// could decide.
+		u, err := s.requesterOf(ctx, task.Requester)
+		return err == nil && u != nil && RoleOf(u.Groups) == RoleAdmin && !u.Machine, err
 	}
 	return false, nil
 }
@@ -1379,7 +1370,7 @@ func (s *Server) undoChange(w http.ResponseWriter, r *http.Request, c *Caller) e
 	}
 	spec := cellv1.ChangeRequestSpec{App: app.Name, Action: "update", Reason: "Undo of " + cr.Name, Risk: patchRisk(patch),
 		Patch:     &apiextensionsv1.JSON{Raw: patch},
-		Requester: cellv1.Requester{Kind: "Human", Name: c.Username},
+		Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID},
 		Approval:  cellv1.Approval{Required: true, Decision: "Approved", By: c.Username, At: &metav1.Time{Time: s.now()}}}
 	// A merge patch removes what it sets to null: one the old manifest
 	// held is written whole.

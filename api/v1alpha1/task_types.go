@@ -104,6 +104,10 @@ type TaskStatus struct {
 	// Attempts counts how often an agent took a run of the task up again
 	// after it restarted (E-184), over the task's life.
 	Attempts int32 `json:"attempts,omitempty"`
+	// For is the role of the person the task works for at its first claim
+	// (E-234): what its conversation holds was read with that role, so a
+	// later claim or model call under a lower one stops it.
+	For string `json:"for,omitempty"`
 	// Result is the agent's answer: the cause it found and what it
 	// proposed, or why it could not. With an Answer it is the answer as
 	// plain text.

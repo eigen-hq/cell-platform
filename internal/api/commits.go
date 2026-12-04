@@ -91,14 +91,14 @@ func (s *Server) watchCommits(ctx context.Context) error {
 			}
 			people = map[string]keycloak.User{}
 			for _, u := range all {
-				people[u.Username] = u
+				people[u.UID] = u
 			}
 		}
-		if u, ok := people[d.Spec.Start.By]; !ok || !u.Active ||
+		if u, ok := people[d.Spec.Start.ByID]; !ok || !u.Active ||
 			s.mayStartPersonal(&Caller{Username: u.Username, Role: RoleOf(u.Groups)}, d.Spec.Start.Mode) != nil {
 			continue
 		}
-		start, err := s.followUp(ctx, d, d.Spec.Start.By)
+		start, err := s.followUp(ctx, d, people[d.Spec.Start.ByID].Username, d.Spec.Start.ByID)
 		var refused *Error
 		switch {
 		case errors.As(err, &refused) && refused.Status < 500:

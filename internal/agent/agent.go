@@ -265,11 +265,17 @@ type modelsStatus struct {
 // models reads the cell's model provider. While it is pending, a running
 // task waits: its next call, a retry too, goes to no provider before. A
 // provider is pending while the gateway switches to it (E-211), the agent's
-// model of the cell until the gateway lists it.
+// model of the cell until the gateway lists it. For a running task the API
+// also checks the task still works for its person, with the role it ran
+// under (E-234).
 func (a *Agent) models(ctx context.Context, running string) (modelsStatus, error) {
+	path := "/v0/models"
+	if running != "" {
+		path += "?task=" + url.QueryEscape(running)
+	}
 	for {
 		var v modelsStatus
-		if err := a.API.JSON(ctx, http.MethodGet, "/v0/models", "", nil, &v); err != nil {
+		if err := a.API.JSON(ctx, http.MethodGet, path, "", nil, &v); err != nil {
 			return v, err
 		}
 		// A model's route reaches the running gateway by reload, which may

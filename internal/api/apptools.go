@@ -131,7 +131,16 @@ func (s *Server) appTool(r *http.Request, c *Caller, method string, params any) 
 		if task.Requester.Kind != "Human" {
 			return nil, errorf(http.StatusForbidden, "task %s was not opened by a person, so it gets no app tools", task.Name)
 		}
-		person = task.Requester.Name
+		// The account's name now: a renamed person keeps their login, and a
+		// name given to someone else since is not theirs (E-234).
+		u, err := s.requesterOf(ctx, task.Requester)
+		if err != nil {
+			return nil, err
+		}
+		if u == nil {
+			return nil, errorf(http.StatusForbidden, "task %s works for %s, who has no active account", task.Name, task.Requester.Name)
+		}
+		person = u.Username
 	}
 	ok, err := s.mayUse(ctx, person, app)
 	if err != nil {

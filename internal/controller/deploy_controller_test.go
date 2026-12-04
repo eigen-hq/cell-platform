@@ -91,7 +91,7 @@ func TestDeployImagePersonal(t *testing.T) {
 		d.Status.Image != "ghcr.io/o/whoami:1.0@"+testDigest {
 		t.Fatalf("understood %+v %+v %s", d.Status.Name, d.Status.Detected, d.Status.Image)
 	}
-	startDeploy(t, "dep-whoami", cellv1.DeployStart{By: "ada", Name: "whoami", Mode: "personal", Owner: "ada"})
+	startDeploy(t, "dep-whoami", cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "whoami", Mode: "personal", Owner: "ada"})
 	var cr cellv1.ChangeRequest
 	eventually(t, func() error { return k8s.Get(ctx, client.ObjectKey{Name: "dep-whoami-r0"}, &cr) })
 	if cr.Spec.Action != actionInstall || cr.Spec.Approval.By != cellv1.PolicyPersonal ||
@@ -148,7 +148,7 @@ func TestDeployImageUDPPorts(t *testing.T) {
 	if d := stage(t, "dep-media", cellv1.DeployUnderstood); !strings.Contains(d.Status.Summary, "UDP 3478") {
 		t.Errorf("summary %q", d.Status.Summary)
 	}
-	startDeploy(t, "dep-media", cellv1.DeployStart{By: "ada", Name: "media", Mode: "company"})
+	startDeploy(t, "dep-media", cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "media", Mode: "company"})
 	var cr cellv1.ChangeRequest
 	eventually(t, func() error { return k8s.Get(ctx, client.ObjectKey{Name: "dep-media-r0"}, &cr) })
 	if !strings.Contains(cr.Spec.Reason, "Opens UDP 7882 on the cell's address.") {
@@ -169,7 +169,7 @@ func TestDeployImageUDPPorts(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage(t, "dep-media-own", cellv1.DeployUnderstood)
-	startDeploy(t, "dep-media-own", cellv1.DeployStart{By: "ada", Name: "media-own", Mode: "personal", Owner: "ada"})
+	startDeploy(t, "dep-media-own", cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "media-own", Mode: "personal", Owner: "ada"})
 	eventually(t, func() error { return k8s.Get(ctx, client.ObjectKey{Name: "dep-media-own-r0"}, &cr) })
 	spec = cellv1.AppSpec{}
 	if err := json.Unmarshal(cr.Spec.Patch.Raw, &spec); err != nil {
@@ -228,7 +228,7 @@ func TestDeployCompanyWaitsAndCancels(t *testing.T) {
 	ctx := context.Background()
 	newDeploy(t, "dep-board", "ghcr.io/o/board:1.0")
 	stage(t, "dep-board", cellv1.DeployUnderstood)
-	startDeploy(t, "dep-board", cellv1.DeployStart{By: "ada", Name: "board2", Mode: "company"})
+	startDeploy(t, "dep-board", cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "board2", Mode: "company"})
 	stage(t, "dep-board", cellv1.DeployWaitingForApproval)
 	var cr cellv1.ChangeRequest
 	if err := k8s.Get(ctx, client.ObjectKey{Name: "dep-board-r0"}, &cr); err != nil {
@@ -264,6 +264,21 @@ func TestDeployUnknownImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage(t, "dep-nowhere", cellv1.DeployFailed)
+}
+
+// A deploy that names no account it runs for ends as a cancelled one,
+// before it builds or records a change (E-234).
+func TestDeployWithoutAccount(t *testing.T) {
+	newDeploy(t, "dep-noone", "ghcr.io/o/whoami:1.0")
+	stage(t, "dep-noone", cellv1.DeployUnderstood)
+	startDeploy(t, "dep-noone", cellv1.DeployStart{By: "ada", Name: "noone", Mode: "personal", Owner: "ada"})
+	if d := stage(t, "dep-noone", cellv1.DeployCancelled); !strings.Contains(d.Status.Summary, "names no account") {
+		t.Errorf("summary %q", d.Status.Summary)
+	}
+	var cr cellv1.ChangeRequest
+	if err := k8s.Get(context.Background(), client.ObjectKey{Name: "dep-noone-r0"}, &cr); !apierrors.IsNotFound(err) {
+		t.Errorf("a change was recorded: %v", err)
+	}
 }
 
 func TestDeployHelpers(t *testing.T) {
@@ -478,7 +493,7 @@ func TestDeployFollowPinsImage(t *testing.T) {
 	manifest := `{"version":"2.0","source":{"image":{"repository":"ghcr.io/o/gone"}},"access":{"subdomain":"gone","port":8080}}`
 	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-gone"}, Spec: cellv1.DeploySpec{
 		Revision: 1, Manifest: &apiextensionsv1.JSON{Raw: []byte(manifest)},
-		Start: &cellv1.DeployStart{By: "ada", Name: "gone", Mode: "personal"}},
+		Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "gone", Mode: "personal"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou}}
 	c := fakeClient(k8s.Scheme(), d)
 	resolveErr := errors.New("registry unreachable")
@@ -574,7 +589,7 @@ func TestDeployHumanManifest(t *testing.T) {
 		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-" + c.by}, Spec: cellv1.DeploySpec{
 			Revision: 1, Manifest: &apiextensionsv1.JSON{Raw: []byte(manifest)},
 			ManifestBy: &cellv1.Requester{Kind: "Human", Name: c.by},
-			Start:      &cellv1.DeployStart{By: "ada", Name: "memo-" + c.by, Mode: "personal"}},
+			Start:      &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "memo-" + c.by, Mode: "personal"}},
 			Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou}}
 		cl := fakeClient(k8s.Scheme(), d)
 		r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now,
@@ -600,7 +615,7 @@ func TestDeploySubdomainTaken(t *testing.T) {
 	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-taken"}, Spec: cellv1.DeploySpec{
 		Revision: 1, Manifest: &apiextensionsv1.JSON{Raw: []byte(manifest)},
 		ManifestBy: &cellv1.Requester{Kind: "Human", Name: "ada"},
-		Start:      &cellv1.DeployStart{By: "ada", Name: "memo"}},
+		Start:      &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "memo"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou}}
 	chat := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "chat"}, Spec: cellv1.AppSpec{
 		Access: cellv1.Access{Subdomain: "chat", Hosts: []cellv1.Host{{Name: "rtc", Subdomain: "call"}}}}}
@@ -621,7 +636,7 @@ func TestDeployWaitsForCredentials(t *testing.T) {
 	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-mail"}, Spec: cellv1.DeploySpec{
 		Revision: 1, Manifest: &apiextensionsv1.JSON{Raw: []byte(manifest)},
 		ManifestBy: &cellv1.Requester{Kind: "Human", Name: "ada"},
-		Start:      &cellv1.DeployStart{By: "ada", Name: "mail", Mode: "personal", Owner: "ada"}},
+		Start:      &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "mail", Mode: "personal", Owner: "ada"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou}}
 	cl := fakeClient(k8s.Scheme(), d)
 	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now,
@@ -644,7 +659,7 @@ func TestDeployWaitsForCredentials(t *testing.T) {
 	// corrected is no longer asked for.
 	typo := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-post"}, Spec: cellv1.DeploySpec{
 		Revision: 1, Manifest: &apiextensionsv1.JSON{Raw: []byte(manifest)}, ManifestBy: &cellv1.Requester{Kind: "Human", Name: "ada"},
-		Start: &cellv1.DeployStart{By: "ada", Name: "post", Mode: "personal", Owner: "ada"}},
+		Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "post", Mode: "personal", Owner: "ada"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou, Credentials: []cellv1.DeployCredential{{Name: "API_KY"}}}}
 	if err := cl.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore("post", "ada")},
 		Data: map[string][]byte{"API_KEY": []byte("k")}}); err != nil {
@@ -655,7 +670,7 @@ func TestDeployWaitsForCredentials(t *testing.T) {
 	}
 	// A run again whose app is removed while it waits ends.
 	again := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-mail-2"}, Spec: cellv1.DeploySpec{
-		Start: &cellv1.DeployStart{By: "ada", Name: "gone", Mode: "personal", Owner: "ada", AppUID: "u-gone"}},
+		Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "gone", Mode: "personal", Owner: "ada", AppUID: "u-gone"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployWaitingForYou, Credentials: []cellv1.DeployCredential{{Name: "API_KEY"}}}}
 	if _, err := r.step(ctx, again); err != nil || again.Status.Stage != cellv1.DeployFailed {
 		t.Fatalf("removed app: %v %s %s", err, again.Status.Stage, again.Status.Summary)
@@ -668,7 +683,7 @@ func TestDeployWaitsForCredentials(t *testing.T) {
 		Data: map[string][]byte{"API_KEY": []byte("k"), "NEW_KEY": []byte("n")}}
 	cl2 := fakeClient(k8s.Scheme(), app, kept)
 	upd := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-mail-3"}, Spec: cellv1.DeploySpec{
-		Start: &cellv1.DeployStart{By: "ada", Name: "mail", Mode: "personal", Owner: "ada", AppUID: "u-mail"}},
+		Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "mail", Mode: "personal", Owner: "ada", AppUID: "u-mail"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployFailed}}
 	if err := (&DeployReconciler{Client: cl2, Reader: cl2}).dropCredentials(ctx, upd); err != nil {
 		t.Fatal(err)
@@ -691,7 +706,7 @@ func TestDeployRunAgain(t *testing.T) {
 	set := manifest("1.0")
 	set.Source.Image.Env = []corev1.EnvVar{{Name: "MODE", Value: "set since"}}
 	prev := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev"},
-		Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "personal", Owner: "ada"}},
+		Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "fu", Mode: "personal", Owner: "ada"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-prev-r0"}}
 	ran := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-prev"}},
 		Spec:   cellv1.ChangeRequestSpec{Action: actionInstall, Patch: rawJSON(t, manifest("1.0"))},
@@ -701,7 +716,7 @@ func TestDeployRunAgain(t *testing.T) {
 	run := func(uid, version string, rev int32, objs ...client.Object) (*cellv1.Deploy, client.Client) {
 		t.Helper()
 		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-again"}, Spec: cellv1.DeploySpec{
-			Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "personal", Owner: "ada", Follows: "dep-prev", AppUID: uid}}}
+			Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "fu", Mode: "personal", Owner: "ada", Follows: "dep-prev", AppUID: uid}}}
 		if rev > 0 {
 			// A Compose file's manifest, which the rules do not make.
 			d.Spec.ManifestBy = &cellv1.Requester{Kind: "Human", Name: "ada"}
@@ -778,7 +793,7 @@ func TestDeployRunAgain(t *testing.T) {
 
 	// The same commit as before, but another app under the name now.
 	same := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-same"}, Spec: cellv1.DeploySpec{
-		Start: &cellv1.DeployStart{Name: "fu", Follows: "dep-prev", AppUID: "u9"}}}
+		Start: &cellv1.DeployStart{ByID: "uid-ada", Name: "fu", Follows: "dep-prev", AppUID: "u9"}}}
 	reply = nil
 	cl := fakeClient(k8s.Scheme(), app())
 	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now, Answer: answer}
@@ -802,7 +817,7 @@ func TestDeployRunAgain(t *testing.T) {
 	// One with nothing to change holds what the app has, which the next
 	// compares with.
 	nothing := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-nothing"}, Spec: cellv1.DeploySpec{
-		Start: &cellv1.DeployStart{Name: "fu", Follows: "dep-prev", AppUID: "u1"}}}
+		Start: &cellv1.DeployStart{ByID: "uid-ada", Name: "fu", Follows: "dep-prev", AppUID: "u1"}}}
 	has := rawJSON(t, manifest("3.0")).Raw
 	if _, err := r.unchanged(ctx, nothing, "Nothing changed.", has); err != nil || nothing.Status.Stage != cellv1.DeployReady ||
 		nothing.Status.From == nil || nothing.Status.From.Deploy != "dep-nothing" {
@@ -812,7 +827,7 @@ func TestDeployRunAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-next"}, Spec: cellv1.DeploySpec{
-		Start: &cellv1.DeployStart{Name: "fu", Follows: "dep-nothing", AppUID: "u1"}}}
+		Start: &cellv1.DeployStart{ByID: "uid-ada", Name: "fu", Follows: "dep-nothing", AppUID: "u1"}}}
 	if base, err := r.base(ctx, next); err != nil || string(base) != string(has) {
 		t.Errorf("the next compares with what the app has: %v %s", err, base)
 	}
@@ -911,7 +926,7 @@ func TestDeployRunAgain(t *testing.T) {
 	prev.Status = cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-prev-r0"}
 	ran.Spec.Action, ran.Spec.Patch, ran.Status.Phase = actionInstall, rawJSON(t, helm), cellv1.RunSucceeded
 	nulled := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-null"}, Spec: cellv1.DeploySpec{
-		Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "personal", Owner: "ada", Follows: "dep-prev", AppUID: "u1"}}}
+		Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "fu", Mode: "personal", Owner: "ada", Follows: "dep-prev", AppUID: "u1"}}}
 	cl = fakeClient(k8s.Scheme(), prev.DeepCopy(), ran.DeepCopy(), nulled, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "fu", UID: "u1"}, Spec: helm})
 	r = &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
 	if _, err := r.record(ctx, nulled, 0, rawJSON(t, withNull).Raw); err != nil || nulled.Status.Stage != cellv1.DeployStartStage {
@@ -929,14 +944,14 @@ func TestDeployRunAgainChain(t *testing.T) {
 	ctx := context.Background()
 	one := rawJSON(t, cellv1.AppSpec{Version: "1.0"})
 	prev := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-0"},
-		Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{Name: "fu"}},
+		Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{ByID: "uid-ada", Name: "fu"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-0-r0", Source: &cellv1.DeploySource{Commit: "c1"}}}
 	ran := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-0-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-0"}},
 		Spec: cellv1.ChangeRequestSpec{Action: actionInstall, Patch: one}, Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
 	objs := []client.Object{prev, ran}
 	for i := 1; i <= 12; i++ {
 		objs = append(objs, &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("dep-%d", i)},
-			Spec: cellv1.DeploySpec{Cancelled: true, Start: &cellv1.DeployStart{Name: "fu", Follows: fmt.Sprintf("dep-%d", i-1), AppUID: "u1"}}})
+			Spec: cellv1.DeploySpec{Cancelled: true, Start: &cellv1.DeployStart{ByID: "uid-ada", Name: "fu", Follows: fmt.Sprintf("dep-%d", i-1), AppUID: "u1"}}})
 	}
 	c := fakeClient(k8s.Scheme(), objs...)
 	r := &DeployReconciler{Client: c, Reader: c, Now: time.Now}
@@ -963,7 +978,7 @@ func TestDeployRunAgainChain(t *testing.T) {
 		Spec: cellv1.ChangeRequestSpec{Action: actionUpdate}, Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
 	same := func(f *cellv1.Deploy) bool {
 		t.Helper()
-		d := &cellv1.Deploy{Spec: cellv1.DeploySpec{Start: &cellv1.DeployStart{Name: "fu", Follows: f.Name, AppUID: "u1"}},
+		d := &cellv1.Deploy{Spec: cellv1.DeploySpec{Start: &cellv1.DeployStart{ByID: "uid-ada", Name: "fu", Follows: f.Name, AppUID: "u1"}},
 			Status: cellv1.DeployStatus{Source: &cellv1.DeploySource{Commit: "c1"}}}
 		cl := fakeClient(k8s.Scheme(), f, ran.DeepCopy(), fix.DeepCopy())
 		ok, err := (&DeployReconciler{Client: cl, Reader: cl}).sameCommit(ctx, d)
@@ -1003,7 +1018,7 @@ func TestDeployRunAgainChain(t *testing.T) {
 	built := prev.DeepCopy()
 	built.Status.Image = "registry.cell/app-fu:c1@sha256:aa"
 	for _, lost := range []bool{false, true} {
-		d := &cellv1.Deploy{Spec: cellv1.DeploySpec{Start: &cellv1.DeployStart{Name: "fu", Follows: built.Name, AppUID: "u1"}},
+		d := &cellv1.Deploy{Spec: cellv1.DeploySpec{Start: &cellv1.DeployStart{ByID: "uid-ada", Name: "fu", Follows: built.Name, AppUID: "u1"}},
 			Status: cellv1.DeployStatus{Source: &cellv1.DeploySource{Commit: "c1"}, Detected: &cellv1.DeployDetected{Kind: "dockerfile"}}}
 		cl := fakeClient(k8s.Scheme(), built.DeepCopy(), ran.DeepCopy(), fix.DeepCopy())
 		r := &DeployReconciler{Client: cl, Reader: cl, Resolve: func(_ context.Context, ref string) (*oci.Image, error) {
@@ -1028,7 +1043,7 @@ func TestDeployChangeSize(t *testing.T) {
 				Env: []corev1.EnvVar{{Name: "BIG", Value: strings.Repeat("x", 600<<10)}}}},
 			Access: cellv1.Access{Subdomain: "fu", Port: 8080, Auth: cellv1.Auth{Mode: "proxy"}}}
 	}
-	start := &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "personal", Owner: "ada"}
+	start := &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "fu", Mode: "personal", Owner: "ada"}
 	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-big"}, Spec: cellv1.DeploySpec{Start: start}}
 	c := fakeClient(k8s.Scheme(), d)
 	r := &DeployReconciler{Client: c, Reader: c, Now: time.Now}
@@ -1245,7 +1260,7 @@ func TestDeployPackerReadsNoToken(t *testing.T) {
 	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-json"},
 		Spec: cellv1.DeploySpec{Input: cellv1.DeployInput{Kind: "compose",
 			Text: "{\"services\": {\"web\": {\"image\": \"nginx\"}},\n \"allowedTokens\": [\n  \"tok-one\",\n  \"tok-two\"\n ]}"},
-			Start: &cellv1.DeployStart{By: "ada", Name: "json", Mode: "personal", Owner: "ada"}},
+			Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "json", Mode: "personal", Owner: "ada"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployStartStage, Detected: &cellv1.DeployDetected{Kind: "compose"}}}
 	cl := fakeClient(k8s.Scheme(), d)
 	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
@@ -1308,7 +1323,7 @@ func TestDeployCancelStopsPacker(t *testing.T) {
 func TestDeployLinksReinstalledApp(t *testing.T) {
 	ctx := context.Background()
 	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-re"},
-		Spec:   cellv1.DeploySpec{Revision: 2, Start: &cellv1.DeployStart{By: "ada", Name: "re", Mode: "personal", Owner: "ada"}},
+		Spec:   cellv1.DeploySpec{Revision: 2, Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "re", Mode: "personal", Owner: "ada"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployCheck, Change: "dep-re-r2", Revision: 2, AppUID: "u1"}}
 	cr := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-re-r2", Labels: map[string]string{cellv1.LabelDeploy: "dep-re"}},
 		Spec:   cellv1.ChangeRequestSpec{App: "re", Action: actionInstall},
@@ -1380,7 +1395,7 @@ func TestDeployRecordFindsItsChange(t *testing.T) {
 	for _, c := range []struct{ owner, stage string }{{"deploy-x", cellv1.DeployStartStage}, {"deploy-y", cellv1.DeployFailed}} {
 		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-x"}, Spec: cellv1.DeploySpec{
 			Input: cellv1.DeployInput{Kind: "image", URL: "example/memo:1.0"},
-			Start: &cellv1.DeployStart{By: "ada", Name: "memo", Mode: "personal", Owner: "ada"}}}
+			Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "memo", Mode: "personal", Owner: "ada"}}}
 		have := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "deploy-x-r0", Labels: map[string]string{cellv1.LabelDeploy: c.owner}},
 			Spec:   cellv1.ChangeRequestSpec{App: "memo", Action: actionInstall, Patch: rawJSON(t, spec)},
 			Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunRunning}}
@@ -1492,7 +1507,7 @@ func TestDeployStartPinsUnderItsName(t *testing.T) {
 	if _, err := r.read(ctx, d); err != nil || d.Status.Stage != cellv1.DeployUnderstood {
 		t.Fatalf("read: %v %s %s", err, d.Status.Stage, d.Status.Summary)
 	}
-	d.Spec.Start = &cellv1.DeployStart{By: "ada", Name: "bar", Mode: "personal", Owner: "ada"}
+	d.Spec.Start = &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "bar", Mode: "personal", Owner: "ada"}
 	if _, err := r.start(ctx, d); err != nil || d.Status.Stage == cellv1.DeployFailed {
 		t.Fatalf("start: %v %s %s", err, d.Status.Stage, d.Status.Summary)
 	}
@@ -1515,7 +1530,7 @@ func TestDeployStartPinsUnderItsName(t *testing.T) {
 	if _, err := r.read(ctx, share); err != nil || share.Status.Stage != cellv1.DeployUnderstood {
 		t.Fatalf("read the share: %v %s %s", err, share.Status.Stage, share.Status.Summary)
 	}
-	share.Spec.Start = &cellv1.DeployStart{By: "root", Name: "notes", Mode: "company"}
+	share.Spec.Start = &cellv1.DeployStart{ByID: "uid-ada", By: "root", Name: "notes", Mode: "company"}
 	if _, err := r.start(ctx, share); err != nil || share.Status.Stage != cellv1.DeployFailed {
 		t.Errorf("share under another name: %v %s %s", err, share.Status.Stage, share.Status.Summary)
 	}
@@ -1588,14 +1603,14 @@ func TestDeployRunAgainKeepsPortMappings(t *testing.T) {
 			"rtc", "media", " Opens UDP 7882 on the cell's address."},
 	} {
 		prev := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev"},
-			Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "company"}},
+			Spec:   cellv1.DeploySpec{Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "fu", Mode: "company"}},
 			Status: cellv1.DeployStatus{Stage: cellv1.DeployReady, Change: "dep-prev-r0"}}
 		ran := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "dep-prev-r0", Labels: map[string]string{cellv1.LabelDeploy: "dep-prev"}},
 			Spec:   cellv1.ChangeRequestSpec{Action: actionInstall, Patch: rawJSON(t, manifest("1.0", c.base...))},
 			Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, AppUID: "u1"}}
 		app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "fu", UID: "u1", Generation: 1}, Spec: manifest("1.0", c.live...)}
 		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-again"}, Spec: cellv1.DeploySpec{
-			Start: &cellv1.DeployStart{By: "ada", Name: "fu", Mode: "company", Follows: "dep-prev", AppUID: "u1"}}}
+			Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "fu", Mode: "company", Follows: "dep-prev", AppUID: "u1"}}}
 		cl := fakeClient(k8s.Scheme(), prev, ran, app, d)
 		r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now, Answer: func(context.Context, string, string) error { return nil }}
 		if _, err := r.record(ctx, d, 0, rawJSON(t, manifest("2.0", c.next...)).Raw); err != nil {

@@ -96,8 +96,12 @@ type DeployInput struct {
 
 // DeployStart is what the person decided when starting it.
 type DeployStart struct {
-	By string      `json:"by"`
-	At metav1.Time `json:"at"`
+	By string `json:"by"`
+	// ByID is the account id of the person who started it: the task it
+	// opens works for that account (E-234).
+	// +optional
+	ByID string      `json:"byID,omitempty"`
+	At   metav1.Time `json:"at"`
 	// Name is the app's name, which is also its subdomain.
 	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$`
 	Name string `json:"name"`

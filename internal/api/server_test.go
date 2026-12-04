@@ -278,20 +278,23 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The admin the harness's agent works for (agentWork).
+	ident := newFakeIdentity()
+	ident.users["admin-user"] = keycloak.User{UID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{GroupAdmins}}
 	s := &Server{
 		Kube:     kube,
 		Pods:     k8sfake.NewSimpleClientset(pods...).CoreV1(),
-		Identity: newFakeIdentity(),
+		Identity: ident,
 		Authenticate: func(_ context.Context, token string) (*Caller, error) {
 			switch token {
 			case "admin", "viewer", "none":
-				return &Caller{Username: token + "-user", Role: token, Groups: []string{}}, nil
+				return &Caller{Username: token + "-user", ID: "uid-" + token + "-user", Role: token, Groups: []string{}}, nil
 			case "agent":
 				return &Caller{Username: opsAccount, Role: RoleAgent, Groups: []string{GroupAgents}}, nil
 			case "auditor":
 				return &Caller{Username: "auditor-user", Role: RoleAuditor, Groups: []string{GroupAuditors}}, nil
 			case "assistant":
-				return &Caller{Username: "admin-user", Role: RoleAdmin, Groups: []string{GroupAdmins}, Via: ViaAssistant}, nil
+				return &Caller{Username: "admin-user", ID: "uid-admin-user", Role: RoleAdmin, Groups: []string{GroupAdmins}, Via: ViaAssistant}, nil
 			}
 			// manager:<group>,...: a manager directly in these groups;
 			// agent-<name>: the account of Agent <name> with UID <name>-1;
@@ -557,6 +560,11 @@ func TestApprovalRetriesConflicts(t *testing.T) {
 		}
 		return c.Update(ctx, obj, opts...)
 	}}, installed("notes", "oidc"))
+	// A machine account's change waits for a person to approve it.
+	id := h.server.Identity.(*fakeIdentity)
+	machine := id.users["admin-user"]
+	machine.Machine = true
+	id.users["admin-user"] = machine
 	_, body := h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"patch": map[string]any{"version": "2"}})
 	if code, body := h.do("POST", "/v0/changes/"+field(body, "name").(string)+"/approve", "admin", nil); code != 200 || conflicts != 0 {
 		t.Errorf("approve during a concurrent write: %d %v", code, body)
@@ -786,21 +794,17 @@ func TestAgentChangesApplyThemselves(t *testing.T) {
 	}
 	restart := func() string { return decided("POST", "/v0/apps/notes/restart", map[string]any{}) }
 
-	// The harness's task is for admin-user, who is no admin yet.
-	if by := update(map[string]any{"version": "1.1"}); by != "" {
-		t.Errorf("update for a person who is no admin: %q", by)
-	}
+	// A machine account in the admins is no person who could decide. A
+	// person who is no admin or is locked gets no call at all (E-234).
 	id := h.server.Identity.(*fakeIdentity)
-	id.groups[GroupAdmins] = []string{"admin", "admin-user"}
-	id.users["admin-user"] = keycloak.User{Username: "admin-user", Active: false}
-	if by := update(map[string]any{"version": "1.1"}); by != "" {
-		t.Errorf("update for a locked admin: %q", by)
-	}
-	id.users["admin-user"] = keycloak.User{Username: "admin-user", Active: true, Machine: true}
+	admin := id.users["admin-user"]
+	machine := admin
+	machine.Machine = true
+	id.users["admin-user"] = machine
 	if by := update(map[string]any{"version": "1.1"}); by != "" {
 		t.Errorf("update for a machine account in the admins: %q", by)
 	}
-	id.users["admin-user"] = keycloak.User{Username: "admin-user", Active: true}
+	id.users["admin-user"] = admin
 
 	// Two proposals of one model turn: the second sees the first open.
 	var wg sync.WaitGroup
@@ -865,13 +869,13 @@ func TestAgentChangesApplyThemselves(t *testing.T) {
 		}
 	}
 	above := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "above", Annotations: map[string]string{assistantAnnotation: "true"}},
-		Spec: cellv1.TaskSpec{Kind: "ask", Input: "x", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}}}
+		Spec: cellv1.TaskSpec{Kind: "ask", Input: "x", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}}}
 	if err := h.kube.Create(ctx, above); err != nil {
 		t.Fatal(err)
 	}
 	// One from before the mark: nobody knows.
 	unmarked := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "unmarked"},
-		Spec: cellv1.TaskSpec{Kind: "ask", Input: "x", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}}}
+		Spec: cellv1.TaskSpec{Kind: "ask", Input: "x", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}}}
 	if err := h.kube.Create(ctx, unmarked); err != nil {
 		t.Fatal(err)
 	}
@@ -1174,7 +1178,7 @@ func TestIdentity(t *testing.T) {
 	if code, body = h.do("GET", "/v0/groups", "admin", nil); code != 200 || len(body.([]any)) != 4 {
 		t.Errorf("groups: %d %v", code, body)
 	}
-	if code, body = h.do("GET", "/v0/users", "admin", nil); code != 200 || len(body.([]any)) != 1 {
+	if code, body = h.do("GET", "/v0/users", "admin", nil); code != 200 || len(body.([]any)) != 2 { // and the harness's requester
 		t.Errorf("users: %d %v", code, body)
 	}
 }

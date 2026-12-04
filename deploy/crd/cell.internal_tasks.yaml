@@ -391,6 +391,12 @@ spec:
               finishedAt:
                 format: date-time
                 type: string
+              for:
+                description: |-
+                  For is the role of the person the task works for at its first claim
+                  (E-234): what its conversation holds was read with that role, so a
+                  later claim or model call under a lower one stops it.
+                type: string
               from:
                 description: |-
                   From is the position in the task's transcript where the current run

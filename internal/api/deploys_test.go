@@ -30,7 +30,7 @@ import (
 func understoodDeploy(name string) *cellv1.Deploy {
 	return &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: cellv1.DeploySpec{Input: cellv1.DeployInput{Kind: "image", URL: "ghcr.io/o/" + name + ":1"},
-			Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
+			Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployUnderstood, Detected: &cellv1.DeployDetected{Kind: "image", Port: 80}}}
 }
 
@@ -42,10 +42,10 @@ func TestDeploys(t *testing.T) {
 	packing.Status.Task = "dep-pack-package"
 	packing.Spec.Input = cellv1.DeployInput{Kind: "compose", Text: "services:\n  db:\n    environment:\n      DB_PASSWORD: hunter2"}
 	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "dep-pack-package", Labels: map[string]string{cellv1.LabelDeploy: "dep-pack"}},
-		Spec:   cellv1.TaskSpec{Kind: "package", App: "packed", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
+		Spec:   cellv1.TaskSpec{Kind: "package", App: "packed", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}},
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}}
 	done := understoodDeploy("dep-done")
-	done.Spec.Start = &cellv1.DeployStart{By: "admin-user", Name: "gone", Mode: "company"}
+	done.Spec.Start = &cellv1.DeployStart{By: "admin-user", ByID: "uid-admin-user", Name: "gone", Mode: "company"}
 	done.Status.Stage = cellv1.DeployReady
 	// Compose files from a repository or an upload name their ports per
 	// service, so a start needs none.
@@ -265,9 +265,9 @@ func TestUploadDeploy(t *testing.T) {
 func ranDeploy(name, kind, app string, owner string) *cellv1.Deploy {
 	d := understoodDeploy(name)
 	d.Spec.Input = cellv1.DeployInput{Kind: kind, URL: "https://git.example.com/o/" + name, Text: "services: {}"}
-	d.Spec.Start = &cellv1.DeployStart{By: "admin-user", Name: app, Mode: "company"}
+	d.Spec.Start = &cellv1.DeployStart{By: "admin-user", ByID: "uid-admin-user", Name: app, Mode: "company"}
 	if owner != "" {
-		d.Spec.Start.By, d.Spec.Start.Mode, d.Spec.Start.Owner = owner, "personal", owner
+		d.Spec.Start.By, d.Spec.Start.ByID, d.Spec.Start.Mode, d.Spec.Start.Owner = owner, "uid-"+owner, "personal", owner
 	}
 	d.Status.Stage = cellv1.DeployReady
 	d.Status.Source = &cellv1.DeploySource{Commit: strings.Repeat("a", 40)}
@@ -417,16 +417,16 @@ func TestWatchCommits(t *testing.T) {
 		git("w-locked", "main", "wg", strings.Repeat("a", 40)), appWithUID("wg", "ug", "bob"),
 		git("w-demoted", "main", "wh", strings.Repeat("a", 40)), appWithUID("wh", "uh", "cy"))
 	h.server.Identity.(*fakeIdentity).users = map[string]keycloak.User{
-		"ada": {Username: "ada", Groups: []string{GroupAdmins}, Active: true},
-		"bob": {Username: "bob", Groups: []string{GroupAdmins}},
-		"cy":  {Username: "cy", Groups: []string{GroupViewers}, Active: true}}
+		"ada": {UID: "uid-ada", Username: "ada", Groups: []string{GroupAdmins}, Active: true},
+		"bob": {UID: "uid-bob", Username: "bob", Groups: []string{GroupAdmins}},
+		"cy":  {UID: "uid-cy", Username: "cy", Groups: []string{GroupViewers}, Active: true}}
 	for _, n := range []string{"w-locked", "w-demoted"} {
 		var d cellv1.Deploy
 		if err := h.kube.Get(ctx, client.ObjectKey{Name: n}, &d); err != nil {
 			t.Fatal(err)
 		}
 		d.Spec.Start.By = map[string]string{"w-locked": "bob", "w-demoted": "cy"}[n]
-		d.Spec.Start.Owner = d.Spec.Start.By
+		d.Spec.Start.Owner, d.Spec.Start.ByID = d.Spec.Start.By, "uid-"+d.Spec.Start.By
 		if err := h.kube.Update(ctx, &d); err != nil {
 			t.Fatal(err)
 		}
