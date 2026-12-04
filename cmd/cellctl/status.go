@@ -13,6 +13,7 @@ import (
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/health"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // status checks the cell and returns the exit code: the checks the
@@ -73,6 +74,12 @@ func byOperator(results []health.Result, st health.Status) []health.Result {
 	return results
 }
 
+// loginURL is the identity's discovery document: the realm answers it
+// without a login.
+func loginURL(cfg cell.Config) string {
+	return keycloak.Issuer("https://"+cfg.Host("auth")) + "/.well-known/openid-configuration"
+}
+
 func checkLogin(ctx context.Context, c client.Reader, cfg cell.Config) health.Result {
 	r := health.Result{ID: "login", Layer: health.Platform, Component: "identity", Severity: health.Fail}
 	ca, err := cell.LoadCA(ctx, c, cfg)
@@ -85,7 +92,7 @@ func checkLogin(ctx context.Context, c client.Reader, cfg cell.Config) health.Re
 		r.Detail = err.Error()
 		return r
 	}
-	url := "https://" + cfg.Host("auth") + "/api/v3/flows/executor/default-authentication-flow/"
+	url := loginURL(cfg)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		r.Detail = err.Error()
