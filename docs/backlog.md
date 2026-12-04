@@ -86,6 +86,7 @@ Infrastructure the cell runs for apps, agents and outside clients, so nobody ope
 | Feature | Status | Depends on |
 |---|---|---|
 | Outside clients for a block: another server, a laptop or a BI tool reaches a database or a queue on a port of the cell's address (E-214) with credentials of its own, over TLS, in the mesh by default, public only when a person approves | open; models: built (E-231) | |
+| Shared services from outside in one place: one console view lists every service of the cell a client outside can use (models, mail, login, databases, queues), each closed until an admin opens it, with its credentials per client, its address and its use; order: models (built, E-231) and login first, then mail clients, databases last and read only by default | open | Outside clients for a block |
 | Blocks of the cell on their own: a database (later a queue) without an app, with its own backups, updates and change log; any number of apps bind it by name in `needs` (two apps share one database), outside clients by their credentials | open | Outside clients for a block |
 | Further databases for apps (MariaDB, MySQL) | open | |
 | Object storage for apps (S3, a bucket of their own) | open | |
@@ -195,6 +196,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Remove a person (admins; not themselves, superusers or service accounts) | built, not yet verified on a cell | |
 | Removing a person locks them at once and deletes them after 20 days; until then one click restores them. Learned from: Google Workspace | open | Remove a person |
 | Change a person's name and mail address (admins, console and API; not superusers or service accounts) | built, not yet verified on a cell | |
+| Single sign-on for the company's other tools: an admin registers an outside SaaS as a client of the cell's identity service (OIDC, SAML where a tool needs it), so people log in there with their cell account and lose access when they are locked or removed | open | |
 | Person changes with approval | open | |
 | Account help: reset link, second factor, sign-out, lock (E-114) | built, not yet verified on a cell | |
 | Login policy: second factor required, password length (E-116) | built, not yet verified on a cell | |
