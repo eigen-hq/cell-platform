@@ -22,6 +22,20 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      # The Go build cache of the last run, put into the builder's cache mount
+      # and taken back out after the build (E-253). A new key every run, so
+      # the cache follows main instead of staying at its first save.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/go-build-cache
+          key: go-build-${{ github.sha }}
+          restore-keys: go-build-
+      - name: Create the builder
+        run: docker buildx create --name cell-build --driver docker-container >/dev/null
+      - uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3.4.0
+        with:
+          builder: cell-build
+          cache-map: '{"${{ runner.temp }}/go-build-cache": "/root/.cache/go-build"}'
       - name: Build and push
         run: |
           image=$(sed -n 's/^PLATFORM_IMAGE=//p' deploy/versions.env)
