@@ -78,6 +78,7 @@ export function cell(now: number, domain: string): Cell {
     conditions: ready,
     ports: [],
     hosts: [],
+    data: { size: "8Gi", volumes: 2, copied: 0, secondCopy: "Off" },
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
     ...more,
   });
@@ -91,6 +92,7 @@ export function cell(now: number, domain: string): Cell {
     { name: "turns", description: "TURN over TLS for strict networks", port: 5349, protocol: "TCP" },
     { name: "whip", description: "Streams from OBS and other encoders", port: 8085, protocol: "TCP", targetPort: 8080, service: "{{ .app.name }}-ingress" },
   ];
+  const nextcloudSource = { helm: { repo: "https://nextcloud.github.io/helm", chart: "nextcloud", version: "9.1.4" } };
   const forgejoSource = { helm: { repo: "oci://code.forgejo.org/forgejo-helm", chart: "forgejo", version: "17.3.2" } };
 
   const apps = [
@@ -118,7 +120,11 @@ export function cell(now: number, domain: string): Cell {
         { name: "whip", state: "Waiting", message: "waiting for service meet-ingress" },
       ],
     }),
-    app("nextcloud", "Nextcloud", "33.0.2", { helm: { repo: "https://nextcloud.github.io/helm", chart: "nextcloud", version: "9.1.4" } }),
+    // A second copy of its data on another machine (E-244).
+    app("nextcloud", "Nextcloud", "33.0.2", nextcloudSource, [], {
+      spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" } } },
+      data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On" },
+    }),
     app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }),
     app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"]),
     app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {

@@ -192,6 +192,14 @@ paths:
         version. The API rates the risk: a change of access groups only is
         low, of the version only medium, anything else high. 409 if the new
         subdomain is taken.
+
+        `{"secondCopy": true}` keeps a second copy of the app's volumes on
+        another machine, so the app moves off a dead machine on its own and
+        loses nothing (E-244). Off by default: it costs as much disk again
+        as the app's `data.size` and every write goes to both machines; the
+        change names that cost. 409 for a personal app, on a cell without
+        Longhorn (the app has no `data`) and with fewer than two ready
+        machines the app can run on.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/UpdateRequest"}}}
@@ -2663,6 +2671,19 @@ components:
             properties:
               name: {type: string}
               address: {type: string}
+        data:
+          type: object
+          additionalProperties: false
+          description: "What the app keeps on its volumes; only on a cell with Longhorn storage, where it can have a second copy (E-244)."
+          required: [size, volumes, copied, secondCopy]
+          properties:
+            size: {type: string, description: "What its volumes hold room for, as a Kubernetes quantity (10Gi); a second copy takes as much again."}
+            volumes: {type: integer}
+            copied: {type: integer, description: Volumes with a healthy copy on two machines.}
+            secondCopy:
+              type: string
+              enum: [Off, Copying, On, Waiting]
+              description: "Off: one copy. Copying: the second copy is being made. On: every volume has a copy on two machines. Waiting: for a second machine the app can run on."
         spec: {type: object, additionalProperties: true, description: The app manifest (App spec).}
     InstallRequest:
       type: object

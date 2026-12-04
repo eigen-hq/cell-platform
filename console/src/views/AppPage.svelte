@@ -5,7 +5,7 @@
   // live logs, events). Every action that changes the app is a change request.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { deciders, ended, headline, open, withChange, type Change } from "../lib/change";
+  import { deciders, ended, headline, obj, open, withChange, type Change } from "../lib/change";
   import { again, given, type Deploy } from "../lib/deploy";
   import { appState, isDown, isUp } from "../lib/home";
   import { follow } from "../lib/live";
@@ -221,6 +221,32 @@
     if (asking) return;
     asking = true;
     await act(async () => outcome(must(await api.POST("/v0/apps/{name}/restart", { ...path, body: { reason: "restarted from the console" } }))));
+    asking = false;
+  }
+
+  // A second copy of the app's data on another machine (E-244), on cells
+  // with Longhorn storage only (the API reports data there). Off by default:
+  // it costs the disk again on a second machine, and every write goes to both.
+  const data = $derived(app.data);
+  const copyOn = $derived(obj(app.spec).secondCopy === true);
+  const copyAsked = $derived(changes.some((c) => open(c) && c.action === "update" && typeof obj(c.patch).secondCopy === "boolean"));
+  const size = $derived(data ? data.size.replace(/^([\d.]+)([KMGTP])i$/, "$1 $2B") : "");
+  const copyWord = $derived(
+    !data ? "" : !copyOn ? "Off" : ({ On: "On", Copying: "Copying", Waiting: "Waiting for a machine", Off: "Starting" } as const)[data.secondCopy],
+  );
+  async function setCopy(on: boolean) {
+    if (asking) return;
+    asking = true;
+    await act(async () =>
+      outcome(
+        must(
+          await api.PATCH("/v0/apps/{name}", {
+            ...path,
+            body: { patch: { secondCopy: on }, reason: on ? "second copy of the data turned on in the console" : "second copy of the data turned off in the console" },
+          }),
+        ),
+      ),
+    );
     asking = false;
   }
 
@@ -549,6 +575,55 @@
     {:else}
       <p class="empty plain">{title} is reached on its web address only. Calls, games, mail or devices that speak past the web need a port of their own.</p>
     {/if}
+  </section>
+{/if}
+
+{#if data && !app.owner}
+  <section class="sec" aria-labelledby="h-copy">
+    <div class="sec-head">
+      <h2 id="h-copy">Second copy</h2>
+      <span>{size} of data in {plural(data.volumes, "volume")}</span>
+    </div>
+    <div class="copy" class:on={copyOn}>
+      <!-- Two machines: the copy it runs on, and the second one, filled once made. -->
+      <span class="disks" aria-hidden="true">
+        <span class="disk held"></span>
+        <span class="disk" class:held={copyOn && data.secondCopy === "On"} class:making={copyOn && data.secondCopy === "Copying"}></span>
+      </span>
+      <span class="txt">
+        {#if !copyOn}
+          One copy, on the machine {title} runs on. If that machine dies, {title} waits for it or comes back from its last backup.
+        {:else if data.secondCopy === "On"}
+          Each volume has a copy on two machines. If one machine dies, {title} starts on the other without losing data.
+        {:else if data.secondCopy === "Waiting"}
+          Waits for a second machine {title} can run on. <a href="/machines">Join one</a>, and the copy starts by itself.
+        {:else}
+          Making the second copy: {data.copied} of {plural(data.volumes, "volume")} copied.
+        {/if}
+      </span>
+      <span class="where"><Tag tone={copyOn && data.secondCopy === "On" ? "ok" : copyOn && data.secondCopy === "Waiting" ? "warn" : "neutral"}>{copyWord}</Tag></span>
+      {#if admin}
+        <div class="copy-act">
+          {#if copyAsked}
+            <span class="muted">A change of the second copy is on its way.</span>
+          {:else if confirming === "copy"}
+            <p class="cost">
+              {#if copyOn}
+                Frees {size} on the second machine. If {title}'s machine dies, it waits for it again.
+              {:else}
+                Costs another {size} of disk on a second machine, and every write goes to both, so writes get a little slower. Most apps do not need it.
+              {/if}
+            </p>
+            <span class="sure">
+              <Button kind={copyOn ? "warn" : "primary"} size="sm" onclick={() => setCopy(!copyOn)}>{copyOn ? "Yes, drop the copy" : "Yes, keep a second copy"}</Button>
+              <Button kind="plain" size="sm" onclick={() => (confirming = "")}>Cancel</Button>
+            </span>
+          {:else if !asking}
+            <button class="go" onclick={() => (confirming = "copy")}>{copyOn ? "Drop the second copy" : "Keep a second copy"}<Icon name="arrow" size={13} stroke={2.2} /></button>
+          {/if}
+        </div>
+      {/if}
+    </div>
   </section>
 {/if}
 
@@ -1122,6 +1197,54 @@
     flex-wrap: wrap;
     gap: 6px;
     margin: 0;
+  }
+  /* The second copy: two machines side by side, the second one filled once copied. */
+  .copy {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px 18px;
+    padding: 14px 18px 14px 15px;
+    border-radius: var(--radius-panel);
+    border: 1px solid var(--color-line);
+    border-left: 3px solid var(--color-line-strong);
+    background: var(--color-surface);
+  }
+  .copy.on {
+    border-left-color: var(--color-ok);
+  }
+  .copy .txt {
+    font-size: 13.5px;
+    color: var(--color-text);
+  }
+  .disks {
+    display: inline-flex;
+    gap: 6px;
+  }
+  .disk {
+    width: 22px;
+    height: 30px;
+    border-radius: 5px;
+    border: 1.5px dashed var(--color-muted);
+  }
+  .disk.held {
+    border: 1.5px solid var(--color-ink);
+    background: var(--color-ink);
+  }
+  .disk.making {
+    border: 1.5px solid var(--color-ink);
+    background: repeating-linear-gradient(135deg, var(--color-ink) 0 3px, transparent 3px 7px);
+  }
+  .copy-act {
+    grid-column: 2 / -1;
+    display: grid;
+    gap: 8px;
+    justify-items: start;
+  }
+  .cost {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--color-muted);
   }
   /* A port: its number on the cell's address, where it leads, how it stands. */
   .port {

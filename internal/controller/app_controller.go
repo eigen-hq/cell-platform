@@ -75,6 +75,8 @@ type Identity interface {
 
 type AppReconciler struct {
 	client.Client
+	// Reader reads past the cache; nil means the client.
+	Reader client.Reader
 	// loginSynced remembers when each app's login client was last written
 	// (app name -> loginSync), so the identity is not written on every
 	// reconcile but still heals drift and operator restarts.
@@ -209,6 +211,9 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	healthy, msg, err := r.install(ctx, &app, target)
 	if err != nil {
 		msg = err.Error()
+	}
+	if cerr := r.keepCopies(ctx, &app); err == nil {
+		err = cerr
 	}
 	r.setPhase(&app, healthy, msg, act)
 	app.Status.ObservedGeneration = app.Generation

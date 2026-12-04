@@ -63,6 +63,7 @@ func run() error {
 	}
 	r := &controller.AppReconciler{
 		Client:      mgr.GetClient(),
+		Reader:      mgr.GetAPIReader(),
 		Identity:    identity,
 		SystemCAs:   systemCAs,
 		BridgeImage: os.Getenv("BRIDGE_IMAGE"),

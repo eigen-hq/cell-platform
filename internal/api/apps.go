@@ -179,6 +179,7 @@ type appView struct {
 	Conditions     []condition         `json:"conditions"`
 	Ports          []cellv1.PortStatus `json:"ports"`
 	Hosts          []cellv1.HostStatus `json:"hosts"`
+	Data           *cellv1.DataStatus  `json:"data,omitempty"`
 	Spec           json.RawMessage     `json:"spec"`
 }
 
@@ -207,6 +208,7 @@ func viewApp(a *cellv1.App) (appView, error) {
 		v.LastBackup = &lastBackup{Name: b.Name, At: b.At.Time}
 	}
 	v.Owner = a.Spec.Owner
+	v.Data = a.Status.Data
 	if e := a.Status.ExpiresAt; e != nil {
 		v.ExpiresAt = &e.Time
 	}
@@ -782,6 +784,11 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err != nil {
 		return err
 	}
+	if spec.SecondCopy && !app.Spec.SecondCopy {
+		if req.Reason, err = s.secondCopy(r.Context(), app, spec, req.Reason); err != nil {
+			return err
+		}
+	}
 	// The cluster checks the changed app first (its ports, ...), so a
 	// change it would refuse is refused before anyone approves it.
 	// The operator writes the app's status meanwhile: a conflict checks
@@ -813,6 +820,27 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 	}
 	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: app.Name, Action: "update", Reason: req.Reason, Risk: patchRisk(req.Patch),
 		Patch: &apiextensionsv1.JSON{Raw: req.Patch}, Checks: req.Checks}, pin...)
+}
+
+// secondCopy checks that the app's data can have a second copy (E-244): a
+// cell with Longhorn storage (the operator reports the app's data only
+// there) and a second machine the app can run on. It adds the cost to the
+// change's reason, so whoever approves or reads the change log sees it.
+func (s *Server) secondCopy(ctx context.Context, app *cellv1.App, spec *cellv1.AppSpec, reason string) (string, error) {
+	if app.Spec.Owner != "" {
+		return "", errorf(http.StatusConflict, "app %s is a personal app: it keeps one copy of its data", app.Name)
+	}
+	if app.Status.Data == nil {
+		return "", errorf(http.StatusConflict, "app %s keeps its data on one machine's own disk: a second copy needs a cell with Longhorn storage", app.Name)
+	}
+	n, err := cell.Machines(ctx, s.Kube, spec.Architectures)
+	if err != nil {
+		return "", err
+	}
+	if n < 2 {
+		return "", errorf(http.StatusConflict, "a second copy of %s needs two ready machines that can run it, the cell has %d: join another machine first", app.Name, n)
+	}
+	return fmt.Sprintf("%s (second copy: another %s of disk on a second machine, every write goes to both)", reason, app.Status.Data.Size.String()), nil
 }
 
 // patchRisk rates an update by what it touches, so the requester cannot
