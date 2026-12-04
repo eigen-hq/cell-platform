@@ -23,7 +23,10 @@ COPY cmd cmd
 COPY deploy/deploy.go deploy/node.sh deploy/ui.sh deploy/versions.env deploy/
 COPY internal internal
 ARG TARGETOS TARGETARCH
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=-s -o /out/ ./cmd/operator ./cmd/bridge ./cmd/api ./cmd/agent ./cmd/names ./cmd/source ./cmd/hostports ./cmd/mailgate
+# The Go build cache is keyed by the hash of every input (sources, flags,
+# target): a changed file always compiles again, a cached result is only
+# reused for identical inputs. The workflow keeps it between runs (E-253).
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=-s -o /out/ ./cmd/operator ./cmd/bridge ./cmd/api ./cmd/agent ./cmd/names ./cmd/source ./cmd/hostports ./cmd/mailgate
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS bridge
 COPY --from=build /out/bridge /bridge
