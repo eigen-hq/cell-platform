@@ -17,9 +17,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/controller"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
@@ -49,14 +49,17 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("system CA bundle: %w", err)
 	}
-	token := os.Getenv("AUTHENTIK_TOKEN")
-	if token == "" {
-		return fmt.Errorf("AUTHENTIK_TOKEN is not set")
+	secret := os.Getenv("CELL_PLATFORM_SECRET")
+	if secret == "" {
+		return fmt.Errorf("CELL_PLATFORM_SECRET is not set")
 	}
-	identity := &authentik.Client{
-		BaseURL: env("AUTHENTIK_URL", "http://authentik-server.cell-system.svc.cluster.local"),
-		Token:   token,
-		HTTP:    &http.Client{Timeout: 20 * time.Second},
+	if controller.LoginProxyImage = os.Getenv("OAUTH2_PROXY_IMAGE"); controller.LoginProxyImage == "" {
+		return fmt.Errorf("OAUTH2_PROXY_IMAGE is not set")
+	}
+	identity := &keycloak.Client{
+		BaseURL:      env("KEYCLOAK_URL", "http://keycloak.cell-system.svc.cluster.local:8080"),
+		ClientSecret: secret,
+		HTTP:         &http.Client{Timeout: 20 * time.Second},
 	}
 	r := &controller.AppReconciler{
 		Client:      mgr.GetClient(),

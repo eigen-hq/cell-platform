@@ -13,8 +13,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -70,7 +70,7 @@ func TestKeyBudget(t *testing.T) {
 	h.server.ModelsMetrics = gw.URL
 	mem := &store.Memory{}
 	h.server.Usage = mem
-	h.server.Identity.(*fakeIdentity).users = map[string]authentik.User{
+	h.server.Identity.(*fakeIdentity).users = map[string]keycloak.User{
 		"ann": {Username: "ann", Email: "ann@example.org", Groups: []string{cell.AdminGroup}, Active: true},
 	}
 	var sent []string

@@ -27,7 +27,7 @@ import (
 )
 
 // AgentIdentity sets up an agent's account; implemented by
-// *authentik.Client.
+// *keycloak.Client.
 type AgentIdentity interface {
 	EnsureServiceAccount(ctx context.Context, username string, groups ...string) error
 	CreateAppPassword(ctx context.Context, username string) (string, error)

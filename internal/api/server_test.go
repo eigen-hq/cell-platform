@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,7 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -44,14 +43,14 @@ import (
 
 type fakeIdentity struct {
 	mu     sync.Mutex
-	users  map[string]authentik.User
+	users  map[string]keycloak.User
 	groups map[string][]string
 	// structure holds each group's kind and parent.
-	structure map[string]authentik.Group
-	mail      *authentik.Mail
+	structure map[string]keycloak.Group
+	mail      *keycloak.Mail
 	// factors counts the second factors of each person.
 	factors map[string]int
-	policy  authentik.LoginPolicy
+	policy  keycloak.LoginPolicy
 	// access holds who passes which app's login, as {username, app}.
 	access map[[2]string]bool
 	// made counts the accounts made, for their fixed ids.
@@ -62,24 +61,24 @@ type fakeIdentity struct {
 }
 
 func newFakeIdentity() *fakeIdentity {
-	return &fakeIdentity{users: map[string]authentik.User{}, groups: map[string][]string{GroupAdmins: {"akadmin"}}, structure: map[string]authentik.Group{}, policy: authentik.LoginPolicy{PasswordMinLength: 12}}
+	return &fakeIdentity{users: map[string]keycloak.User{}, groups: map[string][]string{GroupAdmins: {"admin"}}, structure: map[string]keycloak.Group{}, policy: keycloak.LoginPolicy{PasswordMinLength: 12}}
 }
 
-func (f *fakeIdentity) ListUsers(context.Context) ([]authentik.User, error) {
+func (f *fakeIdentity) ListUsers(context.Context) ([]keycloak.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []authentik.User
+	var out []keycloak.User
 	for _, u := range f.users {
 		out = append(out, u)
 	}
 	return out, nil
 }
 
-func (f *fakeIdentity) CreateUser(_ context.Context, u authentik.User, _ string) (authentik.User, error) {
+func (f *fakeIdentity) CreateUser(_ context.Context, u keycloak.User, _ string) (keycloak.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.users[u.Username]; ok {
-		return u, &authentik.Error{Status: http.StatusBadRequest, Body: `{"username":["user with this username already exists."]}`}
+		return u, &keycloak.Error{Status: http.StatusConflict, Body: `{"errorMessage":"User exists with same username"}`}
 	}
 	u.Active = true
 	f.made++
@@ -91,14 +90,14 @@ func (f *fakeIdentity) CreateUser(_ context.Context, u authentik.User, _ string)
 func (f *fakeIdentity) RemoveUser(_ context.Context, username string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if username == "akadmin" || f.users[username].Superuser { // a superuser in the fake
-		return fmt.Errorf("removing %q: %w", username, authentik.ErrSuperuser)
+	if username == "admin" || f.users[username].Superuser { // a superuser in the fake
+		return fmt.Errorf("removing %q: %w", username, keycloak.ErrSuperuser)
 	}
 	if username == "cell-agent-ops" {
-		return fmt.Errorf("user %q: %w", username, authentik.ErrServiceAccount)
+		return fmt.Errorf("user %q: %w", username, keycloak.ErrServiceAccount)
 	}
 	if _, ok := f.users[username]; !ok {
-		return fmt.Errorf("user %q: %w", username, authentik.ErrNotFound)
+		return fmt.Errorf("user %q: %w", username, keycloak.ErrNotFound)
 	}
 	delete(f.users, username)
 	return nil
@@ -107,26 +106,26 @@ func (f *fakeIdentity) RemoveUser(_ context.Context, username string) error {
 func (f *fakeIdentity) CreateAppPassword(_ context.Context, username string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if username == "akadmin" { // a superuser in the fake
-		return "", fmt.Errorf("app password for %q: %w", username, authentik.ErrSuperuser)
+	if username == "admin" { // a superuser in the fake
+		return "", fmt.Errorf("app password for %q: %w", username, keycloak.ErrSuperuser)
 	}
 	if _, ok := f.users[username]; !ok {
-		return "", fmt.Errorf("user %q: %w", username, authentik.ErrNotFound)
+		return "", fmt.Errorf("user %q: %w", username, keycloak.ErrNotFound)
 	}
 	return "app-password-" + username, nil
 }
 
-func (f *fakeIdentity) ListGroups(context.Context) ([]authentik.Group, error) {
+func (f *fakeIdentity) ListGroups(context.Context) ([]keycloak.Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var out []authentik.Group
+	var out []keycloak.Group
 	for name, members := range f.groups {
-		out = append(out, authentik.Group{Name: name, Members: members, Kind: f.structure[name].Kind, Parent: f.structure[name].Parent})
+		out = append(out, keycloak.Group{Name: name, Members: members, Kind: f.structure[name].Kind, Parent: f.structure[name].Parent})
 	}
 	return out, nil
 }
 
-func (f *fakeIdentity) CreateGroup(_ context.Context, g authentik.Group) (authentik.Group, error) {
+func (f *fakeIdentity) CreateGroup(_ context.Context, g keycloak.Group) (keycloak.Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.groups[g.Name] = nil
@@ -136,25 +135,25 @@ func (f *fakeIdentity) CreateGroup(_ context.Context, g authentik.Group) (authen
 
 // SetGroupStructure checks only that a parent is a department; the
 // adapter's tests cover the rest.
-func (f *fakeIdentity) SetGroupStructure(_ context.Context, name, kind, parent string) (authentik.Group, error) {
+func (f *fakeIdentity) SetGroupStructure(_ context.Context, name, kind, parent string) (keycloak.Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if _, ok := f.groups[name]; !ok {
-		return authentik.Group{}, fmt.Errorf("group %q: %w", name, authentik.ErrNotFound)
+		return keycloak.Group{}, fmt.Errorf("group %q: %w", name, keycloak.ErrNotFound)
 	}
-	if parent != "" && f.structure[parent].Kind != authentik.KindDepartment {
-		return authentik.Group{}, fmt.Errorf("%q: %w", parent, authentik.ErrStructure)
+	if parent != "" && f.structure[parent].Kind != keycloak.KindDepartment {
+		return keycloak.Group{}, fmt.Errorf("%q: %w", parent, keycloak.ErrStructure)
 	}
-	f.structure[name] = authentik.Group{Name: name, Kind: kind, Parent: parent}
-	return authentik.Group{Name: name, Members: slices.Clone(f.groups[name]), Kind: kind, Parent: parent}, nil
+	f.structure[name] = keycloak.Group{Name: name, Kind: kind, Parent: parent}
+	return keycloak.Group{Name: name, Members: slices.Clone(f.groups[name]), Kind: kind, Parent: parent}, nil
 }
 
-func (f *fakeIdentity) ChangeGroupMembers(_ context.Context, group string, add, remove []string) (authentik.Group, error) {
+func (f *fakeIdentity) ChangeGroupMembers(_ context.Context, group string, add, remove []string) (keycloak.Group, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	members, ok := f.groups[group]
 	if !ok {
-		return authentik.Group{}, fmt.Errorf("group %q: %w", group, authentik.ErrNotFound)
+		return keycloak.Group{}, fmt.Errorf("group %q: %w", group, keycloak.ErrNotFound)
 	}
 	for _, u := range add {
 		if !slices.Contains(members, u) {
@@ -163,23 +162,23 @@ func (f *fakeIdentity) ChangeGroupMembers(_ context.Context, group string, add, 
 	}
 	members = slices.DeleteFunc(members, func(u string) bool { return slices.Contains(remove, u) })
 	f.groups[group] = members
-	return authentik.Group{Name: group, Members: slices.Clone(members)}, nil
+	return keycloak.Group{Name: group, Members: slices.Clone(members)}, nil
 }
 
-func (f *fakeIdentity) GetMail(context.Context) (*authentik.Mail, error) {
+func (f *fakeIdentity) GetMail(context.Context) (*keycloak.Mail, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.mail, nil
 }
 
 // setMail is what the operator does with Secret cell-mail.
-func (f *fakeIdentity) setMail(m authentik.Mail) {
+func (f *fakeIdentity) setMail(m keycloak.Mail) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.mail = &m
 }
 
-func (f *fakeIdentity) InviteUser(_ context.Context, username string, valid time.Duration) (authentik.Invite, error) {
+func (f *fakeIdentity) InviteUser(_ context.Context, username string, valid time.Duration) (keycloak.Invite, error) {
 	if f.inviting != nil {
 		f.inviting <- struct{}{}
 		<-f.release
@@ -188,12 +187,12 @@ func (f *fakeIdentity) InviteUser(_ context.Context, username string, valid time
 	defer f.mu.Unlock()
 	u, ok := f.users[username]
 	if !ok {
-		return authentik.Invite{}, fmt.Errorf("user %q: %w", username, authentik.ErrNotFound)
+		return keycloak.Invite{}, fmt.Errorf("user %q: %w", username, keycloak.ErrNotFound)
 	}
 	if !u.Active {
-		return authentik.Invite{}, fmt.Errorf("user %q: %w", username, authentik.ErrLocked)
+		return keycloak.Invite{}, fmt.Errorf("user %q: %w", username, keycloak.ErrLocked)
 	}
-	inv := authentik.Invite{Expires: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(valid)}
+	inv := keycloak.Invite{Expires: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Add(valid)}
 	if f.mail != nil && u.Email != "" {
 		inv.Mailed = true
 	} else {
@@ -281,7 +280,7 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 	}
 	// The admin the harness's agent works for (agentWork).
 	ident := newFakeIdentity()
-	ident.users["admin-user"] = authentik.User{UID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{GroupAdmins}}
+	ident.users["admin-user"] = keycloak.User{UID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{GroupAdmins}}
 	s := &Server{
 		Kube:     kube,
 		Pods:     k8sfake.NewSimpleClientset(pods...).CoreV1(),
@@ -1030,7 +1029,7 @@ func TestAgentChangesApplyThemselves(t *testing.T) {
 	}
 
 	// The operator's own tasks need no admin behind them.
-	h.server.Identity.(*fakeIdentity).groups[GroupAdmins] = []string{"akadmin"}
+	h.server.Identity.(*fakeIdentity).groups[GroupAdmins] = []string{"admin"}
 	var work cellv1.Task
 	if err := h.kube.Get(ctx, client.ObjectKey{Name: agentWork}, &work); err != nil {
 		t.Fatal(err)
@@ -1094,8 +1093,8 @@ func TestIdentity(t *testing.T) {
 	if code, _ = h.do("POST", "/v0/users/bob/tokens", "admin", nil); code != 404 {
 		t.Errorf("token for missing user: %d", code)
 	}
-	// Superuser rights stay in authentik.
-	if code, body = h.do("POST", "/v0/users/akadmin/tokens", "admin", nil); code != 403 {
+	// Superuser rights stay in keycloak.
+	if code, body = h.do("POST", "/v0/users/admin/tokens", "admin", nil); code != 403 {
 		t.Errorf("token for a superuser: %d %v", code, body)
 	}
 	if code, _ = h.do("POST", "/v0/users/alice/tokens", "agent", nil); code != 403 {
@@ -1392,74 +1391,67 @@ func TestGrownUnread(t *testing.T) {
 
 // --- tokens -----------------------------------------------------------------
 
-func jwt(claims map[string]any) string {
-	raw, _ := json.Marshal(claims)
-	return "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(raw) + ".c2lnbmF0dXJl"
-}
-
-// A token counts only if the identity accepts it and it was issued for
-// one of the platform's clients (API, console); the answer is cached
-// briefly.
+// A token counts only if the identity says it is active and it was issued
+// to one of the platform's clients (API, console) or the MCP gateway; the
+// answer is cached briefly.
 func TestTokens(t *testing.T) {
 	calls := 0
-	accept := map[string]bool{}
-	groups := `["staff","cell-agents"]`
-	userinfo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	groups := []string{"staff", "cell-agents"}
+	issued := map[string]string{"good": "cell-api", "other-app": "forgejo", "gateway": "cell-mcp", "console": "cell-console", "id-token": "cell-console"}
+	exp := time.Date(2026, 11, 19, 13, 0, 0, 0, time.UTC).Unix()
+	introspect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		if !accept[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] {
+		if id, secret, _ := r.BasicAuth(); id != "cell-platform" || secret != "s3cret" {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		_, _ = io.WriteString(w, `{"sub":"u1","preferred_username":"alice","groups":`+groups+`}`)
+		azp, ok := issued[r.PostFormValue("token")]
+		typ := map[bool]string{true: "ID", false: "Bearer"}[r.PostFormValue("token") == "id-token"]
+		_ = json.NewEncoder(w).Encode(map[string]any{"active": ok, "typ": typ, "sub": "u1", "preferred_username": "alice", "groups": groups, "azp": azp, "exp": exp})
 	}))
-	defer userinfo.Close()
+	defer introspect.Close()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
-	tokens := &Tokens{UserinfoURL: userinfo.URL, ClientIDs: []string{"cell-api", "cell-console"}, Assistant: "cell-mcp",
-		HTTP: userinfo.Client(), TTL: 30 * time.Second, Now: func() time.Time { return now }}
-	exp := float64(now.Add(time.Hour).Unix())
-	good := jwt(map[string]any{"aud": "cell-api", "exp": exp})
-	otherApp := jwt(map[string]any{"aud": "forgejo", "exp": exp})
-	gateway := jwt(map[string]any{"aud": "cell-mcp", "exp": exp})
-	console := jwt(map[string]any{"aud": "cell-console", "exp": exp, "sub": "console"})
-	revoked := jwt(map[string]any{"aud": []string{"cell-api"}, "exp": exp, "jti": "x"})
-	accept[good], accept[otherApp], accept[gateway], accept[console] = true, true, true, true
+	tokens := &Tokens{Introspect: introspect.URL, Secret: "s3cret", ClientIDs: []string{"cell-api", "cell-console"}, Assistant: "cell-mcp",
+		HTTP: introspect.Client(), TTL: 30 * time.Second, Now: func() time.Time { return now }}
+	ctx := context.Background()
 
-	c, err := tokens.Check(context.Background(), good)
+	c, err := tokens.Check(ctx, "good")
 	if err != nil || c.Username != "alice" || c.ID != "u1" || c.Role != RoleAgent {
 		t.Fatalf("good token: %+v %v", c, err)
 	}
 	checked := now
 	now = now.Add(10 * time.Second)
 	// A cached login keeps the time of its check: a followed log counts from it.
-	if c, err := tokens.Check(context.Background(), good); err != nil || calls != 1 || !c.Checked.Equal(checked) {
-		t.Errorf("cached check: %v, %d userinfo calls, checked %v", err, calls, c)
+	if c, err := tokens.Check(ctx, "good"); err != nil || calls != 1 || !c.Checked.Equal(checked) {
+		t.Errorf("cached check: %v, %d introspections, checked %v", err, calls, c)
 	}
 	now = now.Add(21 * time.Second)
-	if c, err := tokens.Check(context.Background(), good); err != nil || calls != 2 || !c.Checked.Equal(now) {
-		t.Errorf("after the TTL: %v, %d userinfo calls, checked %v", err, calls, c)
+	if c, err := tokens.Check(ctx, "good"); err != nil || calls != 2 || !c.Checked.Equal(now) {
+		t.Errorf("after the TTL: %v, %d introspections, checked %v", err, calls, c)
 	}
-	if _, err := tokens.Check(context.Background(), otherApp); err == nil || !strings.Contains(err.Error(), "not for [cell-api cell-console]") {
+	if _, err := tokens.Check(ctx, "other-app"); err == nil || !strings.Contains(err.Error(), `from "forgejo"`) {
 		t.Errorf("token of another app: %v", err)
 	}
 	// A token for the MCP gateway is an assistant's (E-141), never an
 	// agent's account's.
-	if _, err := tokens.Check(context.Background(), gateway); err == nil || !strings.Contains(err.Error(), "agent's account") {
+	if _, err := tokens.Check(ctx, "gateway"); err == nil || !strings.Contains(err.Error(), "agent's account") {
 		t.Errorf("token of the MCP gateway for an agent's account: %v", err)
 	}
-	groups = `["staff"]`
-	if c, err := tokens.Check(context.Background(), gateway); err != nil || c.Via != ViaAssistant || c.Username != "alice" {
+	groups = []string{"staff"}
+	if c, err := tokens.Check(ctx, "gateway"); err != nil || c.Via != ViaAssistant || c.Username != "alice" {
 		t.Errorf("token of the MCP gateway for a person: %+v %v", c, err)
 	}
-	if c, err := tokens.Check(context.Background(), console); err != nil || c.Username != "alice" || c.Via != "" {
+	if c, err := tokens.Check(ctx, "console"); err != nil || c.Username != "alice" || c.Via != "" {
 		t.Errorf("console token: %+v %v", c, err)
 	}
-	if _, err := tokens.Check(context.Background(), revoked); err == nil {
+	if _, err := tokens.Check(ctx, "id-token"); err == nil || !strings.Contains(err.Error(), "no access token") {
+		t.Errorf("ID token: %v", err)
+	}
+	if _, err := tokens.Check(ctx, "revoked"); err == nil {
 		t.Error("token the identity rejects was accepted")
 	}
-	if _, err := tokens.Check(context.Background(), "not-a-jwt"); err == nil {
-		t.Error("garbage accepted")
-	}
-	if calls != 6 {
-		t.Errorf("userinfo calls %d: the audience must be checked first", calls)
+	tokens.Secret = "wrong"
+	if _, err := tokens.Check(ctx, "fresh"); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+		t.Errorf("introspection with a wrong secret: %v", err)
 	}
 }

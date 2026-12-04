@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // apiClient calls the platform API as one account. The tests drive the cell
@@ -39,35 +39,26 @@ type apiClient struct {
 	at    time.Time
 }
 
-// adminAPI logs in as the identity's admin (akadmin, in cell-admins). Its
-// app password comes from the identity directly: that is how a cell's
-// first admin gets in. Everything after that goes through the API.
+// adminAPI signs in as an admin of the cell: a machine account of its own
+// in cell-admins, made in the identity directly, as the installer makes
+// the first admin. Everything after that goes through the API.
 func (tc *testCell) adminAPI(t *testing.T) *apiClient {
 	t.Helper()
-	var page struct {
-		Results []struct {
-			PK int `json:"pk"`
-		} `json:"results"`
+	ctx := context.Background()
+	name := fmt.Sprintf("e2e-admin-%d", time.Now().UnixNano()%1e9)
+	if err := tc.ident.EnsureServiceAccount(ctx, name, cell.AdminGroup); err != nil {
+		t.Fatal(err)
 	}
-	tc.authentik(t, http.MethodGet, "core/users/?username=akadmin", nil, &page)
-	if len(page.Results) != 1 {
-		t.Fatalf("akadmin not found: %+v", page)
+	t.Cleanup(func() { _ = tc.ident.RemoveServiceAccount(ctx, name) })
+	password, err := tc.ident.CreateAppPassword(ctx, name)
+	if err != nil {
+		t.Fatal(err)
 	}
-	id := fmt.Sprintf("e2e-admin-%d", time.Now().UnixNano())
-	tc.authentik(t, http.MethodPost, "core/tokens/", map[string]any{
-		"identifier": id, "intent": "app_password", "user": page.Results[0].PK,
-		"expiring": true, "expires": time.Now().Add(3 * time.Hour).UTC().Format(time.RFC3339),
-	}, nil)
-	var key struct {
-		Key string `json:"key"`
-	}
-	tc.authentik(t, http.MethodGet, "core/tokens/"+id+"/view_key/", nil, &key)
-	return &apiClient{tc: tc, username: "akadmin", password: key.Key}
+	return &apiClient{tc: tc, username: name, password: password}
 }
 
-// account creates (or reuses) a user through the API and logs in as it.
-// The password is for web logins, which need no second factor while the
-// test runs; API logins use an app password.
+// account creates (or reuses) a person through the API and logs in as it,
+// with its password: no second factor is asked while the test runs.
 func (a *apiClient) account(t *testing.T, username, password string, groups ...string) *apiClient {
 	t.Helper()
 	a.tc.passwordOnly(t)
@@ -84,8 +75,7 @@ func (a *apiClient) account(t *testing.T, username, password string, groups ...s
 		}
 		a.do(t, http.MethodPatch, "/v0/groups/"+g+"/members", map[string]any{"add": []string{username}}, http.StatusOK)
 	}
-	token := a.do(t, http.MethodPost, "/v0/users/"+username+"/tokens", nil, http.StatusCreated)
-	return &apiClient{tc: a.tc, username: username, password: field(token, "token").(string)}
+	return &apiClient{tc: a.tc, username: username, password: password}
 }
 
 // bearer returns a token, fetching a new one before the old one expires.
@@ -104,9 +94,7 @@ func (a *apiClient) bearer(t *testing.T) string {
 // platform API, cell-mcp for the MCP gateway.
 func (a *apiClient) login(t *testing.T, client string) string {
 	t.Helper()
-	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {client},
-		"username": {a.username}, "password": {a.password}, "scope": {"openid profile"}}
-	resp, err := a.tc.akHTTP.PostForm("https://"+a.tc.cfg.Host("auth")+"/application/o/token/", form)
+	resp, err := a.tc.grant(client, a.username, a.password)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +124,7 @@ func (a *apiClient) call(t *testing.T, method, path string, in any) (int, any) {
 		req.Header.Set("X-Cell-Task", a.task)
 		req.Header.Set("X-Cell-Attempt", a.attempt)
 	}
-	resp, err := a.tc.akHTTP.Do(req)
+	resp, err := a.tc.hc.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +307,7 @@ func TestChangeApproval(t *testing.T) {
 
 	admin.do(t, http.MethodPost, "/v0/changes/"+name+"/reject", nil, http.StatusOK)
 	done := admin.waitChange(t, name, time.Minute, "Rejected")
-	if field(done, "approval", "by") != "akadmin" {
+	if field(done, "approval", "by") != admin.username {
 		t.Errorf("decision %v", field(done, "approval"))
 	}
 }
@@ -332,7 +320,7 @@ func (tc *testCell) stream(t *testing.T, a *apiClient) (func(func(map[string]any
 	t.Cleanup(cancel)
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+tc.cfg.Host("api")+"/v0/events", nil)
 	req.Header.Set("Authorization", "Bearer "+a.bearer(t))
-	hc := *tc.akHTTP
+	hc := *tc.hc
 	hc.Timeout = 0
 	resp, err := hc.Do(req)
 	if err != nil {

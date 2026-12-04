@@ -30,11 +30,11 @@ This fetches the latest release to `/opt/cell`, pulls its platform image and ins
 
 More machines: console, "Machines", "Add machine", then run the command on the new machine.
 
-You call the API with a token from the identity service. An admin (group `cell-admins`, initially `akadmin`) creates an app password in authentik, then:
+You call the API with a token from the identity service. A script gets an account of its own: an admin (group `cell-admins`, initially `admin`) creates it in the console under *Organization* as a machine account, or through the API (`POST /v0/users` with `"machine": true`, then `POST /v0/users/<name>/tokens`), and receives its app password once. Then:
 
 ```
-curl -d grant_type=client_credentials -d client_id=cell-api -d username=akadmin \
-     -d password=<app password> -d 'scope=openid profile' https://auth.cell.localhost/application/o/token/
+curl -d grant_type=password -d client_id=cell-api -d username=backup-bot \
+     -d password=<app password> -d 'scope=openid profile' https://auth.cell.localhost/realms/cell/protocol/openid-connect/token
 curl -H 'Authorization: Bearer <access_token>' https://api.cell.localhost/v0/apps
 jq -n --rawfile m test/apps/forgejo/manifest.yaml '{manifestYaml: $m}' |
   curl -H 'Authorization: Bearer <access_token>' -d @- https://api.cell.localhost/v0/apps
@@ -45,7 +45,7 @@ For the MCP gateway you get the token the same way, only with `client_id=cell-mc
 
 ```
 {"mcpServers": {"cell": {"type": "http", "url": "https://mcp.cell.localhost/mcp",
-  "headersHelper": "curl -fsS -d grant_type=client_credentials -d client_id=cell-mcp -d username=akadmin --data-urlencode password@$HOME/.config/cell/app-password -d 'scope=openid profile' https://auth.cell.localhost/application/o/token/ | jq -c '{Authorization: (\"Bearer \" + .access_token)}'"}}}
+  "headersHelper": "curl -fsS -d grant_type=password -d client_id=cell-mcp -d username=backup-bot --data-urlencode password@$HOME/.config/cell/app-password -d 'scope=openid profile' https://auth.cell.localhost/realms/cell/protocol/openid-connect/token | jq -c '{Authorization: (\"Bearer \" + .access_token)}'"}}}
 ```
 
 ## Reading order

@@ -17,8 +17,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
@@ -156,8 +156,8 @@ func TestMailboxes(t *testing.T) {
 	}
 	f := h.server.Identity.(*fakeIdentity)
 	f.mu.Lock()
-	f.users["chief"] = authentik.User{Username: "chief", Active: true, Superuser: true}
-	f.users["agent"] = authentik.User{Username: "agent", Active: true, Machine: true}
+	f.users["chief"] = keycloak.User{Username: "chief", Active: true, Superuser: true}
+	f.users["agent"] = keycloak.User{Username: "agent", Active: true, Machine: true}
 	f.mu.Unlock()
 	for _, u := range []string{"chief", "agent"} {
 		if code, _ := h.do("POST", "/v0/users/"+u+"/mailbox", "admin", nil); code != 403 {
@@ -229,7 +229,7 @@ func TestMailboxes(t *testing.T) {
 
 	// Nor does another account renamed to alice.
 	f.mu.Lock()
-	f.users["alice"] = authentik.User{Username: "alice", Name: "Carol", Active: true, Joined: time.Now().Add(-time.Hour)}
+	f.users["alice"] = keycloak.User{Username: "alice", Name: "Carol", Active: true, Joined: time.Now().Add(-time.Hour)}
 	f.mu.Unlock()
 	_, body = h.do("GET", "/v0/mailboxes", "admin", nil)
 	if boxes, _ := field(body, "mailboxes").([]any); len(boxes) != 1 || field(boxes[0], "person") != "removed" {
@@ -288,9 +288,9 @@ func TestMailboxes(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/users/dan/mailbox", "admin", nil); code == 201 || mail.boxes["dan"] != nil {
 		t.Errorf("mailbox without its record: %d", code)
 	}
-	// The API makes only lowercase names, authentik itself also others.
+	// The API makes only lowercase names, Keycloak itself also others.
 	f.mu.Lock()
-	f.users["Bob"] = authentik.User{Username: "Bob", Name: "Other Bob", Email: "bob@example.org", Active: true}
+	f.users["Bob"] = keycloak.User{Username: "Bob", Name: "Other Bob", Email: "bob@example.org", Active: true}
 	f.mu.Unlock()
 	if code, _ := h.do("POST", "/v0/users/Bob/invite", "admin", nil); code != 409 {
 		t.Errorf("invite into the mailbox of another case: %d", code)
@@ -401,7 +401,7 @@ func TestMailRevokedAcrossRestart(t *testing.T) {
 }
 
 // A lock, reset or removal the identity refuses holds no mail passwords: a
-// mailbox owner made a superuser in authentik keeps theirs (E-215).
+// mailbox owner made a superuser in the identity keeps theirs (E-215).
 func TestMailNotHeldWhenRefused(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -508,7 +508,7 @@ type cancelAfter struct {
 	cancel context.CancelFunc
 }
 
-func (c cancelAfter) LockUser(ctx context.Context, name string) (authentik.User, error) {
+func (c cancelAfter) LockUser(ctx context.Context, name string) (keycloak.User, error) {
 	defer c.cancel()
 	return c.Identity.LockUser(ctx, name)
 }
@@ -523,9 +523,9 @@ type crashAfter struct{ Identity }
 
 var errCrash = errors.New("the API ended")
 
-func (c crashAfter) LockUser(ctx context.Context, name string) (authentik.User, error) {
+func (c crashAfter) LockUser(ctx context.Context, name string) (keycloak.User, error) {
 	if _, err := c.Identity.LockUser(ctx, name); err != nil {
-		return authentik.User{}, err
+		return keycloak.User{}, err
 	}
 	panic(errCrash)
 }
@@ -592,7 +592,7 @@ func TestMailQueueMalformed(t *testing.T) {
 		if code, body := h.do("GET", "/v0/mail", "admin", nil); code != 200 {
 			t.Errorf("%s: read the settings: %d %v", raw, code, body)
 		}
-		h.server.CheckMail = func(context.Context, authentik.Mail) error { return nil }
+		h.server.CheckMail = func(context.Context, keycloak.Mail) error { return nil }
 		relay := map[string]any{"host": "smtp.example.org", "username": "cell", "password": "pw", "from": "cell@example.org"}
 		if code, body := h.do("PUT", "/v0/mail", "admin", relay); code != 200 || field(body, "host") != "smtp.example.org" {
 			t.Errorf("%s: save the settings: %d %v", raw, code, body)
@@ -634,7 +634,7 @@ func queueUnreadable(t *testing.T, stall bool) {
 	if code, body := h.do("GET", "/v0/mail", "admin", nil); code != 200 {
 		t.Errorf("read the settings (stall %v): %d %v", stall, code, body)
 	}
-	h.server.CheckMail = func(context.Context, authentik.Mail) error { return nil }
+	h.server.CheckMail = func(context.Context, keycloak.Mail) error { return nil }
 	relay := map[string]any{"host": "smtp.example.org", "username": "cell", "password": "pw", "from": "cell@example.org"}
 	if code, body := h.do("PUT", "/v0/mail", "admin", relay); code != 200 || field(body, "host") != "smtp.example.org" {
 		t.Errorf("save the settings (stall %v): %d %v", stall, code, body)
@@ -755,8 +755,8 @@ func TestMailHoldUnconfirmed(t *testing.T) {
 // settings.
 type noMailSettings struct{ Identity }
 
-func (noMailSettings) GetMail(context.Context) (*authentik.Mail, error) {
-	return nil, errors.New("authentik does not answer")
+func (noMailSettings) GetMail(context.Context) (*keycloak.Mail, error) {
+	return nil, errors.New("the identity does not answer")
 }
 
 // noChange is an identity no person may change in.
@@ -765,9 +765,9 @@ type noChange struct {
 	t *testing.T
 }
 
-func (n noChange) LockUser(context.Context, string) (authentik.User, error) {
+func (n noChange) LockUser(context.Context, string) (keycloak.User, error) {
 	n.t.Error("locked without a hold")
-	return authentik.User{}, nil
+	return keycloak.User{}, nil
 }
 
 func (n noChange) ResetSecondFactor(context.Context, string) (int, error) {

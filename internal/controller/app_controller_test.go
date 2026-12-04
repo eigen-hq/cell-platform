@@ -33,8 +33,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // Controller tests against a real API server (envtest). Nothing runs pods:
@@ -43,17 +43,14 @@ import (
 var (
 	k8s        client.Client
 	agentIdent = &fakeAgentIdentity{accounts: map[string][]string{}}
-	ident      = &fakeIdentity{oidc: map[string]authentik.OIDC{}, proxy: map[string]authentik.Proxy{}, access: map[string][]string{}}
+	ident      = &fakeIdentity{oidc: map[string]keycloak.OIDC{}, access: map[string][]string{}}
 	healthy    sync.Map // app name -> bool
 	skew       atomic.Int64
-	// outpostReady plays authentik's outpost serving proxy apps.
-	outpostReady atomic.Bool
 )
 
 type fakeIdentity struct {
 	mu      sync.Mutex
-	oidc    map[string]authentik.OIDC
-	proxy   map[string]authentik.Proxy
+	oidc    map[string]keycloak.OIDC
 	access  map[string][]string
 	deleted []string
 	down    bool // Delete fails: the identity service is unreachable
@@ -62,14 +59,12 @@ type fakeIdentity struct {
 func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []string, owner string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	_, oidc := f.oidc[slug]
-	_, proxy := f.proxy[slug]
-	if !oidc && !proxy {
-		return fmt.Errorf("application %q: %w", slug, authentik.ErrNotFound)
+	if _, ok := f.oidc[slug]; !ok {
+		return fmt.Errorf("application %q: %w", slug, keycloak.ErrNotFound)
 	}
 	for _, g := range groups {
 		if g == "missing" {
-			return fmt.Errorf("group %q: %w", g, authentik.ErrNotFound)
+			return fmt.Errorf("group %q: %w", g, keycloak.ErrNotFound)
 		}
 	}
 	if owner != "" {
@@ -79,22 +74,11 @@ func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []str
 	return nil
 }
 
-func (f *fakeIdentity) EnsureOIDC(_ context.Context, o authentik.OIDC) error {
+func (f *fakeIdentity) EnsureOIDC(_ context.Context, o keycloak.OIDC) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.oidc[o.Slug] = o
 	return nil
-}
-
-func (f *fakeIdentity) EnsureProxy(_ context.Context, p authentik.Proxy) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.proxy[p.Slug] = p
-	return nil
-}
-
-func (f *fakeIdentity) ProxyClientID(_ context.Context, slug string) (string, error) {
-	return "client-" + slug, nil
 }
 
 func (f *fakeIdentity) Delete(_ context.Context, slug string) error {
@@ -129,6 +113,7 @@ func TestMain(m *testing.M) {
 	if err := setUpRights(env); err != nil {
 		panic(err)
 	}
+	LoginProxyImage = "oauth2-proxy:test"
 	mgr, err := ctrl.NewManager(as(operatorAccount), ManagerOptions(scheme))
 	if err != nil {
 		panic(err)
@@ -147,12 +132,6 @@ func TestMain(m *testing.M) {
 			return errors.New("connection refused")
 		},
 		Now: func() time.Time { return time.Now().Add(time.Duration(skew.Load())) },
-		ForwardAuth: func(_ context.Context, host, clientID string) error {
-			if outpostReady.Load() && strings.HasPrefix(clientID, "client-") {
-				return nil
-			}
-			return errors.New("HTTP 404")
-		},
 	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		panic(err)
@@ -340,6 +319,16 @@ func kubelet(t *testing.T, ns, name string) *appsv1.Deployment {
 	return &d
 }
 
+// proxyDown plays the kubelet losing an app's login proxy pod.
+func proxyDown(t *testing.T, ns string) {
+	t.Helper()
+	d := kubelet(t, ns, loginProxy)
+	d.Status.ReadyReplicas, d.Status.AvailableReplicas = 0, 0
+	if err := k8s.Status().Update(context.Background(), d); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func phase(t *testing.T, name string, want cellv1.Phase) *cellv1.App {
 	t.Helper()
 	var app cellv1.App
@@ -426,7 +415,7 @@ func TestImageAppLifecycle(t *testing.T) {
 		env[e.Name] = e
 	}
 	if env["DB_HOST"].Value != "db-rw.app-notes.svc.cluster.local" ||
-		env["ISSUER"].Value != "https://auth.cell.localhost/application/o/notes/" ||
+		env["ISSUER"].Value != "https://auth.cell.localhost/realms/cell" ||
 		env["ADMIN_PASSWORD"].ValueFrom.SecretKeyRef.Name != "secret-admin" ||
 		env["LLM_URL"].Value != "http://cell-models.cell-system.svc.cluster.local/v1" || env["LLM_MODEL"].Value != "cell-qwen" ||
 		env["LLM_KEY"].ValueFrom.SecretKeyRef.Name != "cell-models" {
@@ -730,7 +719,7 @@ func TestSecretKeyNamesMustDiffer(t *testing.T) {
 	}
 }
 
-// An app without own login sits behind authentik forward auth.
+// An app without own login sits behind its own login proxy (oauth2-proxy).
 func TestProxyApp(t *testing.T) {
 	ctx := context.Background()
 	app := &cellv1.App{
@@ -750,21 +739,21 @@ func TestProxyApp(t *testing.T) {
 	}
 	healthy.Store("board", true)
 	issued(t, "board", "board.cell.localhost")
-	// Healthy app, but the outpost does not serve it yet: not ready.
+	// Healthy app, but its login proxy does not run yet: not ready.
 	time.Sleep(time.Second)
 	phase(t, "board", cellv1.PhaseInstalling)
-	outpostReady.Store(true)
+	kubelet(t, "app-board", loginProxy)
 	phase(t, "board", cellv1.PhaseReady)
 	var ing networkingv1.Ingress
 	if err := k8s.Get(ctx, client.ObjectKey{Namespace: "app-board", Name: "board"}, &ing); err != nil ||
-		ing.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] != "app-board-authentik@kubernetescrd" {
+		ing.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] != "app-board-login@kubernetescrd" {
 		t.Errorf("ingress without forward auth: %v %v", err, ing.Annotations)
 	}
-	if _, err := get(ctx, gvkMiddleware, "app-board", "authentik"); err != nil {
+	if _, err := get(ctx, gvkMiddleware, "app-board", authMiddle); err != nil {
 		t.Error(err)
 	}
-	outpost := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "outpost-board"}}
-	if err := k8s.Get(ctx, client.ObjectKeyFromObject(outpost), outpost); err != nil {
+	callback := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: "app-board", Name: loginProxy}}
+	if err := k8s.Get(ctx, client.ObjectKeyFromObject(callback), callback); err != nil {
 		t.Error(err)
 	}
 	// Switching the source kind would leave the old workload running.
@@ -781,15 +770,15 @@ func TestProxyApp(t *testing.T) {
 		t.Errorf("login mode change accepted: %v", err)
 	}
 	ident.mu.Lock()
-	p := ident.proxy["board"]
+	o := ident.oidc["board"]
 	ident.mu.Unlock()
-	if p.ExternalHost != "https://board.cell.localhost" || p.AuthentikURL != "https://auth.cell.localhost" {
-		t.Errorf("proxy provider %+v", p)
+	if o.LaunchURL != "https://board.cell.localhost" || !slices.Equal(o.RedirectURIs, []string{"https://board.cell.localhost/oauth2/callback"}) {
+		t.Errorf("login client %+v", o)
 	}
 	if err := k8s.Delete(ctx, app); err != nil {
 		t.Fatal(err)
 	}
-	gone(t, outpost)
+	gone(t, callback)
 }
 
 // An app that stays unhealthy past its timeout needs attention.
@@ -825,12 +814,9 @@ func TestNeedsAttention(t *testing.T) {
 
 // The wait for the login proxy does not count against the app's deadline
 // (E-75): an app that passes its own health check gets more time for the
-// outpost, as an install change and as a running app, but not forever.
+// login proxy, as an install change and as a running app, but not forever.
 func TestLoginProxyWait(t *testing.T) {
 	ctx := context.Background()
-	was := outpostReady.Load()
-	outpostReady.Store(false)
-	defer outpostReady.Store(was)
 	defer skew.Store(0)
 	readyFor := func(prefix string) func() error {
 		return func() error {
@@ -857,21 +843,21 @@ func TestLoginProxyWait(t *testing.T) {
 	issued(t, "slow", "slow.cell.localhost")
 	eventually(t, readyFor("login proxy: "))
 
-	// Past the timeout of 60 s, the install keeps waiting for the outpost.
+	// Past the timeout of 60 s, the install keeps waiting for the login proxy.
 	skew.Store(int64(2 * time.Minute))
 	eventually(t, readyFor("login proxy: "))
 	time.Sleep(6 * time.Second) // the change looks again every 5 s
 	var cr cellv1.ChangeRequest
 	if err := k8s.Get(ctx, client.ObjectKey{Name: "install-slow"}, &cr); err != nil || cr.Status.Phase != cellv1.RunRunning {
-		t.Fatalf("install while the outpost is not ready: %v %s (%s)", err, cr.Status.Phase, cr.Status.Message)
+		t.Fatalf("install while the login proxy is not ready: %v %s (%s)", err, cr.Status.Phase, cr.Status.Message)
 	}
-	outpostReady.Store(true)
+	kubelet(t, "app-slow", loginProxy)
 	changePhase(t, "install-slow", cellv1.RunSucceeded)
 	app := phase(t, "slow", cellv1.PhaseReady)
 
-	// A ready app whose outpost drops out does not need attention at once,
-	// but it does once the extra time is over too.
-	outpostReady.Store(false)
+	// A ready app whose login proxy drops out does not need attention at
+	// once, but it does once the extra time is over too.
+	proxyDown(t, "app-slow")
 	eventually(t, readyFor("login proxy: "))
 	skew.Store(int64(2*time.Minute + 5*time.Minute))
 	eventually(t, readyFor("login proxy: "))

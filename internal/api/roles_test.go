@@ -11,7 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // What auditors and managers get past what viewers read. A route stays
@@ -113,10 +113,10 @@ func TestManagerDecides(t *testing.T) {
 		fromDeploy,
 	)
 	id := h.server.Identity.(*fakeIdentity)
-	for name, g := range map[string]authentik.Group{
-		"sales":      {Kind: authentik.KindDepartment},
-		"sales-east": {Kind: authentik.KindTeam, Parent: "sales"},
-		"finance":    {Kind: authentik.KindDepartment},
+	for name, g := range map[string]keycloak.Group{
+		"sales":      {Kind: keycloak.KindDepartment},
+		"sales-east": {Kind: keycloak.KindTeam, Parent: "sales"},
+		"finance":    {Kind: keycloak.KindDepartment},
 	} {
 		id.groups[name], id.structure[name] = nil, g
 	}

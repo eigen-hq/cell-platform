@@ -77,7 +77,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Grow a volume or database of an app; a rollback cannot shrink one, so growing is a one-way change a person approves | open | Approval policy |
 | Probes per container from the manifest (start, ready, live) for apps that answer slowly or not on HTTP | open | |
 | The packer reads Helm charts too, not only Compose files | open | O-15 |
-| Technical actions in an app by an agent (e.g. set up in authentik) | open | O-14, O-18 |
+| Technical actions in an app by an agent (e.g. set up a mailbox in an app) | open | O-14, O-18 |
 
 ### Building blocks (E-230)
 
@@ -163,13 +163,13 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Private context stays with its requester (E-226 limits): an agent that read requester-only entries cannot carry them into a note, an outside tool call or a message to a remote agent (taint on the task), and replies to such a task come only from the requester | open | Context index (E-226) |
 | Security warnings from the action record: an admin role granted or revoked, a second factor reset, an admin added by an agent; a mail to the admins. The data is recorded already, nobody is told. Learned from: Google Workspace (alert center) | open | Action record, warnings and notifications |
 | Escalation to human support (only with consent, time-limited, logged): a request with a reason, approved by an admin, expiring by itself. Learned from: Teleport (access requests) | open | |
-| Check and fix: the MCP gateway's agents listener (`internal/controller/gateway.go`, port `AppToolsPort`, routes `/apps/<name>/mcp`) may take tool calls from any pod in the cluster and trust identity headers the caller sets (`x-authentik-*`). Flagged by an automated review on 2026-12-01, not yet verified. If real: let only the API's pods reach the port (NetworkPolicy) and drop caller-set identity headers on that route | open | |
+| Check and fix: the MCP gateway's agents listener (`internal/controller/gateway.go`, port `AppToolsPort`, routes `/apps/<name>/mcp`) may take tool calls from any pod in the cluster and trust identity headers the caller sets (`X-Auth-Request-*`). Flagged by an automated review on 2026-12-01, not yet verified. If real: let only the API's pods reach the port (NetworkPolicy) and drop caller-set identity headers on that route | open | |
 
 ### Before the first customer cell (E-52)
 
 | Feature | Status | Depends on |
 |---|---|---|
-| Own service account in authentik with narrow permissions | running, not yet verified (E-77; a superuser, see there) | |
+| Narrow the platform's identity client: `cell-platform` holds `realm-admin` of the realm `cell` (not of `master`, E-235); `manage-users`, `manage-clients`, `manage-realm` and `view-events` would do | open | |
 | Pin third-party images by digest | running (`deploy/images.lock`, E-76) | |
 | Short-lived tokens for the tool gateway | running, not yet verified (E-74) | |
 | Do not count the wait for the login proxy against the deadline of the app | running, not yet verified (E-75) | |
@@ -180,7 +180,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | A target set again by the installer goes through the operator's checked switch under the gateway lock | running, not yet verified (E-69) | |
 | Join keys: the joining machine reads the key without the command line, the key expires on join, the policy bounds its lifetime | running, not yet verified on a real cell (E-64) | |
 | Namespaced permissions for operator and API instead of cluster-wide ones | running, not yet verified (E-70) | |
-| Identity without open-core code (E-207): Keycloak replaces authentik, oauth2-proxy signs people in to apps without their own OIDC; the adapter `internal/authentik` becomes one for Keycloak with the same API: accounts, groups, departments and teams, login clients per app, login proxy, login policy and second factor, invitations, account help, events; the owner records in `cell-mailboxes` (E-208) name authentik's fixed user ids and move to Keycloak's | open | |
 | Backward compatible formats: the manifest, the API, settings and data formats carry a version; a new field has a default or a conversion, so apps and cells made by an earlier release keep working after an update and move themselves (the end of E-226). Required from a beta release or the first user on, whichever comes first; until then nothing is built for it | open | |
 
 ### Identity

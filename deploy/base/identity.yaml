@@ -1,6 +1,6 @@
-# Identity: authentik on its own CloudNativePG database.
+# Identity: Keycloak on its own CloudNativePG database (E-235).
 # Credentials are created once by bootstrap.sh (secrets identity-db-credentials,
-# identity and identity-platform) and never leave the cell.
+# identity-admin and identity-platform) and never leave the cell.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -17,8 +17,8 @@ spec:
       node-role.kubernetes.io/control-plane: "true"
   bootstrap:
     initdb:
-      database: authentik
-      owner: authentik
+      database: keycloak
+      owner: keycloak
       secret:
         name: identity-db-credentials
 ---
@@ -43,369 +43,599 @@ spec:
             matchLabels:
               kubernetes.io/metadata.name: cnpg-system
 ---
-apiVersion: helm.cattle.io/v1
-kind: HelmChart
+# The realm: sign-in flows, the platform's client and the first admin.
+# Keycloak imports it only while the realm does not exist; the platform makes
+# everything else through the admin API. ponytail: a change here reaches only
+# a new cell, fine while pre-alpha (E-226); a realm migration once there are users.
+# ${cell_platform_token} and ${cell_admin_password} come from the pod's environment.
+apiVersion: v1
+kind: ConfigMap
 metadata:
-  name: authentik
-  namespace: kube-system
+  name: identity-realm
+  namespace: cell-system
+data:
+  cell.json: |
+    {
+      "realm": "cell",
+      "displayName": "${CELL_DOMAIN}",
+      "enabled": true,
+      "sslRequired": "external",
+      "registrationAllowed": false,
+      "resetPasswordAllowed": false,
+      "rememberMe": false,
+      "loginWithEmailAllowed": false,
+      "editUsernameAllowed": false,
+      "bruteForceProtected": true,
+      "failureFactor": 10,
+      "passwordPolicy": "length(12) and notUsername",
+      "loginTheme": "cell",
+      "emailTheme": "cell",
+      "accessTokenLifespan": 300,
+      "ssoSessionIdleTimeout": 43200,
+      "ssoSessionMaxLifespan": 604800,
+      "eventsEnabled": true,
+      "eventsExpiration": 10368000,
+      "enabledEventTypes": [
+        "LOGIN",
+        "LOGIN_ERROR",
+        "LOGOUT",
+        "UPDATE_PASSWORD",
+        "UPDATE_TOTP",
+        "REMOVE_TOTP",
+        "GRANT_CONSENT",
+        "REVOKE_GRANT"
+      ],
+      "browserFlow": "cell-browser",
+      "directGrantFlow": "cell-direct-grant",
+      "groups": [
+        {
+          "name": "cell-admins"
+        },
+        {
+          "name": "cell-agents"
+        }
+      ],
+      "clients": [
+        {
+          "clientId": "cell-platform",
+          "name": "cell platform",
+          "enabled": true,
+          "publicClient": false,
+          "clientAuthenticatorType": "client-secret",
+          "secret": "${cell_platform_token}",
+          "serviceAccountsEnabled": true,
+          "standardFlowEnabled": false,
+          "directAccessGrantsEnabled": false,
+          "defaultClientScopes": [
+            "basic",
+            "roles",
+            "kc-admin-api"
+          ],
+          "optionalClientScopes": []
+        }
+      ],
+      "users": [
+        {
+          "username": "admin",
+          "enabled": true,
+          "firstName": "Admin",
+          "groups": [
+            "/cell-admins"
+          ],
+          "realmRoles": [
+            "default-roles-cell"
+          ],
+          "clientRoles": {
+            "realm-management": [
+              "realm-admin"
+            ]
+          },
+          "credentials": [
+            {
+              "type": "password",
+              "value": "${cell_admin_password}",
+              "temporary": true
+            }
+          ]
+        },
+        {
+          "username": "service-account-cell-platform",
+          "enabled": true,
+          "serviceAccountClientId": "cell-platform",
+          "clientRoles": {
+            "realm-management": [
+              "realm-admin"
+            ]
+          }
+        }
+      ],
+      "authenticationFlows": [
+        {
+          "alias": "cell-browser",
+          "description": "Sign-in to the cell: password, then the second factor",
+          "providerId": "basic-flow",
+          "topLevel": true,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "REQUIRED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": true,
+              "authenticatorFlow": true,
+              "flowAlias": "cell-browser login"
+            }
+          ]
+        },
+        {
+          "alias": "cell-browser login",
+          "description": "",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "ALTERNATIVE",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "auth-cookie"
+            },
+            {
+              "requirement": "ALTERNATIVE",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": true,
+              "authenticatorFlow": true,
+              "flowAlias": "cell-browser forms"
+            }
+          ]
+        },
+        {
+          "alias": "cell-browser forms",
+          "description": "",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "REQUIRED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "auth-username-password-form"
+            },
+            {
+              "requirement": "CONDITIONAL",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": true,
+              "authenticatorFlow": true,
+              "flowAlias": "cell-browser second factor"
+            }
+          ]
+        },
+        {
+          "alias": "cell-browser second factor",
+          "description": "",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "DISABLED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "conditional-user-configured"
+            },
+            {
+              "requirement": "REQUIRED",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "conditional-user-attribute",
+              "authenticatorConfig": "cell-browser a person"
+            },
+            {
+              "requirement": "REQUIRED",
+              "priority": 30,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "auth-otp-form"
+            }
+          ]
+        },
+        {
+          "alias": "cell-app",
+          "description": "Sign-in to an app open to some accounts only: copied per app",
+          "providerId": "basic-flow",
+          "topLevel": true,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "REQUIRED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": true,
+              "authenticatorFlow": true,
+              "flowAlias": "cell-app login"
+            },
+            {
+              "requirement": "CONDITIONAL",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": true,
+              "authenticatorFlow": true,
+              "flowAlias": "cell-app access"
+            }
+          ]
+        },
+        {
+          "alias": "cell-app login",
+          "description": "",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "ALTERNATIVE",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "auth-cookie"
+            },
+            {
+              "requirement": "ALTERNATIVE",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": true,
+              "authenticatorFlow": true,
+              "flowAlias": "cell-app forms"
+            }
+          ]
+        },
+        {
+          "alias": "cell-app forms",
+          "description": "",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "REQUIRED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "auth-username-password-form"
+            },
+            {
+              "requirement": "CONDITIONAL",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": true,
+              "authenticatorFlow": true,
+              "flowAlias": "cell-app second factor"
+            }
+          ]
+        },
+        {
+          "alias": "cell-app second factor",
+          "description": "",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "DISABLED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "conditional-user-configured"
+            },
+            {
+              "requirement": "REQUIRED",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "conditional-user-attribute",
+              "authenticatorConfig": "cell-app a person"
+            },
+            {
+              "requirement": "REQUIRED",
+              "priority": 30,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "auth-otp-form"
+            }
+          ]
+        },
+        {
+          "alias": "cell-app access",
+          "description": "",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "REQUIRED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "conditional-user-role",
+              "authenticatorConfig": "cell-app no access"
+            },
+            {
+              "requirement": "REQUIRED",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "deny-access-authenticator",
+              "authenticatorConfig": "cell-app deny"
+            }
+          ]
+        },
+        {
+          "alias": "cell-direct-grant",
+          "description": "Password sign-in for programs: the second factor as for people",
+          "providerId": "basic-flow",
+          "topLevel": true,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "REQUIRED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "direct-grant-validate-username"
+            },
+            {
+              "requirement": "REQUIRED",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "direct-grant-validate-password"
+            },
+            {
+              "requirement": "CONDITIONAL",
+              "priority": 30,
+              "userSetupAllowed": false,
+              "autheticatorFlow": true,
+              "authenticatorFlow": true,
+              "flowAlias": "cell-direct-grant second factor"
+            }
+          ]
+        },
+        {
+          "alias": "cell-direct-grant second factor",
+          "description": "",
+          "providerId": "basic-flow",
+          "topLevel": false,
+          "builtIn": false,
+          "authenticationExecutions": [
+            {
+              "requirement": "DISABLED",
+              "priority": 10,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "conditional-user-configured"
+            },
+            {
+              "requirement": "REQUIRED",
+              "priority": 20,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "conditional-user-attribute",
+              "authenticatorConfig": "cell-direct-grant a person"
+            },
+            {
+              "requirement": "REQUIRED",
+              "priority": 30,
+              "userSetupAllowed": false,
+              "autheticatorFlow": false,
+              "authenticatorFlow": false,
+              "authenticator": "direct-grant-validate-otp"
+            }
+          ]
+        }
+      ],
+      "authenticatorConfig": [
+        {
+          "alias": "cell-browser a person",
+          "config": {
+            "attribute_name": "cell-machine",
+            "attribute_expected_value": "true",
+            "not": "true"
+          }
+        },
+        {
+          "alias": "cell-app a person",
+          "config": {
+            "attribute_name": "cell-machine",
+            "attribute_expected_value": "true",
+            "not": "true"
+          }
+        },
+        {
+          "alias": "cell-app no access",
+          "config": {
+            "condUserRole": "default-roles-cell",
+            "negate": "true"
+          }
+        },
+        {
+          "alias": "cell-app deny",
+          "config": {
+            "denyErrorMessage": "cellNoAccess"
+          }
+        },
+        {
+          "alias": "cell-direct-grant a person",
+          "config": {
+            "attribute_name": "cell-machine",
+            "attribute_expected_value": "true",
+            "not": "true"
+          }
+        }
+      ],
+      "components": {
+        "org.keycloak.userprofile.UserProfileProvider": [
+          {
+            "providerId": "declarative-user-profile",
+            "subComponents": {},
+            "config": {
+              "kc.user.profile.config": [
+                "{\"unmanagedAttributePolicy\": \"ADMIN_EDIT\", \"attributes\": [{\"name\": \"username\", \"displayName\": \"${username}\", \"validations\": {\"length\": {\"min\": 3, \"max\": 255}, \"username-prohibited-characters\": {}, \"up-username-not-idn-homograph\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\"]}, \"multivalued\": false}, {\"name\": \"email\", \"displayName\": \"${email}\", \"validations\": {\"email\": {}, \"length\": {\"max\": 255}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\"]}, \"multivalued\": false}, {\"name\": \"firstName\", \"displayName\": \"${firstName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}, {\"name\": \"lastName\", \"displayName\": \"${lastName}\", \"validations\": {\"length\": {\"max\": 255}, \"person-name-prohibited-characters\": {}}, \"permissions\": {\"view\": [\"admin\", \"user\"], \"edit\": [\"admin\", \"user\"]}, \"multivalued\": false}]}"
+              ]
+            }
+          }
+        ]
+      }
+    }
+---
+# The login pages and mails in the console's look come from ConfigMap
+# identity-theme, which bootstrap.sh makes from base/identity-theme/.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: keycloak
+  namespace: cell-system
+  labels: {app.kubernetes.io/name: keycloak}
 spec:
-  repo: https://charts.goauthentik.io
-  chart: authentik
-  version: ${AUTHENTIK_CHART_VERSION}
-  targetNamespace: cell-system
-  valuesContent: |
-    global:
-      image:
-        digest: ${AUTHENTIK_DIGEST}
-      # The invite mail (E-79): authentik checks a stage's template against
-      # the files of the process that saves it, so server and worker both.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: keycloak}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: keycloak}
+      annotations:
+        # A new theme restarts Keycloak, which caches it.
+        checksum/theme: "${IDENTITY_THEME_SUM}"
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: keycloak
+          image: quay.io/keycloak/keycloak:${KEYCLOAK_VERSION}
+          # ponytail: start builds the server on every start (some 20 s) and
+          # so needs a writable root; a prebuilt image once start time matters.
+          args: [start, --import-realm]
+          env:
+            - name: KC_DB
+              value: postgres
+            - name: KC_DB_URL
+              value: jdbc:postgresql://identity-db-rw.cell-system.svc:5432/keycloak
+            - name: KC_DB_USERNAME
+              valueFrom: {secretKeyRef: {name: identity-db-credentials, key: username}}
+            - name: KC_DB_PASSWORD
+              valueFrom: {secretKeyRef: {name: identity-db-credentials, key: password}}
+            # Browsers and tokens see auth.<domain>; the cell's services call
+            # keycloak.cell-system.svc:8080 behind the ingress.
+            - name: KC_HOSTNAME
+              value: https://auth.${CELL_DOMAIN}
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_PROXY_HEADERS
+              value: xforwarded
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            # One instance: no cluster cache to discover.
+            - name: KC_CACHE
+              value: local
+            - name: cell_platform_token
+              valueFrom: {secretKeyRef: {name: identity-platform, key: token}}
+            - name: cell_admin_password
+              valueFrom: {secretKeyRef: {name: identity-admin, key: password}}
+          ports:
+            - {name: http, containerPort: 8080}
+            - {name: management, containerPort: 9000}
+          startupProbe:
+            httpGet: {path: /health/started, port: management}
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: {path: /health/ready, port: management}
+          livenessProbe:
+            httpGet: {path: /health/live, port: management}
+          resources:
+            requests: {cpu: 100m, memory: 512Mi}
+            limits: {memory: 1Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: realm, mountPath: /opt/keycloak/data/import, readOnly: true}
+            - {name: theme, mountPath: /opt/keycloak/themes/cell, readOnly: true}
       volumes:
-        - name: mail-templates
+        - name: realm
+          configMap: {name: identity-realm}
+        - name: theme
           configMap:
-            name: identity-mail-templates
-      volumeMounts:
-        - name: mail-templates
-          mountPath: /templates
-    authentik:
-      existingSecret:
-        secretName: identity
-    postgresql:
-      enabled: false
-    # The platform's own account (E-77): the worker applies the blueprint
-    # with the token key from Secret identity-platform.
-    blueprints:
-      configMaps:
-        - identity-blueprints
-    worker:
-      env:
-        - name: CELL_PLATFORM_TOKEN
-          valueFrom:
-            secretKeyRef:
-              name: identity-platform
-              key: token
-    server:
-      # Gunicorn restarts a worker every 1000 requests by default. That drops
-      # the embedded outpost's websocket, which reconnects only after 300 s
-      # and misses updates until then: a new proxy app waited that long.
-      env:
-        - name: AUTHENTIK_WEB__MAX_REQUESTS
-          value: "0"
-      ingress:
-        enabled: true
-        ingressClassName: traefik
-        annotations:
-          cert-manager.io/cluster-issuer: cell
-        hosts:
-          - auth.${CELL_DOMAIN}
-        tls:
-          - secretName: auth-tls
-            hosts:
-              - auth.${CELL_DOMAIN}
+            name: identity-theme
+            items:
+              - {key: login.theme.properties, path: login/theme.properties}
+              - {key: login.template.ftl, path: login/template.ftl}
+              - {key: login.messages_en.properties, path: login/messages/messages_en.properties}
+              - {key: cell.css, path: login/resources/css/cell.css}
+              - {key: geist.woff2, path: login/resources/fonts/geist.woff2}
+              - {key: mark.svg, path: login/resources/img/mark.svg}
+              - {key: email.theme.properties, path: email/theme.properties}
+              - {key: email.messages_en.properties, path: email/messages/messages_en.properties}
+              - {key: email.executeActions.html.ftl, path: email/html/executeActions.ftl}
+              - {key: email.executeActions.text.ftl, path: email/text/executeActions.ftl}
 ---
-# The account operator and API use instead of the bootstrap token (E-77):
-# a service account in a superuser group of its own, because only a
-# superuser may create app passwords for other users. The group is declared
-# here: authentik applies blueprints in no set order and retries a failed
-# one only hourly, so this one must not wait for "authentik Admins".
-# authentik applies a blueprint again only when the file changes, so the
-# token key is set when the account is made (a Secret recreated by hand
-# later is not taken over; the installer then stops with an error).
 apiVersion: v1
-kind: ConfigMap
+kind: Service
 metadata:
-  name: identity-blueprints
+  name: keycloak
   namespace: cell-system
-data:
-  # The login page shows the cell, not the identity product: a sign-in page
-  # in another product's look on this domain is what browsers flag as
-  # phishing. The console serves the mark.
-  brand.yaml: |
-    version: 1
-    metadata:
-      name: cell brand
-    entries:
-      # The built-in default brand first, so this never creates a brand of
-      # its own on a fresh cell.
-      - model: authentik_blueprints.metaapplyblueprint
-        attrs:
-          identifiers:
-            name: Default - Brand
-          required: true
-      - model: authentik_brands.brand
-        state: present
-        identifiers:
-          domain: authentik-default
-        attrs:
-          branding_title: ${CELL_DOMAIN}
-          branding_logo: https://console.${CELL_DOMAIN}/favicon.svg
-          branding_favicon: https://console.${CELL_DOMAIN}/favicon.svg
-  platform.yaml: |
-    version: 1
-    metadata:
-      name: cell platform account
-    context:
-      token: !Env [CELL_PLATFORM_TOKEN, null]
-    entries:
-      - model: authentik_core.group
-        state: created
-        id: platform-group
-        identifiers:
-          name: cell-platform
-        attrs:
-          is_superuser: true
-      - model: authentik_core.user
-        state: present
-        id: platform-user
-        identifiers:
-          username: cell-platform
-        attrs:
-          name: cell platform
-          type: service_account
-          is_active: true
-          groups:
-            - !KeyOf platform-group
-      - model: authentik_core.token
-        state: present
-        conditions:
-          - !If [!Context token]
-        identifiers:
-          identifier: cell-platform-token
-        attrs:
-          user: !KeyOf platform-user
-          intent: api
-          expiring: false
-          key: !Context token
-          description: cell platform (operator and API)
-  # Invites (E-79): the API makes a recovery link of the person on this
-  # flow (it sets it as the brand's recovery flow). The link brings the
-  # person along; without one the flow does not open. The person sets a
-  # password, then is signed in; the sign-in asks for a second factor later
-  # when the login policy requires one.
-  invite.yaml: |
-    version: 1
-    metadata:
-      name: cell invite
-    entries:
-      # The password rules of every new password: the invite's and the
-      # password change's. Made once: the API changes the length (and the
-      # message, which authentik shows as it is), and a new version of this
-      # file must not undo that.
-      - model: authentik_policies_password.passwordpolicy
-        state: created
-        id: password-rules
-        identifiers:
-          name: cell-password-rules
-        attrs:
-          password_field: password
-          check_static_rules: true
-          check_zxcvbn: true
-          zxcvbn_score_threshold: 2
-          # It would send a hash prefix of each password out of the cell.
-          check_have_i_been_pwned: false
-          length_min: 12
-          error_message: Use at least 12 characters.
-      # The password change of the default sign-in checks them too. Its own
-      # blueprint first, so this one applies over it.
-      # ponytail: an authentik upgrade that changes that blueprint applies it
-      # again and binds its own 8-character rule until this file changes;
-      # check after upgrades, or rebind from the API if that bites.
-      - model: authentik_blueprints.metaapplyblueprint
-        attrs:
-          identifiers:
-            name: Default - Password change flow
-          required: true
-      - model: authentik_stages_prompt.promptstage
-        identifiers:
-          name: default-password-change-prompt
-        attrs:
-          validation_policies:
-            - !KeyOf password-rules
-      - model: authentik_flows.flow
-        id: flow
-        identifiers:
-          slug: cell-invite
-        attrs:
-          name: Invite
-          title: Set up your account
-          designation: recovery
-          authentication: require_unauthenticated
-      - model: authentik_policies_expression.expressionpolicy
-        id: with-link
-        identifiers:
-          name: cell-invite-only-with-link
-        attrs:
-          expression: |
-            return bool(request.context.get("pending_user"))
-      - model: authentik_policies.policybinding
-        identifiers:
-          policy: !KeyOf with-link
-          target: !KeyOf flow
-          order: 0
-        attrs:
-          enabled: true
-          negate: false
-          timeout: 30
-      - model: authentik_stages_prompt.prompt
-        id: password
-        identifiers:
-          name: cell-invite-password
-        attrs:
-          field_key: password
-          label: Password
-          type: password
-          required: true
-          placeholder: Password
-          order: 0
-          placeholder_expression: false
-      - model: authentik_stages_prompt.prompt
-        id: password-repeat
-        identifiers:
-          name: cell-invite-password-repeat
-        attrs:
-          field_key: password_repeat
-          label: Password (repeat)
-          type: password
-          required: true
-          placeholder: Password (repeat)
-          order: 1
-          placeholder_expression: false
-      - model: authentik_stages_prompt.promptstage
-        id: set-password
-        identifiers:
-          name: cell-invite-set-password
-        attrs:
-          fields:
-            - !KeyOf password
-            - !KeyOf password-repeat
-          validation_policies:
-            - !KeyOf password-rules
-      - model: authentik_stages_user_write.userwritestage
-        id: write
-        identifiers:
-          name: cell-invite-write
-        attrs:
-          user_creation_mode: never_create
-      - model: authentik_stages_authenticator_totp.authenticatortotpstage
-        id: totp
-        identifiers:
-          name: cell-invite-totp
-        attrs:
-          digits: 6
-      - model: authentik_stages_authenticator_webauthn.authenticatorwebauthnstage
-        id: webauthn
-        identifiers:
-          name: cell-invite-webauthn
-      - model: authentik_stages_authenticator_validate.authenticatorvalidatestage
-        id: second-factor
-        identifiers:
-          name: cell-invite-second-factor
-        attrs:
-          device_classes: [totp, webauthn]
-          not_configured_action: skip
-      - model: authentik_stages_user_login.userloginstage
-        id: login
-        identifiers:
-          name: cell-invite-login
-      - model: authentik_flows.flowstagebinding
-        identifiers:
-          target: !KeyOf flow
-          stage: !KeyOf set-password
-          order: 10
-        attrs:
-          evaluate_on_plan: true
-          re_evaluate_policies: false
-          policy_engine_mode: any
-          invalid_response_action: retry
-      - model: authentik_flows.flowstagebinding
-        identifiers:
-          target: !KeyOf flow
-          stage: !KeyOf write
-          order: 20
-        attrs:
-          evaluate_on_plan: true
-          re_evaluate_policies: false
-          policy_engine_mode: any
-          invalid_response_action: retry
-      # The second factor comes first: a person who has one proves it
-      # before the link may replace their password; a new person has none
-      # and goes on. Behind the password, a re-invite would lock them out.
-      - model: authentik_flows.flowstagebinding
-        identifiers:
-          target: !KeyOf flow
-          stage: !KeyOf second-factor
-          order: 5
-        attrs:
-          evaluate_on_plan: true
-          re_evaluate_policies: false
-          policy_engine_mode: any
-          invalid_response_action: retry
-      # Where it was bound before, removed only while it is there: authentik
-      # deletes one that is gone as an unsaved copy and fails the file.
-      - model: authentik_flows.flowstagebinding
-        state: absent
-        conditions:
-          - !Find [authentik_flows.flowstagebinding, [target__slug, cell-invite], [stage__name, cell-invite-second-factor], [order, 30]]
-        identifiers:
-          target: !KeyOf flow
-          stage: !KeyOf second-factor
-          order: 30
-      - model: authentik_flows.flowstagebinding
-        identifiers:
-          target: !KeyOf flow
-          stage: !KeyOf login
-          order: 40
-        attrs:
-          evaluate_on_plan: true
-          re_evaluate_policies: false
-          policy_engine_mode: any
-          invalid_response_action: retry
+spec:
+  selector: {app.kubernetes.io/name: keycloak}
+  ports:
+    - {name: http, port: 8080, targetPort: http}
 ---
-# The invite mail (E-79), in authentik's mail layout.
-apiVersion: v1
-kind: ConfigMap
+# Only the cell's realm and the theme's files are public; the admin API and
+# the master realm stay inside the cell.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
 metadata:
-  name: identity-mail-templates
+  name: keycloak
   namespace: cell-system
-data:
-  cell-invite.html: |
-    {% extends "email/base.html" %}
-    {% load i18n %}
-    {% load humanize %}
-    {% block content %}
-    <tr>
-      <td align="center">
-        <h1>{% blocktrans with name=user.name %}Hi {{ name }},{% endblocktrans %}</h1>
-      </td>
-    </tr>
-    <tr>
-      <td align="center">
-        <table border="0">
-          <tr>
-            <td align="center" style="max-width: 300px; padding: 20px 0; color: #212124;">
-              {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Use the button below to set your password.{% endblocktrans %}
-            </td>
-          </tr>
-          <tr>
-            <td align="center" class="btn btn-primary">
-              <a id="confirm" href="{{ url }}" rel="noopener noreferrer" target="_blank">{% trans 'Set up your account' %}</a>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-    {% endblock %}
-    {% block sub_content %}
-    <tr>
-      <td style="padding: 20px; font-size: 12px; color: #212124;" align="center">
-        {% blocktrans with expires=expires|date:"j F Y, H:i e" %}The link is valid until {{ expires }} and signs in as you: do not pass it on. If you did not expect this mail, ignore it.{% endblocktrans %}
-      </td>
-    </tr>
-    {% endblock %}
-  cell-invite.txt: |
-    {% load i18n %}{% load humanize %}{% autoescape off %}{% blocktrans with name=user.name %}Hi {{ name }},{% endblocktrans %}
-
-    {% blocktrans with username=user.username %}You have an account at ${CELL_DOMAIN}: {{ username }}. Open the link below to set your password.{% endblocktrans %}
-    {{ url }}
-
-    {% blocktrans with expires=expires|date:"j F Y, H:i e" %}The link is valid until {{ expires }} and signs in as you: do not pass it on. If you did not expect this mail, ignore it.{% endblocktrans %}
-    {% endautoescape %}
+  annotations:
+    cert-manager.io/cluster-issuer: cell
+spec:
+  ingressClassName: traefik
+  tls:
+    - secretName: auth-tls
+      hosts:
+        - auth.${CELL_DOMAIN}
+  rules:
+    - host: auth.${CELL_DOMAIN}
+      http:
+        paths:
+          - path: /realms/cell
+            pathType: Prefix
+            backend: {service: {name: keycloak, port: {name: http}}}
+          - path: /resources
+            pathType: Prefix
+            backend: {service: {name: keycloak, port: {name: http}}}

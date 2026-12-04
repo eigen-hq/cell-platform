@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -38,8 +37,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 const (
@@ -63,11 +62,9 @@ var (
 	gvkRouteTCP    = schema.GroupVersionKind{Group: "traefik.io", Version: "v1alpha1", Kind: "IngressRouteTCP"}
 )
 
-// Identity manages login clients; implemented by *authentik.Client.
+// Identity manages login clients; implemented by *keycloak.Client.
 type Identity interface {
-	EnsureOIDC(ctx context.Context, o authentik.OIDC) error
-	EnsureProxy(ctx context.Context, p authentik.Proxy) error
-	ProxyClientID(ctx context.Context, slug string) (string, error)
+	EnsureOIDC(ctx context.Context, o keycloak.OIDC) error
 	Delete(ctx context.Context, slug string) error
 	// EnsureAccess limits the app to members of groups, or to its owner
 	// alone (none of both: everyone).
@@ -87,12 +84,7 @@ type AppReconciler struct {
 	BridgeImage string
 	// Probe checks an app's health endpoint; nil means HTTP GET.
 	Probe func(ctx context.Context, url, host string) error
-	// ForwardAuth checks that the identity's outpost serves a proxy app's
-	// host with its current login client; nil means asking the outpost.
-	ForwardAuth func(ctx context.Context, host, clientID string) error
-	// OutpostURL is where forwardAuth asks; default: the authentik service.
-	OutpostURL string
-	Now        func() time.Time
+	Now   func() time.Time
 }
 
 func (r *AppReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -315,9 +307,8 @@ const (
 	// health check but is not served by the login proxy yet.
 	loginProxyPrefix = "login proxy: "
 	reasonLoginProxy = "LoginProxyPending"
-	// loginProxyGrace is the extra time such an app gets: the outpost can
-	// take minutes to pick up a new app (its websocket reconnects after up
-	// to 300 s), which is not the app's fault (E-75).
+	// loginProxyGrace is the extra time such an app gets: its login proxy
+	// may still be pulled or starting, which is not the app's fault (E-75).
 	loginProxyGrace = 10 * time.Minute
 
 	// fluxPrefix starts the message of a Helm app whose chart source or
@@ -544,7 +535,11 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 			}
 		}
 	}
-	published, err := r.apply(ctx, ingress(app, host, svc, extra)...)
+	objs := ingress(app, host, svc, extra)
+	if app.Spec.Access.Auth.Mode == "proxy" {
+		objs = append(objs, loginProxyObjects(app, host, cfg.Host("auth"))...)
+	}
+	published, err := r.apply(ctx, objs...)
 	if err != nil {
 		return false, "", err
 	}
@@ -577,71 +572,15 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		app.Status.MCPEndpoint = fmt.Sprintf("http://%s.%s.svc.cluster.local:%d%s", svc, ns, app.Spec.Access.Port, app.Spec.MCP.Path)
 	}
 	if app.Spec.Access.Auth.Mode == "proxy" {
-		clientID, err := r.Identity.ProxyClientID(ctx, app.Name)
-		if err != nil {
+		var d appsv1.Deployment
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(findKind(published, "Deployment").Object, &d); err != nil {
 			return false, "", err
 		}
-		if err := r.forwardAuth(ctx, host, clientID); err != nil {
-			return false, loginProxyPrefix + err.Error(), nil
+		if !rolledOut(&d) {
+			return false, loginProxyPrefix + "starting", nil
 		}
 	}
 	return true, "", nil
-}
-
-// forwardAuth asks the outpost the way Traefik and a browser do: the auth
-// endpoint (possibly via the outpost's start) must send to the login with
-// the app's current client ID. Right after a provider changed,
-// the outpost still serves its old configuration (unknown client ID).
-func (r *AppReconciler) forwardAuth(ctx context.Context, host, clientID string) error {
-	if r.ForwardAuth != nil {
-		return r.ForwardAuth(ctx, host, clientID)
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	outpost := r.OutpostURL
-	if outpost == "" {
-		outpost = "http://" + authentikSvc + "." + cell.SystemNamespace + ".svc.cluster.local"
-	}
-	ask := func(path string) (string, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, outpost+path, nil)
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("X-Forwarded-Host", host)
-		req.Header.Set("X-Forwarded-Proto", "https")
-		req.Header.Set("X-Forwarded-Method", http.MethodGet)
-		req.Header.Set("X-Forwarded-Uri", "/")
-		hc := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		resp, err := hc.Do(req)
-		if err != nil {
-			return "", err
-		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusFound && resp.StatusCode != http.StatusTemporaryRedirect {
-			return "", fmt.Errorf("outpost does not serve %s yet (HTTP %d)", host, resp.StatusCode)
-		}
-		return resp.Header.Get("Location"), nil
-	}
-	login, err := ask("/outpost.goauthentik.io/auth/traefik")
-	if err != nil {
-		return err
-	}
-	l, err := url.Parse(login)
-	if err != nil {
-		return fmt.Errorf("outpost redirect %q: %w", login, err)
-	}
-	if strings.HasPrefix(l.Path, "/outpost.goauthentik.io/start") { // some versions take this extra hop
-		if login, err = ask(l.RequestURI()); err != nil {
-			return err
-		}
-		if l, err = url.Parse(login); err != nil {
-			return fmt.Errorf("outpost redirect %q: %w", login, err)
-		}
-	}
-	if l.Query().Get("client_id") != clientID {
-		return fmt.Errorf("outpost still uses an old login client for %s", host)
-	}
-	return nil
 }
 
 // ensureDatabase creates the app's database cluster once. Afterwards only
@@ -742,7 +681,7 @@ func rolledOut(d *appsv1.Deployment) bool {
 func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg cell.Config, host string, data map[string]any) error {
 	ns := Namespace(app.Name)
 	authURL := "https://" + cfg.Host("auth")
-	issuer := authURL + "/application/o/" + app.Name + "/"
+	issuer := authURL + "/realms/" + keycloak.Realm
 	mode := app.Spec.Access.Auth.Mode
 	switch mode {
 	case "oidc":
@@ -760,7 +699,7 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 			return fmt.Errorf("secret %s/%s lacks keys %s and %s", ns, oidcSecret, idKey, secretKey)
 		}
 		data["auth"] = map[string]any{
-			"issuer": issuer, "discoveryUrl": issuer + ".well-known/openid-configuration",
+			"issuer": issuer, "discoveryUrl": issuer + "/.well-known/openid-configuration",
 			"clientId": clientID, "secretName": oidcSecret,
 		}
 		if r.loginCurrent(app) {
@@ -770,18 +709,24 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 		for _, p := range app.Spec.Access.Auth.RedirectPaths {
 			redirects = append(redirects, "https://"+host+p)
 		}
-		if err := r.Identity.EnsureOIDC(ctx, authentik.OIDC{
+		if err := r.Identity.EnsureOIDC(ctx, keycloak.OIDC{
 			Slug: app.Name, Title: app.Spec.Title, LaunchURL: "https://" + host,
-			ClientID: clientID, ClientSecret: clientSecret, RedirectURIs: redirects,
+			ClientSecret: clientSecret, RedirectURIs: redirects,
 		}); err != nil {
 			return err
 		}
 	case "proxy":
+		creds, err := r.ensureSecret(ctx, ns, loginProxy, corev1.SecretTypeOpaque,
+			map[string]string{"client-secret": token(), "cookie-secret": token()[:32]})
+		if err != nil {
+			return err
+		}
 		if r.loginCurrent(app) {
 			return nil
 		}
-		if err := r.Identity.EnsureProxy(ctx, authentik.Proxy{
-			Slug: app.Name, Title: app.Spec.Title, ExternalHost: "https://" + host, AuthentikURL: authURL,
+		if err := r.Identity.EnsureOIDC(ctx, keycloak.OIDC{
+			Slug: app.Name, Title: app.Spec.Title, LaunchURL: "https://" + host,
+			ClientSecret: string(creds["client-secret"]), RedirectURIs: []string{"https://" + host + "/oauth2/callback"},
 		}); err != nil {
 			return err
 		}
@@ -1011,9 +956,8 @@ func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host str
 		return "", err
 	}
 	for _, ing := range ings.Items {
-		// The app's own routes: its namespace, and the login outpost's path
-		// on its host (proxy mode) in the system namespace.
-		if ing.Namespace == Namespace(app.Name) || ing.Namespace == cell.SystemNamespace && ing.Name == outpostIngress(app) {
+		// The app's own routes.
+		if ing.Namespace == Namespace(app.Name) {
 			continue
 		}
 		for _, rule := range ing.Spec.Rules {
@@ -1205,12 +1149,6 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		hasNamespace = false
 	}
 	if !hasNamespace {
-		// The login proxy's route lives in the system namespace and holds
-		// the app's host until it is gone.
-		outpost := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: outpostIngress(app)}}
-		if err := r.Delete(ctx, outpost); client.IgnoreNotFound(err) != nil {
-			return ctrl.Result{}, err
-		}
 		for _, label := range []string{hostLabel, portOfLabel} {
 			if err := r.release(ctx, label, app.Name); err != nil {
 				return ctrl.Result{}, err
@@ -1241,7 +1179,8 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		obj(gvkCertificate, ns, app.Name+"-tls"),
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: app.Name + "-tls"}},
 		obj(gvkMiddleware, ns, authMiddle),
-		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: outpostIngress(app)}},
+		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: loginProxy}},
+		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: loginProxy}},
 	} {
 		if err := r.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err) {
 			return ctrl.Result{}, fmt.Errorf("delete %T %s: %w", o, o.GetName(), err)

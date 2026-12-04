@@ -1,0 +1,397 @@
+/* The sign-in pages in the console's look: its tokens (console/tokens),
+   night by default and paper when the system asks for light. */
+@font-face {
+  font-family: "Geist Variable";
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  src: url("../fonts/geist.woff2") format("woff2-variations");
+}
+:root {
+  color-scheme: dark;
+  --font-sans: "Geist Variable", "Geist", system-ui, sans-serif;
+  --radius-control: 10px;
+  --radius-tile: 12px;
+  --radius-panel: 20px;
+  --color-bg: #15161d;
+  --color-surface: #232633;
+  --color-surface-2: #1c1e27;
+  --color-hover: #22242f;
+  --color-line: #2e3140;
+  --color-line-strong: #363a4c;
+  --color-ink: #ecebf2;
+  --color-on-ink: #15161d;
+  --color-text: #a19fae;
+  --color-muted: #7f7d8c;
+  --color-ok: #74b088;
+  --color-ok-tile: #1f2e25;
+  --color-warn-text: #f0b682;
+  --color-warn-bg: #3a2a1c;
+  --color-warn-edge: #9a6a42;
+  --color-agent: #9f8bd0;
+  --color-agent-tile: #2c2640;
+  --color-agent-ink: #c5b6ec;
+  --shadow-raised: 0 1px 2px rgba(0, 0, 0, 0.25), 0 18px 40px -24px rgba(0, 0, 0, 0.5);
+}
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: light;
+    --color-bg: #f4f0e9;
+    --color-surface: #ffffff;
+    --color-surface-2: #fbf9f5;
+    --color-hover: #f6f1e9;
+    --color-line: #e4dccf;
+    --color-line-strong: #ddd5cb;
+    --color-ink: #2b2f45;
+    --color-on-ink: #ffffff;
+    --color-text: #6b6658;
+    --color-muted: #8a8578;
+    --color-ok: #3f6e4e;
+    --color-ok-tile: #eef3ec;
+    --color-warn-text: #8a5a2a;
+    --color-warn-bg: #fbe8d4;
+    --color-warn-edge: #f6c79c;
+    --color-agent: #7e6aa6;
+    --color-agent-tile: #efeaf6;
+    --color-agent-ink: #4a3d6b;
+    --shadow-raised: 0 1px 2px rgba(60, 45, 20, 0.04), 0 18px 40px -24px rgba(60, 45, 20, 0.18);
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  background: var(--color-bg);
+}
+body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--color-bg);
+  color: var(--color-ink);
+  font: 400 14px/1.45 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+a {
+  color: var(--color-ink);
+  text-decoration: underline;
+  text-decoration-color: var(--color-line-strong);
+  text-underline-offset: 3px;
+}
+a:hover {
+  text-decoration-color: currentColor;
+}
+:focus-visible {
+  outline: 2px solid var(--color-agent);
+  outline-offset: 2px;
+}
+
+/* The page: one column, the console's whole-page state. */
+.shell {
+  display: grid;
+  gap: 18px;
+  width: min(420px, 100% - 48px);
+  margin: 14vh auto 48px;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--color-text);
+  font-weight: 500;
+}
+.mark {
+  display: block;
+  border-radius: 9px;
+}
+h1 {
+  margin: 10px 0 0;
+  font-size: 40px;
+  line-height: 1.05;
+  font-weight: 500;
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.who {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--color-text);
+  font-size: 15px;
+}
+.who-name {
+  color: var(--color-ink);
+  font-weight: 500;
+}
+.card {
+  display: grid;
+  gap: 16px;
+  padding: 24px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-panel);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-raised);
+}
+.card > form,
+.card #kc-form,
+.card #kc-form-wrapper {
+  display: grid;
+  gap: 16px;
+}
+.foot {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: 13px;
+}
+
+/* Fields. */
+.field {
+  display: grid;
+  gap: 6px;
+}
+.label,
+.card label {
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.input {
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+  color: var(--color-ink);
+  transition: border-color 0.16s ease;
+}
+.input:hover {
+  border-color: var(--color-line-strong);
+}
+.input:focus {
+  outline: none;
+  border-color: var(--color-agent);
+  box-shadow: 0 0 0 3px var(--color-agent-tile);
+}
+.input[aria-invalid="true"] {
+  border-color: var(--color-warn-edge);
+}
+/* Below 16px a phone zooms into a field on focus. */
+@media (max-width: 720px) {
+  .input {
+    font-size: 16px;
+  }
+}
+.input-group {
+  position: relative;
+}
+.input-group .input {
+  padding-right: 44px;
+}
+.reveal {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-muted);
+  cursor: pointer;
+}
+.reveal:hover {
+  background: var(--color-hover);
+  color: var(--color-ink);
+}
+.reveal i {
+  display: block;
+  width: 16px;
+  height: 16px;
+  margin: auto;
+  background: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
+}
+.icon-show {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3C/svg%3E");
+}
+.icon-hide {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.9 5.2A10 10 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-2.2 3.2M6.6 6.6C3.7 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6'/%3E%3Cpath d='M9.9 9.9a3 3 0 0 0 4.2 4.2'/%3E%3Cpath d='M2 2l20 20'/%3E%3C/svg%3E");
+}
+.field-error {
+  color: var(--color-warn-text);
+  font-size: 13px;
+}
+.required {
+  color: var(--color-muted);
+}
+.checkbox label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+.checkbox input {
+  accent-color: var(--color-agent);
+}
+
+/* Buttons: the console's primary (ink) and outline. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+}
+.btn-lg {
+  height: 40px;
+  padding: 0 18px;
+  border-radius: var(--radius-tile);
+}
+.btn-block {
+  width: 100%;
+}
+.btn-primary {
+  background: var(--color-ink);
+  color: var(--color-on-ink);
+}
+.btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-ink) 88%, var(--color-bg));
+}
+.btn-secondary {
+  border-color: var(--color-line);
+  background: var(--color-surface);
+  color: var(--color-ink);
+}
+.btn-secondary:hover:not(:disabled) {
+  background: var(--color-hover);
+}
+.btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.buttons > * {
+  flex: 1 1 0;
+}
+.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  text-decoration: underline;
+  text-decoration-color: var(--color-line-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.link:hover {
+  color: var(--color-ink);
+}
+
+/* Messages: warm for what needs a look, green for what went well. */
+.alert {
+  padding: 10px 12px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+  color: var(--color-text);
+}
+.alert-error,
+.alert-warning {
+  border-color: var(--color-warn-edge);
+  background: var(--color-warn-bg);
+  color: var(--color-warn-text);
+}
+.alert-success {
+  border-color: transparent;
+  background: var(--color-ok-tile);
+  color: var(--color-ok);
+}
+.card p {
+  margin: 0;
+  color: var(--color-text);
+}
+.instruction {
+  color: var(--color-text);
+}
+
+/* Second factor setup: numbered steps, the code as a picture. */
+#kc-totp-settings {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0 0 0 20px;
+  color: var(--color-text);
+}
+#kc-totp-settings li::marker {
+  color: var(--color-muted);
+}
+#kc-totp-settings p {
+  margin: 0 0 6px;
+}
+#kc-totp-supported-apps {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+#kc-totp-secret-qr-code {
+  display: block;
+  width: 168px;
+  height: 168px;
+  margin: 8px 0;
+  padding: 8px;
+  border-radius: var(--radius-tile);
+  background: #fff;
+}
+#kc-totp-secret-key {
+  font-family: ui-monospace, monospace;
+  color: var(--color-ink);
+  word-break: break-all;
+}
+
+/* Consent (an assistant asks to act for the person). */
+#kc-oauth ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+#kc-oauth li {
+  padding: 8px 12px;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-2);
+  color: var(--color-ink);
+}
+#kc-oauth h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-text);
+}
+
+#kc-form-options:empty,
+.options:empty {
+  display: none;
+}
+#kc-info-message p {
+  margin: 0;
+}

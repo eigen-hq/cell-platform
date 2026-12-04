@@ -29,8 +29,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // oneYAMLDocument returns the single document of a YAML file as JSON. A
@@ -1229,12 +1229,12 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 	}
 	scope := []string{}
 	for _, g := range groups {
-		if g.Kind == authentik.KindDepartment && slices.Contains(c.Groups, g.Name) {
+		if g.Kind == keycloak.KindDepartment && slices.Contains(c.Groups, g.Name) {
 			scope = append(scope, g.Name)
 		}
 	}
 	for _, g := range groups {
-		if g.Kind == authentik.KindTeam && slices.Contains(scope, g.Parent) {
+		if g.Kind == keycloak.KindTeam && slices.Contains(scope, g.Parent) {
 			scope = append(scope, g.Name)
 		}
 	}

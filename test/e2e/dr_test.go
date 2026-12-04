@@ -39,7 +39,7 @@ func TestRestoreIntoFreshCell(t *testing.T) {
 	admin.account(t, user, password)
 	br := tc.browser(t)
 	base := "https://" + tc.cfg.Host("git")
-	readBody(t, tc.login(t, br, base+"/user/oauth2/authentik", user, password))
+	readBody(t, tc.login(t, br, base+"/user/oauth2/cell", user, password))
 	for _, ra := range referenceApps {
 		if ra.name == "forgejo" {
 			if got := ra.whoAmI(t, br, base); got != user {

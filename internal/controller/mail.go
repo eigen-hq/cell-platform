@@ -14,7 +14,7 @@ import (
 )
 
 // MailIdentity takes the cell's mail server for invites; implemented by
-// *authentik.Client.
+// *keycloak.Client.
 type MailIdentity interface {
 	SetMail(ctx context.Context, m cell.Mail) error
 }

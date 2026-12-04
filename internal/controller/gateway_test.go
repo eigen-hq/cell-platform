@@ -72,7 +72,7 @@ func TestGatewayConfig(t *testing.T) {
 					Mode, Issuer, ClientID string
 					Audiences              []string
 					JWKS                   struct{ URL string }
-					Provider               struct{ Authentik *struct{} }
+					Provider               struct{ Keycloak *struct{} }
 					ResourceMetadata       struct {
 						Resource               string
 						ScopesSupported        []string
@@ -139,21 +139,21 @@ func TestGatewayConfig(t *testing.T) {
 	if backend.StatefulMode != "stateless" || backend.FailureMode != "failOpen" || backend.PrefixMode != "always" {
 		t.Errorf("backend modes: %+v", backend)
 	}
-	issuer, jwks := "https://auth.cell.test/application/o/cell-mcp/", "http://authentik-server.cell-system.svc.cluster.local/application/o/cell-mcp/jwks/"
+	issuer, jwks := "https://auth.cell.test/realms/cell", "http://keycloak.cell-system.svc.cluster.local:8080/realms/cell/protocol/openid-connect/certs"
 	// The login check is the route's only token check: the gateway turns
 	// it into a jwtAuth, which a jwtAuth of the route's own would replace
 	// (the strict decode above refuses one).
 	login := route.Policies.MCPAuthentication
 	if login.Mode != "strict" || login.Issuer != issuer || !slices.Equal(login.Audiences, []string{"cell-mcp"}) || login.JWKS.URL != jwks ||
-		login.Provider.Authentik == nil || login.ClientID != "cell-mcp" || login.ResourceMetadata.Resource != "https://mcp.cell.test/mcp" ||
+		login.Provider.Keycloak == nil || login.ClientID != "cell-mcp" || login.ResourceMetadata.Resource != "https://mcp.cell.test/mcp" ||
 		!slices.Contains(login.ResourceMetadata.ScopesSupported, "profile") {
 		t.Errorf("mcpAuthentication: %+v", login)
 	}
 
 	// Headers of the login proxy come from the token, never the client.
 	tr := route.Policies.Transformations.Request
-	if len(tr.Set) != 1 || tr.Set["x-authentik-username"] != "jwt.preferred_username" ||
-		!slices.Equal(tr.Remove, []string{"x-authentik-groups", "x-authentik-email", "x-authentik-name", "x-authentik-uid"}) {
+	if len(tr.Set) != 1 || tr.Set["x-auth-request-preferred-username"] != "jwt.preferred_username" ||
+		!slices.Equal(tr.Remove, []string{"x-auth-request-user", "x-auth-request-email", "x-auth-request-groups"}) {
 		t.Errorf("transformations: %+v", tr)
 	}
 
@@ -179,6 +179,9 @@ func TestGatewayConfig(t *testing.T) {
 		}
 		return false
 	}
+	access := func(client string) map[string]any {
+		return map[string]any{client: map[string]any{"roles": []any{"access"}}}
+	}
 	for _, c := range []struct {
 		target string
 		claims map[string]any
@@ -187,16 +190,17 @@ func TestGatewayConfig(t *testing.T) {
 		{"notes", map[string]any{"groups": []any{}}, true},
 		// No groups claim: the token was asked for without the profile scope.
 		{"notes", map[string]any{}, false},
-		{"journal", map[string]any{"groups": []any{"team"}}, true},
-		{"journal", map[string]any{"groups": []any{hostile}}, true},
-		{"journal", map[string]any{"groups": []any{"other"}}, false},
+		// An app open to some: their tokens carry its access role.
+		{"journal", map[string]any{"groups": []any{}, "resource_access": access("journal")}, true},
+		{"journal", map[string]any{"groups": []any{hostile}}, false},
+		{"journal", map[string]any{"groups": []any{"team"}, "resource_access": access("notes")}, false},
 		{"journal", map[string]any{"groups": []any{}}, false},
-		{"journal", map[string]any{}, false},
+		{"journal", map[string]any{"resource_access": access("journal")}, false},
 		{"pending", map[string]any{"groups": []any{"team"}}, false},
 		{"plain", map[string]any{"groups": []any{"team"}}, false},
 		// An agent's own token: its tools are the API's (E-143).
 		{"notes", map[string]any{"groups": []any{cell.AgentGroup}}, false},
-		{"journal", map[string]any{"groups": []any{"team", cell.AgentGroup}}, false},
+		{"journal", map[string]any{"groups": []any{cell.AgentGroup}, "resource_access": access("journal")}, false},
 		// The API's tools: any person, no agent; the API checks the rest.
 		{"cell-api", map[string]any{"groups": []any{}}, true},
 		{"cell-api", map[string]any{}, false},

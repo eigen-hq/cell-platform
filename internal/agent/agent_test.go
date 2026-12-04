@@ -35,7 +35,7 @@ import (
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/agent/agenttest"
 	cellapi "github.com/eigen-hq/eigen-platform/internal/api"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -56,10 +56,10 @@ const opsAccount = "cell-agent-ops.ops-1"
 // applies itself where it may (E-205).
 type noAdmins struct{ cellapi.Identity }
 
-func (noAdmins) ListGroups(context.Context) ([]authentik.Group, error) { return nil, nil }
+func (noAdmins) ListGroups(context.Context) ([]keycloak.Group, error) { return nil, nil }
 
-func (noAdmins) ListUsers(context.Context) ([]authentik.User, error) {
-	return []authentik.User{{UID: "uid-alice", Username: "alice", Active: true, Machine: true, Groups: []string{cellapi.GroupAdmins}}}, nil
+func (noAdmins) ListUsers(context.Context) ([]keycloak.User, error) {
+	return []keycloak.User{{UID: "uid-alice", Username: "alice", Active: true, Machine: true, Groups: []string{cellapi.GroupAdmins}}}, nil
 }
 
 func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell {
@@ -104,7 +104,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 	}).Handler())
 	t.Cleanup(api.Close)
 	identity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.FormValue("grant_type") != "client_credentials" || r.FormValue("client_id") != "cell-api" ||
+		if r.FormValue("grant_type") != "password" || r.FormValue("client_id") != "cell-api" ||
 			r.FormValue("username") != opsAccount || r.FormValue("password") != "app-password" {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return

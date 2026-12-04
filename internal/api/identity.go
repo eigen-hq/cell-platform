@@ -11,32 +11,28 @@ import (
 	"time"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // Users and groups live in the identity; the API passes them through. An
-// identity change is not an app change and has no ChangeRequest; authentik
-// keeps its own event log.
+// identity change is not an app change and has no ChangeRequest; the
+// identity keeps its own event log.
 
 func identityError(err error) error {
-	var ak *authentik.Error
-	if errors.As(err, &ak) && ak.Status < 500 {
-		status := ak.Status
-		if status == http.StatusBadRequest && ak.Duplicate() {
-			status = http.StatusConflict
-		}
-		return errorf(status, "identity: %s", ak.Body)
+	var ke *keycloak.Error
+	if errors.As(err, &ke) && ke.Status < 500 {
+		return errorf(ke.Status, "identity: %s", ke.Body)
 	}
-	if errors.Is(err, authentik.ErrNotFound) {
+	if errors.Is(err, keycloak.ErrNotFound) {
 		return errorf(http.StatusNotFound, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrSuperuser) {
+	if errors.Is(err, keycloak.ErrSuperuser) {
 		return errorf(http.StatusForbidden, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrInvalidName) || errors.Is(err, authentik.ErrNotPerson) || errors.Is(err, authentik.ErrWeakPassword) {
+	if errors.Is(err, keycloak.ErrInvalidName) || errors.Is(err, keycloak.ErrNotPerson) || errors.Is(err, keycloak.ErrPerson) || errors.Is(err, keycloak.ErrWeakPassword) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
-	if errors.Is(err, authentik.ErrReserved) || errors.Is(err, authentik.ErrLocked) || errors.Is(err, authentik.ErrStructure) {
+	if errors.Is(err, keycloak.ErrReserved) || errors.Is(err, keycloak.ErrLocked) || errors.Is(err, keycloak.ErrStructure) {
 		return errorf(http.StatusConflict, "%v", err)
 	}
 	return err
@@ -49,18 +45,21 @@ type userView struct {
 	Groups    []string   `json:"groups"`
 	Active    bool       `json:"active"`
 	LastLogin *time.Time `json:"lastLogin,omitempty"`
+	// Machine: an account for a script or an agent; it signs in with an
+	// app password and no second factor.
+	Machine bool `json:"machine,omitempty"`
 	// MailRevoking: a lock whose mail passwords wait for a mail server
 	// that is gone (E-215).
 	MailRevoking bool `json:"mailRevoking,omitempty"`
 }
 
-func viewUser(u authentik.User) userView {
+func viewUser(u keycloak.User) userView {
 	groups := u.Groups
 	if groups == nil {
 		groups = []string{}
 	}
 	sort.Strings(groups)
-	return userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups, Active: u.Active, LastLogin: u.LastLogin}
+	return userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups, Active: u.Active, LastLogin: u.LastLogin, Machine: u.Machine}
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -86,6 +85,7 @@ type userRequest struct {
 	Email    string   `json:"email"`
 	Password string   `json:"password"`
 	Groups   []string `json:"groups"`
+	Machine  bool     `json:"machine"`
 }
 
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -95,6 +95,9 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	}
 	if req.Username == "" || req.Name == "" {
 		return errorf(http.StatusBadRequest, "username and name are required")
+	}
+	if req.Machine && req.Password != "" {
+		return errorf(http.StatusBadRequest, "a machine account signs in with an app password, not a password of its own")
 	}
 	// Checked before the owner check: the identity provider trims and
 	// folds what it stores, so " ada " would become ada there.
@@ -131,7 +134,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	for _, g := range req.Groups {
 		affects(r.Context(), "group/"+g)
 	}
-	u, err := s.Identity.CreateUser(r.Context(), authentik.User{Username: req.Username, Name: req.Name, Email: req.Email, Groups: req.Groups}, req.Password)
+	u, err := s.Identity.CreateUser(r.Context(), keycloak.User{Username: req.Username, Name: req.Name, Email: req.Email, Groups: req.Groups, Machine: req.Machine}, req.Password)
 	if err != nil {
 		return identityError(err)
 	}
@@ -161,7 +164,7 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 		return err
 	}
 	err = s.Identity.RemoveUser(r.Context(), name)
-	if errors.Is(err, authentik.ErrServiceAccount) {
+	if errors.Is(err, keycloak.ErrServiceAccount) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
 	if err != nil {
@@ -381,7 +384,7 @@ func (s *Server) setLoginPolicy(w http.ResponseWriter, r *http.Request, _ *Calle
 	if n := *req.PasswordMinLength; n < 8 || n > 128 {
 		return errorf(http.StatusBadRequest, "passwordMinLength: 8 to 128")
 	}
-	p, err := s.Identity.SetLoginPolicy(r.Context(), authentik.LoginPolicy{SecondFactorRequired: *req.SecondFactorRequired, PasswordMinLength: *req.PasswordMinLength})
+	p, err := s.Identity.SetLoginPolicy(r.Context(), keycloak.LoginPolicy{SecondFactorRequired: *req.SecondFactorRequired, PasswordMinLength: *req.PasswordMinLength})
 	if err != nil {
 		return identityError(err)
 	}
@@ -389,8 +392,19 @@ func (s *Server) setLoginPolicy(w http.ResponseWriter, r *http.Request, _ *Calle
 	return nil
 }
 
+// createUserToken gives a script's machine account a new app password; the
+// one before stops working. An agent's account is refused: its password is
+// the platform's (Secret cell-agent-<name>).
 func (s *Server) createUserToken(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	token, err := s.Identity.CreateAppPassword(r.Context(), r.PathValue("name"))
+	name := r.PathValue("name")
+	users, err := s.Identity.ListUsers(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	if i := slices.IndexFunc(users, func(u keycloak.User) bool { return strings.EqualFold(u.Username, name) }); i >= 0 && slices.Contains(users[i].Groups, GroupAgents) {
+		return errorf(http.StatusConflict, "%s is an agent's account: the platform keeps its password", name)
+	}
+	token, err := s.Identity.CreateAppPassword(r.Context(), name)
 	if err != nil {
 		return identityError(err)
 	}
@@ -405,7 +419,7 @@ type groupView struct {
 	Parent  string   `json:"parent,omitempty"`
 }
 
-func viewGroup(g authentik.Group) groupView {
+func viewGroup(g keycloak.Group) groupView {
 	members := g.Members
 	if members == nil {
 		members = []string{}
@@ -421,11 +435,11 @@ func viewGroup(g authentik.Group) groupView {
 // groupKind checks a kind and parent from a request: a team has its
 // department as parent, nothing else has one. "group" is a plain group.
 func groupKind(kind, parent string) (string, error) {
-	if (kind == authentik.KindTeam) != (parent != "") {
+	if (kind == keycloak.KindTeam) != (parent != "") {
 		return "", errorf(http.StatusBadRequest, "a team has its department as parent, nothing else has one")
 	}
 	switch kind {
-	case authentik.KindDepartment, authentik.KindTeam:
+	case keycloak.KindDepartment, keycloak.KindTeam:
 		return kind, nil
 	case "", "group":
 		return "", nil
@@ -467,7 +481,7 @@ func (s *Server) createGroup(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if req.Parent != "" {
 		affects(r.Context(), "group/"+req.Parent)
 	}
-	g, err := s.Identity.CreateGroup(r.Context(), authentik.Group{Name: req.Name, Kind: kind, Parent: req.Parent})
+	g, err := s.Identity.CreateGroup(r.Context(), keycloak.Group{Name: req.Name, Kind: kind, Parent: req.Parent})
 	if err != nil {
 		return identityError(err)
 	}

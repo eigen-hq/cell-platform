@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // asRequester are the agent calls a person who is no admin makes through
@@ -23,7 +23,7 @@ var asRequester = map[string]bool{
 // account that is gone, locked or another one of the same name (E-227).
 // ponytail: asks the identity on every agent call; cache like rights if
 // that shows in the agent's step times.
-func (s *Server) requesterOf(ctx context.Context, r cellv1.Requester) (*authentik.User, error) {
+func (s *Server) requesterOf(ctx context.Context, r cellv1.Requester) (*keycloak.User, error) {
 	if r.Kind != "Human" || r.ID == "" {
 		return nil, nil
 	}

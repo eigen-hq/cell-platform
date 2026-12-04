@@ -11,8 +11,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // Mail is taken only after its check passes; an invite mails the link once
@@ -31,11 +31,11 @@ func TestMailAndInvites(t *testing.T) {
 		t.Errorf("mail before: %d %v", code, body)
 	}
 	smtp := map[string]any{"host": "smtp.example.org", "username": "cell", "password": "pw", "from": "cell@example.org"}
-	h.server.CheckMail = func(context.Context, authentik.Mail) error { return errors.New("connection refused") }
+	h.server.CheckMail = func(context.Context, keycloak.Mail) error { return errors.New("connection refused") }
 	if code, _ = h.do("PUT", "/v0/mail", "admin", smtp); code != 400 {
 		t.Errorf("failed check: %d", code)
 	}
-	h.server.CheckMail = func(context.Context, authentik.Mail) error { return nil }
+	h.server.CheckMail = func(context.Context, keycloak.Mail) error { return nil }
 	if code, _ = h.do("PUT", "/v0/mail", "admin", map[string]any{"host": "smtp.example.org", "from": "Cell <cell@example.org>"}); code != 400 {
 		t.Errorf("display name in from: %d", code)
 	}
@@ -86,7 +86,7 @@ func TestRemoveUser(t *testing.T) {
 	}{
 		{"alice", "viewer", 403},
 		{"admin-user", "admin", 400},
-		{"akadmin", "admin", 403},
+		{"admin", "admin", 403},
 		{"cell-agent-ops", "admin", 400},
 		{"bob", "admin", 404},
 		{"alice", "admin", 204},
@@ -187,8 +187,8 @@ func TestOwnMail(t *testing.T) {
 	if code, _ = h.do("PUT", "/v0/mail", "admin", map[string]any{"host": cell.OwnMailHost, "from": "x@example.org"}); code != 400 {
 		t.Errorf("own server as relay: %d", code)
 	}
-	var checked authentik.Mail
-	h.server.CheckMail = func(_ context.Context, m authentik.Mail) error { checked = m; return nil }
+	var checked keycloak.Mail
+	h.server.CheckMail = func(_ context.Context, m keycloak.Mail) error { checked = m; return nil }
 	if code, _ = h.do("PUT", "/v0/mail", "admin", map[string]any{"own": true}); code != 400 {
 		t.Errorf("own with nobody to reach: %d", code)
 	}

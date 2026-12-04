@@ -11,11 +11,12 @@ info:
     rollback. A restart keeps spec and data, so it has no backup and no
     rollback.
 
-    Authentication: a bearer token from the cell's identity. Get one at
-    `https://auth.<cell domain>/application/o/token/` with
-    `grant_type=client_credentials`, `client_id=cell-api`, `username`, an
-    app password (`POST /v0/users/{name}/tokens`) as `password` and
-    `scope=openid profile`. The console logs in with its own client
+    Authentication: a bearer token from the cell's identity. A script signs
+    in with a machine account (`POST /v0/users` with `machine: true`) and
+    its app password (`POST /v0/users/{name}/tokens`): at
+    `https://auth.<cell domain>/realms/cell/protocol/openid-connect/token`
+    with `grant_type=password`, `client_id=cell-api`, `username`,
+    `password` and `scope=openid`. The console logs in with its own client
     (`GET /v0/login`); its tokens are valid here too.
 
     Roles come from identity groups: members of `cell-admins` may do
@@ -524,7 +525,7 @@ paths:
         stays, with its mail, until `DELETE /v0/users/{name}/mailbox`. A token already checked keeps
         working until the API's short cache of it runs out. Admins cannot
         remove themselves (another admin can), superusers (managed in the
-        identity itself) or service accounts (the platform's).
+        identity itself) or an agent's account (it goes with its agent).
         With no mail server running, the mail passwords end only once one
         answers; the answer is then 200 with `mailRevoking`.
       responses:
@@ -556,7 +557,12 @@ paths:
     parameters: [{$ref: "#/components/parameters/name"}]
     post:
       operationId: createUserToken
-      description: Creates an app password for API logins; it is shown only in this answer.
+      description: |
+        Creates a new app password of a script's machine account for API
+        logins; the one before stops working. It is shown only in this
+        answer. A person's account gets none (400): people sign in with
+        their password and second factor. An agent's account gets none
+        (409): the platform keeps its password.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: Created., content: {application/json: {schema: {$ref: "#/components/schemas/Token"}}}}
@@ -568,18 +574,18 @@ paths:
     post:
       operationId: inviteUser
       description: |
-        Invites a person: a link with which they set a password, valid
-        for 7 days. Someone who has a second factor proves it first; with
-        a second factor required, someone without one sets it up at the
-        next sign-in. With mail set (`PUT /v0/mail`)
-        and an address on file the cell mails it; otherwise the answer
-        holds it to hand over. Until it expires the link signs in as that
-        person, also more than once; a new invite replaces it. Superusers
-        and service accounts get none. An invite is also the reset link
-        of someone who lost their password; a locked account gets none
-        (409) until it is unlocked. On a cell with its own mail server an
-        address on the cell's domain must be the person's own
-        (`<username>@<domain>`); another mailbox there gets no invite (409).
+        Invites a person to set their password, and a second factor where
+        one is required. With mail set (`PUT /v0/mail`) and an address on
+        file the cell mails a link valid for 7 days. Otherwise the answer
+        holds a one-time password to hand over with the console's address;
+        the first sign-in replaces it. Either signs in as that person until
+        it is used or expires; a new invite replaces it and the person's
+        last password. Superusers and machine accounts get none. An invite
+        is also the reset of someone who lost their password; a locked
+        account gets none (409) until it is unlocked. On a cell with its own
+        mail server an address on the cell's domain must be the person's
+        own (`<username>@<domain>`); another mailbox there gets no invite
+        (409).
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: Invited., content: {application/json: {schema: {$ref: "#/components/schemas/Invite"}}}}
@@ -1044,7 +1050,7 @@ paths:
   /v0/groups:
     get:
       operationId: listGroups
-      description: The groups the cell grants access through. The platform's own group and authentik's built-in groups (names starting with "authentik ") are not shown and cannot be joined or created. A department holds teams; a team may use its department's apps, and the MCP gateway gives it their tools.
+      description: The groups the cell grants access through. The platform's own groups are not shown and cannot be joined or created. A department holds teams; a team may use its department's apps, and the MCP gateway gives it their tools.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -1071,7 +1077,7 @@ paths:
       description: >-
         Makes a group a department, a team of a department, or a plain group. Two levels only: a department has no
         parent, a team has a department, and a department with teams stays a department. The role groups (cell-*)
-        neither nest nor hold groups, and a group that grants authentik superuser rights is not changed (403).
+        neither nest nor hold groups, and a group that grants superuser rights in the identity is not changed (403).
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/GroupStructure"}}}
@@ -2902,6 +2908,7 @@ components:
         active: {type: boolean, description: False while the account is locked.}
         lastLogin: {type: string, format: date-time, description: Left out if the person never signed in.}
         mailRevoking: {type: boolean, description: "Only in the answer to a lock, and only true: see MailLater."}
+        machine: {type: boolean, description: "Only true: an account of a script or an agent, signing in with an app password and no second factor."}
     Ended:
       type: object
       additionalProperties: false
@@ -2992,8 +2999,9 @@ components:
         username: {type: string, pattern: "^[a-z0-9][a-z0-9._-]{1,62}$"}
         name: {type: string}
         email: {type: string}
-        password: {type: string, description: Initial password for web logins.}
+        password: {type: string, description: Initial password for web logins; not for a machine account.}
         groups: {type: array, items: {type: string}}
+        machine: {type: boolean, description: "A machine account for a script: it signs in with an app password (POST /v0/users/{name}/tokens) and no second factor."}
     UserChange:
       type: object
       additionalProperties: false
@@ -3524,11 +3532,12 @@ components:
     Invite:
       type: object
       additionalProperties: false
-      required: [mailed, expires]
+      required: [mailed]
       properties:
         mailed: {type: boolean, description: The link went to the person's address.}
-        link: {type: string, description: "Only if not mailed: hand it to the person, it is a credential."}
-        expires: {type: string, format: date-time}
+        link: {type: string, description: "Only if not mailed: the console's address, where the person signs in."}
+        password: {type: string, description: "Only if not mailed: the one-time password to hand over; it is a credential."}
+        expires: {type: string, format: date-time, description: "Only if mailed: when the link stops working."}
     Mail:
       type: object
       additionalProperties: false
