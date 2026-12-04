@@ -403,9 +403,12 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 				}
 			}
 			if ok {
-				// It runs only on the app as it was judged here.
 				spec.Approval.Decision, spec.Approval.By, spec.Approval.At = "Approved", cellv1.PolicyAutonomy, &metav1.Time{Time: s.now()}
-				pin = append(pin, app)
+				// It runs only on the app as it was judged here; an install
+				// has none.
+				if spec.Action != "install" {
+					pin = append(pin, app)
+				}
 			}
 		}
 	}
@@ -478,19 +481,30 @@ func (s *Server) asksFirst(ctx context.Context, agent *cellv1.Agent, ancestors [
 
 // appliesItself tells whether an agent's change of a kind that applies
 // itself does so for this app and task: an app with backups (a personal
-// one has none, E-189, so only a restart), and a task for someone who
-// could make the change: the operator, or an active admin (E-91), not
-// through their assistant.
+// one has none, E-189, so only a restart), or an install of a catalog app
+// as the catalog has it onto no earlier installation's data (E-237); and a
+// task for someone who could make the change: the operator, or an active
+// admin (E-91), not through their assistant.
 func (s *Server) appliesItself(ctx context.Context, spec cellv1.ChangeRequestSpec, task taskRef, a *cellv1.App) (bool, error) {
-	if err := s.Kube.Get(ctx, client.ObjectKey{Name: spec.App}, a); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	if a.Spec.Owner != "" && spec.Action != "restart" || a.NeedsPerson(spec.Patch) {
-		return false, nil
-	}
-	var pods corev1.PodList
-	if err := s.appList(ctx, &pods, "app-"+a.Name); err != nil || cellv1.RunsLatest(podSpecs(pods.Items)...) {
-		return false, err
+	if spec.Action == "install" {
+		if ok, err := s.fromCatalog(spec.Patch); err != nil || !ok {
+			return false, err
+		}
+		var ns corev1.Namespace
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: "app-" + spec.App}, &ns); !apierrors.IsNotFound(err) {
+			return false, err
+		}
+	} else {
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: spec.App}, a); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if a.Spec.Owner != "" && spec.Action != "restart" || a.NeedsPerson(spec.Patch) {
+			return false, nil
+		}
+		var pods corev1.PodList
+		if err := s.appList(ctx, &pods, "app-"+a.Name); err != nil || cellv1.RunsLatest(podSpecs(pods.Items)...) {
+			return false, err
+		}
 	}
 	if via, err := s.viaAssistant(ctx, task.Name); err != nil || via {
 		return false, err
@@ -504,6 +518,30 @@ func (s *Server) appliesItself(ctx context.Context, spec cellv1.ChangeRequestSpe
 		// could decide.
 		u, err := s.requesterOf(ctx, task.Requester)
 		return err == nil && u != nil && RoleOf(u.Groups) == RoleAdmin && !u.Machine, err
+	}
+	return false, nil
+}
+
+// fromCatalog tells whether an install's spec is a catalog entry's with at
+// most its subdomain chosen: other groups would open it to more people.
+func (s *Server) fromCatalog(patch *apiextensionsv1.JSON) (bool, error) {
+	var spec cellv1.AppSpec
+	if patch == nil || json.Unmarshal(patch.Raw, &spec) != nil {
+		return false, nil
+	}
+	apps, err := s.catalog()
+	if err != nil {
+		return false, err
+	}
+	for _, e := range apps {
+		e.Spec.Access.Subdomain = spec.Access.Subdomain
+		raw, err := json.Marshal(e.Spec)
+		if err != nil {
+			return false, err
+		}
+		if bytes.Equal(raw, patch.Raw) {
+			return true, nil
+		}
 	}
 	return false, nil
 }

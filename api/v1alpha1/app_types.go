@@ -60,6 +60,22 @@ type AppSpec struct {
 	// +kubebuilder:validation:MaxItems=2
 	// +listType=set
 	Architectures []Architecture `json:"architectures,omitempty"`
+	// SafeConfig names the settings an agent may change without a person
+	// (E-237): ones that cannot open the app to more people, run code or
+	// reach outside the cell. A change of the list itself waits for one.
+	SafeConfig SafeConfig `json:"safeConfig,omitempty"`
+}
+
+// SafeConfig names settings of an image app (source.image).
+type SafeConfig struct {
+	// Env names variables of the app's container.
+	// +kubebuilder:validation:MaxItems=64
+	// +listType=set
+	Env []string `json:"env,omitempty"`
+	// Files names paths of its files.
+	// +kubebuilder:validation:MaxItems=32
+	// +listType=set
+	Files []string `json:"files,omitempty"`
 }
 
 // Architecture is a CPU architecture as Kubernetes names it.

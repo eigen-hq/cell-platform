@@ -257,7 +257,11 @@ func sender(send sendFunc) sendFunc {
 
 // mark records on obj what IT was warned of.
 func mark(ctx context.Context, c client.Client, obj client.Object, warned string) error {
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{WarnedAnnotation: warned}}})
+	return annotate(ctx, c, obj, WarnedAnnotation, warned)
+}
+
+func annotate(ctx context.Context, c client.Client, obj client.Object, key, value string) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{key: value}}})
 	if err != nil {
 		return err
 	}

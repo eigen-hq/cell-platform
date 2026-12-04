@@ -6,8 +6,8 @@
 # policy:personal, a person's own change to their personal app, recorded by
 # the API (their call) or the operator (the deploy they started);
 # policy:expiry, the operator removing a personal app nobody used for 14
-# days; policy:autonomy, an agent's update or restart the operator can
-# undo, recorded by the API. The change controller checks each again
+# days; policy:autonomy, an agent's update, restart or install from the
+# catalog the operator can undo, recorded by the API (E-205, E-237). The change controller checks each again
 # before it runs.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -33,7 +33,7 @@ spec:
         ((object.spec.approval.by == 'policy:personal' && (variables.api || variables.operator)) ||
          (object.spec.approval.by == 'policy:expiry' && variables.operator && object.spec.action == 'remove') ||
          (object.spec.approval.by == 'policy:autonomy' && variables.api && object.spec.requester.kind == 'Agent' &&
-          object.spec.action in ['update', 'restart'] && !has(object.spec.replace) && !has(object.spec.manifest)))
+          object.spec.action in ['update', 'restart', 'install'] && !has(object.spec.replace) && !has(object.spec.manifest)))
   validations:
     - expression: "request.operation != 'CREATE' || (!has(object.spec.approval.decision) && object.spec.approval.required) || variables.byPolicy"
       message: "a change is recorded without a decision and always needs approval; an admin decides through the platform API"
