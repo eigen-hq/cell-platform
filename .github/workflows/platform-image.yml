@@ -22,30 +22,45 @@ jobs:
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      # A release tag or a rerun reuses the commit's image: only a retag, no
+      # build, so none of the cache steps below.
+      - name: Look for the commit's image
+        id: image
+        run: |
+          image=$(sed -n 's/^PLATFORM_IMAGE=//p' deploy/versions.env)
+          echo "name=$image" >>"$GITHUB_OUTPUT"
+          if docker buildx imagetools inspect "$image:$GITHUB_SHA" >/dev/null 2>&1; then
+            echo built=true >>"$GITHUB_OUTPUT"
+          fi
       # The Go build cache of the last run, put into the builder's cache mount
       # and taken back out after the build (E-253). A new key every run, so
       # the cache follows main instead of staying at its first save.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.image.outputs.built != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/go-build-cache
           key: go-build-${{ github.sha }}
           restore-keys: go-build-
-      - name: Create the builder
+      - if: steps.image.outputs.built != 'true'
+        name: Create the builder
         run: docker buildx create --name cell-build --driver docker-container >/dev/null
-      - uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3.4.0
+      - if: steps.image.outputs.built != 'true'
+        uses: reproducible-containers/buildkit-cache-dance@5422eac04292c961a382e0f584ea0f03ad9da723 # v3.4.0
         with:
           builder: cell-build
           cache-map: '{"${{ runner.temp }}/go-build-cache": "/root/.cache/go-build"}'
       - name: Build and push
+        env:
+          IMAGE: ${{ steps.image.outputs.name }}
         run: |
-          image=$(sed -n 's/^PLATFORM_IMAGE=//p' deploy/versions.env)
           tags=$GITHUB_SHA
           case $GITHUB_REF in
             refs/heads/main) tags="$tags main" ;;
             refs/tags/v*) tags="$tags $GITHUB_REF_NAME" ;;
           esac
-          if docker buildx imagetools inspect "$image:$GITHUB_SHA" >/dev/null 2>&1; then
-            for t in $tags; do docker buildx imagetools create -t "$image:$t" "$image:$GITHUB_SHA"; done
+          # Checked again: a run of the same commit may have pushed it since.
+          if docker buildx imagetools inspect "$IMAGE:$GITHUB_SHA" >/dev/null 2>&1; then
+            for t in $tags; do docker buildx imagetools create -t "$IMAGE:$t" "$IMAGE:$GITHUB_SHA"; done
           else
             make platform-image PLATFORM_TAGS="$tags"
           fi
