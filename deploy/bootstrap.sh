@@ -81,15 +81,15 @@ if [ "$CELL_TLS" = names ]; then
   cm=$(perl -pe 's{^(\s*)- --max-concurrent-challenges=60\n}{$1- --max-concurrent-challenges=60\n$1- --dns01-recursive-nameservers-only\n$1- --dns01-recursive-nameservers=$ENV{CELL_DNS01_RESOLVERS}\n}' <<<"$cm")
   grep -q -- '^ *- --dns01-recursive-nameservers-only$' <<<"$cm" || die "could not point cert-manager at public resolvers"
 fi
-kubectl apply --server-side -f - <<<"$cm" >/dev/null
+on_server <<<"$cm" | kubectl apply --server-side -f - >/dev/null
 fetch "https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v$CNPG_VERSION/cnpg-$CNPG_VERSION.yaml" "$CNPG_SHA256" |
-  pin_images strict | kubectl apply --server-side -f - >/dev/null
+  pin_images strict | on_server | kubectl apply --server-side -f - >/dev/null
 wait_ready cert-manager cert-manager 5
 wait_ready CloudNativePG cnpg-system 5
 # The databases' backups (barman-cloud plugin).
 progress "database backup plugin"
 # The plugin's sidecar image sits base64-encoded in a Secret and stays tag-pinned (E-76).
-barman=$(fetch "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v$BARMAN_PLUGIN_VERSION/manifest.yaml" "$BARMAN_PLUGIN_SHA256" | pin_images strict)
+barman=$(fetch "https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v$BARMAN_PLUGIN_VERSION/manifest.yaml" "$BARMAN_PLUGIN_SHA256" | pin_images strict | on_server)
 # Each attempt applies the whole manifest again.
 apply_barman() { kubectl apply --server-side -f - <<<"$barman" >/dev/null; }
 retry apply_barman
@@ -103,7 +103,7 @@ case $CELL_STORAGE in
     kubectl apply -k "https://github.com/kubernetes-csi/external-snapshotter/client/config/crd?ref=$EXTERNAL_SNAPSHOTTER_COMMIT" >/dev/null
     # The kustomization sets the controller's image tag itself (v8.6.0 for v8.7.0).
     kubectl kustomize "https://github.com/kubernetes-csi/external-snapshotter/deploy/kubernetes/snapshot-controller?ref=$EXTERNAL_SNAPSHOTTER_COMMIT" |
-      pin_images strict | kubectl -n kube-system apply -f - >/dev/null
+      pin_images strict | on_server | kubectl -n kube-system apply -f - >/dev/null
     apply storage-longhorn.yaml
     wait_ready Longhorn longhorn-system 20
     retry apply storage-longhorn-classes.yaml
@@ -289,7 +289,7 @@ step "App delivery (Flux $FLUX_VERSION)"
 # releases use sources of their own namespace only.
 flux=$(flux install --version="v$FLUX_VERSION" --components=source-controller,helm-controller --export |
   perl -0777 -pe 's{(- --enable-leader-election\n)((?:(?!\n---\n).)*?image: ghcr\.io/fluxcd/helm-controller:)}{$1        - --default-service-account=helm-deployer\n        - --no-cross-namespace-refs=true\n$2}s')
-flux=$(pin_images strict <<<"$flux")
+flux=$(pin_images strict <<<"$flux" | on_server)
 grep -q -- '^ *- --default-service-account=helm-deployer$' <<<"$flux" || die "could not lock helm-controller to the apps' deployers"
 kubectl apply --server-side -f - <<<"$flux" >/dev/null
 wait_ready Flux flux-system 5
@@ -336,6 +336,11 @@ data:
     }$ptr
 EOF
 )
+# Cluster DNS stays with the platform on the first machine (E-240): on a
+# machine that dies, no name in the cell would resolve. k3s ships it, so
+# each run sets this again.
+kubectl -n kube-system patch deployment coredns --type merge \
+  -p '{"spec":{"template":{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":"true"}}}}}' >/dev/null
 case $dns in *unchanged*) ;; *) kubectl -n kube-system rollout restart deployment/coredns >/dev/null ;; esac
 kubectl -n kube-system rollout status deployment/coredns --timeout=2m >/dev/null
 

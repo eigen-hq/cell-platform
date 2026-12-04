@@ -10,13 +10,21 @@ import (
 
 const firstMachine = "node-role.kubernetes.io/control-plane"
 
-// Every platform workload with a volume, and every platform database, runs
-// on the first machine, so its data stays there (E-233).
-func TestPlatformDataOnFirstMachine(t *testing.T) {
+// Load the platform carries anywhere: what it does not need to be used.
+var anywhere = map[string]string{
+	"cell-speech": "speech to text for the ask box, heavy on the CPU",
+	"cell-tts":    "text to speech for the ask box, heavy on the CPU",
+}
+
+// Every platform workload and database runs on the first machine, with its
+// data (E-233), so the platform keeps working when a joined machine dies
+// (E-240).
+func TestPlatformOnFirstMachine(t *testing.T) {
 	files, err := filepath.Glob("base/*.yaml")
 	if err != nil {
 		t.Fatal(err)
 	}
+	seen := map[string]bool{}
 	for _, f := range files {
 		for d := range strings.SplitSeq(read(t, f), "\n---\n") {
 			var o map[string]any
@@ -29,7 +37,8 @@ func TestPlatformDataOnFirstMachine(t *testing.T) {
 			case "Cluster":
 				selector = dig(o, "spec", "affinity", "nodeSelector")
 			case "Deployment", "StatefulSet":
-				if !hasVolume(o) {
+				if _, ok := anywhere[name]; ok {
+					seen[name] = true
 					continue
 				}
 				selector = dig(o, "spec", "template", "spec", "nodeSelector")
@@ -37,23 +46,15 @@ func TestPlatformDataOnFirstMachine(t *testing.T) {
 				continue
 			}
 			if s, _ := selector.(map[string]any); s[firstMachine] != "true" {
-				t.Errorf("%s: %s %s keeps data but is not pinned to %s", f, o["kind"], name, firstMachine)
+				t.Errorf("%s: %s %s is not pinned to %s", f, o["kind"], name, firstMachine)
 			}
 		}
 	}
-}
-
-func hasVolume(o map[string]any) bool {
-	if c, _ := dig(o, "spec", "volumeClaimTemplates").([]any); len(c) > 0 {
-		return true
-	}
-	vs, _ := dig(o, "spec", "template", "spec", "volumes").([]any)
-	for _, v := range vs {
-		if m, _ := v.(map[string]any); m["persistentVolumeClaim"] != nil {
-			return true
+	for name := range anywhere {
+		if !seen[name] {
+			t.Errorf("anywhere names %s, which no manifest has", name)
 		}
 	}
-	return false
 }
 
 func dig(o any, path ...string) any {

@@ -529,6 +529,9 @@ spec:
         # A new theme restarts Keycloak, which caches it.
         checksum/theme: "${IDENTITY_THEME_SUM}"
     spec:
+      # On the first machine with the platform (E-240).
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
       enableServiceLinks: false
       automountServiceAccountToken: false
       securityContext:

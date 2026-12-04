@@ -37,6 +37,24 @@ pin_images() {
     print $out;
   ' "${CELL_IMAGES_LOCK:-$BASE_DIR/../images.lock}" "$1"
 }
+# on_server pins every Deployment of a manifest to the first machine, with
+# the platform (E-240).
+on_server() {
+  local d
+  d=$(mktemp -d)
+  cat >"$d/all.yaml"
+  cat >"$d/kustomization.yaml" <<'EOF'
+resources: [all.yaml]
+patches:
+  - target: {kind: Deployment}
+    patch: |
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata: {name: any}
+      spec: {template: {spec: {nodeSelector: {node-role.kubernetes.io/control-plane: "true"}}}}
+EOF
+  kubectl kustomize "$d" && rm -rf "$d"
+}
 apply() { render "$1" | kubectl apply -f - >/dev/null; }
 
 # retry covers webhooks and CRDs that need a moment after install.

@@ -194,6 +194,9 @@ func database(app *cellv1.App, archive string) *unstructured.Unstructured {
 	spec := map[string]any{
 		"instances": int64(1),
 		"storage":   map[string]any{"size": size},
+		"affinity": map[string]any{"nodeAffinity": map[string]any{"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+			"weight": int64(100), "preference": map[string]any{"matchExpressions": []any{map[string]any{"key": serverLabel, "operator": "DoesNotExist"}}},
+		}}}}, // as elsewhere()
 		"bootstrap": map[string]any{"initdb": map[string]any{
 			"database": dbName(app), "owner": dbName(app),
 			"secret": map[string]any{"name": dbCredentials},
@@ -366,7 +369,7 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credent
 	// No service links: Kubernetes would set <SERVICE>_PORT=tcp://... for
 	// the app's own Service, which apps read as their own settings (Memos
 	// takes MEMOS_PORT as its port).
-	pod := corev1.PodSpec{Containers: containers, Volumes: volumes, EnableServiceLinks: ptr(false), NodeSelector: archSelector(app)}
+	pod := corev1.PodSpec{Containers: containers, Volumes: volumes, EnableServiceLinks: ptr(false), NodeSelector: archSelector(app), Affinity: elsewhere()}
 	// The services of a Compose file call each other by name; in one pod
 	// they are all at localhost, the app itself also as "app".
 	if len(src.Containers) > 0 {
@@ -507,7 +510,7 @@ func cacheWorkload(app *cellv1.App) []client.Object {
 				Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{Labels: pods},
-					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), Containers: []corev1.Container{{
+					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), Affinity: elsewhere(), Containers: []corev1.Container{{
 						Name:  "valkey",
 						Image: CacheImage,
 						// Memory only: no snapshots, no append log. A quarter of
@@ -531,6 +534,24 @@ func cacheWorkload(app *cellv1.App) []client.Object {
 			Spec:       corev1.ServiceSpec{Selector: pods, Ports: []corev1.ServicePort{{Name: "valkey", Port: cachePort, TargetPort: port}}},
 		},
 	}
+}
+
+// serverLabel marks the cell's first machine, where the platform runs
+// (E-61, E-240).
+const serverLabel = "node-role.kubernetes.io/control-plane"
+
+// elsewhere has an app's pods prefer joined machines, which carry the load,
+// so the first machine keeps its room for the platform (E-240). A cell of
+// one machine runs them there.
+func elsewhere() *corev1.Affinity {
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.PreferredSchedulingTerm{{
+			Weight: 100,
+			Preference: corev1.NodeSelectorTerm{MatchExpressions: []corev1.NodeSelectorRequirement{
+				{Key: serverLabel, Operator: corev1.NodeSelectorOpDoesNotExist},
+			}},
+		}},
+	}}
 }
 
 // archSelector keeps the app's pods on machines its images run on.
@@ -585,6 +606,13 @@ func helmWorkload(app *cellv1.App, src cellv1.HelmSource, credentials string) ([
 				"patch":  fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    spec:\n      nodeSelector:\n        %s: %s\n", api, kind, k, v),
 			})
 		}
+	}
+	// Its pods prefer joined machines, as an image app's do (E-240).
+	for _, kind := range []string{"Deployment", "StatefulSet"} {
+		patches = append(patches, map[string]any{
+			"target": map[string]any{"kind": kind},
+			"patch":  fmt.Sprintf("apiVersion: apps/v1\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    spec:\n      affinity:\n        nodeAffinity:\n          preferredDuringSchedulingIgnoredDuringExecution:\n            - weight: 100\n              preference:\n                matchExpressions:\n                  - {key: %s, operator: DoesNotExist}\n", kind, serverLabel),
+		})
 	}
 	// Its pods restart when people enter a credential anew, as an image
 	// app's do.
@@ -784,7 +812,8 @@ func loginProxyObjects(app *cellv1.App, host, authHost string) []client.Object {
 				Selector: &metav1.LabelSelector{MatchLabels: pods},
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{Labels: pods},
-					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), AutomountServiceAccountToken: ptr(false), Containers: []corev1.Container{{
+					// The login stays with the platform (E-240).
+					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), AutomountServiceAccountToken: ptr(false), NodeSelector: map[string]string{serverLabel: "true"}, Containers: []corev1.Container{{
 						Name: "proxy", Image: LoginProxyImage, Args: args,
 						Env:            []corev1.EnvVar{secret("OAUTH2_PROXY_CLIENT_SECRET", "client-secret"), secret("OAUTH2_PROXY_COOKIE_SECRET", "cookie-secret")},
 						Ports:          []corev1.ContainerPort{{Name: "http", ContainerPort: loginPort}},

@@ -252,6 +252,9 @@ spec:
       labels:
         app.kubernetes.io/name: cell-mesh-router
     spec:
+      # On the first machine with the platform (E-240).
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
       serviceAccountName: mesh-router
       initContainers:
         - name: certs

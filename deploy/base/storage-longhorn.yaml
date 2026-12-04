@@ -1,6 +1,8 @@
 # VM cells: Longhorn as default StorageClass with CSI snapshots.
 # One replica per volume (E-14), kept on the machine whose pod uses it
 # (E-233): the platform's own data sits with its pods on the first machine.
+# Its controllers stay there too (E-240); manager, instance managers and CSI
+# plugin run on every machine with volumes.
 apiVersion: helm.cattle.io/v1
 kind: HelmChart
 metadata:
@@ -21,6 +23,12 @@ spec:
       defaultReplicaCount: 1
     longhornUI:
       replicas: 1
+      nodeSelector: {node-role.kubernetes.io/control-plane: "true"}
+    longhornDriver:
+      nodeSelector: {node-role.kubernetes.io/control-plane: "true"}
+    longhornGlobalManager:
+      replicas: 1
+      nodeSelector: {node-role.kubernetes.io/control-plane: "true"}
     csi:
       attacherReplicaCount: 1
       provisionerReplicaCount: 1
