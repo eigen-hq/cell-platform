@@ -143,10 +143,12 @@ var carriesOut = map[string]bool{
 	"POST /v0/mcp-servers/{name}/tools/{tool}": true, "POST /v0/remote-agents/{name}/messages": true,
 }
 
-// privateEntry is an entry neither everyone nor the admins read: an agent
-// reads it only for the person its task works for (E-236).
+// privateEntry is an entry neither everyone nor the admins read, or one
+// its app checks per person (E-241): an agent reads it only for the person
+// its task works for (E-236).
 func privateEntry(e store.ContextEntry) bool {
-	return !slices.Contains(e.Readers, store.ReadersAll) && !slices.Contains(e.Readers, store.Group(GroupAdmins))
+	return slices.Contains(e.Readers, store.ReadersCheck) ||
+		!slices.Contains(e.Readers, store.ReadersAll) && !slices.Contains(e.Readers, store.Group(GroupAdmins))
 }
 
 // readPrivate marks the caller's task when what it read holds a private

@@ -312,6 +312,27 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+    get:
+      operationId: listAppDocuments
+      security: []
+      description: >-
+        The ids of the documents the app wrote to the context index (E-241),
+        so it can delete those it no longer holds; same key as
+        putAppDocuments.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The app's document ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ids]
+                properties:
+                  ids: {type: array, items: {type: string}}
+        "401": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/apps/{name}/access:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -3906,7 +3927,7 @@ components:
         app: {type: string, description: "The app it is about; absent for the whole cell."}
         owner: {type: string, description: "The person who shared it, who alone changes it."}
         mine: {type: boolean, description: "Whether the caller's account shared it and so may change it; a later account of the same name does not."}
-        readers: {type: array, items: {type: string}, description: "Who reads it besides the owner: * for everyone, group:<name> for a group's members and the members of its teams, user:<account id> for one person's account, which a later account of the same name is not."}
+        readers: {type: array, items: {type: string}, description: "Who reads it besides the owner: * for everyone, group:<name> for a group's members and the members of its teams, user:<account id> for one person's account, which a later account of the same name is not; check when its app answers per person (E-241)."}
         names: {type: object, additionalProperties: {type: string}, description: "The usernames of the persons among the readers, by reader."}
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
@@ -3935,6 +3956,7 @@ components:
               author: {type: string, description: "The username of the person who wrote it."}
               readers: {type: array, maxItems: 50, items: {type: string}, description: "Who reads it besides its author: *, group:<name>, user:<username>."}
               refs: {type: array, maxItems: 50, items: {type: string, minLength: 1, maxLength: 200}, description: "The ids of the app's other documents it names."}
+              check: {type: boolean, description: "For an app that cannot say who reads it: the app's contextCheck answers at each read whether the person may (E-241); readers are then ignored and the app's access groups bound who is asked."}
         deleted: {type: array, maxItems: 1000, items: {type: string, minLength: 1, maxLength: 200}, description: "The ids of documents deleted in the app."}
     ContextEntryRequest:
       type: object

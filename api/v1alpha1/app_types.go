@@ -32,6 +32,7 @@ type App struct {
 // +kubebuilder:validation:XValidation:rule="has(self.owner) == has(oldSelf.owner) && (!has(self.owner) || self.owner == oldSelf.owner)",message="owner is set once, at install, and never changes"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups, model access or writing to the context index"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
+// +kubebuilder:validation:XValidation:rule="!has(self.contextCheck) || (has(self.needs) && has(self.needs.context) && self.needs.context && self.access.auth.mode != 'none')",message="contextCheck needs needs.context and a login with the cell's accounts (auth oidc or proxy)"
 type AppSpec struct {
 	// Owner makes the app personal (E-189): the identity username of the one
 	// person who may reach it. Set at install, never changed.
@@ -55,6 +56,10 @@ type AppSpec struct {
 	// MCP is the app's MCP endpoint, if it has one. The cell's gateway
 	// offers its tools to the accounts that may use the app.
 	MCP *MCP `json:"mcp,omitempty"`
+	// ContextCheck is where the app answers which of its documents marked
+	// check a person may read (E-241), for an app that cannot say who reads
+	// them when it writes them to the context index.
+	ContextCheck *ContextCheck `json:"contextCheck,omitempty"`
 	// Architectures are the CPU architectures the app's images run on; its
 	// pods run only on machines of one of them. Empty: every architecture.
 	// +kubebuilder:validation:MaxItems=2
@@ -88,6 +93,21 @@ type MCP struct {
 	// Path of the endpoint, e.g. /mcp.
 	// +kubebuilder:validation:Pattern=`^/[A-Za-z0-9._~/-]*$`
 	Path string `json:"path"`
+}
+
+// ContextCheck names an endpoint of the app's service. The API posts
+// {"user": "<username>", "ids": [...]} with the app's context key as
+// Authorization: Bearer and reads {"ids": [...]}, those the person may
+// read. A connector container next to the app can answer on a port of its
+// own.
+type ContextCheck struct {
+	// +kubebuilder:validation:Pattern=`^/[A-Za-z0-9._~/-]*$`
+	Path string `json:"path"`
+	// Port of the service; default: access.port. An image app's service
+	// gets it.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	Port int32 `json:"port,omitempty"`
 }
 
 // BackupPolicy says how often the platform backs the app up outside the

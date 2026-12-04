@@ -395,10 +395,12 @@ func TestRolledOut(t *testing.T) {
 // the service keeps the ports the published routes reach (E-228).
 func TestServicePortsKeepRouted(t *testing.T) {
 	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "x"}, Spec: cellv1.AppSpec{Access: cellv1.Access{Port: 9000,
-		Hosts: []cellv1.Host{{Name: "a", Subdomain: "a", Port: 8080}, {Name: "b", Subdomain: "b", Port: 7000, Service: "other"}}}}}
+		Hosts: []cellv1.Host{{Name: "a", Subdomain: "a", Port: 8080}, {Name: "b", Subdomain: "b", Port: 7000, Service: "other"}}},
+		ContextCheck: &cellv1.ContextCheck{Path: "/check", Port: 8090}}}
 	got := fmt.Sprint(servicePorts(app, []int32{8080, 9000, 8080, 5000}))
 	want := fmt.Sprint([]corev1.ServicePort{
 		{Name: "http", Port: 9000, TargetPort: intstr.FromInt32(9000)},
+		{Name: "port-8090", Port: 8090, TargetPort: intstr.FromInt32(8090)},
 		{Name: "port-8080", Port: 8080, TargetPort: intstr.FromInt32(8080)},
 		{Name: "port-5000", Port: 5000, TargetPort: intstr.FromInt32(5000)},
 	})

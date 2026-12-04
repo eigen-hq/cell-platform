@@ -63,7 +63,7 @@
   // An app's entries (E-239) change only in the app; its author or the app.
   const who = (e: Entry) => (mine(e) ? "You" : e.owner.startsWith("app:") ? title(e.owner.slice(4)) : e.owner);
   const from = (e: Entry) => `${(e.kind ?? "document").replace(/^./, (c) => c.toUpperCase())} from ${title(e.app ?? "")}`;
-  const reader = (r: string, names?: Record<string, string>) => (r === "*" ? "Everyone" : (names?.[r] ?? r.replace(/^(group|user):/, "")));
+  const reader = (r: string, names?: Record<string, string>) => (r === "*" ? "Everyone" : r === "check" ? "As the app allows" : (names?.[r] ?? r.replace(/^(group|user):/, "")));
 
   // One request at a time; the list is read again after it.
   let busy = $state(false);

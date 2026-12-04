@@ -730,6 +730,27 @@ func TestSecretKeyNamesMustDiffer(t *testing.T) {
 	}
 }
 
+// An app checks who reads its documents only for the cell's accounts
+// (E-241).
+func TestContextCheckNeedsLogin(t *testing.T) {
+	app := func(mode string, context bool) *cellv1.App {
+		return &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "check-" + mode}, Spec: cellv1.AppSpec{
+			Version: "1", Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "x"}},
+			Access: cellv1.Access{Subdomain: "check-" + mode, Port: 80, Auth: cellv1.Auth{Mode: mode}},
+			Needs:  cellv1.Needs{Context: context}, ContextCheck: &cellv1.ContextCheck{Path: "/check", Port: 8090},
+		}}
+	}
+	ctx := context.Background()
+	if err := k8s.Create(ctx, app("oidc", true), client.DryRunAll); err != nil {
+		t.Errorf("API refused a check with a login: %v", err)
+	}
+	for _, a := range []*cellv1.App{app("none", true), app("proxy", false)} {
+		if err := k8s.Create(ctx, a, client.DryRunAll); !apierrors.IsInvalid(err) {
+			t.Errorf("API accepted %s: %v", a.Name, err)
+		}
+	}
+}
+
 // An app without own login sits behind its own login proxy (oauth2-proxy).
 func TestProxyApp(t *testing.T) {
 	ctx := context.Background()

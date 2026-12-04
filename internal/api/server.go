@@ -202,6 +202,9 @@ type Server struct {
 	// AppTools is the MCP gateway's listener for the API (E-143); empty
 	// means the one in the cell.
 	AppTools string
+	// Apps, if set, is where the API reaches every app's service instead of
+	// http://<service>.app-<name>.svc.cluster.local:<port> (tests).
+	Apps string
 	// Speech is the speech model's address (E-162); empty means the one in
 	// the cell.
 	Speech string
@@ -380,6 +383,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/context", RoleNone, s.searchContext},
 		// An own app writes with its key, not as a caller (E-239).
 		{"POST", "/v0/apps/{name}/documents", "", s.putAppDocuments},
+		{"GET", "/v0/apps/{name}/documents", "", s.listAppDocuments},
 		{"POST", "/v0/context", RoleNone, s.createContextEntry},
 		{"GET", "/v0/context/{id}", RoleNone, s.getContextEntry},
 		{"PUT", "/v0/context/{id}", RoleNone, s.updateContextEntry},
