@@ -489,6 +489,9 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 						c = narrow
 					}
 				}
+				if err == nil && task.Private && carriesOut[rt.method+" "+rt.path] {
+					err = errorf(http.StatusForbidden, "task %s read what only %s reads: it writes no note, calls no outside tool and messages no remote agent", task.Name, task.Requester.Name)
+				}
 				if err != nil {
 					s.refuse(rt, w, r, c, err)
 					return
@@ -498,6 +501,17 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 		run := rt
 		if sp, ok := proposable[rt.method+" "+rt.path]; ok && sp.check != nil && c != nil && c.Role == RoleAgent {
 			run.handle = s.propose(sp)
+		}
+		if c != nil && c.Role == RoleAgent && carriesOut[rt.method+" "+rt.path] {
+			// A call it made in parallel may have marked the task since
+			// (E-236): checked again right before this one runs.
+			h := run.handle
+			run.handle = func(w http.ResponseWriter, r *http.Request, c *Caller) error {
+				if err := s.stillOpen(r.Context()); err != nil {
+					return err
+				}
+				return h(w, r, c)
+			}
 		}
 		if rt.method != http.MethodGet && s.Actions != nil && !unrecorded[rt.method+" "+rt.path] {
 			s.act(run, w, r, c)

@@ -505,9 +505,12 @@ type Approval struct {
 	// +kubebuilder:default=true
 	Required bool `json:"required,omitempty"`
 	// +kubebuilder:validation:Enum=Approved;Rejected
-	Decision string       `json:"decision,omitempty"`
-	By       string       `json:"by,omitempty"`
-	At       *metav1.Time `json:"at,omitempty"`
+	Decision string `json:"decision,omitempty"`
+	By       string `json:"by,omitempty"`
+	// ByID is the decider's account id: a private task hears only its
+	// requester's reason (E-236).
+	ByID string       `json:"byID,omitempty"`
+	At   *metav1.Time `json:"at,omitempty"`
 	// Reason is why the decider rejected the change, if they said: the
 	// task that proposed it hears it as their reply (E-178).
 	// +kubebuilder:validation:MaxLength=1000

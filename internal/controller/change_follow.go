@@ -95,7 +95,8 @@ func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRe
 	if action == "" {
 		action = actionUpdate
 	}
-	text := fmt.Sprintf("Rejected your change %s (%s of %s).", cr.Name, action, cr.Spec.App)
+	plain := fmt.Sprintf("Rejected your change %s (%s of %s).", cr.Name, action, cr.Spec.App)
+	text := plain
 	// Only admins may reply to tasks: a manager (a decider with a scope,
 	// E-119) wakes the task, but their reason stays on the change.
 	if reason := cr.Spec.Approval.Reason; reason != "" && cr.Spec.Approval.Scope == nil {
@@ -109,6 +110,12 @@ func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRe
 	err := r.Get(ctx, client.ObjectKey{Name: cr.Spec.Task}, &t)
 	if client.IgnoreNotFound(err) != nil {
 		return ctrl.Result{}, err
+	}
+	// Nor does a private task hear anyone's words but its requester's
+	// (E-236): the reason stays on the change.
+	own := cr.Spec.Approval.ByID != "" && cr.Spec.Approval.ByID == t.Spec.Requester.ID
+	if err == nil && t.IsPrivate() && !own {
+		text = plain
 	}
 	why := ""
 	switch rep := t.Status.Reply; {
@@ -131,6 +138,12 @@ func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRe
 			t.Status.EndRun()
 			t.Status.Phase, t.Status.FinishedAt = cellv1.RunPending, nil
 			t.Status.Reply = &cellv1.TaskReply{By: cr.Spec.Approval.By, At: metav1.NewTime(r.now()), Text: text}
+			switch {
+			case own: // the requester's own words: a later mark keeps them
+				t.Status.Reply.ByID = t.Spec.Requester.ID
+			case text == plain: // the platform's news, no one's words
+				t.Status.Reply.Via = cellv1.ViaPlatform
+			}
 			if err := r.Status().Update(ctx, &t); err != nil {
 				return ctrl.Result{}, err
 			}

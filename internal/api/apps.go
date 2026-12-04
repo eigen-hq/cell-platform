@@ -2,9 +2,11 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -420,6 +422,20 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 			spec.Approval.Decision, spec.Approval.By, spec.Approval.At = "Approved", cellv1.PolicyPersonal, &metav1.Time{Time: s.now()}
 		}
 	}
+	if c.Role == RoleAgent {
+		// Other tasks read the change log: a private task's evidence stays
+		// in the task (E-236). Read last: a parallel call may have marked it.
+		task := taskOf(ctx)
+		if t, err := s.task(ctx, task.Name); err != nil {
+			return err
+		} else if t.IsPrivate() {
+			warn := ""
+			if strings.HasSuffix(spec.Reason, reusesData+spec.App) {
+				warn = reusesData + spec.App
+			}
+			spec.Reason = fmt.Sprintf("%s of %s by task %s, which read what only %s reads: its reasons stay in the task%s", cmp.Or(spec.Action, "update"), spec.App, task.Name, task.Requester.Name, warn)
+		}
+	}
 	if spec.Risk == "" {
 		spec.Risk = "medium"
 	}
@@ -529,6 +545,10 @@ type installRequest struct {
 	// Checks the app must pass once installed (E-108).
 	Checks []cellv1.Check `json:"checks"`
 }
+
+// reusesData warns an install's approvers, followed by the app's name, that
+// data an earlier installation of the name left behind goes to the new app.
+const reusesData = "; reuses the data (volumes, database, secrets) an earlier installation left in namespace app-"
 
 func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	// A deploy's packer hands its manifest to the deploy, which installs it
@@ -661,7 +681,7 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	switch err := s.Kube.Get(r.Context(), client.ObjectKey{Name: "app-" + name}, &ns); {
 	case err == nil:
 		risk = "high"
-		req.Reason += "; reuses the data (volumes, database, secrets) an earlier installation left in namespace app-" + name
+		req.Reason += reusesData + name
 	case !apierrors.IsNotFound(err):
 		return err
 	}
@@ -1292,7 +1312,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 		case cr.Status.Phase == cellv1.RunFailed || cr.Status.Phase == cellv1.RunSucceeded:
 			return errorf(http.StatusConflict, "change %s already ended: %s", cr.Name, cr.Status.Message)
 		}
-		cr.Spec.Approval.Decision, cr.Spec.Approval.By, cr.Spec.Approval.At = decision, c.Username, &metav1.Time{Time: s.now()}
+		cr.Spec.Approval.Decision, cr.Spec.Approval.By, cr.Spec.Approval.ByID, cr.Spec.Approval.At = decision, c.Username, c.ID, &metav1.Time{Time: s.now()}
 		cr.Spec.Approval.Reason = reason
 		// The operator checks the app against the manager's scope again when
 		// the change starts; set for every decider, so none is planted.

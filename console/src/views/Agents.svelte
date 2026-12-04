@@ -430,7 +430,7 @@
   let current = $derived(fresh ? null : latest);
   let earlier = $derived(fresh ? thread : thread.slice(0, -1));
   // The answers the agent offered to its question: one click each.
-  let choices = $derived(t && asking(t) && current?.outcome?.kind === "ask" ? current.outcome.options : []);
+  let choices = $derived(t && asking(t) && !t.replyClosed && current?.outcome?.kind === "ask" ? current.outcome.options : []);
   let choosing = $state("");
   let chooseFailed = $state("");
   async function choose(task: string, text: string) {
@@ -558,7 +558,7 @@
             </div>
             {#if chooseFailed}<p class="fail" role="alert">{chooseFailed}</p>{/if}
           {/if}
-          {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}{#if !running(t)} <button type="button" class="ref" onclick={() => about(`You understood: "${ans?.understood}". I mean: `)}>Correct me</button>{/if}</p>{/if}
+          {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}{#if !running(t) && !t.replyClosed} <button type="button" class="ref" onclick={() => about(`You understood: "${ans?.understood}". I mean: `)}>Correct me</button>{/if}</p>{/if}
           {#if ans?.receipt}
             <p class="understood receipt">
               <span>How change {ans.receipt.change} went</span>
@@ -578,7 +578,7 @@
                 <li class={f.status}>
                   <Tag tone={f.status === "confirmed" ? "agent" : "neutral"}>{findingState[f.status]}</Tag>
                   <span class="claim">{f.claim}</span>
-                  {#if !running(t)}<button type="button" class="ref" onclick={() => about(`About "${f.claim}": `)}>Ask about this</button>{/if}
+                  {#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About "${f.claim}": `)}>Ask about this</button>{/if}
                   <span class="refs">
                     {#each f.steps ?? [] as n, j (j)}
                       <button type="button" class="ref mono" title={t.steps[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
@@ -633,7 +633,7 @@
                     </dl>
                   {/if}
                   {#if o.change}<div class="oc">{@render changeRow(o.change)}</div>
-                  {:else if !running(t)}
+                  {:else if !running(t) && !t.replyClosed}
                     {@const go = `Go with option ${i + 1}: ${o.title}`}
                     <div class="go-on">
                       <Button kind={o.recommended ? "primary" : "outline"} disabled={!!choosing} onclick={() => t && choose(t.name, go)}>{choosing === go ? "Sending" : "Go with this"}</Button>
@@ -649,6 +649,7 @@
             {@const p = t.proposal}
             {@const busy = deciding.has(proposalKey(t.name, p))}
             {@const call = p.operation === "callMCPTool"}
+            {@const kept = call && t.private}
             <section class="proposal" aria-label={call ? "Proposed call" : "Proposed setting"}>
               <div class="pt">
                 <Icon name={call ? "external" : "key"} size={16} />
@@ -660,7 +661,7 @@
                   <div><dt>{k}</dt><dd class="mono">{valueText(k, v)}</dd></div>
                 {/each}
               </dl>
-              {#if p.credentials.length}
+              {#if p.credentials.length && !t.replyClosed && !kept}
                 <div class="pc">
                   {#each p.credentials as f (f)}
                     <label class="field">
@@ -682,9 +683,12 @@
                 {#if p.outcome}<dl class="pv"><div><dt>outcome</dt><dd class="mono">{p.outcome}</dd></div></dl>{/if}
               {:else if call}<p class="hint">The call goes once, with the cell's token for the server. It may change things outside the cell, which the cell cannot undo.</p>{/if}
               {#if decideFailed?.key === proposalKey(t.name, p)}<p class="fail" role="alert">{decideFailed.text}</p>{/if}
-              {#if !p.sent}
+              {#if t.replyClosed}
+                <p class="hint">Only {t.requester.name} decides this: the task read what only they read.</p>
+              {:else if !p.sent}
+                {#if kept}<p class="hint">The task read what only {t.requester.name} reads: this call does not go out. Reject it to tell the agent.</p>{/if}
                 <div class="pa">
-                  <Button disabled={busy || running(t)} onclick={() => t && decide(t.name, p, true)}>{busy ? "Applying" : "Approve and apply"}</Button>
+                  {#if !kept}<Button disabled={busy || running(t)} onclick={() => t && decide(t.name, p, true)}>{busy ? "Applying" : "Approve and apply"}</Button>{/if}
                   <Button kind="plain" disabled={busy || running(t)} onclick={() => t && decide(t.name, p, false)}>Reject</Button>
                   {#if running(t)}<span class="hint">Decide once the agent has answered.</span>{/if}
                 </div>
@@ -705,9 +709,13 @@
             </ol>
           {/if}
           <!-- keyed by the task: a draft for one task must not reach another. While the agent works, a message waits for its next step (E-218). -->
-          {#key t.name}
-            <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: t.phase === "WaitingForInput", working: running(t) }} big={false} onsent={reloadTask} /></div>
-          {/key}
+          {#if t.replyClosed}
+            <p class="reply">Only {t.requester.name} replies to this task: it read what only they read.</p>
+          {:else}
+            {#key t.name}
+              <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: t.phase === "WaitingForInput", working: running(t) }} big={false} onsent={reloadTask} /></div>
+            {/key}
+          {/if}
 
           {#if names.length}
             <h3>{ans?.options?.length ? "Other changes it proposed" : "Changes it proposed"} <span>{names.length}</span></h3>
@@ -732,7 +740,7 @@
             {#if t.steps.length}
               <ol>
                 {#each t.steps as st, i (i)}
-                  <li id="step-{i + 1}" class:hit={jump?.task === t.name && jump.step === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code>{#if !running(t)}<button type="button" class="ref" onclick={() => about(`About step ${i + 1}, ${st.call}: `)}>Ask</button>{/if}</li>
+                  <li id="step-{i + 1}" class:hit={jump?.task === t.name && jump.step === i + 1}><span class="sn mono">{i + 1}</span><time class="mono" datetime={st.at}>{stamp(st.at)}</time><code class="mono">{st.call}</code>{#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About step ${i + 1}, ${st.call}: `)}>Ask</button>{/if}</li>
                 {/each}
               </ol>
             {:else}
