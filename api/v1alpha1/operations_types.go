@@ -448,7 +448,9 @@ func configSafe(s, next AppSpec) bool {
 	if next.Source.Image != nil {
 		to = *next.Source.Image
 	}
-	plain := func(v string) bool { return !strings.Contains(v, "{{") }
+	// No template of ours and no $(VAR) of Kubernetes: either would put
+	// another value, a secret too, where the agent reads it back in logs.
+	plain := func(v string) bool { return !strings.Contains(v, "{{") && !strings.Contains(v, "$(") }
 	was := map[string]corev1.EnvVar{}
 	for _, e := range from.Env {
 		was[e.Name] = e
