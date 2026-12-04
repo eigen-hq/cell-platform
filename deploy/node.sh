@@ -83,6 +83,17 @@ fi
 if [ "$CELL_STORAGE" = longhorn ]; then
   # Longhorn needs iSCSI; multipathd must not grab its block devices.
   systemctl enable --now iscsid >/dev/null 2>&1
+  # A session whose instance manager died tries to reconnect forever by
+  # default, and nothing can log it out meanwhile: its volume never attaches
+  # on this machine again. iscsid gives up after about five minutes (E-242);
+  # it reads the limit of running sessions when it starts, and its restart
+  # keeps them.
+  if ! grep -qx 'node.session.reopen_max = 150' /etc/iscsi/iscsid.conf; then
+    sed -i '/^node\.session\.reopen_max/d' /etc/iscsi/iscsid.conf
+    echo 'node.session.reopen_max = 150' >>/etc/iscsi/iscsid.conf
+    ! iscsiadm -m node >/dev/null 2>&1 || iscsiadm -m node -o update -n node.session.reopen_max -v 150
+    systemctl restart iscsid
+  fi
   echo iscsi_tcp >/etc/modules-load.d/cell-longhorn.conf
   modprobe iscsi_tcp
   if systemctl is-active -q multipathd && ! grep -q 'cell: longhorn' /etc/multipath.conf 2>/dev/null; then
