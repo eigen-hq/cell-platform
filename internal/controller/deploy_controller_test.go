@@ -358,6 +358,8 @@ func TestByPolicy(t *testing.T) {
 		}
 		return cr
 	}
+	safeEnv := app("", "")
+	safeEnv.Spec.SafeConfig.Env = []string{"A"}
 	byPerson := auto(actionRestart, "")
 	byPerson.Spec.Requester.Kind = "Human"
 	ofDeploy := auto("update", `{"version":"2"}`)
@@ -385,7 +387,9 @@ func TestByPolicy(t *testing.T) {
 		{"an agent's new version", auto("update", `{"version":"2","source":{"image":{"tag":"2"}}}`), false, app("", ""), ""},
 		{"an agent's resources", auto("update", `{"source":{"image":{"resources":{"limits":{"memory":"1Gi"}}}}}`), false, app("", ""), ""},
 		{"an agent's values", auto("update", `{"source":{"helm":{"values":{"replicas":2}}}}`), false, app("", ""), "does not apply itself"},
-		{"an agent's env", auto("update", `{"source":{"image":{"env":[{"name":"A","value":"1"}]}}}`), false, app("", ""), "does not apply itself"},
+		{"an agent's env", auto("update", `{"source":{"image":{"env":[{"name":"A","value":"1"}]}}}`), false, app("", ""), "a setting it does not name safe"},
+		{"an agent's safe env", auto("update", `{"source":{"image":{"env":[{"name":"A","value":"1"}]}}}`), false, safeEnv, ""},
+		{"an agent's catalog install", auto(actionInstall, `{"title":"Notes"}`), true, nil, ""},
 		{"an agent's health check", auto("update", `{"health":{"path":"/login"}}`), false, app("", ""), "does not apply itself"},
 		{"an agent's update with checks", func() *cellv1.ChangeRequest {
 			cr := auto("update", `{"version":"2"}`)

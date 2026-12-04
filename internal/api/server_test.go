@@ -842,12 +842,41 @@ func TestAgentChangesApplyThemselves(t *testing.T) {
 		{"new version", map[string]any{"version": "1.1", "source": map[string]any{"image": map[string]any{"tag": "1.1"}}}, cellv1.PolicyAutonomy},
 		{"resources", map[string]any{"source": map[string]any{"image": map[string]any{"resources": map[string]any{"limits": map[string]any{"memory": "1Gi"}}}}}, cellv1.PolicyAutonomy},
 		{"env", map[string]any{"source": map[string]any{"image": map[string]any{"env": []any{map[string]any{"name": "A", "value": "1"}}}}}, ""},
-		{"files", map[string]any{"source": map[string]any{"image": map[string]any{"files": []any{}}}}, ""},
+		{"files", map[string]any{"source": map[string]any{"image": map[string]any{"files": []any{map[string]any{"path": "/x", "content": "y"}}}}}, ""},
 		{"chart values", map[string]any{"source": map[string]any{"helm": map[string]any{"values": map[string]any{"a": 1}}}}, ""},
 		{"new image", map[string]any{"source": map[string]any{"image": map[string]any{"repository": "evil/notes"}}}, ""},
 		{"latest", map[string]any{"version": "latest", "source": map[string]any{"image": map[string]any{"tag": "latest"}}}, ""},
 		{"access", map[string]any{"access": map[string]any{"groups": []string{"finance"}}}, ""},
 		{"backups", map[string]any{"backup": map[string]any{"schedule": "0 1 * * *"}}, ""},
+	} {
+		if by := update(c.patch); by != c.by {
+			t.Errorf("%s: %q", c.name, by)
+		}
+	}
+	// Settings the app names safe apply themselves as plain values (E-237).
+	var safe cellv1.App
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "notes"}, &safe); err != nil {
+		t.Fatal(err)
+	}
+	safe.Spec.SafeConfig = cellv1.SafeConfig{Env: []string{"LOG_LEVEL"}, Files: []string{"/etc/notes.conf"}}
+	if err := h.kube.Update(ctx, &safe); err != nil {
+		t.Fatal(err)
+	}
+	image := func(key string, v any) map[string]any {
+		return map[string]any{"source": map[string]any{"image": map[string]any{key: []any{v}}}}
+	}
+	for _, c := range []struct {
+		name  string
+		patch map[string]any
+		by    string
+	}{
+		{"safe env", image("env", map[string]any{"name": "LOG_LEVEL", "value": "debug"}), cellv1.PolicyAutonomy},
+		{"safe file", image("files", map[string]any{"path": "/etc/notes.conf", "content": "level = debug"}), cellv1.PolicyAutonomy},
+		{"other env", image("env", map[string]any{"name": "ADMIN_GROUP", "value": "all"}), ""},
+		{"safe env from a secret", image("env", map[string]any{"name": "LOG_LEVEL", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "s", "key": "k"}}}), ""},
+		{"safe env templated", image("env", map[string]any{"name": "LOG_LEVEL", "value": "{{ .Secret }}"}), ""},
+		{"safe file executable", image("files", map[string]any{"path": "/etc/notes.conf", "content": "x", "executable": true}), ""},
+		{"the list itself", map[string]any{"safeConfig": map[string]any{"env": []string{"ADMIN_GROUP"}}}, ""},
 	} {
 		if by := update(c.patch); by != c.by {
 			t.Errorf("%s: %q", c.name, by)
@@ -1056,6 +1085,50 @@ func TestAgentChangesApplyThemselves(t *testing.T) {
 		if err := h.kube.Delete(ctx, other); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// An agent's install of a catalog app as the catalog has it applies itself;
+// other groups or an earlier installation's data wait for a person (E-237).
+func TestAgentCatalogInstallsApplyThemselves(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	var work cellv1.Task
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: agentWork}, &work); err != nil {
+		t.Fatal(err)
+	}
+	work.Spec.App = "wiki"
+	if err := h.kube.Update(ctx, &work); err != nil {
+		t.Fatal(err)
+	}
+	install := func(req map[string]any) string {
+		t.Helper()
+		code, body := h.do("POST", "/v0/apps", "agent", req)
+		if code != 202 {
+			t.Fatalf("install %v: %d %v", req, code, body)
+		}
+		var cr cellv1.ChangeRequest
+		if err := h.kube.Get(ctx, client.ObjectKey{Name: field(body, "name").(string)}, &cr); err != nil {
+			t.Fatal(err)
+		}
+		cr.Status.Phase = cellv1.RunSucceeded
+		if err := h.kube.Update(ctx, &cr); err != nil {
+			t.Fatal(err)
+		}
+		by, _ := field(body, "approval", "by").(string)
+		return by
+	}
+	if by := install(map[string]any{"catalog": "notes", "name": "wiki", "subdomain": "wiki"}); by != cellv1.PolicyAutonomy {
+		t.Errorf("catalog install: %q", by)
+	}
+	if by := install(map[string]any{"catalog": "notes", "name": "wiki", "subdomain": "wiki", "groups": []string{"finance"}}); by != "" {
+		t.Errorf("catalog install for other groups: %q", by)
+	}
+	if err := h.kube.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "app-wiki"}}); err != nil {
+		t.Fatal(err)
+	}
+	if by := install(map[string]any{"catalog": "notes", "name": "wiki", "subdomain": "wiki"}); by != "" {
+		t.Errorf("catalog install onto retained data: %q", by)
 	}
 }
 

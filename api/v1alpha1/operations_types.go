@@ -3,6 +3,7 @@ package v1alpha1
 import (
 	"cmp"
 	"encoding/json"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -268,11 +269,12 @@ type ChangeRequestSpec struct {
 }
 
 // AppliesItself tells whether the change is one an agent may make without
-// a person (E-95, E-205): a restart, or an update to another version or
-// with other resources, which the operator's snapshot and rollback bring
-// back. Configuration (env, files, chart values) waits: it can open an
-// app to more people or reach outside the cell, and the API cannot tell.
-// Anything else, and anything it cannot read, waits for a person too.
+// a person (E-95, E-205, E-237): a restart; an update to another version,
+// with other resources or with other env and files, which the operator's
+// snapshot and rollback bring back (NeedsPerson holds the configuration to
+// what the app marks safe); or an install, which a remove undoes (the API
+// holds it to the catalog). Anything else, and anything it cannot read,
+// waits for a person.
 func (s ChangeRequestSpec) AppliesItself() bool {
 	if s.Replace != nil || s.Manifest != nil {
 		return false
@@ -280,6 +282,8 @@ func (s ChangeRequestSpec) AppliesItself() bool {
 	switch s.Action {
 	case "restart":
 		return s.Patch == nil
+	case "install":
+		return s.Patch != nil
 	case "update":
 		// A check that fails after the app was healthy rolls the data back
 		// over what people wrote since: a person decides on that.
@@ -325,7 +329,7 @@ func (a *App) NeedsPerson(patch *apiextensionsv1.JSON) bool {
 		raw, err = jsonpatch.MergePatch(raw, patch.Raw)
 	}
 	var next AppSpec
-	if err != nil || json.Unmarshal(raw, &next) != nil || pullsLatest(next) || next.Source.Helm != nil {
+	if err != nil || json.Unmarshal(raw, &next) != nil || pullsLatest(next) || next.Source.Helm != nil || !configSafe(a.Spec, next) {
 		return true
 	}
 	if (next.Version != a.Spec.Version || next.Digests[next.Version] != a.Spec.Digests[a.Spec.Version]) && rendersVersion(a.Spec) {
@@ -418,17 +422,66 @@ func floats(tag, version string) bool {
 // for assistants, backups or architectures.
 // keepsData is what an update of an app with data may patch on its own:
 // neither changes the image the data was written by.
+// Env and files count only as far as the app marks them safe (configSafe).
 var keepsData = map[string]any{
 	"title":  true,
-	"source": map[string]any{"image": map[string]any{"resources": true}},
+	"source": map[string]any{"image": map[string]any{"resources": true, "env": true, "files": true}},
 }
 
 var selfApplying = map[string]any{
 	"version": true, "digests": true, "title": true,
 	"source": map[string]any{
 		"helm":  map[string]any{"version": true},
-		"image": map[string]any{"tag": true, "resources": true},
+		"image": map[string]any{"tag": true, "resources": true, "env": true, "files": true},
 	},
+}
+
+// configSafe tells whether the env and files of next differ from those of
+// s only in what s marks safe (E-237), each set to a plain value: one read
+// from elsewhere or with a template may bring in a secret, and a file that
+// runs is code.
+func configSafe(s, next AppSpec) bool {
+	var from, to ImageSource
+	if s.Source.Image != nil {
+		from = *s.Source.Image
+	}
+	if next.Source.Image != nil {
+		to = *next.Source.Image
+	}
+	plain := func(v string) bool { return !strings.Contains(v, "{{") }
+	was := map[string]corev1.EnvVar{}
+	for _, e := range from.Env {
+		was[e.Name] = e
+	}
+	now := map[string]corev1.EnvVar{}
+	for _, e := range to.Env {
+		now[e.Name] = e
+		if old, ok := was[e.Name]; (!ok || !reflect.DeepEqual(old, e)) && (!slices.Contains(s.SafeConfig.Env, e.Name) || e.ValueFrom != nil || !plain(e.Value)) {
+			return false
+		}
+	}
+	for name := range was {
+		if _, ok := now[name]; !ok && !slices.Contains(s.SafeConfig.Env, name) {
+			return false
+		}
+	}
+	files := map[string]File{}
+	for _, f := range from.Files {
+		files[f.Path] = f
+	}
+	kept := map[string]bool{}
+	for _, f := range to.Files {
+		kept[f.Path] = true
+		if old, ok := files[f.Path]; (!ok || old != f) && (!slices.Contains(s.SafeConfig.Files, f.Path) || f.Executable || !plain(f.Content)) {
+			return false
+		}
+	}
+	for p := range files {
+		if !kept[p] && !slices.Contains(s.SafeConfig.Files, p) {
+			return false
+		}
+	}
+	return true
 }
 
 // patchWithin tells whether the merge patch raw is an object that sets

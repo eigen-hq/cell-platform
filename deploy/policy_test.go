@@ -353,7 +353,7 @@ func TestChangeAndDeployPolicies(t *testing.T) {
 		{"autonomy updates", api, auto("update", nil), false},
 		{"autonomy restarts", api, auto("restart", nil), false},
 		{"autonomy removes", api, auto("remove", nil), true},
-		{"autonomy installs", api, auto("install", nil), true},
+		{"autonomy installs", api, auto("install", nil), false},
 		{"autonomy for a person", api, auto("update", func(s *cellv1.ChangeRequestSpec) { s.Requester.Kind = "Human" }), true},
 		{"autonomy replaces", api, auto("update", func(s *cellv1.ChangeRequestSpec) { s.Replace = s.Patch }), true},
 		{"autonomy by the operator", operator, auto("update", nil), true},

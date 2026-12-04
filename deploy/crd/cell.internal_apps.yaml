@@ -445,6 +445,27 @@ spec:
                   person who may reach it. Set at install, never changed.
                 maxLength: 150
                 type: string
+              safeConfig:
+                description: |-
+                  SafeConfig names the settings an agent may change without a person
+                  (E-237): ones that cannot open the app to more people, run code or
+                  reach outside the cell. A change of the list itself waits for one.
+                properties:
+                  env:
+                    description: Env names variables of the app's container.
+                    items:
+                      type: string
+                    maxItems: 64
+                    type: array
+                    x-kubernetes-list-type: set
+                  files:
+                    description: Files names paths of its files.
+                    items:
+                      type: string
+                    maxItems: 32
+                    type: array
+                    x-kubernetes-list-type: set
+                type: object
               source:
                 description: |-
                   Source says where the app comes from. Strings in it may contain

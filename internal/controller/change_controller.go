@@ -978,8 +978,8 @@ func byPolicy(cr *cellv1.ChangeRequest, gone bool, app *cellv1.App, now time.Tim
 			return "decided by " + by + ", but the change does not apply itself: a person decides"
 		case !gone && app.Spec.Owner != "" && cr.Spec.Action != actionRestart:
 			return "decided by " + by + ", but app " + cr.Spec.App + " is personal and has no backups: a person decides"
-		case !gone && app.NeedsPerson(cr.Spec.Patch):
-			return "decided by " + by + ", but app " + cr.Spec.App + " may then be where no rollback brings it back (an unpinned latest tag, a chart, a templated repository, a new version on its data) or its configuration reads the version: a person decides"
+		case !gone && cr.Spec.Action != actionInstall && app.NeedsPerson(cr.Spec.Patch):
+			return "decided by " + by + ", but app " + cr.Spec.App + " may then be where no rollback brings it back (an unpinned latest tag, a chart, a templated repository, a new version on its data), its configuration reads the version or it changes a setting it does not name safe: a person decides"
 		}
 		return ""
 	}
