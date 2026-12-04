@@ -58,17 +58,11 @@ func (s *Server) forRequester(ctx context.Context, c *Caller, rt route) (*Caller
 	if task.Requester.Kind != "Human" {
 		return c, nil
 	}
-	u, err := s.requesterOf(ctx, task.Requester)
+	u, err := s.activeRequester(ctx, task.Name, task.Requester, task.For)
 	if err != nil {
 		return nil, err
 	}
-	if u == nil {
-		return nil, errorf(http.StatusForbidden, "task %s works for %s, who has no active account: nothing runs for them", task.Name, task.Requester.Name)
-	}
 	role := RoleOf(u.Groups)
-	if rank[role] < rank[task.For] {
-		return nil, errorf(http.StatusForbidden, "task %s works for %s, who lost the role (%s) it ran under", task.Name, u.Username, task.For)
-	}
 	// Nor does a role gained since widen it: the model check holds the
 	// task to the role it ran under.
 	if task.For != "" {
@@ -95,16 +89,24 @@ func (s *Server) stillFor(ctx context.Context, name string) error {
 	if err != nil || t.Spec.Requester.Kind != "Human" {
 		return err
 	}
-	u, err := s.requesterOf(ctx, t.Spec.Requester)
+	_, err = s.activeRequester(ctx, t.Name, t.Spec.Requester, ranUnder(t))
+	return err
+}
+
+// activeRequester is the account of the person task works for; it refuses
+// one that is no longer active or lost ran, the role the task ran under
+// (E-234).
+func (s *Server) activeRequester(ctx context.Context, task string, r cellv1.Requester, ran string) (*keycloak.User, error) {
+	u, err := s.requesterOf(ctx, r)
 	switch {
 	case err != nil:
-		return err
+		return nil, err
 	case u == nil:
-		return errorf(http.StatusForbidden, "task %s works for %s, who has no active account: nothing runs for them", t.Name, t.Spec.Requester.Name)
-	case rank[RoleOf(u.Groups)] < rank[ranUnder(t)]:
-		return errorf(http.StatusForbidden, "task %s works for %s, who lost the role (%s) it ran under", t.Name, u.Username, ranUnder(t))
+		return nil, errorf(http.StatusForbidden, "task %s works for %s, who has no active account: nothing runs for them", task, r.Name)
+	case rank[RoleOf(u.Groups)] < rank[ran]:
+		return nil, errorf(http.StatusForbidden, "task %s works for %s, who lost the role (%s) it ran under", task, u.Username, ran)
 	}
-	return nil
+	return u, nil
 }
 
 // capped are the groups a task reads the index as: none above the role it
