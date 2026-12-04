@@ -64,7 +64,7 @@ func TestExpiry(t *testing.T) {
 		return l.Items
 	}
 
-	lookupErr = errors.New("authentik unreachable")
+	lookupErr = errors.New("identity unreachable")
 	if _, err := run("trial"); err == nil || get().Status.ExpiresAt != nil || len(changes()) != 0 {
 		t.Fatalf("a failed lookup: %v %v %d", err, get().Status.ExpiresAt, len(changes()))
 	}

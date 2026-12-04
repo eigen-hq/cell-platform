@@ -112,7 +112,7 @@ func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRe
 		return ctrl.Result{}, err
 	}
 	// Nor does a private task hear anyone's words but its requester's
-	// (E-235): the reason stays on the change.
+	// (E-236): the reason stays on the change.
 	own := cr.Spec.Approval.ByID != "" && cr.Spec.Approval.ByID == t.Spec.Requester.ID
 	if err == nil && t.IsPrivate() && !own {
 		text = plain

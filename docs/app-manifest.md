@@ -35,7 +35,7 @@ spec:
           tag: "{{ .app.version }}"
         gitea:
           oauth:
-            - name: authentik
+            - name: cell
               provider: openidConnect
               existingSecret: "{{ .auth.secretName }}"
               autoDiscoverUrl: "{{ .auth.discoveryUrl }}"
@@ -52,7 +52,7 @@ spec:
     service: "{{ .app.name }}-http" # service of the chart
     auth:
       mode: oidc
-      redirectPaths: [/user/oauth2/authentik/callback]
+      redirectPaths: [/user/oauth2/cell/callback]
       secretKeys: {clientId: key, clientSecret: secret}
     groups: [entwicklung]           # only these groups; empty: all users
   health:
@@ -94,8 +94,8 @@ Not implemented yet and therefore not in the schema: backup hooks (O-10), `updat
 
 | `auth.mode` | When | What the platform does | Reference app |
 |---|---|---|---|
-| `oidc` | App supports OpenID Connect | Creates a provider and an application in authentik (implicit consent, so no click) and a secret `oidc` with client ID and secret | Forgejo (chart), Nextcloud (through `user_oidc`, set up by a start hook) |
-| `proxy` | App has no login of its own | Forward-auth provider on the embedded outpost, Traefik middleware in front of the app; the app receives the user as `X-authentik-*` headers | Custom-app placeholder (`traefik/whoami`) |
+| `oidc` | App supports OpenID Connect | Creates a client in the identity (Keycloak realm `cell`, no consent screen) and a secret `oidc` with client ID and secret | Forgejo (chart), Nextcloud (through `user_oidc`, set up by a start hook) |
+| `proxy` | App has no login of its own | A login proxy of its own (oauth2-proxy in the app's namespace) behind a Traefik forward-auth middleware; the app receives the user as `X-Auth-Request-*` headers (`-User`, `-Email`, `-Preferred-Username`, `-Groups`) | Custom-app placeholder (`traefik/whoami`) |
 | `none` | App is deliberately open or manages users itself | Nothing | - |
 
 `ldap` is planned but will be implemented only when an app needs it.
@@ -124,10 +124,10 @@ In this order, each step with its own condition in the status:
 
 1. Namespace `app-<name>` and ConfigMap `cell-ca`
 2. generated secrets, database (`DatabaseReady`), waits until it is ready
-3. Login client in authentik (`LoginReady`); rewritten on spec change, after an operator restart and every 10 minutes, so that drift heals
+3. Login client in the identity (`LoginReady`); rewritten on spec change, after an operator restart and every 10 minutes, so that drift heals
 4. Workload (`WorkloadReady`): image apps as Deployment (strategy `Recreate`), Service, PVCs; Helm apps as Flux `OCIRepository`/`HelmRepository` and `HelmRelease`
-5. Ingress with certificate from the ClusterIssuer `cell`; with `proxy` additionally middleware and outpost route
-6. Health check directly against the service (`Ready`); with `proxy` then the check through the outpost, as a browser would come (`Ready=False` with reason `LoginProxyPending` while only this one fails)
+5. Ingress with certificate from the ClusterIssuer `cell`; with `proxy` additionally the login proxy, its middleware and its route under `/oauth2`
+6. Health check directly against the service (`Ready`); with `proxy` then the check through the login proxy, as a browser would come (`Ready=False` with reason `LoginProxyPending` while only this one fails)
 
 Image apps trust the cell CA automatically (mounted bundle, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`). Helm apps mount `{{ .cell.caConfigMap }}` through their chart values. In local cells (`*.localhost`) image apps additionally get the loopback bridge (E-21).
 

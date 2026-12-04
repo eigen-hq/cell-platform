@@ -449,7 +449,7 @@ spec:
             # Machines join on this address; empty: the cell takes no more.
             - name: CELL_JOIN_SERVER
               value: "${CELL_JOIN_SERVER}"
-            - name: AUTHENTIK_TOKEN
+            - name: CELL_PLATFORM_SECRET
               valueFrom:
                 secretKeyRef:
                   name: identity-platform

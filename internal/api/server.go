@@ -23,8 +23,8 @@ import (
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
@@ -107,25 +107,25 @@ func RoleOf(groups []string) string {
 
 // Identity is what the API needs from the identity provider.
 type Identity interface {
-	ListUsers(ctx context.Context) ([]authentik.User, error)
-	CreateUser(ctx context.Context, u authentik.User, password string) (authentik.User, error)
+	ListUsers(ctx context.Context) ([]keycloak.User, error)
+	CreateUser(ctx context.Context, u keycloak.User, password string) (keycloak.User, error)
 	RemoveUser(ctx context.Context, username string) error
-	UpdateUser(ctx context.Context, username string, name, email *string) (authentik.User, error)
+	UpdateUser(ctx context.Context, username string, name, email *string) (keycloak.User, error)
 	CheckPerson(ctx context.Context, username string) error
-	LockUser(ctx context.Context, username string) (authentik.User, error)
-	UnlockUser(ctx context.Context, username string) (authentik.User, error)
+	LockUser(ctx context.Context, username string) (keycloak.User, error)
+	UnlockUser(ctx context.Context, username string) (keycloak.User, error)
 	EndSessions(ctx context.Context, username string) (int, error)
 	ResetSecondFactor(ctx context.Context, username string) (int, error)
 	SecondFactors(ctx context.Context) (map[string]int, error)
-	LoginPolicy(ctx context.Context) (authentik.LoginPolicy, error)
-	SetLoginPolicy(ctx context.Context, p authentik.LoginPolicy) (authentik.LoginPolicy, error)
+	LoginPolicy(ctx context.Context) (keycloak.LoginPolicy, error)
+	SetLoginPolicy(ctx context.Context, p keycloak.LoginPolicy) (keycloak.LoginPolicy, error)
 	CreateAppPassword(ctx context.Context, username string) (string, error)
-	ListGroups(ctx context.Context) ([]authentik.Group, error)
-	CreateGroup(ctx context.Context, g authentik.Group) (authentik.Group, error)
-	SetGroupStructure(ctx context.Context, name, kind, parent string) (authentik.Group, error)
-	ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (authentik.Group, error)
-	GetMail(ctx context.Context) (*authentik.Mail, error)
-	InviteUser(ctx context.Context, username string, valid time.Duration) (authentik.Invite, error)
+	ListGroups(ctx context.Context) ([]keycloak.Group, error)
+	CreateGroup(ctx context.Context, g keycloak.Group) (keycloak.Group, error)
+	SetGroupStructure(ctx context.Context, name, kind, parent string) (keycloak.Group, error)
+	ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (keycloak.Group, error)
+	GetMail(ctx context.Context) (*keycloak.Mail, error)
+	InviteUser(ctx context.Context, username string, valid time.Duration) (keycloak.Invite, error)
 	CheckAccess(ctx context.Context, app, username string) (bool, error)
 	AssistantSignIns(ctx context.Context, username, client string) (int, error)
 	SignOutAssistants(ctx context.Context, username, client string) (int, error)
@@ -177,7 +177,7 @@ type Server struct {
 	Join *Join
 	// CheckMail checks a mail server before it is taken; nil means a real
 	// SMTP check.
-	CheckMail func(ctx context.Context, m authentik.Mail) error
+	CheckMail func(ctx context.Context, m keycloak.Mail) error
 	// CheckDelivery checks that the cell's own mail server can reach the
 	// mail servers of the given domains; nil means a real connection.
 	CheckDelivery func(ctx context.Context, domains []string) error
@@ -504,7 +504,7 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 		}
 		if c != nil && c.Role == RoleAgent && carriesOut[rt.method+" "+rt.path] {
 			// A call it made in parallel may have marked the task since
-			// (E-235): checked again right before this one runs.
+			// (E-236): checked again right before this one runs.
 			h := run.handle
 			run.handle = func(w http.ResponseWriter, r *http.Request, c *Caller) error {
 				if err := s.stillOpen(r.Context()); err != nil {

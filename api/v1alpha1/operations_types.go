@@ -508,7 +508,7 @@ type Approval struct {
 	Decision string `json:"decision,omitempty"`
 	By       string `json:"by,omitempty"`
 	// ByID is the decider's account id: a private task hears only its
-	// requester's reason (E-235).
+	// requester's reason (E-236).
 	ByID string       `json:"byID,omitempty"`
 	At   *metav1.Time `json:"at,omitempty"`
 	// Reason is why the decider rejected the change, if they said: the

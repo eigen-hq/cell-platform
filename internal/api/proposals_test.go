@@ -20,8 +20,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -42,7 +42,7 @@ func TestProposals(t *testing.T) {
 		t.Fatal(err)
 	}
 	checked := 0
-	h.server.CheckMail = func(context.Context, authentik.Mail) error { checked++; return nil }
+	h.server.CheckMail = func(context.Context, keycloak.Mail) error { checked++; return nil }
 	task := func() *cellv1.Task {
 		var tk cellv1.Task
 		if err := h.kube.Get(ctx, client.ObjectKey{Name: "work"}, &tk); err != nil {
@@ -105,7 +105,7 @@ func TestProposals(t *testing.T) {
 	}
 	// The operator sees the approval while it runs, and no more after.
 	marked := false
-	h.server.CheckMail = func(context.Context, authentik.Mail) error {
+	h.server.CheckMail = func(context.Context, keycloak.Mail) error {
 		marked = task().Status.Proposal.ApprovingUntil != nil
 		return errors.New("535 login refused")
 	}
@@ -115,7 +115,7 @@ func TestProposals(t *testing.T) {
 	}
 	// A task the platform reopened while the setting applied keeps what
 	// its agent proposed since.
-	h.server.CheckMail = func(context.Context, authentik.Mail) error {
+	h.server.CheckMail = func(context.Context, keycloak.Mail) error {
 		tk := task()
 		tk.Status.Proposal.Step++
 		if err := h.kube.Status().Update(ctx, tk); err != nil {
@@ -133,7 +133,7 @@ func TestProposals(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A stop while the setting applies holds.
-	h.server.CheckMail = func(context.Context, authentik.Mail) error {
+	h.server.CheckMail = func(context.Context, keycloak.Mail) error {
 		if code, body := h.do("POST", "/v0/tasks/work/stop", "admin", nil); code != 200 {
 			t.Errorf("stop: %d %v", code, body)
 		}
@@ -143,7 +143,7 @@ func TestProposals(t *testing.T) {
 		task().Status.Stopped == nil || task().Status.Phase != cellv1.RunFailed {
 		t.Errorf("stopped while it applied: %d %v, %v", code, body, task().Status.Phase)
 	}
-	h.server.CheckMail = func(context.Context, authentik.Mail) error { checked++; return nil }
+	h.server.CheckMail = func(context.Context, keycloak.Mail) error { checked++; return nil }
 	code, body = approve("admin", step, map[string]any{"password": secret})
 	if code != 200 || field(body, "proposal") != nil || field(body, "phase") != "Pending" ||
 		!strings.HasPrefix(fmt.Sprint(field(body, "reply", "text")), "Approved your proposal of step") {

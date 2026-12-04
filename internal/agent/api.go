@@ -68,7 +68,7 @@ func (c *API) bearer(ctx context.Context) (string, error) {
 	if c.token != "" && time.Now().Before(c.expires) {
 		return c.token, nil
 	}
-	form := url.Values{"grant_type": {"client_credentials"}, "client_id": {c.ClientID},
+	form := url.Values{"grant_type": {"password"}, "client_id": {c.ClientID},
 		"username": {c.Username}, "password": {c.Password}, "scope": {"openid profile"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.TokenURL, bytes.NewBufferString(form.Encode()))
 	if err != nil {

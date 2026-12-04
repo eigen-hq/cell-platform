@@ -17,12 +17,9 @@ export function watchErrors(page: Page, origin: string): string[] {
 
 export async function signIn(page: Page, username: string, password: string, start = "/") {
   await page.goto(start);
-  await page.waitForURL(/\/if\/flow\//);
-  // authentik asks for the name, then the password, each as its own step.
-  const uid = page.locator('input[name="uidField"]');
-  await uid.fill(username);
-  await uid.press("Enter");
-  const pw = page.getByRole("textbox", { name: "Password" });
+  await page.waitForURL(/\/realms\/cell\//);
+  await page.locator('input[name="username"]').fill(username);
+  const pw = page.locator('input[name="password"]');
   await pw.fill(password);
   await pw.press("Enter");
   // Back at the console once the identity let the user in (or refused).

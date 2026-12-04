@@ -20,8 +20,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
@@ -135,7 +135,7 @@ func (o *ownMail) records(ctx context.Context, dns Resolver) []dnsRecord {
 	}
 }
 
-func (s *Server) mailView(ctx context.Context, m *authentik.Mail) (mailView, error) {
+func (s *Server) mailView(ctx context.Context, m *keycloak.Mail) (mailView, error) {
 	v := mailView{}
 	if m != nil {
 		v = mailView{Configured: true, Host: m.Host, Port: m.Port, Username: m.Username, From: m.From, TLS: m.TLS, Own: m.Own()}
@@ -246,7 +246,7 @@ func (s *Server) setMail(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 	if (req.Username == "") != (req.Password == "") {
 		return errorf(http.StatusBadRequest, "password: the login's password, needed again for a new server or login")
 	}
-	m := authentik.Mail{Host: req.Host, Port: req.Port, Username: req.Username, Password: req.Password, From: req.From, TLS: req.TLS}
+	m := keycloak.Mail{Host: req.Host, Port: req.Port, Username: req.Username, Password: req.Password, From: req.From, TLS: req.TLS}
 	check := s.CheckMail
 	if check == nil {
 		check = checkSMTP
@@ -268,7 +268,7 @@ func (s *Server) setOwnMail(w http.ResponseWriter, r *http.Request) error {
 	if o == nil {
 		return errorf(http.StatusBadRequest, "this cell has no mail server of its own")
 	}
-	m := authentik.Mail{Host: cell.OwnMailHost, Port: cell.OwnMailPort, From: o.from()}
+	m := keycloak.Mail{Host: cell.OwnMailHost, Port: cell.OwnMailPort, From: o.from()}
 	check := s.CheckMail
 	if check == nil {
 		check = checkSMTP
@@ -358,7 +358,7 @@ func greets(ctx context.Context, dial func(ctx context.Context, network, addr st
 }
 
 // saveMail writes Secret cell-mail and answers with the settings.
-func (s *Server) saveMail(w http.ResponseWriter, r *http.Request, m authentik.Mail) error {
+func (s *Server) saveMail(w http.ResponseWriter, r *http.Request, m keycloak.Mail) error {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MailSettings}}
 	patch, err := json.Marshal(map[string]any{"data": m.Data()})
 	if err != nil {
@@ -397,7 +397,7 @@ func validHost(h string) bool {
 
 // checkSMTP connects with TLS, logs in and has the sender accepted; it
 // sends nothing.
-func checkSMTP(ctx context.Context, m authentik.Mail) error {
+func checkSMTP(ctx context.Context, m keycloak.Mail) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	c, err := m.Dial(ctx)
@@ -412,13 +412,14 @@ func checkSMTP(ctx context.Context, m authentik.Mail) error {
 }
 
 type inviteView struct {
-	Mailed  bool      `json:"mailed"`
-	Link    string    `json:"link,omitempty"`
-	Expires time.Time `json:"expires"`
+	Mailed   bool       `json:"mailed"`
+	Link     string     `json:"link,omitempty"`
+	Password string     `json:"password,omitempty"`
+	Expires  *time.Time `json:"expires,omitempty"`
 }
 
-// inviteUser makes an invite link. It is a credential until it expires, so
-// it is never logged.
+// inviteUser mails an invite link or returns a one-time password. Both are
+// credentials, so they are never logged.
 func (s *Server) inviteUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	name := r.PathValue("name")
 	// The own mail server puts an invite to an address on its domain into
@@ -435,7 +436,7 @@ func (s *Server) inviteUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 		if err != nil {
 			return identityError(err)
 		}
-		i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == name })
+		i := slices.IndexFunc(users, func(u keycloak.User) bool { return u.Username == name })
 		if i < 0 {
 			return errorf(http.StatusNotFound, "no person %q", name)
 		}
@@ -467,6 +468,11 @@ func (s *Server) inviteUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if err != nil {
 		return identityError(err)
 	}
-	writeJSON(w, http.StatusCreated, inviteView{Mailed: inv.Mailed, Link: inv.Link, Expires: inv.Expires.UTC()})
+	v := inviteView{Mailed: inv.Mailed, Link: inv.Link, Password: inv.Password}
+	if !inv.Expires.IsZero() {
+		e := inv.Expires.UTC()
+		v.Expires = &e
+	}
+	writeJSON(w, http.StatusCreated, v)
 	return nil
 }

@@ -24,6 +24,7 @@ import (
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/agent"
 	"github.com/eigen-hq/eigen-platform/internal/agent/agenttest"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // cellAgent is agent name of the cell with its account and a scripted
@@ -43,8 +44,8 @@ func (tc *testCell) cellAgent(t *testing.T, name string, script agenttest.Script
 		}
 	})
 	return &agent.Agent{
-		API: &agent.API{URL: "https://" + tc.cfg.Host("api"), TokenURL: "https://" + tc.cfg.Host("auth") + "/application/o/token/",
-			ClientID: "cell-api", Username: string(s.Data["username"]), Password: string(s.Data["password"]), HTTP: tc.akHTTP},
+		API: &agent.API{URL: "https://" + tc.cfg.Host("api"), TokenURL: keycloak.Issuer("https://"+tc.cfg.Host("auth")) + "/protocol/openid-connect/token",
+			ClientID: "cell-api", Username: string(s.Data["username"]), Password: string(s.Data["password"]), HTTP: tc.hc},
 		Model: &agent.Model{URL: model.URL, Key: "scripted", Name: "scripted", HTTP: http.DefaultClient},
 		Log:   slog.Default(), Poll: time.Second,
 	}

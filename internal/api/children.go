@@ -123,7 +123,7 @@ func (s *Server) newChild(ctx context.Context, c *Caller, parent taskRef, agent,
 	if i < 0 || all.Items[i].Status.Phase != cellv1.RunRunning {
 		return nil, errorf(http.StatusConflict, "task %s no longer runs", parent.Name)
 	}
-	// A call the agent made in parallel may have marked it (E-235).
+	// A call the agent made in parallel may have marked it (E-236).
 	parent.Private = parent.Private || all.Items[i].IsPrivate()
 	if n := len(slices.DeleteFunc(all.Items, func(x cellv1.Task) bool { return x.Spec.Parent != parent.Name })); n >= maxChildren {
 		return nil, errorf(http.StatusConflict, "task %s asked for %d child tasks, the most there can be: do the rest yourself", parent.Name, n)

@@ -89,7 +89,7 @@ type taskRef struct {
 	Ancestors []string
 	Effort    string
 	// For is the role the task ran under (E-234); Private says it read
-	// what only its requester reads (E-235).
+	// what only its requester reads (E-236).
 	For     string
 	Private bool
 	// At is when the step was recorded, to the second as it is stored.
@@ -292,10 +292,10 @@ type taskView struct {
 	// Attempt is how often the run was taken up again; its agent sends it
 	// back in AttemptHeader (E-184).
 	Attempt int32 `json:"attempt"`
-	// Private: the task read what only its requester reads (E-235).
+	// Private: the task read what only its requester reads (E-236).
 	Private bool `json:"private,omitempty"`
 	// ReplyClosed tells the caller they may not reply to it or decide its
-	// proposal (E-235).
+	// proposal (E-236).
 	ReplyClosed bool `json:"replyClosed,omitempty"`
 	// Changes the agent proposed in the task (only for a single task).
 	Changes []string `json:"changes,omitempty"`
@@ -1086,7 +1086,7 @@ func (s *Server) reply(ctx context.Context, c *Caller, name, text string, ids []
 
 // replyClaimed is reply for a caller that holds the claim of task name.
 // The text is c's own words when words is set: a private task hears them
-// only from its requester (E-235); an approval's reply is the platform's.
+// only from its requester (E-236); an approval's reply is the platform's.
 func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string, ids []string, check func(*cellv1.Task) error, words bool) (*cellv1.Task, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
@@ -1116,7 +1116,7 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 			}
 		}
 		// A private task's answer carries what it read into the child it
-		// answers (E-235).
+		// answers (E-236).
 		if c.Role == RoleAgent && taskOf(ctx).Private {
 			t.Status.Private = true
 		}

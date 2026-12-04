@@ -3,14 +3,17 @@
 package e2e
 
 import (
-	"bytes"
+	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
+	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -19,15 +22,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // testCell bundles what the e2e tests need to talk to the local cell.
 type testCell struct {
-	kube   client.Client
-	cfg    cell.Config
-	ca     []byte
-	akHTTP *http.Client
-	token  string
+	kube client.Client
+	cfg  cell.Config
+	ca   []byte
+	hc   *http.Client
+	// ident is the identity's admin API, as the platform reaches it.
+	ident *keycloak.Client
 }
 
 func newTestCell(t *testing.T) *testCell {
@@ -47,62 +52,58 @@ func newTestCell(t *testing.T) *testCell {
 		t.Fatal(err)
 	}
 	var s corev1.Secret
-	if err := c.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: "identity"}, &s); err != nil {
+	if err := c.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: "identity-platform"}, &s); err != nil {
 		t.Fatal(err)
 	}
-	return &testCell{kube: c, cfg: cfg, ca: ca, akHTTP: hc, token: string(s.Data["AUTHENTIK_BOOTSTRAP_TOKEN"])}
+	ident := &keycloak.Client{BaseURL: forward(t, "keycloak", 8080), ClientSecret: string(s.Data["token"]), HTTP: &http.Client{Timeout: 30 * time.Second}}
+	return &testCell{kube: c, cfg: cfg, ca: ca, hc: hc, ident: ident}
 }
 
-// authentik calls the authentik API as admin.
-func (tc *testCell) authentik(t *testing.T, method, path string, in, out any) int {
+// forward reaches a service of the system namespace through a port-forward
+// until the test ends and returns its local URL: the cell does not publish
+// the identity's admin API.
+func forward(t *testing.T, service string, port int) string {
 	t.Helper()
-	var body io.Reader
-	if in != nil {
-		b, _ := json.Marshal(in)
-		body = bytes.NewReader(b)
-	}
-	req, _ := http.NewRequest(method, "https://"+tc.cfg.Host("auth")+"/api/v3/"+path, body)
-	req.Header.Set("Authorization", "Bearer "+tc.token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := tc.akHTTP.Do(req)
+	cmd := exec.Command(filepath.Join(repoRoot(), "bin", "kubectl"), "-n", cell.SystemNamespace, "port-forward", "svc/"+service, fmt.Sprintf(":%d", port))
+	out, err := cmd.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("authentik %s %s: %d %s", method, path, resp.StatusCode, data)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	if out != nil && len(data) > 0 {
-		if err := json.Unmarshal(data, out); err != nil {
-			t.Fatal(err)
-		}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	r := bufio.NewReader(out)
+	line, err := r.ReadString('\n') // Forwarding from 127.0.0.1:41234 -> 8080
+	var local string
+	if _, scanErr := fmt.Sscanf(line, "Forwarding from %s ->", &local); err != nil || scanErr != nil {
+		t.Fatalf("port-forward to %s: %q %v %v", service, line, err, scanErr)
 	}
-	return resp.StatusCode
+	go func() { _, _ = io.Copy(io.Discard, r) }()
+	return "http://" + local
 }
 
-// user creates (or reuses) a person in the identity and sets its password.
-func (tc *testCell) user(t *testing.T, username, password string) {
+// passwordOnly lets people without a second factor sign in with their
+// password until the test ends: a cell asks everyone for one by default,
+// and the test people have none. The cleanup sets back what was there;
+// subtests end before it, also parallel ones.
+func (tc *testCell) passwordOnly(t *testing.T) {
 	t.Helper()
-	var page struct {
-		Results []struct {
-			PK int `json:"pk"`
-		} `json:"results"`
+	ctx := context.Background()
+	before, err := tc.ident.LoginPolicy(ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	tc.authentik(t, http.MethodGet, "core/users/?username="+url.QueryEscape(username), nil, &page)
-	var pk int
-	if len(page.Results) > 0 {
-		pk = page.Results[0].PK
-	} else {
-		var u struct {
-			PK int `json:"pk"`
+	t.Cleanup(func() {
+		if _, err := tc.ident.SetLoginPolicy(ctx, before); err != nil {
+			t.Error(err)
 		}
-		tc.authentik(t, http.MethodPost, "core/users/", map[string]any{
-			"username": username, "name": "E2E " + username, "email": username + "@example.org", "is_active": true,
-		}, &u)
-		pk = u.PK
+	})
+	p := before
+	p.SecondFactorRequired = false
+	if _, err := tc.ident.SetLoginPolicy(ctx, p); err != nil {
+		t.Fatal(err)
 	}
-	tc.authentik(t, http.MethodPost, fmt.Sprintf("core/users/%d/set_password/", pk), map[string]any{"password": password}, nil)
 }
 
 // browser is an HTTP client with cookies that follows redirects, like a
@@ -120,9 +121,8 @@ func (tc *testCell) browser(t *testing.T) *http.Client {
 }
 
 // login opens start in the browser. When the app sends it to the identity's
-// login flow, it answers the flow's stages the way the login page's
-// JavaScript would and follows the final redirect back into the app.
-// It returns the response the app finally serves.
+// sign-in page, it fills in the form and follows the redirect back into the
+// app. It returns the response the app finally serves.
 func (tc *testCell) login(t *testing.T, b *http.Client, start, username, password string) *http.Response {
 	t.Helper()
 	resp, denied := tc.tryLogin(t, b, start, username, password)
@@ -132,28 +132,17 @@ func (tc *testCell) login(t *testing.T, b *http.Client, start, username, passwor
 	return resp
 }
 
-// passwordOnly lets people without a second factor sign in with their
-// password until the test ends: a cell asks everyone for one by default,
-// and the test people have none. The cleanup sets back what was there;
-// subtests end before it, also parallel ones.
-func (tc *testCell) passwordOnly(t *testing.T) {
-	t.Helper()
-	var page struct {
-		Results []struct {
-			PK     string   `json:"pk"`
-			Action string   `json:"not_configured_action"`
-			Setup  []string `json:"configuration_stages"`
-		} `json:"results"`
-	}
-	tc.authentik(t, http.MethodGet, "stages/authenticator/validate/?name=default-authentication-mfa-validation", nil, &page)
-	if len(page.Results) != 1 {
-		t.Fatalf("the sign-in's second-factor stage: %+v", page)
-	}
-	stage := "stages/authenticator/validate/" + page.Results[0].PK + "/"
-	t.Cleanup(func() {
-		tc.authentik(t, http.MethodPatch, stage, map[string]any{"not_configured_action": page.Results[0].Action, "configuration_stages": page.Results[0].Setup}, nil)
-	})
-	tc.authentik(t, http.MethodPatch, stage, map[string]any{"not_configured_action": "skip"}, nil)
+// loginForm finds the sign-in form's target on the identity's page.
+var loginForm = regexp.MustCompile(`<form[^>]*id="kc-form-login"[^>]*action="([^"]+)"`)
+
+// refusals are the identity's pages that end a sign-in, by their words
+// (deploy/base/identity-theme/login.messages_en.properties).
+var refusals = map[string]string{
+	"no access to this app":            "the identity denied access",
+	"Set up your second factor":        "a second factor to set up",
+	"Code from your authenticator app": "a second factor to prove",
+	"Wrong username or password":       "wrong username or password",
+	"This account is locked":           "the account is locked",
 }
 
 // tryLogin is login that returns the identity's reason instead of the
@@ -164,98 +153,31 @@ func (tc *testCell) tryLogin(t *testing.T, b *http.Client, start, username, pass
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	page := readBody(t, resp)
 	u := resp.Request.URL
-	if u.Host != tc.cfg.Host("auth") || !strings.HasPrefix(u.Path, "/if/flow/") {
-		t.Fatalf("%s did not lead to the login page but to %s (HTTP %d)", start, u, resp.StatusCode)
+	m := loginForm.FindStringSubmatch(page)
+	if u.Host != tc.cfg.Host("auth") || m == nil {
+		t.Fatalf("%s did not lead to the sign-in page but to %s (HTTP %d)", start, u, resp.StatusCode)
 	}
-	// Login, then the app's authorization flow, which may deny access.
-	for flow := 0; flow < 3; flow++ {
-		slug := strings.Trim(strings.TrimPrefix(u.Path, "/if/flow/"), "/")
-		executor := "https://" + u.Host + "/api/v3/flows/executor/" + slug + "/?query=" + url.QueryEscape(u.RawQuery)
-		var answer map[string]any
-		for step := 0; ; step++ {
-			if step == 10 {
-				t.Fatal("login flow did not finish")
-			}
-			var ch map[string]any
-			if answer == nil {
-				ch = tc.flowCall(t, b, http.MethodGet, executor, nil)
-			} else {
-				ch = tc.flowCall(t, b, http.MethodPost, executor, answer)
-			}
-			switch ch["component"] {
-			case "ak-stage-identification":
-				answer = map[string]any{"component": ch["component"], "uid_field": username}
-				if ch["password_fields"] == true {
-					answer["password"] = password
-				}
-				continue
-			case "ak-stage-password":
-				answer = map[string]any{"component": ch["component"], "password": password}
-				continue
-			case "ak-stage-access-denied":
-				return nil, fmt.Sprint(ch["error_message"])
-			case "ak-stage-authenticator-validate", "ak-stage-authenticator-totp", "ak-stage-authenticator-webauthn":
-				// The test people have no device to prove or set up.
-				return nil, fmt.Sprint("a second factor: ", ch["component"])
-			case "xak-flow-redirect":
-				to, _ := url.Parse(fmt.Sprint(ch["to"]))
-				resp, err = b.Get(u.ResolveReference(to).String())
-				if err != nil {
-					t.Fatal(err)
-				}
-			default:
-				t.Fatalf("unexpected login stage: %v", ch)
-			}
-			break
-		}
-		next := resp.Request.URL
-		if next.Host != tc.cfg.Host("auth") {
-			return resp, ""
-		}
-		if !strings.HasPrefix(next.Path, "/if/flow/") {
-			// The identity answers itself, e.g. its access denied page.
-			page := readBody(t, resp)
-			if i := strings.Index(strings.ToLower(page), "denied"); i >= 0 {
-				return nil, "the identity denied access at " + next.Path
-			}
-			t.Fatalf("login ended at the identity's %s: %.300s", next.Path, page)
-		}
-		resp.Body.Close()
-		u = next
-	}
-	t.Fatal("login went through too many flows")
-	return nil, ""
-}
-
-func (tc *testCell) flowCall(t *testing.T, b *http.Client, method, u string, body any) map[string]any {
-	t.Helper()
-	var r io.Reader
-	if body != nil {
-		data, _ := json.Marshal(body)
-		r = bytes.NewReader(data)
-	}
-	req, _ := http.NewRequest(method, u, r)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	parsed, _ := url.Parse(u)
-	for _, c := range b.Jar.Cookies(parsed) {
-		if c.Name == "authentik_csrf" {
-			req.Header.Set("X-authentik-CSRF", c.Value)
-		}
-	}
-	resp, err := b.Do(req)
+	action, err := u.Parse(html.UnescapeString(m[1]))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(resp.Body)
-	var out map[string]any
-	if err := json.Unmarshal(data, &out); err != nil {
-		t.Fatalf("flow %s %s: HTTP %d: %s", method, u, resp.StatusCode, data)
+	resp, err = b.PostForm(action.String(), url.Values{"username": {username}, "password": {password}, "credentialId": {""}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return out
+	if resp.Request.URL.Host != tc.cfg.Host("auth") {
+		return resp, ""
+	}
+	page = readBody(t, resp)
+	for words, reason := range refusals {
+		if strings.Contains(page, words) {
+			return nil, reason
+		}
+	}
+	t.Fatalf("sign-in ended at the identity's %s (HTTP %d): %.300s", resp.Request.URL.Path, resp.StatusCode, page)
+	return nil, ""
 }
 
 func readBody(t *testing.T, resp *http.Response) string {
@@ -266,4 +188,11 @@ func readBody(t *testing.T, resp *http.Response) string {
 		t.Fatal(err)
 	}
 	return string(data)
+}
+
+// grant signs an account in at the identity with its password (a person's
+// own, a machine account's app password) for one of the cell's clients.
+func (tc *testCell) grant(clientID, username, password string) (*http.Response, error) {
+	return tc.hc.PostForm(keycloak.Issuer("https://"+tc.cfg.Host("auth"))+"/protocol/openid-connect/token", url.Values{
+		"grant_type": {"password"}, "client_id": {clientID}, "username": {username}, "password": {password}, "scope": {"openid profile"}})
 }

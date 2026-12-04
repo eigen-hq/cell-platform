@@ -242,7 +242,7 @@ func read(q []cellv1.TaskReply, items []item) int {
 
 // dropped tells whether items hold a person's message that is neither
 // queued for private task t nor a reply it keeps: one the agent fetched
-// before t was marked, which the mark dropped (E-235).
+// before t was marked, which the mark dropped (E-236).
 func dropped(t *cellv1.Task, items []item) bool {
 	n, q := 0, t.Status.Queued
 	for _, it := range items {

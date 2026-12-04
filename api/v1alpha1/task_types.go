@@ -109,7 +109,7 @@ type TaskStatus struct {
 	// later claim or model call under a lower one stops it.
 	For string `json:"for,omitempty"`
 	// Private says the task read what only the person it works for reads
-	// (E-235): it writes no note, calls no outside tool and messages no
+	// (E-236): it writes no note, calls no outside tool and messages no
 	// remote agent, and only that person replies to it.
 	Private bool `json:"private,omitempty"`
 	// Result is the agent's answer: the cause it found and what it
@@ -345,10 +345,10 @@ type TaskOption struct {
 type TaskReply struct {
 	By string `json:"by"`
 	// ByID is the account id of the person who sent it: a private task
-	// keeps only its requester's messages (E-235).
+	// keeps only its requester's messages (E-236).
 	ByID string `json:"byID,omitempty"`
 	// Via is "a2a" when an outside agent sent it with the person's token:
-	// a private task drops it as well (E-235); ViaPlatform when the platform
+	// a private task drops it as well (E-236); ViaPlatform when the platform
 	// wrote it for the person, such as the confirmation of their decision.
 	Via string      `json:"via,omitempty"`
 	At  metav1.Time `json:"at"`
@@ -416,15 +416,15 @@ func init() {
 }
 
 // IsPrivate says the task read what only its requester reads, or was asked
-// for by a task that did: its input may hold it (E-235).
+// for by a task that did: its input may hold it (E-236).
 func (t *Task) IsPrivate() bool {
 	return t.Status.Private || t.Annotations[PrivateAnnotation] == "true"
 }
 
-// PrivateAnnotation marks a child of a private task (E-235).
+// PrivateAnnotation marks a child of a private task (E-236).
 var PrivateAnnotation = GroupVersion.Group + "/private"
 
 // ViaPlatform marks a reply the platform writes for a person, such as the
 // confirmation of a decision they made: not another person's words, so a
-// private task keeps it (E-235).
+// private task keeps it (E-236).
 const ViaPlatform = "platform"

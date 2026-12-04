@@ -76,9 +76,9 @@ At the end, this appears:
   ✓ Cell ready in 18m 40s
 
   Console     https://console.cell.example.com
-  User        akadmin
+  User        admin
   Password    3f9c...
-              Shown only now. Change it after the first login.
+              Shown only now. The first sign-in replaces it.
   Backups     not set up yet: add a target in the console under Backups
   Backup key  9a1b...
               Shown only now. Keep it outside the cell: a restore into a new cell needs it.
@@ -91,8 +91,8 @@ Write down both values, for example in a password manager. They appear only this
 ## 3. Sign in
 
 1. Open `https://console.cell.example.com`.
-2. Sign in as `akadmin` with the password from step 2.
-3. Change the password at `https://auth.cell.example.com`, user settings.
+2. Sign in as `admin` with the password from step 2.
+3. Choose your own password, then set up the second factor with an authenticator app. The sign-in page asks for both the first time.
 
 ## 4. Set up backups
 
@@ -233,7 +233,7 @@ If an error occurs, the installation shows the failed step, the reason and the l
 | Mail app receives but cannot send | The app saved its outgoing server without a login, which cells before 2026-12-01 caused on port 25 (E-150). Set the outgoing server to `mail.cell.example.com`, port 465, SSL/TLS, password authentication, with the full address and the mail password. |
 | Mail app warns about the certificate | The cell has self-signed certificates, or `mail.cell.example.com` has no A record to this server yet: the cell requests the certificate once DNS answers. |
 | Backup target: test fails | The console gives the reason, usually a wrong key, a wrong bucket name or a read-only key. |
-| Initial password not written down | On the server: `sudo k3s kubectl -n cell-system get secret identity -o jsonpath='{.data.AUTHENTIK_BOOTSTRAP_PASSWORD}' \| base64 -d` (valid until you change it) |
+| Initial password not written down | On the server: `sudo k3s kubectl -n cell-system get secret identity-admin -o jsonpath='{.data.password}' \| base64 -d` (valid until the first sign-in replaces it) |
 | Backup key not written down | On the server: `sudo k3s kubectl -n cell-system get secret backup-target -o jsonpath='{.data.password}' \| base64 -d` |
 
 You can run the installation again at any time; it changes only what is missing.
@@ -279,12 +279,12 @@ The installation saves them in `/etc/cell/install.env`; later runs do not need t
 
 ### Backup target through the API
 
-The console uses the same interface as scripts and AI agents. Give a script or an agent an account of its own: in the console under *Organization*, create a person, for example `backup-bot`, in the group `cell-admins`, and create a token for it. `akadmin` gets no token: it is an authentik superuser, and a token would sign in to authentik as one. The token is exchanged for an access token, which is used to set the target:
+The console uses the same interface as scripts and AI agents. Give a script or an agent an account of its own: in the console under *Organization*, create a machine account, for example `backup-bot`, in the group `cell-admins`. The console shows its app password once. People get no app password: they sign in with their own password and second factor. The app password is exchanged for an access token, which is used to set the target:
 
 ```bash
-curl -fsS https://auth.cell.example.com/application/o/token/ \
-  -d grant_type=client_credentials -d client_id=cell-api -d 'scope=openid profile' \
-  -d username=backup-bot -d password=<token>
+curl -fsS https://auth.cell.example.com/realms/cell/protocol/openid-connect/token \
+  -d grant_type=password -d client_id=cell-api -d 'scope=openid profile' \
+  -d username=backup-bot -d password=<app password>
 # access_token from the response:
 curl -fsS -X PUT https://api.cell.example.com/v0/backup-target \
   -H 'Authorization: Bearer <access_token>' -H 'Content-Type: application/json' \

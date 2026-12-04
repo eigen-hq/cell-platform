@@ -16,7 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
@@ -62,7 +62,7 @@ func (s *Server) watchCommits(ctx context.Context) error {
 		}
 	}
 	var errs []error
-	var people map[string]authentik.User
+	var people map[string]keycloak.User
 	for i := range list.Items {
 		d := &list.Items[i]
 		in, st := d.Spec.Input, d.Status.Stage
@@ -89,7 +89,7 @@ func (s *Server) watchCommits(ctx context.Context) error {
 			if err != nil {
 				return errors.Join(append(errs, err)...)
 			}
-			people = map[string]authentik.User{}
+			people = map[string]keycloak.User{}
 			for _, u := range all {
 				people[u.UID] = u
 			}

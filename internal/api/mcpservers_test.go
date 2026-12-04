@@ -310,7 +310,7 @@ func TestMCPServers(t *testing.T) {
 		t.Fatalf("the server saw %v, want %v", calls, want)
 	}
 	// A call the agent made in parallel marks the task private while this
-	// one waits for the server: it does not go (E-235).
+	// one waits for the server: it does not go (E-236).
 	mark := func(private bool) {
 		var work cellv1.Task
 		if err := h.kube.Get(context.Background(), client.ObjectKey{Name: agentWork}, &work); err != nil {

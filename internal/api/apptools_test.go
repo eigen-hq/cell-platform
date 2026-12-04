@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -80,8 +81,8 @@ func TestAppToolsActForTheRequester(t *testing.T) {
 		t.Fatalf("%d requests reached the gateway, want 4", len(*reqs))
 	}
 	r := (*reqs)[3]
-	if r.URL.Path != "/apps/notes/mcp" || r.Header.Get("X-authentik-username") != "admin-user" || r.Header.Get("Authorization") != "" {
-		t.Errorf("gateway got %s user %q auth %q", r.URL.Path, r.Header.Get("X-authentik-username"), r.Header.Get("Authorization"))
+	if r.URL.Path != "/apps/notes/mcp" || r.Header.Get(cell.UserHeader) != "admin-user" || r.Header.Get("Authorization") != "" {
+		t.Errorf("gateway got %s user %q auth %q", r.URL.Path, r.Header.Get(cell.UserHeader), r.Header.Get("Authorization"))
 	}
 	params, _ := (*bodies)[3]["params"].(map[string]any)
 	if (*bodies)[3]["method"] != "tools/call" || params["name"] != "whoami" || field(params, "arguments", "verbose") != true {

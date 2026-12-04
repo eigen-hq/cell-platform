@@ -10,7 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -22,7 +22,7 @@ func TestAgentCallsWithRequesterRights(t *testing.T) {
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}}
 	h := newHarness(t, installed("notes", "oidc"), viewers)
 	id := h.server.Identity.(*fakeIdentity)
-	id.users["viewer-user"] = authentik.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true, Groups: []string{GroupViewers}}
+	id.users["viewer-user"] = keycloak.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true, Groups: []string{GroupViewers}}
 
 	// The admin's task keeps the agent's rights.
 	h.agentTask = agentWork
@@ -135,8 +135,8 @@ func TestClaimForRequester(t *testing.T) {
 	child.Annotations = map[string]string{forAnnotation: RoleAdmin}
 	h := newHarness(t, task("viewers-1", "viewer-user"), task("locked-1", "locked-user"), task("admins-1", "admin-user"), older, child)
 	id := h.server.Identity.(*fakeIdentity)
-	id.users["viewer-user"] = authentik.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true, Groups: []string{GroupViewers}}
-	id.users["locked-user"] = authentik.User{UID: "uid-locked-user", Username: "locked-user", Groups: []string{GroupAdmins}}
+	id.users["viewer-user"] = keycloak.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true, Groups: []string{GroupViewers}}
+	id.users["locked-user"] = keycloak.User{UID: "uid-locked-user", Username: "locked-user", Groups: []string{GroupAdmins}}
 	mem := &store.Memory{}
 	if _, err := mem.AddNote(context.Background(), store.Note{Scope: store.CellScope(), Text: "Board is used on weekdays.", WriterKind: store.ByPerson, Writer: "admin-user"}); err != nil {
 		t.Fatal(err)

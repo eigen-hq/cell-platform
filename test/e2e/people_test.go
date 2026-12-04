@@ -4,7 +4,6 @@ package e2e
 
 import (
 	"net/http"
-	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -20,11 +19,9 @@ func TestPeople(t *testing.T) {
 	admin := tc.adminAPI(t)
 	const password = "e2e-Passw0rd-not-secret"
 	person := admin.account(t, "e2e-person", password)
-	// Whether an app password still gets a token, asked fresh each time.
+	// Whether the person's password still gets a token, asked fresh each time.
 	gets := func(p *apiClient) bool {
-		form := url.Values{"grant_type": {"client_credentials"}, "client_id": {"cell-api"},
-			"username": {p.username}, "password": {p.password}, "scope": {"openid profile"}}
-		resp, err := tc.akHTTP.PostForm("https://"+tc.cfg.Host("auth")+"/application/o/token/", form)
+		resp, err := tc.grant("cell-api", p.username, p.password)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,43 +57,39 @@ func TestPeople(t *testing.T) {
 		t.Errorf("signing out ended %v sessions", n)
 	}
 
-	// Without a device the reset changes nothing: the app password works.
+	// Without a device the reset changes nothing: the password works.
 	if n := field(admin.do(t, http.MethodDelete, "/v0/users/e2e-person/authenticators", nil, http.StatusOK), "removed"); n.(float64) != 0 {
 		t.Errorf("removed %v second factors of a person without one", n)
 	}
 	if !gets(person) {
-		t.Error("the app password stopped working after a reset that removed nothing")
+		t.Error("the password stopped working after a reset that removed nothing")
 	}
 
-	// Locked, the app password is gone and the overview leaves them out.
+	// Locked, the password gets no token and the overview leaves them out.
 	admin.do(t, http.MethodPost, "/v0/users/e2e-person/lock", nil, http.StatusOK)
 	t.Cleanup(func() { admin.call(t, http.MethodPost, "/v0/users/e2e-person/unlock", nil) })
 	if field(user(), "active") != false {
 		t.Error("the list shows e2e-person active after the lock")
 	}
 	if gets(person) {
-		t.Error("a locked person's app password still gets a token")
+		t.Error("a locked person's password still gets a token")
 	}
 	if slices.Contains(security("noSecondFactor"), any("e2e-person")) {
 		t.Error("the security overview names a locked person")
 	}
 	admin.do(t, http.MethodPost, "/v0/users/e2e-person/unlock", nil, http.StatusOK)
-	again := field(admin.do(t, http.MethodPost, "/v0/users/e2e-person/tokens", nil, http.StatusCreated), "token").(string)
-	if !gets(&apiClient{tc: tc, username: "e2e-person", password: again}) {
-		t.Error("an unlocked person's new app password gets no token")
+	if !gets(person) {
+		t.Error("an unlocked person's password gets no token")
 	}
+	// People have no app passwords; scripts get machine accounts.
+	admin.do(t, http.MethodPost, "/v0/users/e2e-person/tokens", nil, http.StatusBadRequest)
 
-	// The reset link is mailed or handed over; handed over, it opens the
-	// identity's invite flow.
+	// The reset link is mailed or handed over; handed over, it comes with a
+	// first password to change at the next sign-in.
 	inv := admin.do(t, http.MethodPost, "/v0/users/e2e-person/invite", nil, http.StatusCreated)
 	if link, _ := field(inv, "link").(string); link != "" {
-		resp, err := tc.browser(t).Get(link)
-		if err != nil {
-			t.Fatal(err)
-		}
-		readBody(t, resp)
-		if resp.StatusCode != http.StatusOK || resp.Request.URL.Host != tc.cfg.Host("auth") || !strings.Contains(resp.Request.URL.Path, "/if/flow/") {
-			t.Errorf("the reset link led to %s (HTTP %d)", resp.Request.URL, resp.StatusCode)
+		if pw, _ := field(inv, "password").(string); pw == "" {
+			t.Errorf("handed over without a first password: %v", inv)
 		}
 	} else if field(inv, "mailed") != true {
 		t.Errorf("the reset link was neither mailed nor handed over: %v", inv)

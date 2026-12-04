@@ -207,7 +207,7 @@ func TestRejectionWakesItsTask(t *testing.T) {
 	if got := g.at(start.Add(time.Minute)); got.Status.Told == "" || g.task("probe-fix").Status.Reply != nil {
 		t.Fatalf("stopped task: told %q, reply %+v", got.Status.Told, g.task("probe-fix").Status.Reply)
 	}
-	// A private task hears no one's words but its requester's (E-235).
+	// A private task hears no one's words but its requester's (E-236).
 	task = answeredTask()
 	task.Status.Private = true
 	g = rejected(task)

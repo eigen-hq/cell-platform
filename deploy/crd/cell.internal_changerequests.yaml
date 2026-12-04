@@ -100,7 +100,7 @@ spec:
                   byID:
                     description: |-
                       ByID is the decider's account id: a private task hears only its
-                      requester's reason (E-235).
+                      requester's reason (E-236).
                     type: string
                   decision:
                     enum:

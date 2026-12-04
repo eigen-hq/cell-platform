@@ -533,7 +533,11 @@ spec:
                 secretKeyRef:
                   name: registry-builder
                   key: password
-            - name: AUTHENTIK_TOKEN
+            # The login in front of an app without its own (E-235).
+            - name: OAUTH2_PROXY_IMAGE
+              value: quay.io/oauth2-proxy/oauth2-proxy:${OAUTH2_PROXY_VERSION}
+            # The secret of the identity's client cell-platform (E-77).
+            - name: CELL_PLATFORM_SECRET
               valueFrom:
                 secretKeyRef:
                   name: identity-platform

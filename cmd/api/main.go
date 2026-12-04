@@ -31,8 +31,8 @@ import (
 	"github.com/eigen-hq/eigen-platform/catalog"
 	"github.com/eigen-hq/eigen-platform/deploy"
 	cellapi "github.com/eigen-hq/eigen-platform/internal/api"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
 	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 	"github.com/eigen-hq/eigen-platform/internal/store"
@@ -119,9 +119,9 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 		_ = srv.Shutdown(shutdown)
 	}()
 	log.Info("api listening", "addr", ln.Addr().String())
-	token := os.Getenv("AUTHENTIK_TOKEN")
-	if token == "" {
-		return fmt.Errorf("AUTHENTIK_TOKEN is not set")
+	secret := os.Getenv("CELL_PLATFORM_SECRET")
+	if secret == "" {
+		return fmt.Errorf("CELL_PLATFORM_SECRET is not set")
 	}
 	domain := os.Getenv("CELL_DOMAIN")
 	if domain == "" {
@@ -151,19 +151,19 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 	platform.ModelsHost = cellCfg.Host(cell.ModelsSubdomain)
 	authOrigin := "https://" + cellCfg.Host("auth")
 	consoleURL := "https://" + cellCfg.Host("console") + "/"
-	authURL := env("AUTHENTIK_URL", "http://authentik-server.cell-system.svc.cluster.local")
-	identity := &authentik.Client{BaseURL: authURL, Token: token, HTTP: hc, PublicURL: authOrigin}
+	authURL := env("KEYCLOAK_URL", "http://keycloak.cell-system.svc.cluster.local:8080")
+	identity := &keycloak.Client{BaseURL: authURL, ClientSecret: secret, HTTP: hc, ConsoleURL: consoleURL}
 
 	// The identity side of the API: its login client and the role groups.
 	if err := retry(ctx, log, "identity setup", func() error {
-		if err := identity.EnsureAPIClient(ctx, apiClient, "Platform API", "", false); err != nil {
+		if err := identity.EnsureAPIClient(ctx, apiClient, "Platform API", 0, false); err != nil {
 			return err
 		}
-		if err := identity.EnsureOIDC(ctx, authentik.OIDC{Slug: consoleClient, Title: "Console", LaunchURL: consoleURL,
-			ClientID: consoleClient, RedirectURIs: []string{consoleURL}, Public: true}); err != nil {
+		if err := identity.EnsureOIDC(ctx, keycloak.OIDC{Slug: consoleClient, Title: "Console", LaunchURL: consoleURL,
+			RedirectURIs: []string{consoleURL}, Public: true, API: true}); err != nil {
 			return err
 		}
-		if err := identity.EnsureGroup(ctx, cellapi.GroupAdmins, "akadmin"); err != nil {
+		if err := identity.EnsureGroup(ctx, cellapi.GroupAdmins, "admin"); err != nil {
 			return err
 		}
 		if err := identity.EnsureGroup(ctx, cellapi.GroupAgents); err != nil {
@@ -182,10 +182,10 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 		}
 		// The mesh (E-56): members of cell-mesh and the admins join it with
 		// their cell login.
-		if secret := os.Getenv("MESH_CLIENT_SECRET"); secret != "" {
+		if mesh := os.Getenv("MESH_CLIENT_SECRET"); mesh != "" {
 			meshURL := "https://" + cellCfg.Host("mesh")
-			if err := identity.EnsureOIDC(ctx, authentik.OIDC{Slug: meshClient, Title: "Mesh", LaunchURL: meshURL,
-				ClientID: meshClient, ClientSecret: secret, RedirectURIs: []string{meshURL + "/oidc/callback"}}); err != nil {
+			if err := identity.EnsureOIDC(ctx, keycloak.OIDC{Slug: meshClient, Title: "Mesh", LaunchURL: meshURL,
+				ClientSecret: mesh, RedirectURIs: []string{meshURL + "/oidc/callback"}}); err != nil {
 				return err
 			}
 			if err := identity.EnsureGroup(ctx, meshGroup); err != nil {
@@ -197,15 +197,14 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 	}); err != nil {
 		return err
 	}
-	// A new cell asks everyone for a second factor; admins may turn it off.
-	// It needs the invite blueprint, which must not hold up the API.
-	go func() { _ = retry(ctx, log, "login policy", func() error { return identity.EnsureLoginPolicy(ctx) }) }()
-	tokens := &cellapi.Tokens{UserinfoURL: authURL + "/application/o/userinfo/", ClientIDs: []string{apiClient, consoleClient}, Assistant: cellapi.AssistantClient, HTTP: hc, TTL: 30 * time.Second}
+	tokens := &cellapi.Tokens{Introspect: keycloak.Issuer(authURL) + "/protocol/openid-connect/token/introspect", Secret: secret,
+		ClientIDs: []string{apiClient, consoleClient}, Assistant: cellapi.AssistantClient, HTTP: hc, TTL: 30 * time.Second}
+	issuer := keycloak.Issuer(authOrigin)
 	login := &cellapi.Login{
-		Issuer:                authOrigin + "/application/o/" + consoleClient + "/",
-		AuthorizationEndpoint: authOrigin + "/application/o/authorize/",
-		TokenEndpoint:         authOrigin + "/application/o/token/",
-		EndSessionEndpoint:    authOrigin + "/application/o/" + consoleClient + "/end-session/",
+		Issuer:                issuer,
+		AuthorizationEndpoint: issuer + "/protocol/openid-connect/auth",
+		TokenEndpoint:         issuer + "/protocol/openid-connect/token",
+		EndSessionEndpoint:    issuer + "/protocol/openid-connect/logout",
 		ClientID:              consoleClient,
 		RedirectURI:           consoleURL,
 		Scope:                 "openid profile email",
@@ -234,7 +233,7 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 
 	platform.Identity, platform.Authenticate = identity, tokens.Check
 	platform.Catalog, platform.OpenAPI, platform.Login, platform.Console, platform.Join = catalog.FS, api.OpenAPI, login, console, join
-	platform.A2A = &cellapi.A2A{URL: "https://" + cellCfg.Host("api"), OpenIDConfig: authOrigin + "/application/o/" + apiClient + "/.well-known/openid-configuration"}
+	platform.A2A = &cellapi.A2A{URL: "https://" + cellCfg.Host("api"), OpenIDConfig: issuer + "/.well-known/openid-configuration"}
 	platform.Transcripts, platform.Notes, platform.Usage, platform.Actions, platform.ContextIndex, platform.Attachments = db, db, db, db, db, db
 	if pw := os.Getenv("REGISTRY_PASSWORD"); pw != "" {
 		platform.Registry = &oci.Registry{Password: pw}

@@ -12,8 +12,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -31,7 +31,7 @@ var asRequester = map[string]bool{
 // account that is gone, locked or another one of the same name (E-227).
 // ponytail: asks the identity on every agent call; cache like rights if
 // that shows in the agent's step times.
-func (s *Server) requesterOf(ctx context.Context, r cellv1.Requester) (*authentik.User, error) {
+func (s *Server) requesterOf(ctx context.Context, r cellv1.Requester) (*keycloak.User, error) {
 	if r.Kind != "Human" || r.ID == "" {
 		return nil, nil
 	}
@@ -135,20 +135,20 @@ var forAnnotation = cellv1.GroupVersion.Group + "/for"
 
 // carriesOut are the agent calls that take what a task read past the person
 // it works for: a note other tasks read, an outside tool, a remote agent
-// (E-235). An app's tools run with that person's own login and stay open.
+// (E-236). An app's tools run with that person's own login and stay open.
 var carriesOut = map[string]bool{
 	"POST /v0/notes": true, "PUT /v0/notes/{id}": true, "DELETE /v0/notes/{id}": true,
 	"POST /v0/mcp-servers/{name}/tools/{tool}": true, "POST /v0/remote-agents/{name}/messages": true,
 }
 
 // privateEntry is an entry neither everyone nor the admins read: an agent
-// reads it only for the person its task works for (E-235).
+// reads it only for the person its task works for (E-236).
 func privateEntry(e store.ContextEntry) bool {
 	return !slices.Contains(e.Readers, store.ReadersAll) && !slices.Contains(e.Readers, store.Group(GroupAdmins))
 }
 
 // readPrivate marks the caller's task when what it read holds a private
-// entry (E-235).
+// entry (E-236).
 func (s *Server) readPrivate(ctx context.Context, c *Caller, es []store.ContextEntry) error {
 	if task := taskOf(ctx); c.Role == RoleAgent && !task.Private && slices.ContainsFunc(es, privateEntry) {
 		return s.taint(ctx, task.Name)
@@ -158,7 +158,7 @@ func (s *Server) readPrivate(ctx context.Context, c *Caller, es []store.ContextE
 
 // taint marks task name private, and the tasks above it first: each reads
 // the answer of the one it asked for, and a task marked has its parents
-// marked (E-235). Messages other people queued for it before are dropped:
+// marked (E-236). Messages other people queued for it before are dropped:
 // they would reach the agent after it read what they may not.
 func (s *Server) taint(ctx context.Context, name string) error {
 	var t cellv1.Task
@@ -203,17 +203,17 @@ func (s *Server) taint(ctx context.Context, name string) error {
 	})
 }
 
-// ViaPlatform marks a reply the platform writes for a person (E-235).
+// ViaPlatform marks a reply the platform writes for a person (E-236).
 const ViaPlatform = cellv1.ViaPlatform
 
 // others tells whether r is a message to task t from another person, or an
-// outside agent holding its person's token: a private task drops it (E-235).
+// outside agent holding its person's token: a private task drops it (E-236).
 func others(t *cellv1.Task, r cellv1.TaskReply) bool {
 	return r.Change == "" && r.Via != ViaPlatform && (r.ByID != t.Spec.Requester.ID || r.Via == ViaA2A) && !strings.HasPrefix(r.By, cell.AgentPrefix)
 }
 
 // stillOpen refuses what an agent's call sends out of its task once a call
-// it made in parallel marked the task (E-235): checked right before it goes.
+// it made in parallel marked the task (E-236): checked right before it goes.
 func (s *Server) stillOpen(ctx context.Context) error {
 	task := taskOf(ctx)
 	if agentOf(ctx) == nil || task.Name == "" {
@@ -231,7 +231,7 @@ func (s *Server) stillOpen(ctx context.Context) error {
 
 // onlyRequester refuses a reply to a private task from anyone but the
 // person it works for, and from an outside agent holding their token; the
-// agent that asked for a child task still answers its question (E-235).
+// agent that asked for a child task still answers its question (E-236).
 func onlyRequester(ctx context.Context, c *Caller, t *cellv1.Task) error {
 	if !t.IsPrivate() || c.ID != "" && c.ID == t.Spec.Requester.ID && c.Via != ViaA2A || c.Role == RoleAgent && t.Spec.Parent != "" && taskOf(ctx).Name == t.Spec.Parent {
 		return nil

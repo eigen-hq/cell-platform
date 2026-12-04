@@ -68,23 +68,27 @@ fi
 echo "ok: unchanged"
 
 log "admin token for the platform API"
-# As a script on the VM: the API answers on the VM's ingress, and the
-# admin's app password comes from the identity like in test/e2e.
+# As a script on the VM: the API answers on the VM's ingress. Like
+# test/e2e, it makes an admin machine account in the identity directly,
+# through its admin API inside the cell, as the platform does.
 api_session=$(cat <<'EOF'
 set -euo pipefail
 d=$1 ip=$2
 kc() { k3s kubectl "$@"; }
 kc -n cert-manager get secret cell-ca -o jsonpath='{.data.ca\.crt}' | base64 -d >/tmp/cell-ca.crt
-bt=$(kc -n cell-system get secret identity -o jsonpath='{.data.AUTHENTIK_BOOTSTRAP_TOKEN}' | base64 -d)
+id="http://$(kc -n cell-system get svc keycloak -o jsonpath='{.spec.clusterIP}'):8080"
+secret=$(kc -n cell-system get secret identity-platform -o jsonpath='{.data.token}' | base64 -d)
 get() { python3 -c "import json,sys; print(json.load(sys.stdin)$1)"; }
-c() { curl -fsS --cacert /tmp/cell-ca.crt --resolve "auth.$d:443:$ip" --resolve "api.$d:443:$ip" "$@"; }
-ak() { c -H "Authorization: Bearer $bt" -H 'Content-Type: application/json' "https://auth.$d/api/v3/$1" "${@:2}"; }
-pk=$(ak 'core/users/?username=akadmin' | get '["results"][0]["pk"]')
-ak core/tokens/vm-test/ -X DELETE >/dev/null 2>&1 || true
-ak core/tokens/ -d "{\"identifier\":\"vm-test\",\"intent\":\"app_password\",\"user\":$pk,\"expiring\":true,\"expires\":\"$(date -u -d '+3 hours' +%FT%TZ)\"}" >/dev/null
-pw=$(ak core/tokens/vm-test/view_key/ | get '["key"]')
-c -d grant_type=client_credentials -d client_id=cell-api -d username=akadmin --data-urlencode "password=$pw" -d 'scope=openid profile' \
-  "https://auth.$d/application/o/token/" | get '["access_token"]' >/tmp/api-token
+token() { curl -fsS "$id/realms/cell/protocol/openid-connect/token" "$@" | get '["access_token"]'; }
+pt=$(token -u "cell-platform:$secret" -d grant_type=client_credentials)
+adm() { curl -fsS -H "Authorization: Bearer $pt" -H 'Content-Type: application/json' "$id/admin/realms/cell/$1" "${@:2}"; }
+adm users -d '{"username":"vm-admin","enabled":true,"attributes":{"cell-machine":["true"]}}' >/dev/null 2>&1 || true
+uid=$(adm 'users?exact=true&username=vm-admin' | get '[0]["id"]')
+gid=$(adm 'groups?exact=true&search=cell-admins' | get '[0]["id"]')
+adm "users/$uid/groups/$gid" -X PUT >/dev/null
+pw=$(head -c 24 /dev/urandom | base64 | tr -d '/+=')
+adm "users/$uid/reset-password" -X PUT -d "{\"type\":\"password\",\"value\":\"$pw\",\"temporary\":false}" >/dev/null
+token -d grant_type=password -d client_id=cell-api -d username=vm-admin --data-urlencode "password=$pw" -d 'scope=openid profile' >/tmp/api-token
 EOF
 )
 on "$vm1" sudo bash -c "$api_session" _ "$domain" "$ip1"

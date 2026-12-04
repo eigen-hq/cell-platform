@@ -68,7 +68,7 @@ func TestAskAgent(t *testing.T) {
 	if got := ranUnder(&child); got != RoleAdmin {
 		t.Errorf("the child runs under %q", got)
 	}
-	// And it read what only the requester reads (E-235).
+	// And it read what only the requester reads (E-236).
 	if !child.IsPrivate() {
 		t.Error("the child of a private task is not private")
 	}

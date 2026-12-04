@@ -16,7 +16,7 @@ import (
 
 // An agent that read what only the person its task works for reads carries
 // none of it out of their reach, and only that person goes on with the task
-// (E-235).
+// (E-236).
 func TestPrivateTaint(t *testing.T) {
 	admin := cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}
 	parent := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "parent-1", UID: "u-parent"},

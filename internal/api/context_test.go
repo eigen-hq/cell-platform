@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -32,11 +32,11 @@ func TestContext(t *testing.T) {
 		return c, err
 	}
 	id := h.server.Identity.(*fakeIdentity)
-	id.users["admin-user"] = authentik.User{UID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{"sales-team", GroupAdmins}}
-	id.users["viewer-user"] = authentik.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true}
+	id.users["admin-user"] = keycloak.User{UID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{"sales-team", GroupAdmins}}
+	id.users["viewer-user"] = keycloak.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true}
 	id.groups["sales"], id.groups["sales-team"] = []string{}, []string{"admin-user"}
-	id.structure["sales"] = authentik.Group{Name: "sales", Kind: "department"}
-	id.structure["sales-team"] = authentik.Group{Name: "sales-team", Kind: "team", Parent: "sales"}
+	id.structure["sales"] = keycloak.Group{Name: "sales", Kind: "department"}
+	id.structure["sales-team"] = keycloak.Group{Name: "sales-team", Kind: "team", Parent: "sales"}
 	titles := func(token, query string) string {
 		t.Helper()
 		code, body := h.do("GET", "/v0/context"+query, token, nil)
@@ -132,7 +132,7 @@ func TestContext(t *testing.T) {
 	// A later account of the requester's name is someone else: nothing
 	// runs for the task's person any more (E-234).
 	was := id.users["admin-user"]
-	id.users["admin-user"] = authentik.User{UID: "uid-admin-user-2", Username: "admin-user", Active: true, Groups: was.Groups}
+	id.users["admin-user"] = keycloak.User{UID: "uid-admin-user-2", Username: "admin-user", Active: true, Groups: was.Groups}
 	if code, _ := h.do("GET", "/v0/context/"+private, "agent", nil); code != 403 {
 		t.Errorf("an agent reads for a later account of the requester's name: %d", code)
 	}
@@ -181,7 +181,7 @@ func TestContext(t *testing.T) {
 	// The account is replaced while the owner changes the entry: what the
 	// owner read stays with the earlier account; naming the person adds the
 	// later one.
-	id.users["viewer-user"] = authentik.User{UID: "uid-viewer-user-2", Username: "viewer-user", Active: true}
+	id.users["viewer-user"] = keycloak.User{UID: "uid-viewer-user-2", Username: "viewer-user", Active: true}
 	again := map[string]any{"title": "Handover", "body": "Keys.", "readers": field(seen, "readers"), "updatedAt": field(seen, "updatedAt")}
 	if code, body := h.do("PUT", "/v0/context/"+handover, "admin", again); code != 200 || fmt.Sprint(field(body, "readers")) != "[]" {
 		t.Errorf("change as read after the account was replaced: %d %v", code, body)
@@ -204,7 +204,7 @@ func TestContext(t *testing.T) {
 	if code, body := h.do("PUT", "/v0/context/"+handover, "admin", stale); code != 409 {
 		t.Errorf("older edit after the person was removed: %d %v", code, body)
 	}
-	id.users["robot"] = authentik.User{UID: "uid-robot", Username: "robot", Active: true, Machine: true}
+	id.users["robot"] = keycloak.User{UID: "uid-robot", Username: "robot", Active: true, Machine: true}
 	if code, body := h.do("POST", "/v0/context", "admin", map[string]any{"title": "To a machine", "body": "Keys.", "readers": []string{"user:robot"}}); code != 400 {
 		t.Errorf("shared with a machine account: %d %v", code, body)
 	}
@@ -212,7 +212,7 @@ func TestContext(t *testing.T) {
 	if out, err := toAccounts([]string{}, nil, nil); out == nil || err != nil {
 		t.Errorf("no readers: %#v %v; pgx sends nil as NULL", out, err)
 	}
-	id.users["viewer-user"] = authentik.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true}
+	id.users["viewer-user"] = keycloak.User{UID: "uid-viewer-user", Username: "viewer-user", Active: true}
 
 	if code, _ := h.do("PUT", "/v0/context/"+vpn, "viewer", change); code != 400 {
 		t.Errorf("update without the version read: %d", code)

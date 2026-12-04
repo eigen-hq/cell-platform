@@ -426,7 +426,7 @@ spec:
               private:
                 description: |-
                   Private says the task read what only the person it works for reads
-                  (E-235): it writes no note, calls no outside tool and messages no
+                  (E-236): it writes no note, calls no outside tool and messages no
                   remote agent, and only that person replies to it.
                 type: boolean
               proposal:
@@ -538,7 +538,7 @@ spec:
                     byID:
                       description: |-
                         ByID is the account id of the person who sent it: a private task
-                        keeps only its requester's messages (E-235).
+                        keeps only its requester's messages (E-236).
                       type: string
                     change:
                       description: |-
@@ -552,7 +552,7 @@ spec:
                     via:
                       description: |-
                         Via is "a2a" when an outside agent sent it with the person's token:
-                        a private task drops it as well (E-235); ViaPlatform when the platform
+                        a private task drops it as well (E-236); ViaPlatform when the platform
                         wrote it for the person, such as the confirmation of their decision.
                       type: string
                   required:
@@ -620,7 +620,7 @@ spec:
                   byID:
                     description: |-
                       ByID is the account id of the person who sent it: a private task
-                      keeps only its requester's messages (E-235).
+                      keeps only its requester's messages (E-236).
                     type: string
                   change:
                     description: |-
@@ -634,7 +634,7 @@ spec:
                   via:
                     description: |-
                       Via is "a2a" when an outside agent sent it with the person's token:
-                      a private task drops it as well (E-235); ViaPlatform when the platform
+                      a private task drops it as well (E-236); ViaPlatform when the platform
                       wrote it for the person, such as the confirmation of their decision.
                     type: string
                 required:

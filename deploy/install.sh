@@ -235,10 +235,10 @@ step_end
 ui '\n  %s%s✓ Cell ready%s %sin %s%s\n\n' "$ui_bold" "$ui_ok" "$ui_off" "$ui_dim" "$(duration $(($(date +%s) - start)))" "$ui_off"
 ui '  %-11s %s\n' Console "https://console.$CELL_DOMAIN"
 # Each password is shown once, after the first run that completes with it.
-[ -f /etc/cell/login-shown ] || ui '  %-11s %s\n' User akadmin
-show_once /etc/cell/login-shown Password cell-system identity AUTHENTIK_BOOTSTRAP_PASSWORD \
-  "Shown only now. Change it after the first login." ||
-  die "could not read the first login password (Secret cell-system/identity)"
+[ -f /etc/cell/login-shown ] || ui '  %-11s %s\n' User admin
+show_once /etc/cell/login-shown Password cell-system identity-admin password \
+  "Shown only now. The first sign-in replaces it." ||
+  die "could not read the first login password (Secret cell-system/identity-admin)"
 target=$(secret_value cell-system backup-target rclone.conf) || die "could not read the backup target (Secret cell-system/backup-target)"
 if [ -n "$target" ]; then
   ui '  %-11s %s\n' Backups "on, to $(secret_value cell-system backup-target root)"

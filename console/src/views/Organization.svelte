@@ -288,7 +288,7 @@
 
   // The person form and the group form, each with its own outcome.
   let adding = $state(false);
-  let person = $state({ username: "", name: "", email: "", password: "", groups: [] as string[] });
+  let person = $state({ username: "", name: "", email: "", password: "", machine: false, groups: [] as string[] });
   let personNote = $state<{ text: string; bad?: boolean } | null>(null);
   let newGroup = $state({ name: "", kind: "group" as Group["kind"], parent: "" });
   let creatingGroup = $state(false);
@@ -309,12 +309,17 @@
     minting = true;
     personNote = null;
     try {
-      const body = { username: person.username.trim(), name: person.name.trim(), email: person.email.trim() || undefined, password: person.password || undefined, groups: person.groups };
+      const machine = person.machine;
+      const body = { username: person.username.trim(), name: person.name.trim(), email: machine ? undefined : person.email.trim() || undefined, password: machine ? undefined : person.password || undefined, machine, groups: person.groups };
       const u = must(await api.POST("/v0/users", { body }));
-      person = { username: "", name: "", email: "", password: "", groups: [] };
+      person = { username: "", name: "", email: "", password: "", machine: false, groups: [] };
       adding = false;
-      // Without a first password the person sets one through an invite.
-      if (body.password) {
+      // A machine account gets its app password; a person without a first
+      // password sets one through an invite.
+      if (machine) {
+        minting = false;
+        await appPassword(u);
+      } else if (body.password) {
         about = null;
         personNote = { text: `${u.name || u.username} can sign in now.` };
       }
@@ -355,7 +360,7 @@
     personNote = null;
     about = u.username;
     try {
-      token = { title: `App password for ${u.username}`, text: "shown only now. It signs in to the API in that person's name.", value: must(await api.POST("/v0/users/{name}/tokens", { params: { path: { name: u.username } } })).token };
+      token = { title: `App password for ${u.username}`, text: "shown only now. A script signs in to the API with it as that account.", value: must(await api.POST("/v0/users/{name}/tokens", { params: { path: { name: u.username } } })).token };
     } catch (err) {
       tokenError = `${u.username}: ${msg(err)}`;
     } finally {
@@ -380,14 +385,13 @@
     about = u.username;
     try {
       const inv = must(await api.POST("/v0/users/{name}/invite", { params: { path: { name: u.username } } }));
-      const until = new Date(inv.expires).toLocaleDateString();
-      if (inv.mailed) personNote = { text: `${before}Invite mailed to ${u.email}. The link works until ${until}.` };
-      else if (inv.link) {
-        if (before) personNote = { text: `${before}The reset link below is the way back in.` };
-        token = { title: `Invite link for ${u.name || u.username}`, text: `valid until ${until}. Hand it over yourself: it signs in as that person, so send it only to them.`, value: inv.link };
-      } else throw new Error("the invite came back without a link");
+      if (inv.mailed) personNote = { text: `${before}Invite mailed to ${u.email}. The link works until ${new Date(inv.expires ?? "").toLocaleDateString()}.` };
+      else if (inv.password) {
+        if (before) personNote = { text: `${before}The one-time password below is the way back in.` };
+        token = { title: `One-time password for ${u.name || u.username}`, text: `hand it over yourself, with the address ${inv.link}. The first sign-in replaces it; until then it signs in as that person, so give it only to them.`, value: inv.password };
+      } else throw new Error("the invite came back without a password");
     } catch (err) {
-      if (before) personNote = { text: `${before}Send a reset link: it is the way back in.`, bad: true };
+      if (before) personNote = { text: `${before}Send an invite: it is the way back in.`, bad: true };
       tokenError = `${u.username}: ${msg(err)}`;
     }
   }
@@ -470,12 +474,12 @@
         must(await api.DELETE("/v0/users/{name}/sessions", path));
         personNote = { text: `${who} is signed out of the cell. Apps keep their own sessions until those run out.` };
       } else {
-        // The password ended with the devices: a reset link is the way back.
+        // The password ended with the devices: an invite is the way back.
         const reset = must(await api.DELETE("/v0/users/{name}/authenticators", path));
         const n = reset.removed;
         const done = `${plural(n, "second-factor device")} of ${who} removed, the password, app passwords and sessions ended.${mailLater(reset.mailRevoking)}`;
         if (!n) personNote = { text: reset.mailRevoking ? `${who} had no second factor.${mailLater(true)}` : `${who} had no second factor; nothing changed.` };
-        else if (!u.active) personNote = { text: `${done} Unlock ${who}, then send a reset link.` };
+        else if (!u.active) personNote = { text: `${done} Unlock ${who}, then send an invite.` };
         else await issueInvite(u, `${done} `);
       }
       // Whose mail passwords wait, without waiting for the people list.
@@ -823,7 +827,7 @@
           { key: "admins", icon: "key" as const, warn: false, names: security.admins, title: `${plural(security.admins.length, "account")} can change everything`, none: "No admin yet", why: "Members of cell-admins and superusers of the identity. Keep this list short." },
           policy?.secondFactorRequired
             ? { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} without a second factor yet`, none: "Everyone signs in with a second factor", why: "Their next sign-in sets one up, so whoever has their password could set it up instead. Ask them to sign in soon, and lock accounts nobody uses." }
-            : { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} sign in with a password alone`, none: "Everyone signs in with a second factor", why: "A stolen password is enough to sign in as them. Require a second factor in the sign-in rules, or send a reset link." },
+            : { key: "factor", icon: "shield" as const, warn: security.noSecondFactor.length > 0, names: security.noSecondFactor, title: `${plural(security.noSecondFactor.length, "person", "people")} sign in with a password alone`, none: "Everyone signs in with a second factor", why: "A stolen password is enough to sign in as them. Require a second factor in the sign-in rules, or send an invite." },
           { key: "dormant", icon: "clock" as const, warn: security.dormant.length > 0, names: security.dormant, title: `${plural(security.dormant.length, "account")} unused for ${security.dormantAfterDays} days`, none: `Every account was used in the last ${security.dormantAfterDays} days`, why: "Nobody signed in as them. Lock or remove the ones nobody needs." },
         ]
       : [],
@@ -1011,7 +1015,7 @@
           <div class="person row">
             <Avatar name={u.name || u.username} size={30} />
             <span class="who"><strong>{u.name || u.username}</strong><small>{u.username}{u.email ? `, ${u.email}` : ""}</small></span>
-            <span class="in">{#if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
+            <span class="in">{#if u.machine}<Tag>Machine</Tag>{/if}{#if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
             <span class="acts">
               {#if admin && removing === u.username}
                 <small>Remove {u.name || u.username} for good?</small>
@@ -1019,8 +1023,11 @@
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = null)}>Keep</Button>
               {:else if admin}
                 <Button kind="plain" size="sm" onclick={() => editPerson(u)}>Edit</Button>
-                <Button kind="plain" size="sm" disabled={minting} onclick={() => invite(u)}>Invite</Button>
-                <Button kind="plain" size="sm" disabled={minting} onclick={() => appPassword(u)}>App password</Button>
+                {#if u.machine}
+                  <Button kind="plain" size="sm" disabled={minting} onclick={() => appPassword(u)}>App password</Button>
+                {:else}
+                  <Button kind="plain" size="sm" disabled={minting} onclick={() => invite(u)}>Invite</Button>
+                {/if}
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = u.username)}>Remove</Button>
               {/if}
             </span>
@@ -1335,8 +1342,11 @@
         {#if personNote?.bad}<p class="fail" role="alert">{personNote.text}</p>{/if}
         <label class="field">Username<input bind:value={person.username} required pattern="[a-z0-9][a-z0-9._\-]{'{1,62}'}" autocomplete="off" /></label>
         <label class="field">Name<input bind:value={person.name} required autocomplete="off" /></label>
-        <label class="field">Email<input type="email" bind:value={person.email} autocomplete="off" /></label>
-        <label class="field">First password<input type="password" bind:value={person.password} minlength={policy?.passwordMinLength} autocomplete="new-password" placeholder="empty: send an invite" /></label>
+        <label class="pick"><input type="checkbox" bind:checked={person.machine} />A script's machine account: signs in to the API with an app password, no second factor</label>
+        {#if !person.machine}
+          <label class="field">Email<input type="email" bind:value={person.email} autocomplete="off" /></label>
+          <label class="field">First password<input type="password" bind:value={person.password} minlength={policy?.passwordMinLength} autocomplete="new-password" placeholder="empty: send an invite" /></label>
+        {/if}
         <fieldset>
           <legend>Groups</legend>
           {#each teams as g (g.name)}
@@ -1364,17 +1374,17 @@
           <p class="ask">Lock {who}? They cannot sign in, and their sessions, app passwords{hasBox(u.username) ? ", mail passwords" : ""} and open invite end. Unlocking later does not bring the passwords back.</p>
           <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "lock")}>Lock</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
         {:else if confirming === "factor"}
-          <p class="ask">Remove every second factor of {who}? Their password, app passwords and sessions end too, and the reset link the cell makes next is the only way back in. With a second factor required, their next sign-in sets up a new one.</p>
+          <p class="ask">Remove every second factor of {who}? Their password, app passwords and sessions end too, and the invite the cell makes next is the only way back in. With a second factor required, their next sign-in sets up a new one.</p>
           <div class="buttons"><Button kind="warn" size="sm" disabled={minting} onclick={() => help(u, "factor")}>Remove</Button><Button kind="plain" size="sm" onclick={() => (confirming = null)}>Keep</Button></div>
         {:else}
           <ul>
-            <li><span><strong>Forgot the password</strong><small>A link to set a new one, mailed or shown to hand over. It replaces an open invite.</small></span><Button kind="outline" size="sm" disabled={minting || !u.active} onclick={() => resetLink(u)}>Reset link</Button></li>
-            <li><span><strong>Lost the second factor</strong><small>Removes their devices and ends the password, app passwords and sessions; a reset link sets a new password.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => (confirming = "factor")}>Reset second factor</Button></li>
+            <li><span><strong>Forgot the password</strong><small>An invite to set a new one: a link mailed, or a one-time password to hand over. It replaces an open invite.</small></span><Button kind="outline" size="sm" disabled={minting || !u.active} onclick={() => resetLink(u)}>Reset password</Button></li>
+            <li><span><strong>Lost the second factor</strong><small>Removes their devices and ends the password, app passwords and sessions; an invite sets a new password.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => (confirming = "factor")}>Reset second factor</Button></li>
             <li><span><strong>Signed in somewhere else</strong><small>Ends every session and app token the cell gave out. App passwords stay.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "sessions")}>Sign out everywhere</Button></li>
             {#if u.active}
               <li><span><strong>Left or not to be trusted</strong><small>Stops every sign-in until an admin unlocks the account.</small></span><Button kind="warn" size="sm" disabled={minting} onclick={() => (confirming = "lock")}>Lock</Button></li>
             {:else}
-              <li><span><strong>Locked</strong><small>Cannot sign in. Unlock to let them back in; send a reset link after.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "unlock")}>Unlock</Button></li>
+              <li><span><strong>Locked</strong><small>Cannot sign in. Unlock to let them back in; send an invite after.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "unlock")}>Unlock</Button></li>
             {/if}
           </ul>
         {/if}
