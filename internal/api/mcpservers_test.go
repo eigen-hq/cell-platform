@@ -25,7 +25,7 @@ func TestMCPServers(t *testing.T) {
 	other := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "other", UID: "other-1"},
 		Spec: cellv1.AgentSpec{Kinds: []string{"ask", "diagnose"}, Apps: []string{"*"}, Tools: []string{"*"}}}
 	otherWork := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "other-work"},
-		Spec:   cellv1.TaskSpec{Kind: "ask", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
+		Spec:   cellv1.TaskSpec{Kind: "ask", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}},
 		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-other.other-1"}}
 	// The task in which an agent proposes calls of tools not marked read-only.
 	mcpWork := pendingTask("mcp-work")

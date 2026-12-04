@@ -39,6 +39,12 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		writeJSON(w, http.StatusOK, v)
 		return nil
 	}
+	// Before a model call of a running task: is it still for its person?
+	if name := r.URL.Query().Get("task"); name != "" {
+		if err := s.stillFor(r.Context(), name); err != nil {
+			return err
+		}
+	}
 	// An agent on a model the cell runs waits for that model, not for the
 	// provider (E-230); the open model is the provider's.
 	if m := modelOf(a, ""); strings.HasPrefix(m, cell.LocalModelPrefix) {

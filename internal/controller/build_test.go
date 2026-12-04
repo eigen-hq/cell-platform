@@ -186,7 +186,7 @@ func TestDeployBuildsFromGit(t *testing.T) {
 		t.Fatalf("detected %+v %s %q", det, d.Status.Name, d.Status.Summary)
 	}
 
-	d.Spec.Start = &cellv1.DeployStart{By: "ada", Name: "web", Mode: "personal", Owner: "ada"}
+	d.Spec.Start = &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "web", Mode: "personal", Owner: "ada"}
 	if _, err := r.start(ctx, d); err != nil || d.Status.Stage != cellv1.DeployBuild {
 		t.Fatalf("build: %v %s %s", err, d.Status.Stage, d.Status.Summary)
 	}
@@ -230,7 +230,7 @@ func TestDeployBuildsFromGit(t *testing.T) {
 func TestBuildJobLanguage(t *testing.T) {
 	b := &Builder{BuildKit: "buildkit", Railpack: "railpack", Source: "platform"}
 	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-l"},
-		Spec: cellv1.DeploySpec{Start: &cellv1.DeployStart{Name: "notes"}},
+		Spec: cellv1.DeploySpec{Start: &cellv1.DeployStart{ByID: "uid-ada", Name: "notes"}},
 		Status: cellv1.DeployStatus{Source: &cellv1.DeploySource{Artifact: "sources/deploy-l@" + testDigest},
 			Detected: &cellv1.DeployDetected{Kind: "language"}}}
 	spec := b.buildJob(d).Spec.Template.Spec

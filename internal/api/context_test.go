@@ -129,10 +129,11 @@ func TestContext(t *testing.T) {
 	if code, _ := h.do("GET", "/v0/context/"+vpn, "agent", nil); code != 404 {
 		t.Errorf("an agent reads what a viewer shared with the requester's team: %d", code)
 	}
-	// A later account of the requester's name is someone else.
+	// A later account of the requester's name is someone else: nothing
+	// runs for the task's person any more (E-234).
 	was := id.users["admin-user"]
 	id.users["admin-user"] = authentik.User{UID: "uid-admin-user-2", Username: "admin-user", Active: true, Groups: was.Groups}
-	if code, _ := h.do("GET", "/v0/context/"+private, "agent", nil); code != 404 {
+	if code, _ := h.do("GET", "/v0/context/"+private, "agent", nil); code != 403 {
 		t.Errorf("an agent reads for a later account of the requester's name: %d", code)
 	}
 	id.users["admin-user"] = was

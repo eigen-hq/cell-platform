@@ -51,11 +51,16 @@ type cell struct {
 // opsAccount is the account of the cell's agent, Agent ops (E-97).
 const opsAccount = "cell-agent-ops.ops-1"
 
-// noAdmins is an identity without admins: a person's task waits for
-// approval, the operator's applies itself where it may (E-205).
+// noAdmins is an identity whose one admin, alice, is a machine account: her
+// task has an admin's rights (E-234) but waits for approval, the operator's
+// applies itself where it may (E-205).
 type noAdmins struct{ cellapi.Identity }
 
 func (noAdmins) ListGroups(context.Context) ([]authentik.Group, error) { return nil, nil }
+
+func (noAdmins) ListUsers(context.Context) ([]authentik.User, error) {
+	return []authentik.User{{UID: "uid-alice", Username: "alice", Active: true, Machine: true, Groups: []string{cellapi.GroupAdmins}}}, nil
+}
 
 func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell {
 	t.Helper()
@@ -261,7 +266,7 @@ func TestDiagnose(t *testing.T) {
 func TestPackage(t *testing.T) {
 	compose := "services:\n  memo:\n    image: example/memo:0.25.3\n    ports: [\"5230:5230\"]\n    volumes: [\"./data:/var/opt/memo\"]\n"
 	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "memo-package-1"},
-		Spec: cellv1.TaskSpec{Kind: "package", App: "memo", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "akadmin"}}}
+		Spec: cellv1.TaskSpec{Kind: "package", App: "memo", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "alice", ID: "uid-alice"}}}
 	manifest := map[string]any{"version": "0.25.3", "source": map[string]any{"image": map[string]any{"repository": "example/memo"}},
 		"needs":  map[string]any{"volumes": []any{map[string]any{"name": "data", "size": "1Gi", "mountPath": "/var/opt/memo"}}},
 		"access": map[string]any{"subdomain": "memo", "port": 5230, "auth": map[string]any{"mode": "proxy"}}}
@@ -316,7 +321,7 @@ func TestPackageServices(t *testing.T) {
 	compose := "services:\n  web:\n    image: example/board:2.1.0\n    ports: [\"8000:8000\"]\n    environment: {REDIS_HOST: redis}\n" +
 		"  worker:\n    image: example/board:2.1.0\n    command: [board, worker]\n  redis:\n    image: redis:8\n"
 	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-package-1"},
-		Spec: cellv1.TaskSpec{Kind: "package", App: "board", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "akadmin"}}}
+		Spec: cellv1.TaskSpec{Kind: "package", App: "board", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "alice", ID: "uid-alice"}}}
 	manifest := map[string]any{"version": "2.1.0",
 		"source": map[string]any{"image": map[string]any{"repository": "example/board",
 			"env":        []any{map[string]any{"name": "REDIS_HOST", "value": "{{ .cache.host }}"}},
@@ -474,7 +479,7 @@ func TestLargeBacklog(t *testing.T) {
 	input := strings.Repeat("x", 64000)
 	for i := range 20 {
 		tasks = append(tasks, &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("app%d-package-1", i)},
-			Spec: cellv1.TaskSpec{Kind: "package", App: fmt.Sprintf("app%d", i), Input: input, Requester: cellv1.Requester{Kind: "Human", Name: "admin"}}})
+			Spec: cellv1.TaskSpec{Kind: "package", App: fmt.Sprintf("app%d", i), Input: input, Requester: cellv1.Requester{Kind: "Human", Name: "alice", ID: "uid-alice"}}})
 	}
 	c := newCell(t, nil, tasks...)
 	c.agent.Model = &Model{URL: "http://127.0.0.1:1", HTTP: http.DefaultClient}
@@ -494,7 +499,7 @@ func TestTasksAtOnce(t *testing.T) {
 	var tasks []client.Object
 	for i := range 2 {
 		tasks = append(tasks, &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("q%d", i)},
-			Spec: cellv1.TaskSpec{Kind: "ask", Input: "how are you", Requester: cellv1.Requester{Kind: "Human", Name: "admin"}}})
+			Spec: cellv1.TaskSpec{Kind: "ask", Input: "how are you", Requester: cellv1.Requester{Kind: "Human", Name: "alice", ID: "uid-alice"}}})
 	}
 	var both sync.WaitGroup
 	both.Add(2)
@@ -1025,7 +1030,7 @@ var board = &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "board"},
 
 func askTask(input string) *cellv1.Task {
 	return &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-ask-1"},
-		Spec: cellv1.TaskSpec{Kind: "ask", App: "board", Input: input, Requester: cellv1.Requester{Kind: "Human", Name: "alice"}}}
+		Spec: cellv1.TaskSpec{Kind: "ask", App: "board", Input: input, Requester: cellv1.Requester{Kind: "Human", Name: "alice", ID: "uid-alice"}}}
 }
 
 // Memory across tasks (E-105): the next task about the app starts with

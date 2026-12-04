@@ -31,8 +31,8 @@ func TestAskAgent(t *testing.T) {
 	wide := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "wide", UID: "wide-1"},
 		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}}}
 	parent := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "parent"},
-		Spec:   cellv1.TaskSpec{Kind: "ask", App: "notes", Effort: "low", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
-		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-narrow.narrow-1"}}
+		Spec:   cellv1.TaskSpec{Kind: "ask", App: "notes", Effort: "low", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}},
+		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-narrow.narrow-1", For: RoleAdmin}}
 	h := newHarness(t, installed("notes", "oidc"), narrow, wide, parent)
 	wait0, poll0 := remoteWait, a2aPoll
 	t.Cleanup(func() { remoteWait, a2aPoll = wait0, poll0 })
@@ -60,8 +60,13 @@ func TestAskAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if s := child.Spec; s.Kind != "ask" || s.App != "notes" || s.Agent != "wide" || s.Parent != "parent" || s.Effort != "low" ||
-		s.Requester != (cellv1.Requester{Kind: "Human", Name: "admin-user"}) || !slices.Equal(s.Ancestors, []string{"narrow"}) {
+		s.Requester != (cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}) || !slices.Equal(s.Ancestors, []string{"narrow"}) {
 		t.Fatalf("child spec: %+v", s)
+	}
+	// Its input may hold what the parent read: it runs under the parent's
+	// role (E-234).
+	if got := ranUnder(&child); got != RoleAdmin {
+		t.Errorf("the child runs under %q", got)
 	}
 
 	// Wide works in the child: it may not call what narrow may not.
@@ -155,7 +160,7 @@ func TestAskAgent(t *testing.T) {
 	var deep *cellv1.Task
 	for i, up := range []string{name, "deep-1"} {
 		deep = &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: []string{"deep-1", "deep-2"}[i]},
-			Spec: cellv1.TaskSpec{Kind: "ask", App: "notes", Agent: "wide", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"},
+			Spec: cellv1.TaskSpec{Kind: "ask", App: "notes", Agent: "wide", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"},
 				Parent: up, Ancestors: []string{"narrow", "wide", "wide"}[:2+i]}}
 		if err := h.kube.Create(context.Background(), deep); err != nil {
 			t.Fatal(err)
@@ -180,7 +185,7 @@ func TestChildStopAndAnswer(t *testing.T) {
 		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}}}
 	task := func(name, parent string, phase cellv1.RunPhase, assignee string) *cellv1.Task {
 		return &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("u-" + name)},
-			Spec:   cellv1.TaskSpec{Kind: "ask", App: "notes", Agent: "wide", Parent: parent, Requester: cellv1.Requester{Kind: "Human", Name: "admin-user"}},
+			Spec:   cellv1.TaskSpec{Kind: "ask", App: "notes", Agent: "wide", Parent: parent, Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}},
 			Status: cellv1.TaskStatus{Phase: phase, Assignee: assignee}}
 	}
 	parent := task("parent", "", cellv1.RunRunning, "cell-agent-narrow.narrow-1")

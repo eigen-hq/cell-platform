@@ -198,6 +198,11 @@ spec:
                     type: string
                   by:
                     type: string
+                  byID:
+                    description: |-
+                      ByID is the account id of the person who started it: the task it
+                      opens works for that account (E-234).
+                    type: string
                   follows:
                     description: |-
                       Follows is the deploy this one runs again (E-195): it updates the

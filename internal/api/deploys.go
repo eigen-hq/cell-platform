@@ -82,12 +82,19 @@ func viewDeploy(d *cellv1.Deploy) deployView {
 	in := d.Spec.Input
 	v := deployView{
 		Name: d.Name, Requester: requesterView{Kind: d.Spec.Requester.Kind, Name: d.Spec.Requester.Name},
-		Input: deployInputView{Kind: in.Kind, URL: in.URL, Ref: in.Ref, Path: in.Path, Text: in.Text, Catalog: in.Catalog, App: in.App, File: in.File},
-		Start: d.Spec.Start, Cancelled: d.Spec.Cancelled, Revision: d.Spec.Revision,
+		Input:     deployInputView{Kind: in.Kind, URL: in.URL, Ref: in.Ref, Path: in.Path, Text: in.Text, Catalog: in.Catalog, App: in.App, File: in.File},
+		Cancelled: d.Spec.Cancelled, Revision: d.Spec.Revision,
 		Stage: d.Status.Stage, Summary: d.Status.Summary, Question: d.Status.Question, Proposed: d.Status.Name,
 		Detected: d.Status.Detected, Image: d.Status.Image, Manifest: json.RawMessage("null"),
 		Task: d.Status.Task, Job: d.Status.Job, Change: d.Status.Change, App: d.Status.App, AppUID: d.Status.AppUID, URL: d.Status.URL,
 		History: d.Status.History, CreatedAt: d.CreationTimestamp.Time, Credentials: d.Status.Credentials,
+	}
+	if st := d.Spec.Start; st != nil {
+		// The starter's account id stays in the cell's record: the API's
+		// answers reach the model (E-234).
+		start := *st
+		start.ByID = ""
+		v.Start = &start
 	}
 	if v.Credentials == nil {
 		v.Credentials = []cellv1.DeployCredential{}
@@ -207,7 +214,7 @@ func folder(p string) (string, error) {
 // newDeploy records a deploy of in; start, when given, runs another deploy
 // again (E-195): the operator reads the input and goes on by itself.
 func (s *Server) newDeploy(w http.ResponseWriter, r *http.Request, c *Caller, meta metav1.ObjectMeta, in cellv1.DeployInput, start *cellv1.DeployStart) error {
-	d := &cellv1.Deploy{ObjectMeta: meta, Spec: cellv1.DeploySpec{Input: in, Requester: cellv1.Requester{Kind: "Human", Name: c.Username}, Start: start}}
+	d := &cellv1.Deploy{ObjectMeta: meta, Spec: cellv1.DeploySpec{Input: in, Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}, Start: start}}
 	if err := s.Kube.Create(r.Context(), d); err != nil {
 		switch {
 		case apierrors.IsInvalid(err):
@@ -256,7 +263,7 @@ func (s *Server) uploadDeploy(w http.ResponseWriter, r *http.Request, c *Caller)
 		if old.Spec.Input.Kind != "upload" {
 			return errorf(http.StatusBadRequest, "again: deploy %s is no upload: run it again with POST /v0/deploys/%s/again", old.Name, old.Name)
 		}
-		if start, err = s.followUp(r.Context(), old, c.Username); err != nil {
+		if start, err = s.followUp(r.Context(), old, c.Username, c.ID); err != nil {
 			return err
 		}
 		if start != nil {
@@ -336,7 +343,7 @@ func (s *Server) againDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 			return errorf(http.StatusBadRequest, "text: only a compose or manifest deploy takes a new file")
 		}
 	}
-	start, err := s.followUp(r.Context(), old, c.Username)
+	start, err := s.followUp(r.Context(), old, c.Username, c.ID)
 	if err != nil {
 		return err
 	}
@@ -359,7 +366,7 @@ func followName(old *cellv1.Deploy) string {
 // pins the app old made: one installed since by someone else is not
 // updated; a gone one is installed again. Nil for one that ended before it
 // was started: it is read again and waits for its start.
-func (s *Server) followUp(ctx context.Context, old *cellv1.Deploy, by string) (*cellv1.DeployStart, error) {
+func (s *Server) followUp(ctx context.Context, old *cellv1.Deploy, by, byID string) (*cellv1.DeployStart, error) {
 	st := old.Spec.Start
 	switch stage := old.Status.Stage; {
 	case st == nil && stage != cellv1.DeployFailed && stage != cellv1.DeployCancelled:
@@ -387,7 +394,7 @@ func (s *Server) followUp(ctx context.Context, old *cellv1.Deploy, by string) (*
 	if other != "" {
 		return nil, errorf(http.StatusConflict, "deploy %s installs app %q already", other, st.Name)
 	}
-	next := &cellv1.DeployStart{By: by, At: metav1.NewTime(s.now()), Name: st.Name, Mode: st.Mode, Owner: st.Owner, Port: st.Port, Follows: old.Name}
+	next := &cellv1.DeployStart{By: by, ByID: byID, At: metav1.NewTime(s.now()), Name: st.Name, Mode: st.Mode, Owner: st.Owner, Port: st.Port, Follows: old.Name}
 	var app cellv1.App
 	switch err := s.Kube.Get(ctx, client.ObjectKey{Name: st.Name}, &app); {
 	case apierrors.IsNotFound(err):
@@ -902,7 +909,7 @@ func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 		if err := s.subdomainFree(r.Context(), req.Name, req.Name); err != nil {
 			return err
 		}
-		d.Spec.Start = &cellv1.DeployStart{By: c.Username, At: metav1.NewTime(s.now()), Name: req.Name, Mode: req.Mode, Port: req.Port}
+		d.Spec.Start = &cellv1.DeployStart{By: c.Username, ByID: c.ID, At: metav1.NewTime(s.now()), Name: req.Name, Mode: req.Mode, Port: req.Port}
 		if req.Mode == "personal" {
 			d.Spec.Start.Owner = c.Username
 		}
@@ -1197,7 +1204,7 @@ func (s *Server) setDeployManifest(w http.ResponseWriter, r *http.Request, c *Ca
 		if err != nil {
 			return err
 		}
-		by := cellv1.Requester{Kind: "Human", Name: c.Username}
+		by := cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}
 		if c.Role == RoleAgent {
 			by = cellv1.Requester{Kind: "Agent", Name: agentOf(r.Context()).Name}
 		}
