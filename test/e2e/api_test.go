@@ -175,8 +175,17 @@ func (a *apiClient) propose(t *testing.T, admin *apiClient, method, path string,
 	if field(cr, "approval", "decision") != nil {
 		t.Fatalf("change %s recorded with a decision: %v", name, cr)
 	}
-	admin.do(t, http.MethodPost, "/v0/changes/"+name+"/approve", nil, http.StatusOK)
+	admin.approve(t, name)
 	return name
+}
+
+// approve approves change name as a person in the console does: once it
+// waits, for the revision of its app it shows (E-247).
+func (a *apiClient) approve(t *testing.T, name string) any {
+	t.Helper()
+	cr := a.waitChange(t, name, 5*time.Minute, "WaitingForApproval")
+	rev, _ := field(cr, "revision").(string)
+	return a.do(t, http.MethodPost, "/v0/changes/"+name+"/approve", map[string]any{"revision": rev}, http.StatusOK)
 }
 
 // waitChange polls a change until it ends; it fails unless it ends in want.

@@ -32,7 +32,9 @@ func TestFinishAnswer(t *testing.T) {
 	foreign := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "foreign"}, Spec: cellv1.ChangeRequestSpec{App: "notes", Task: "notes-diagnose-2"}}
 	old := pendingTask("notes-diagnose-3")
 	old.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, Answer: &cellv1.TaskAnswer{Summary: "old"}}
-	h := newHarness(t, installed("notes", "oidc"), installed("plain", "none"), pendingTask("notes-diagnose-1"), pendingTask("notes-diagnose-2"), foreign, old)
+	decided := &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: "decided"}, Spec: cellv1.ChangeRequestSpec{App: "notes", Task: "notes-diagnose-1",
+		Approval: cellv1.Approval{Decision: "Rejected", By: "alice"}}}
+	h := newHarness(t, installed("notes", "oidc"), installed("plain", "none"), pendingTask("notes-diagnose-1"), pendingTask("notes-diagnose-2"), foreign, old, decided)
 	h.agentTask = "notes-diagnose-1"
 	if code, body := h.do("POST", "/v0/tasks/notes-diagnose-1/claim", "agent", nil); code != 200 {
 		t.Fatalf("claim: %d %v", code, body)
@@ -68,7 +70,9 @@ func TestFinishAnswer(t *testing.T) {
 		{`{"summary":"x","findings":[{"claim":"c","status":"confirmed","steps":[0]}]}`, "names step 0"},
 		{`{"summary":"x","findings":[{"claim":"c","status":"confirmed","steps":[4]}]}`, "names step 4; the task has steps 1 to 3"},
 		{`{"summary":"x","options":[{"title":"a","recommended":true},{"title":"b","recommended":true}]}`, "at most one option is recommended"},
-		{`{"summary":"x","options":[{"title":"a","change":"CH"},{"title":"b","change":"CH"}]}`, "at most one option names a change"},
+		{`{"summary":"x","options":[{"title":"a","change":"CH"},{"title":"b","change":"CH"}]}`, "names change " + change + " again"},
+		{`{"summary":"x","options":[{"title":"a","change":"CH"},{"title":"b","change":"decided"}]}`, "change decided was decided already"},
+		{`{"summary":"x","findings":[{"claim":"c","status":"confirmed","steps":[1],"quote":"version 9.9"}]}`, "finding 1 quotes what none of its steps' results holds"},
 		{`{"summary":"x","options":[{"title":"a","change":"nothing"}]}`, "this task did not propose"},
 		{`{"summary":"x","options":[{"title":"a","change":"foreign"}]}`, "this task did not propose"},
 		{`{"summary":"x","healthy":[{"what":"the database","steps":[4]}]}`, "healthy item 1 names step 4; the task has steps 1 to 3"},
@@ -82,8 +86,9 @@ func TestFinishAnswer(t *testing.T) {
 			t.Errorf("answer %.60s: %d %v, want 400 with %q", c.answer, code, body, c.want)
 		}
 	}
+	quote := `"runningVersion": "1.0"` // spaces differ from the result's
 	answer := map[string]any{"summary": "Version 1.1 does not exist.", "understood": "Why notes is down.",
-		"findings": []any{map[string]any{"claim": "The image tag 1.1 is missing.", "status": "confirmed", "steps": []int{1, 3}}},
+		"findings": []any{map[string]any{"claim": "The image tag 1.1 is missing.", "status": "confirmed", "steps": []int{1, 3}, "quote": quote}},
 		"options":  []any{map[string]any{"title": "Go back to 1.0", "why": "It ran.", "change": change, "recommended": true}, map[string]any{"title": "Wait for 1.1"}}}
 	for _, body := range []map[string]any{{"answer": answer, "failed": true}, {"answer": answer, "waiting": true}, {"answer": answer, "result": "x"}, {"check": true}} {
 		if code, _ := finish(body); code != 400 {
@@ -102,8 +107,8 @@ func TestFinishAnswer(t *testing.T) {
 		t.Errorf("the task has %d steps after the check, want 3", n)
 	}
 	code, body = finish(map[string]any{"answer": answer})
-	want := "Version 1.1 does not exist.\n\nUnderstood: Why notes is down.\n\nFound:\n- [confirmed] The image tag 1.1 is missing. (steps 1, 3)\n\n" +
-		"Options:\n1. Go back to 1.0 (recommended): It ran. Change: " + change + "\n2. Wait for 1.1"
+	want := "Version 1.1 does not exist.\n\nUnderstood: Why notes is down.\n\nFound:\n- [confirmed] The image tag 1.1 is missing. (steps 1, 3) " + fmt.Sprintf("%q", quote) + "\n\n" +
+		"Options:\n1. Go back to 1.0 (recommended): It ran. Change: " + change + " Risk: medium.\n2. Wait for 1.1"
 	if code != 200 || field(body, "phase") != "Succeeded" || field(body, "result") != want || field(body, "answer", "options").([]any)[0].(map[string]any)["change"] != change {
 		t.Errorf("finish with the answer: %d %v\nresult %q", code, body, field(body, "result"))
 	}
@@ -367,5 +372,50 @@ func TestAnsweredAborted(t *testing.T) {
 		map[string]any{"answer": map[string]any{"summary": "x", "blocks": []any{map[string]any{"id": "a", "component": "LogExcerpt", "step": 1}}}, "check": true})
 	if code != 400 || !strings.Contains(fmt.Sprint(field(body, "error")), "step 1 did not succeed (status 500)") {
 		t.Errorf("finish with the broken step: %d %v", code, body)
+	}
+}
+
+// An approval names the app's revision the person saw, and the change then
+// runs only on it; approving one option of an answer rejects the changes
+// of the others (E-247).
+func TestApprovalOfAnOption(t *testing.T) {
+	waiting := func(name string) *cellv1.ChangeRequest {
+		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: cellv1.ChangeRequestSpec{App: "notes", Action: "update", Task: "notes-diagnose-1", Risk: "medium",
+			Requester: cellv1.Requester{Kind: "Agent", Name: "ops"}},
+			Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunWaitingForApproval}}
+	}
+	task := pendingTask("notes-diagnose-1")
+	task.Status = cellv1.TaskStatus{Phase: cellv1.RunSucceeded, Answer: &cellv1.TaskAnswer{Summary: "x",
+		Options: []cellv1.TaskOption{{Title: "a", Change: "fix-a"}, {Title: "b", Change: "fix-b"}, {Title: "wait"}}}}
+	h := newHarness(t, installed("notes", "oidc"), task, waiting("fix-a"), waiting("fix-b"))
+	get := func(name string) cellv1.ChangeRequest {
+		var cr cellv1.ChangeRequest
+		if err := h.kube.Get(context.Background(), client.ObjectKey{Name: name}, &cr); err != nil {
+			t.Fatal(err)
+		}
+		return cr
+	}
+	_, body := h.do("GET", "/v0/changes/fix-a", "admin", nil)
+	rev, _ := field(body, "revision").(string)
+	if rev == "" {
+		t.Fatalf("no revision for one who may decide: %v", body)
+	}
+	if code, _ := h.do("POST", "/v0/changes/fix-a/approve", "admin", nil); code != 400 {
+		t.Errorf("approval without a revision: %d", code)
+	}
+	if code, _ := h.do("POST", "/v0/changes/fix-a/approve", "admin", map[string]any{"revision": rev + "0"}); code != 409 {
+		t.Errorf("approval of another revision: %d", code)
+	}
+	if code, body := h.do("POST", "/v0/changes/fix-a/approve", "admin", map[string]any{"revision": rev}); code != 200 {
+		t.Fatalf("approve: %d %v", code, body)
+	}
+	if a := get("fix-a"); a.Annotations[cellv1.AnnotationAppGeneration] == "" || rev != a.Annotations[cellv1.AnnotationAppUID]+"/"+a.Annotations[cellv1.AnnotationAppGeneration] {
+		t.Errorf("approved change not pinned to %s: %v", rev, a.Annotations)
+	}
+	if b := get("fix-b"); b.Spec.Approval.Decision != "Rejected" || b.Spec.Approval.By != cellv1.PolicyExclusive {
+		t.Errorf("other option: %+v", b.Spec.Approval)
+	}
+	if code, _ := h.approve("fix-b", "admin"); code != 409 {
+		t.Errorf("approve the other option too: %d", code)
 	}
 }

@@ -162,6 +162,22 @@ func TestChangeFollowFallsBackToDiagnose(t *testing.T) {
 	}
 }
 
+// A change set aside for another option of its answer (E-247) wakes no
+// task: the task hears of the approved one.
+func TestExclusiveRejectionWakesNoTask(t *testing.T) {
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	cr, app := checkedUpdate(t, start)
+	cr.Status = cellv1.ChangeRequestStatus{}
+	cr.Spec.Approval = cellv1.Approval{Required: true, Decision: "Rejected", By: cellv1.PolicyExclusive}
+	g := followRig(t, cr, answeredTask(), app)
+	if got := g.at(start); got.Status.Phase != cellv1.RunRejected {
+		t.Fatalf("rejected: %s", got.Status.Phase)
+	}
+	if got := g.at(start.Add(time.Minute)); got.Status.Told != "" || g.task("probe-fix").Status.Reply != nil {
+		t.Fatalf("woken: told %q, reply %+v", got.Status.Told, g.task("probe-fix").Status.Reply)
+	}
+}
+
 // A person rejected the change: the task that proposed it hears it once, as
 // that person's reply with their reason, when its agent is done with what
 // it does now (E-178). There is nothing to follow.

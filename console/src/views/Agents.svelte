@@ -577,7 +577,7 @@
               {#each ans.findings as f, i (i)}
                 <li class={f.status}>
                   <Tag tone={f.status === "confirmed" ? "agent" : "neutral"}>{findingState[f.status]}</Tag>
-                  <span class="claim">{f.claim}</span>
+                  <span class="claim">{f.claim}{#if f.quote}<q class="quote mono">{f.quote}</q>{/if}</span>
                   {#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About "${f.claim}": `)}>Ask about this</button>{/if}
                   <span class="refs">
                     {#each f.steps ?? [] as n, j (j)}
@@ -1464,6 +1464,16 @@
     font-size: 15px;
     color: var(--color-ink);
     overflow-wrap: anywhere;
+  }
+  /* The line the claim rests on, word for word from a step (E-247). */
+  .quote {
+    display: block;
+    margin-top: 6px;
+    padding-left: 10px;
+    border-left: 2px solid var(--color-line);
+    font-size: 12px;
+    color: var(--color-text);
+    quotes: none;
   }
   .ruledOut .claim,
   .unchecked .claim {

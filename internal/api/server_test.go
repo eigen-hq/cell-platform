@@ -353,6 +353,22 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 	return h
 }
 
+// approve approves change name for the app as it is now, as one who
+// just looked at it does.
+func (h *harness) approve(name, token string) (int, any) {
+	h.t.Helper()
+	var cr cellv1.ChangeRequest
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: name}, &cr); err != nil {
+		h.t.Fatal(err)
+	}
+	rev := ""
+	var a cellv1.App
+	if h.kube.Get(context.Background(), client.ObjectKey{Name: cr.Spec.App}, &a) == nil {
+		rev = revisionOf(&a)
+	}
+	return h.do("POST", "/v0/changes/"+name+"/approve", token, map[string]any{"revision": rev})
+}
+
 // do sends a request and checks request and response against the OpenAPI
 // document. It returns the status and the decoded body.
 func (h *harness) do(method, path, token string, body any) (int, any) {
@@ -550,7 +566,7 @@ func TestInstallWaitsForApproval(t *testing.T) {
 	if code, _ = h.do("POST", "/v0/changes/"+name+"/approve", "agent", nil); code != 403 {
 		t.Errorf("agent approves: %d", code)
 	}
-	code, body = h.do("POST", "/v0/changes/"+name+"/approve", "admin", nil)
+	code, body = h.approve(name, "admin")
 	if code != 200 || field(body, "approval", "decision") != "Approved" || field(body, "approval", "by") != "admin-user" || field(body, "approval", "at") == nil {
 		t.Errorf("approve: %d %v", code, body)
 	}
@@ -586,7 +602,7 @@ func TestApprovalRetriesConflicts(t *testing.T) {
 	machine.Machine = true
 	id.users["admin-user"] = machine
 	_, body := h.do("PATCH", "/v0/apps/notes", "agent", map[string]any{"patch": map[string]any{"version": "2"}})
-	if code, body := h.do("POST", "/v0/changes/"+field(body, "name").(string)+"/approve", "admin", nil); code != 200 || conflicts != 0 {
+	if code, body := h.approve(field(body, "name").(string), "admin"); code != 200 || conflicts != 0 {
 		t.Errorf("approve during a concurrent write: %d %v", code, body)
 	}
 }

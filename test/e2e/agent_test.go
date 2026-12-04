@@ -255,7 +255,7 @@ func TestAgentRepairsApp(t *testing.T) {
 	if field(cr, "requester", "kind") != "Agent" || field(cr, "task") != task || field(cr, "risk") != "high" {
 		t.Errorf("change %v", cr)
 	}
-	admin.do(t, http.MethodPost, "/v0/changes/"+change+"/approve", nil, http.StatusOK)
+	admin.approve(t, change)
 	admin.waitChange(t, change, 5*time.Minute, "Succeeded")
 	waitFor(t, time.Minute, func() error {
 		app := admin.do(t, http.MethodGet, "/v0/apps/ailing", nil, http.StatusOK)
@@ -370,7 +370,7 @@ func TestAgentPackagesApp(t *testing.T) {
 	if field(cr, "action") != "install" || field(cr, "risk") != "high" || field(cr, "task") != task {
 		t.Errorf("change %v", cr)
 	}
-	admin.do(t, http.MethodPost, "/v0/changes/"+change+"/approve", nil, http.StatusOK)
+	admin.approve(t, change)
 	admin.waitChange(t, change, 10*time.Minute, "Succeeded")
 	t.Logf("agent packaged memos from its Compose file (first try refused by the dry run); admin approved %s, memos is installed", change)
 }

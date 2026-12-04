@@ -259,9 +259,12 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 
 // viewChangeFor is a change as the caller sees it. One the caller may decide
 // now they see whole, as they must to decide; once decided, as a viewer.
-func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, mine bool) changeView {
+func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, app *cellv1.App, mine bool) changeView {
 	v := changeForAgent(c, viewChange(cr))
 	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
+	if v.MayDecide {
+		v.Revision = revisionOf(app)
+	}
 	// A rejection's reason is a person's words to the task (E-178): admins
 	// read it here, a model (an agent, a person's assistant) hears it only
 	// as that person's reply.
@@ -375,7 +378,8 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 			case cellv1.RunFailed, cellv1.RunRolledBack:
 				n++
 			case cellv1.RunRejected:
-				rejected = true
+				// Set aside for another option (E-247): no verdict on it.
+				rejected = rejected || cr.Spec.Approval.By != cellv1.PolicyExclusive
 			case cellv1.RunSucceeded:
 			default:
 				open = true
@@ -1098,6 +1102,9 @@ type changeView struct {
 	Restore    string          `json:"restore,omitempty"`
 	Task       string          `json:"task,omitempty"`
 	MayDecide  bool            `json:"mayDecide"`
+	// Revision is the app as it is now, for one who may decide: their
+	// approval names it (E-247).
+	Revision string `json:"revision,omitempty"`
 	// Checks are the change's checks with their results (E-108).
 	Checks      []checkView `json:"checks"`
 	CheckedFrom *time.Time  `json:"checkedFrom"`
@@ -1180,14 +1187,12 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request, c *Caller) 
 		return err
 	}
 	apps := map[string]*cellv1.App{}
-	if c.Role == RoleManager {
-		var al cellv1.AppList
-		if err := s.Kube.List(r.Context(), &al); err != nil {
-			return err
-		}
-		for i := range al.Items {
-			apps[al.Items[i].Name] = &al.Items[i]
-		}
+	var al cellv1.AppList
+	if err := s.Kube.List(r.Context(), &al); err != nil {
+		return err
+	}
+	for i := range al.Items {
+		apps[al.Items[i].Name] = &al.Items[i]
 	}
 	out := []changeView{}
 	for i := range list.Items {
@@ -1195,7 +1200,8 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request, c *Caller) 
 		if app != "" && cr.Spec.App != app {
 			continue
 		}
-		out = append(out, viewChangeFor(c, cr, mine(cr, apps[cr.Spec.App])))
+		a := apps[cr.Spec.App]
+		out = append(out, viewChangeFor(c, cr, a, mine(cr, a)))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	writeJSON(w, http.StatusOK, out)
@@ -1244,11 +1250,11 @@ func (s *Server) getChange(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err != nil {
 		return err
 	}
-	a, err := s.appOrNil(r.Context(), c, cr.Spec.App)
+	a, err := s.appNow(r.Context(), cr.Spec.App)
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, viewChangeFor(c, cr, mine(cr, a)))
+	writeJSON(w, http.StatusOK, viewChangeFor(c, cr, a, mine(cr, a)))
 	return nil
 }
 
@@ -1326,7 +1332,12 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 // decide records a decision on a change, once. The operator writes the
 // change too (finalizer), so a conflict is retried on a fresh copy, and a
 // manager's right to decide is checked on that copy and the app as it is.
-func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision, reason string) error {
+//
+// An approval names the revision of the app it saw (E-247): the app as it
+// is now must be that one, and the change runs only on it (the operator's
+// pin). Approving an option of a task's answer rejects the changes of the
+// other options first.
+func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision, reason string, revision *string) error {
 	mine, scope, err := s.decider(r.Context(), c)
 	if err != nil {
 		return err
@@ -1349,6 +1360,11 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 			return errorf(http.StatusConflict, "change %s was already %s by %s", cr.Name, cr.Spec.Approval.Decision, cr.Spec.Approval.By)
 		case cr.Status.Phase == cellv1.RunFailed || cr.Status.Phase == cellv1.RunSucceeded:
 			return errorf(http.StatusConflict, "change %s already ended: %s", cr.Name, cr.Status.Message)
+		}
+		if decision == "Approved" {
+			if err := s.approving(r.Context(), cr, revision); err != nil {
+				return err
+			}
 		}
 		cr.Spec.Approval.Decision, cr.Spec.Approval.By, cr.Spec.Approval.ByID, cr.Spec.Approval.At = decision, c.Username, c.ID, &metav1.Time{Time: s.now()}
 		cr.Spec.Approval.Reason = reason
@@ -1373,7 +1389,98 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 }
 
 func (s *Server) approveChange(w http.ResponseWriter, r *http.Request, c *Caller) error {
-	return s.decide(w, r, c, "Approved", "")
+	var req struct {
+		Revision *string `json:"revision"`
+	}
+	// As readJSON, but the body is optional: one without a revision is
+	// refused once the caller may decide.
+	dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		return errorf(http.StatusBadRequest, "request body: %v", err)
+	}
+	return s.decide(w, r, c, "Approved", "", req.Revision)
+}
+
+// revisionOf names an app as it is now: its UID and generation, "" for
+// none. A person approves a change for one revision (E-247).
+func revisionOf(a *cellv1.App) string {
+	if a == nil {
+		return ""
+	}
+	return string(a.UID) + "/" + strconv.FormatInt(a.Generation, 10)
+}
+
+// appNow is app name, nil when there is none.
+func (s *Server) appNow(ctx context.Context, name string) (*cellv1.App, error) {
+	var a cellv1.App
+	if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &a); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &a, nil
+}
+
+// approving checks a person's approval of cr against the app's revision
+// they saw, pins cr to it, and rejects the changes of the other options of
+// the answer that offered cr (E-247). Those go first: of two approvals at
+// once, at most one goes through.
+func (s *Server) approving(ctx context.Context, cr *cellv1.ChangeRequest, revision *string) error {
+	app, err := s.appNow(ctx, cr.Spec.App)
+	if err != nil {
+		return err
+	}
+	now := revisionOf(app)
+	switch {
+	case revision == nil:
+		return errorf(http.StatusBadRequest, "an approval names the revision of app %s it saw: send the change's revision", cr.Spec.App)
+	case *revision != now:
+		return errorf(http.StatusConflict, "app %s changed since you looked at change %s: look at it again", cr.Spec.App, cr.Name)
+	}
+	if app != nil && cr.Spec.Action != "install" && cr.Annotations[cellv1.AnnotationAppGeneration] == "" {
+		if cr.Annotations == nil {
+			cr.Annotations = map[string]string{}
+		}
+		cr.Annotations[cellv1.AnnotationAppGeneration] = strconv.FormatInt(app.Generation, 10)
+		cr.Annotations[cellv1.AnnotationAppUID] = string(app.UID)
+	}
+	if cr.Spec.Task == "" {
+		return nil
+	}
+	var t cellv1.Task
+	if err := s.Kube.Get(ctx, client.ObjectKey{Name: cr.Spec.Task}, &t); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	a := t.Status.Answer
+	if a == nil || !slices.ContainsFunc(a.Options, func(o cellv1.TaskOption) bool { return o.Change == cr.Name }) {
+		return nil
+	}
+	for _, o := range a.Options {
+		if o.Change == "" || o.Change == cr.Name {
+			continue
+		}
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var other cellv1.ChangeRequest
+			if err := s.Kube.Get(ctx, client.ObjectKey{Name: o.Change}, &other); err != nil {
+				return client.IgnoreNotFound(err)
+			}
+			switch {
+			case other.Spec.Approval.Decision == "Approved":
+				return errorf(http.StatusConflict, "change %s, another option of the same answer, was approved already: the options exclude each other", other.Name)
+			case other.Spec.Approval.Decision != "" || other.Status.FinishedAt != nil:
+				return nil
+			}
+			other.Spec.Approval.Decision, other.Spec.Approval.By, other.Spec.Approval.At = "Rejected", cellv1.PolicyExclusive, &metav1.Time{Time: s.now()}
+			return s.Kube.Update(ctx, &other)
+		})
+		if err != nil {
+			return err
+		}
+		affects(ctx, "change/"+o.Change)
+	}
+	return nil
 }
 
 // maxRejectReason is the most characters of a rejection's reason.
@@ -1395,7 +1502,7 @@ func (s *Server) rejectChange(w http.ResponseWriter, r *http.Request, c *Caller)
 	if n := utf8.RuneCountInString(reason); n > maxRejectReason {
 		return errorf(http.StatusBadRequest, "the reason has %d characters, at most %d", n, maxRejectReason)
 	}
-	return s.decide(w, r, c, "Rejected", reason)
+	return s.decide(w, r, c, "Rejected", reason, nil)
 }
 
 // undoChange puts back the manifest a finished update replaced (E-221): a

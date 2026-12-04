@@ -1640,6 +1640,21 @@ paths:
     parameters: [{$ref: "#/components/parameters/change"}]
     post:
       operationId: approveChange
+      description: |
+        Approves the change for the revision of its app the caller saw: the
+        change's `revision`, "" for an install (E-247). 400 without one, 409
+        when the app changed since; the change then runs only on that
+        revision. Approving the change of one option of a task's answer
+        rejects the changes of its other options.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                revision: {type: string, maxLength: 300}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The change., content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}
@@ -2923,6 +2938,7 @@ components:
         restore: {type: string, description: Restore used for a rollback or restore.}
         task: {type: string, description: Task an agent proposed the change in.}
         mayDecide: {type: boolean, description: "The caller may approve or reject it now: an admin, or a manager for an update, restart or restore of an app open only to their departments."}
+        revision: {type: string, description: "For one who may decide: the app as it is now, which an approval names (E-247). Absent when there is no app yet."}
         checks:
           type: array
           description: The change's checks with their results, in order.
@@ -3454,6 +3470,7 @@ components:
               claim: {type: string, maxLength: 1000, description: "One thing you found, in one or two sentences."}
               status: {type: string, enum: [confirmed, suspected, ruledOut], description: "confirmed: a result shows it; suspected: likely, not shown; ruledOut: a result shows it is not so."}
               steps: {type: array, maxItems: 20, items: {type: integer, minimum: 1}, description: "The numbers of the steps whose results show it: every tool result starts with its step number, [step N]. Name them for confirmed and ruled-out findings."}
+              quote: {type: string, maxLength: 300, description: "The figure or line the claim rests on, copied word for word from the result of one of its steps, such as a log line or a number. The platform finds it there; a quote it does not find fails the answer."}
         affected:
           type: array
           maxItems: 8
@@ -3486,9 +3503,9 @@ components:
             properties:
               title: {type: string, maxLength: 200, description: "The option in a few words, as an action."}
               why: {type: string, maxLength: 1000, description: "What it does and costs, and why you recommend it or not."}
-              change: {type: string, maxLength: 253, description: "The change you proposed in this task for this option. At most one option names a change."}
+              change: {type: string, maxLength: 253, description: "The change you proposed in this task for this option. Options that name changes exclude each other: a person approves one, the others are rejected, so each must still wait for a person."}
               recommended: {type: boolean, description: "The option you recommend; at most one."}
-              risk: {type: string, enum: [low, medium, high], description: "What can go wrong: low (undoable, nothing stops), medium (a short outage or a step back is hard), high (data or access at stake, or it cannot be undone)."}
+              risk: {type: string, enum: [low, medium, high], description: "Set by the platform: the risk of the option's change. An option without a change has none."}
               effort: {type: string, maxLength: 200, description: "What it takes, in a few words: time, downtime, who must act. For example: about 2 minutes, the app restarts once."}
               done: {type: string, maxLength: 300, description: "The check that says it worked, in a few words. For example: the app answers within 1 s and no restarts for 10 minutes."}
         receipt:

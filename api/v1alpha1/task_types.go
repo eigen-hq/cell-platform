@@ -319,10 +319,15 @@ type TaskFinding struct {
 	// +kubebuilder:validation:MaxItems=20
 	// +kubebuilder:validation:items:Minimum=1
 	Steps []int32 `json:"steps,omitempty"`
+	// Quote is the figure or line the claim rests on, word for word from
+	// the result of one of its steps: the API finds it there (E-247).
+	// +kubebuilder:validation:MaxLength=300
+	Quote string `json:"quote,omitempty"`
 }
 
 // TaskOption is one way to go on. At most one option of an answer is
-// recommended and at most one names a change.
+// recommended. Options that name changes exclude each other: approving one
+// closes the others (E-247).
 type TaskOption struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=200
@@ -335,7 +340,8 @@ type TaskOption struct {
 	Recommended bool   `json:"recommended,omitempty"`
 	// Risk, Effort and Done let a person weigh options at a glance
 	// (E-220): what can go wrong, what it takes, and the check that says
-	// it worked.
+	// it worked. Risk is the change's, set by the API (E-247): an option
+	// without a change has none.
 	// +kubebuilder:validation:Enum=low;medium;high
 	Risk string `json:"risk,omitempty"`
 	// +kubebuilder:validation:MaxLength=200

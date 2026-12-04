@@ -161,6 +161,7 @@ export function cell(now: number, domain: string): Cell {
       finishedAt: open ? null : at(ago - 4 * MIN),
       checks: [],
       mayDecide: phase === "WaitingForApproval",
+      ...(phase === "WaitingForApproval" && action !== "install" ? { revision: `${a}-uid/1` } : {}),
       checkedFrom: null,
       ...more,
     };
@@ -383,7 +384,7 @@ export function cell(now: number, domain: string): Cell {
         summary: "Nextcloud was ended four times because it needed more memory than it may use. Raising its limit from 512 MiB to 1 GiB stops this; the machine has the room.",
         understood: "Find out why Nextcloud restarted four times since yesterday and what stops it.",
         findings: [
-          { claim: "The container was ended for using more than its 512 MiB limit (OOMKilled), each time while the preview generator ran.", status: "confirmed", steps: [2, 4] },
+          { claim: "The container was ended for using more than its 512 MiB limit (OOMKilled), each time while the preview generator ran.", status: "confirmed", steps: [2, 4], quote: "Last State: Terminated, Reason: OOMKilled, Exit Code: 137" },
           { claim: "The database is not the cause: it answered in under 5 ms during all four restarts.", status: "ruledOut", steps: [5] },
           { claim: "The last update is not the cause: the restarts began two days after it.", status: "ruledOut", steps: [3] },
           { claim: "A user uploaded a few thousand photos on Monday, which the previews are still working through.", status: "suspected" },
