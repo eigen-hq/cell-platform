@@ -60,12 +60,14 @@ check "port check finds a wildcard" "*:80" "$(printf 'LISTEN 0 1 *:80 *:*\n' | p
 check "port check finds an IPv4-mapped address" "192.0.2.10:443" "$(printf 'LISTEN 0 1 [::ffff:192.0.2.10]:443 [::]:*\n' | ports_taken 192.0.2.10)"
 check "port check finds the relay port" "0.0.0.0:3478" "$(printf 'UNCONN 0 0 0.0.0.0:3478 0.0.0.0:*\n' | ports_taken 192.0.2.10 3478)"
 check "port check ignores other udp ports" "" "$(printf 'UNCONN 0 0 0.0.0.0:34780 0.0.0.0:*\n' | ports_taken 192.0.2.10 3478)"
-# ss fake: TCP_LISTENERS for -Hltn, UDP_LISTENERS for -Hlun.
-ss() { case $1 in -Hltn) printf '%s' "${TCP_LISTENERS:-}" ;; -Hlun) printf '%s' "${UDP_LISTENERS:-}" ;; esac; }
+# ss fake: TCP_LISTENERS for -Hltnp, UDP_LISTENERS for -Hlunp.
+ss() { case $1 in -Hltnp) printf '%s' "${TCP_LISTENERS:-}" ;; -Hlunp) printf '%s' "${UDP_LISTENERS:-}" ;; esac; }
 check "free ports print nothing" "" "$(TCP_LISTENERS="" UDP_LISTENERS="" taken_ports 192.0.2.10)"
 check "free ports print nothing with other listeners" "" "$(TCP_LISTENERS="$listeners" UDP_LISTENERS=$'UNCONN 0 0 127.0.0.1:3478 0.0.0.0:*\n' taken_ports 192.0.2.10)"
 check "a taken relay port is named" " udp 0.0.0.0:3478" "$(UDP_LISTENERS=$'UNCONN 0 0 0.0.0.0:3478 0.0.0.0:*\n' taken_ports 192.0.2.10)"
 check "taken web and relay ports are named" "*:80 udp 0.0.0.0:3478" "$(TCP_LISTENERS=$'LISTEN 0 1 *:80 *:*\n' UDP_LISTENERS=$'UNCONN 0 0 0.0.0.0:3478 0.0.0.0:*\n' taken_ports 192.0.2.10)"
+check "a taken TURN tcp or mesh port is named" "192.0.2.10:3478 udp 0.0.0.0:41478" "$(TCP_LISTENERS=$'LISTEN 0 1 192.0.2.10:3478 0.0.0.0:*\n' UDP_LISTENERS=$'UNCONN 0 0 0.0.0.0:41478 0.0.0.0:*\n' taken_ports 192.0.2.10)"
+check "the cell's own TURN server is no other program" "" "$(TCP_LISTENERS=$'LISTEN 0 1 192.0.2.10:3478 0.0.0.0:* users:(("turnserver",pid=7,fd=9))\n' UDP_LISTENERS=$'UNCONN 0 0 192.0.2.10:3478 0.0.0.0:* users:(("turnserver",pid=7,fd=8))\n' taken_ports 192.0.2.10)"
 addrs=$'2: eth0    inet 192.0.2.10/32 scope global dynamic eth0\n3: enp7s0    inet 10.0.0.2/32 brd 10.0.0.2 scope global dynamic enp7s0\n4: tailscale0    inet 100.64.0.1/32 scope global tailscale0'
 check "flannel takes the private interface" enp7s0 "$(node_iface 10.0.0.2 <<<"$addrs")"
 check "flannel takes the public one on a single address" eth0 "$(node_iface 192.0.2.10 <<<"$addrs")"

@@ -128,8 +128,10 @@ cert_failed() {
     $1
 
   The cell needs these ports from the internet to $CELL_INGRESS_IP:
-    tcp 80, 443   certificates, console, apps
-    udp 3478      mesh
+    tcp 80, 443          certificates, console, apps
+    udp 3478, tcp 3478   TURN for calls
+    udp 49152-49407      TURN relay
+    udp 41478            mesh
   Check the provider's firewall and this machine's own.$here
 
   Then run the installation again: it continues where it stopped."

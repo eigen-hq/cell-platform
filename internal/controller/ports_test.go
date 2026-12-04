@@ -33,9 +33,11 @@ func TestPortValidation(t *testing.T) {
 	personal := withPorts("proxy", cellv1.Port{Name: "game", Port: 25565})
 	personal.Owner = "ada"
 	for name, spec := range map[string]cellv1.AppSpec{
-		"ssh":       withPorts("none", cellv1.Port{Name: "ssh", Port: 22, Protocol: corev1.ProtocolTCP}),
-		"api":       withPorts("none", cellv1.Port{Name: "k8s", Port: 6443}),
-		"stun":      withPorts("none", cellv1.Port{Name: "stun", Port: 3478, Protocol: corev1.ProtocolUDP}),
+		"turn":      withPorts("none", cellv1.Port{Name: "stun", Port: 3478, Protocol: corev1.ProtocolUDP}),
+		"turn-tcp":  withPorts("none", cellv1.Port{Name: "turn", Port: 3478, Protocol: corev1.ProtocolTCP}),
+		"relay":     withPorts("none", cellv1.Port{Name: "relay", Port: 49300, Protocol: corev1.ProtocolUDP}),
+		"mesh":      withPorts("none", cellv1.Port{Name: "mesh", Port: 41478, Protocol: corev1.ProtocolUDP}),
+		"mail":      withPorts("none", cellv1.Port{Name: "smtp", Port: 25}),
 		"twice":     withPorts("none", cellv1.Port{Name: "a", Port: 7882, Protocol: corev1.ProtocolUDP}, cellv1.Port{Name: "b", Port: 7882, Protocol: corev1.ProtocolUDP}),
 		"bad-name":  withPorts("none", cellv1.Port{Name: "Media", Port: 7882}),
 		"node-port": withPorts("none", cellv1.Port{Name: "np", Port: 30080, Protocol: corev1.ProtocolUDP}),
@@ -48,11 +50,15 @@ func TestPortValidation(t *testing.T) {
 	}
 	for name, spec := range map[string]cellv1.AppSpec{
 		"udp-on-web-port": withPorts("none", cellv1.Port{Name: "quic", Port: 443, Protocol: corev1.ProtocolUDP}),
-		"tcp-on-stun":     withPorts("none", cellv1.Port{Name: "turn", Port: 3478, Protocol: corev1.ProtocolTCP}),
-		"both-protocols":  withPorts("none", cellv1.Port{Name: "a", Port: 7881}, cellv1.Port{Name: "b", Port: 7881, Protocol: corev1.ProtocolUDP}),
-		"web-no-login":    withPorts("none", cellv1.Port{Name: "web", Port: 8080, TargetPort: 80}),
-		"web-login":       withPorts("proxy", cellv1.Port{Name: "web", Port: 8080, TargetPort: 80}), // the operator checks it
-		"udp-web-login":   withPorts("proxy", cellv1.Port{Name: "web", Port: 80, Protocol: corev1.ProtocolUDP}),
+		// The machine's own ports are the live report's (E-252).
+		"ssh":            withPorts("none", cellv1.Port{Name: "ssh", Port: 22}),
+		"api":            withPorts("none", cellv1.Port{Name: "k8s", Port: 6443}),
+		"wireguard":      withPorts("none", cellv1.Port{Name: "wg", Port: 51820, Protocol: corev1.ProtocolUDP}),
+		"past-relay":     withPorts("none", cellv1.Port{Name: "media", Port: 49408, Protocol: corev1.ProtocolUDP}),
+		"both-protocols": withPorts("none", cellv1.Port{Name: "a", Port: 7881}, cellv1.Port{Name: "b", Port: 7881, Protocol: corev1.ProtocolUDP}),
+		"web-no-login":   withPorts("none", cellv1.Port{Name: "web", Port: 8080, TargetPort: 80}),
+		"web-login":      withPorts("proxy", cellv1.Port{Name: "web", Port: 8080, TargetPort: 80}), // the operator checks it
+		"udp-web-login":  withPorts("proxy", cellv1.Port{Name: "web", Port: 80, Protocol: corev1.ProtocolUDP}),
 	} {
 		if err := k8s.Create(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "pv"}, Spec: spec}, client.DryRunAll); err != nil {
 			t.Errorf("%s: %v", name, err)

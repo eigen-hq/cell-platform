@@ -13,7 +13,7 @@
 #                      of the route to the server, on the server the default
 #                      route). Machines talk only there (E-57).
 #   CELL_INGRESS_IP    on the server: the cell's address, where it takes 80,
-#                      443 and udp/3478 (default: CELL_NODE_IP, E-53)
+#                      443, 3478 and udp/41478 (default: CELL_NODE_IP, E-53)
 #   CELL_JOIN_SERVER   the server's address; set, this machine joins as agent
 #   CELL_JOIN_TOKEN    join token (k3s secure format), with CELL_JOIN_SERVER
 #
@@ -111,16 +111,18 @@ ports_taken() {
     sort -u | awk '{printf "%s%s", sep, $0; sep = " "}'
 }
 # taken_ports prints what holds the cell's ports on an address, nothing if
-# they are free: 80/443 for the ingress, udp/3478 for the mesh relay (E-56).
+# they are free: 80/443 for the ingress, 3478 (tcp and udp) for the TURN
+# server, udp/41478 for the mesh relay (E-252). The cell's own TURN server
+# listens on the machine itself: on a rerun it is no other program.
 taken_ports() {
   local tcp udp
-  tcp=$(ss -Hltn '( sport = :80 or sport = :443 )' | ports_taken "$1") || return
-  udp=$(ss -Hlun '( sport = :3478 )' | ports_taken "$1" 3478) || return
+  tcp=$(ss -Hltnp '( sport = :80 or sport = :443 or sport = :3478 )' | { grep -v '"turnserver"' || true; } | ports_taken "$1" '80|443|3478') || return
+  udp=$(ss -Hlunp '( sport = :3478 or sport = :41478 )' | { grep -v '"turnserver"' || true; } | ports_taken "$1" '3478|41478') || return
   printf '%s' "$tcp${udp:+ udp $udp}"
 }
 if [ "$role" = server ]; then
-  busy=$(taken_ports "$CELL_INGRESS_IP") || die "could not check ports 80/443 and 3478 on $CELL_INGRESS_IP (ss failed)"
-  [ -z "$busy" ] || die "ports 80/443 (tcp) or 3478 (udp) on $CELL_INGRESS_IP are taken by another program ($busy). Stop it, or give the cell an address of its own: CELL_INGRESS_IP=<address>"
+  busy=$(taken_ports "$CELL_INGRESS_IP") || die "could not check ports 80, 443, 3478 and 41478 on $CELL_INGRESS_IP (ss failed)"
+  [ -z "$busy" ] || die "ports 80/443 (tcp), 3478 (tcp, udp) or 41478 (udp) on $CELL_INGRESS_IP are taken by another program ($busy). Stop it, or give the cell an address of its own: CELL_INGRESS_IP=<address>"
 fi
 
 step "Kubernetes (k3s ${K3S_VERSION%%+*})"

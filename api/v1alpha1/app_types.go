@@ -244,6 +244,14 @@ type Needs struct {
 	// {{ .context.secretName }} (key "key"). The app's entries go when
 	// this is unset or the app is removed.
 	Context bool `json:"context,omitempty"`
+	// Turn gives the app the cell's shared TURN server for calls (E-252),
+	// instead of one of its own on UDP 3478; templates see {{ .turn.host }}
+	// and {{ .turn.port }} (UDP and TCP), {{ .turn.tlsHost }} (TURN over
+	// TLS on 443), {{ .turn.iceServers }} (a JSON list of RTCIceServer
+	// without credentials) and {{ .turn.secretName }} (key "secret", the
+	// server's shared secret for time-limited credentials, coturn's
+	// use-auth-secret).
+	Turn bool `json:"turn,omitempty"`
 }
 
 type Credential struct {
@@ -285,7 +293,7 @@ type Volume struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.groups) || size(self.groups) == 0 || self.auth.mode != 'none'",message="groups need a login (auth mode oidc or proxy)"
-// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console'])",message="subdomains auth, api, mcp, models and console belong to the cell (identity, platform API, MCP gateway, model gateway and console)"
+// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console', 'turn'])",message="subdomains auth, api, mcp, models, console and turn belong to the cell (identity, platform API, MCP gateway, model gateway, console and TURN server)"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain && self.hosts.exists_one(g, g.subdomain == h.subdomain))",message="each host has a subdomain of its own, not the app's"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || size(self.hosts) == 0 || self.auth.mode != 'proxy'",message="an app behind the cell login (auth proxy) serves only its subdomain: another host would skip the login"
 type Access struct {
@@ -324,7 +332,7 @@ type Access struct {
 // the app's certificate. An http host is a web address like the app's
 // subdomain; on a tcp host the TLS ends at the cell's ingress (port 443)
 // and the app gets the plain TCP stream, for any protocol over TLS.
-// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console'])",message="subdomains auth, api, mcp, models and console belong to the cell (identity, platform API, MCP gateway, model gateway and console)"
+// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console', 'turn'])",message="subdomains auth, api, mcp, models, console and turn belong to the cell (identity, platform API, MCP gateway, model gateway, console and TURN server)"
 type Host struct {
 	// Name of the host in templates: letters and digits only.
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9]{0,14}$`
@@ -346,12 +354,13 @@ type Host struct {
 	Service string `json:"service,omitempty"`
 }
 
-// Port is one port of the cell's address that leads to the app. Ports the
-// cell's machine uses itself are refused: the address is the machine's, and
-// a port opened on it would take their traffic (SSH, the web, mail, the
-// cluster, its network, its node ports and the mesh).
-// +kubebuilder:validation:XValidation:rule="self.protocol != 'TCP' || !(self.port in [22, 25, 80, 443, 465, 993, 2379, 2380, 5001, 6443, 10250, 10256])",message="TCP ports 22, 25, 80, 443, 465, 993, 2379, 2380, 5001, 6443, 10250 and 10256 belong to the cell (SSH, web, mail, cluster)"
-// +kubebuilder:validation:XValidation:rule="self.protocol != 'UDP' || !(self.port in [3478, 8472, 41641, 51820, 51821])",message="UDP ports 3478, 8472, 41641, 51820 and 51821 belong to the cell (mesh relay, cluster network, Tailscale)"
+// Port is one port of the cell's address that leads to the app. The rules
+// refuse the ports the cell's own services take on the address (the web,
+// mail, the TURN server and its relay ports, the mesh relay, node ports,
+// E-252); a port the machine itself listens on (SSH, the cluster, its
+// network) stays closed by the live report of cmd/hostports (E-214).
+// +kubebuilder:validation:XValidation:rule="self.protocol != 'TCP' || !(self.port in [25, 80, 443, 465, 993, 3478])",message="TCP ports 25, 80, 443, 465, 993 and 3478 belong to the cell (mail, web, TURN server; an app that needs TURN declares needs.turn)"
+// +kubebuilder:validation:XValidation:rule="self.protocol != 'UDP' || !(self.port == 3478 || self.port == 41478 || (self.port >= 49152 && self.port <= 49407))",message="UDP ports 3478, 41478 and 49152 to 49407 belong to the cell (TURN server and its relay, mesh relay; an app that needs TURN declares needs.turn)"
 // +kubebuilder:validation:XValidation:rule="self.port < 30000 || self.port > 32767",message="ports 30000 to 32767 belong to the cluster's node ports"
 type Port struct {
 	// Name of the port, short: also the name of its Service (port-<name>).
@@ -384,9 +393,9 @@ func CellPort(proto string, n int32) bool {
 		return true
 	}
 	if proto == "UDP" {
-		return slices.Contains([]int32{3478, 8472, 41641, 51820, 51821}, n)
+		return n == 3478 || n == 41478 || n >= 49152 && n <= 49407
 	}
-	return slices.Contains([]int32{22, 25, 80, 443, 465, 993, 2379, 2380, 5001, 6443, 10250, 10256}, n)
+	return slices.Contains([]int32{25, 80, 443, 465, 993, 3478}, n)
 }
 
 // Target is the port the app listens on.

@@ -1,0 +1,137 @@
+# The cell's TURN server (E-252): coturn on the cell's address, shared by
+# every app that declares needs.turn, so calls get through NATs and strict
+# networks without each app holding UDP 3478 itself. It listens on 3478
+# (UDP and TCP) and relays on UDP 49152-49407 of the cell's address; both
+# need the machine's network (a Service forwards no port range). TURN over
+# TLS reaches it at turn.<domain> on 443: the ingress ends TLS and hands the
+# plain stream to its TCP port. Apps hand their people time-limited
+# credentials from the shared secret (Secret cell-turn, use-auth-secret).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cell-turn
+  namespace: cell-system
+spec:
+  replicas: 1
+  # The ports are the machine's: the old pod goes before the new one binds.
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cell-turn
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cell-turn
+    spec:
+      # The machine with the cell's address.
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+      hostNetwork: true
+      enableServiceLinks: false
+      containers:
+        - name: coturn
+          image: coturn/coturn:${COTURN_VERSION}
+          # The secret goes into a file, not onto the command line, which
+          # every user of the machine can read.
+          command: [sh, -c, 'umask 077 && printf "static-auth-secret=%s\n" "$TURN_SECRET" >/tmp/secret.conf && unset TURN_SECRET && exec turnserver -c /tmp/secret.conf "$@"', turnserver]
+          args:
+            - --log-file=stdout
+            - --simple-log
+            - --pidfile=/tmp/turnserver.pid
+            - --no-cli
+            - --no-tls
+            - --no-dtls
+            - --no-software-attribute
+            - --fingerprint
+            - --use-auth-secret
+            - --realm=${CELL_DOMAIN}
+            - --listening-ip=${CELL_INGRESS_IP}
+            - --relay-ip=${CELL_INGRESS_IP}
+            - --external-ip=${TURN_EXTERNAL_IP}
+            - --listening-port=3478
+            - --min-port=49152
+            - --max-port=49407
+            # A credential is every caller's, guests too: the relay reaches
+            # only the internet and the cell's own address (its apps' open
+            # ports), over UDP, never the cluster, the machines' network,
+            # the mesh or the machine's other addresses.
+            - --no-tcp-relay
+            - --no-multicast-peers
+            - --allowed-peer-ip=${CELL_INGRESS_IP}
+            - --denied-peer-ip=0.0.0.0-0.255.255.255
+            - --denied-peer-ip=10.0.0.0-10.255.255.255
+            - --denied-peer-ip=100.64.0.0-100.127.255.255
+            - --denied-peer-ip=127.0.0.0-127.255.255.255
+            - --denied-peer-ip=169.254.0.0-169.254.255.255
+            - --denied-peer-ip=172.16.0.0-172.31.255.255
+            - --denied-peer-ip=192.0.0.0-192.0.0.255
+            - --denied-peer-ip=192.0.2.0-192.0.2.255
+            - --denied-peer-ip=192.168.0.0-192.168.255.255
+            - --denied-peer-ip=198.18.0.0-198.19.255.255
+            - --denied-peer-ip=198.51.100.0-198.51.100.255
+            - --denied-peer-ip=203.0.113.0-203.0.113.255
+            - --denied-peer-ip=240.0.0.0-255.255.255.255
+          env:
+            - name: TURN_SECRET
+              valueFrom:
+                secretKeyRef: {name: cell-turn, key: secret}
+          resources:
+            requests: {cpu: 20m, memory: 32Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            # The image runs as nobody; its binary gets the right to bind
+            # low ports from a file capability, which needs exec to grant it.
+            runAsUser: 65534
+            runAsGroup: 65534
+            runAsNonRoot: true
+            capabilities: {drop: [ALL], add: [NET_BIND_SERVICE]}
+---
+# The TCP port for the ingress: the TURN server listens on the cell's
+# address, not the pod's.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cell-turn
+  namespace: cell-system
+spec:
+  ports:
+    - {name: turn, port: 3478, protocol: TCP}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: cell-turn
+  namespace: cell-system
+  labels:
+    kubernetes.io/service-name: cell-turn
+addressType: IPv4
+ports:
+  - {name: turn, port: 3478, protocol: TCP}
+endpoints:
+  - addresses: ["${CELL_INGRESS_IP}"]
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: turn-tls
+  namespace: cell-system
+spec:
+  secretName: turn-tls
+  dnsNames: ["turn.${CELL_DOMAIN}"]
+  issuerRef: {kind: ClusterIssuer, name: cell}
+---
+# TURN over TLS on 443 (RFC 7443, ALPN stun.turn, tls-options.yaml) for
+# networks that let nothing else through.
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: cell-turn
+  namespace: cell-system
+spec:
+  entryPoints: [websecure]
+  routes:
+    - match: HostSNI(`turn.${CELL_DOMAIN}`)
+      services:
+        - {name: cell-turn, port: 3478}
+  tls:
+    secretName: turn-tls

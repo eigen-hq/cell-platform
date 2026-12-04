@@ -2,7 +2,8 @@
 # network for the people of the cell, at mesh.<domain>. Devices log in with
 # the cell identity (members of cell-mesh and the admins), talk to each
 # other directly and fall back to the cell's own relay (DERP over 443, STUN
-# on udp/3478 of the cell address). The router below brings the cell's own
+# on udp/41478 of the cell address, off TURN's 3478 for the cell's TURN
+# server, E-252; Headscale tells devices this port in its relay map). The router below brings the cell's own
 # address into the mesh, so a device reaches the cell's apps through it
 # even where that address is private (a cell inside a company network).
 apiVersion: v1
@@ -30,7 +31,7 @@ data:
         region_code: cell
         region_name: Cell
         verify_clients: true
-        stun_listen_addr: 0.0.0.0:3478
+        stun_listen_addr: 0.0.0.0:41478
         private_key_path: /var/lib/headscale/derp_server_private.key
         automatically_add_embedded_derp_region: true
         ipv4: ${CELL_INGRESS_IP}
@@ -120,7 +121,7 @@ spec:
               value: /certs/bundle.crt
           ports:
             - {name: http, containerPort: 8080}
-            - {name: stun, containerPort: 3478, protocol: UDP}
+            - {name: stun, containerPort: 41478, protocol: UDP}
           readinessProbe:
             httpGet: {path: /health, port: http}
           volumeMounts:
@@ -174,7 +175,7 @@ spec:
   selector:
     app.kubernetes.io/name: cell-mesh
   ports:
-    - {name: stun, port: 3478, targetPort: stun, protocol: UDP}
+    - {name: stun, port: 41478, targetPort: stun, protocol: UDP}
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

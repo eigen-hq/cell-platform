@@ -92,7 +92,6 @@ Infrastructure the cell runs for apps, agents and outside clients, so nobody ope
 | Object storage for apps (S3, a bucket of their own) | open | |
 | Message queue for apps (AMQP, or the protocol the first app that needs one speaks) | open | |
 | Event streaming for apps (the Kafka protocol) | open | |
-| Port ranges for apps (WebRTC media over many ports): a TURN relay of the cell that apps declare (`needs.turn`, like `needs.cache`) instead of opening ranges; it also replaces an app's own TURN on UDP 3478, which the mesh holds | open | |
 | Mail for apps: an SMTP login of the app's own with the sender bound to the app, never the cell's credential or an open relay | decided (E-113), open | System mail |
 
 ### Adapted apps, technical side

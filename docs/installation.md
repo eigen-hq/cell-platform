@@ -44,6 +44,9 @@ The examples show the Hetzner Cloud Console; with other providers the settings h
    | Inbound | TCP | 80 | Anywhere |
    | Inbound | TCP | 443 | Anywhere |
    | Inbound | UDP | 3478 | Anywhere |
+   | Inbound | TCP | 3478 | Anywhere |
+   | Inbound | UDP | 49152-49407 | Anywhere |
+   | Inbound | UDP | 41478 | Anywhere |
    | Inbound | TCP | 22 | Only your own IP address |
 
    Do not add outbound rules: then outbound traffic is allowed, which the cell needs.
@@ -222,7 +225,7 @@ If an error occurs, the installation shows the failed step, the reason and the l
 | Message or behavior | Cause and solution |
 |---|---|
 | `*.cell.example.com has no DNS record` | The DNS record is missing or not active yet. Check the record, wait a few minutes, run again. |
-| `ports 80/443 (tcp) or 3478 (udp) ... are taken` | Another program is using the ports, for example a web server. Stop it or use a dedicated server. |
+| `ports 80/443 (tcp), 3478 (tcp, udp) or 41478 (udp) ... are taken` | Another program is using the ports, for example a web server or a TURN server. Stop it or use a dedicated server. |
 | `Let's Encrypt could not check auth...` (step *Login page*) | Port 80 does not reach the server from the internet, so Let's Encrypt cannot verify the domain. Check the provider's firewall and the server's own (ufw, nftables rules that drop forwarded traffic), then run the installation again: it requests the certificate at once. |
 | SSH connection dropped during the run | The run goes on. Follow it with `sudo tail -f /var/log/cell-install.log`. A second run started meanwhile stops with "another installation is running". |
 | New machine does not appear | It is not in the private network of the first machine, or, over public addresses, the firewall blocks the ports between the machines. |
@@ -246,7 +249,9 @@ You can run the installation again at any time; it changes only what is missing.
 |---|---|---|
 | 80/TCP | Internet | Let's Encrypt verifies the domain; redirect to HTTPS |
 | 443/TCP | Internet | Console, sign-in, API, all apps, mesh |
-| 3478/UDP | Internet | Mesh: direct connections between devices and cell |
+| 3478/UDP, 3478/TCP | Internet | The cell's TURN server: calls in apps that declare `needs.turn` get through NATs (E-252) |
+| 49152-49407/UDP | Internet | The TURN server's relay ports |
+| 41478/UDP | Internet | Mesh: direct connections between devices and cell |
 | 25/TCP outbound | The cell to the internet | The cell's own mail server delivers mail; many providers open it only on request |
 | 25/TCP | Internet | Only for mailboxes: other mail servers deliver mail to the cell |
 | 465, 993/TCP | Internet | Only for mailboxes: mail apps send (465) and read (993) mail, both with TLS |
