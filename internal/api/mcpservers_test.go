@@ -515,7 +515,7 @@ func TestMCPServers(t *testing.T) {
 	if code, _ := put(map[string]any{"url": old, "description": "Docs", "agents": []string{"ops"}, "readOnly": []string{"search", "fail", "slow"}, "token": "t1"}); code != 200 {
 		t.Fatalf("token back: %d", code)
 	}
-	h.agentTask, h.server.Transcripts, h.server.Actions = agentWork, nil, nil
+	h.agentTask, h.server.Transcripts, h.server.Actions = agentWork, &store.Memory{}, nil
 
 	if code, _ := h.do("POST", "/v0/mcp-servers/docs/tools/wipe", "admin", map[string]any{}); code != 200 {
 		t.Fatalf("an admin calls an unmarked tool: %d", code)

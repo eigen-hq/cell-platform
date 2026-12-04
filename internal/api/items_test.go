@@ -38,6 +38,7 @@ func TestTranscripts(t *testing.T) {
 	call := map[string]any{"type": "function_call", "callId": "c1", "name": "getApp", "arguments": `{"name":`}
 	output := map[string]any{"type": "function_call_output", "callId": "c1", "output": "ok"}
 
+	h.server.Transcripts = nil
 	if code, _ := h.do("POST", path, "agent", map[string]any{"from": 0, "items": []any{msg("user", "brief")}}); code != 503 {
 		t.Errorf("without a database: %d", code)
 	}
@@ -62,7 +63,7 @@ func TestTranscripts(t *testing.T) {
 		{path, 3, []any{}, 400},
 		// Postgres refuses NUL in jsonb; an app's log may hold one.
 		{path, 3, []any{map[string]any{"type": "function_call_output", "callId": "c2", "output": "a\x00b"}}, 204},
-		{path, maxItems, []any{msg("user", "x")}, 400},
+		{path, maxItems, []any{msg("user", "x")}, 409},
 		{"/v0/tasks/notes-diagnose-2/items", 0, []any{msg("user", "brief")}, 409},
 	} {
 		if code, body := h.do("POST", tc.path, "agent", map[string]any{"from": tc.from, "items": tc.items}); code != tc.code {
@@ -101,9 +102,6 @@ func TestReply(t *testing.T) {
 		return tk
 	}
 	full := task("full", cellv1.RunSucceeded, opsAccount)
-	for range maxSteps {
-		full.Status.Steps = append(full.Status.Steps, cellv1.TaskStep{At: metav1.Now(), Call: "GET /v0/apps/notes"})
-	}
 	tasks := []*cellv1.Task{task("asked", cellv1.RunWaitingForInput, opsAccount), task("done", cellv1.RunSucceeded, opsAccount),
 		task("failed", cellv1.RunFailed, opsAccount), task("running", cellv1.RunRunning, opsAccount), task("pending", cellv1.RunPending, ""),
 		task("gone", cellv1.RunSucceeded, "cell-agent-gone.gone-1"), task("again", cellv1.RunSucceeded, "cell-agent-ops.ops-0"),
@@ -119,7 +117,7 @@ func TestReply(t *testing.T) {
 		objs = append(objs, tk)
 	}
 	h := newHarness(t, objs...)
-	h.agentTask = ""
+	h.agentTask, h.server.Transcripts = "", nil
 	reply := func(name, token, text string) (int, any) {
 		h.t.Helper()
 		return h.do("POST", "/v0/tasks/"+name+"/reply", token, map[string]any{"text": text})
@@ -135,6 +133,12 @@ func TestReply(t *testing.T) {
 			if err := ts.Append(context.Background(), string(tk.UID), 0, brief); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	// A run that took all its steps does not keep the task from the next (E-245).
+	for range maxSteps {
+		if _, _, err := ts.AddStep(context.Background(), string(full.UID), store.Step{Run: full.Status.Run(), Call: "GET /v0/apps/notes"}, maxSteps, false); err != nil {
+			t.Fatal(err)
 		}
 	}
 
@@ -153,7 +157,7 @@ func TestReply(t *testing.T) {
 		{"deleting", "admin", "And?", 409},
 		{"narrow", "admin", "And?", 409},
 		{"person", "admin", "And?", 409},
-		{"full", "admin", "And?", 409},
+		{"full", "admin", "And?", 200},
 		{"empty", "admin", "And?", 409},
 		{"missing", "admin", "And?", 404},
 		{"done", "admin", "And its port?", 200},
@@ -286,7 +290,7 @@ func TestStop(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/tasks/running/finish", "agent", map[string]any{"result": "Done."}); code != 409 {
 		t.Errorf("a finish of the stopped task: %d", code)
 	}
-	if code, body := h.do("GET", "/v0/tasks/running", "admin", nil); field(body, "phase") != "Failed" || len(field(body, "steps").([]any)) != 0 {
+	if code, body := h.do("GET", "/v0/tasks/running", "admin", nil); field(body, "phase") != "Failed" || field(body, "stepCount") != float64(0) {
 		t.Errorf("after the refused calls: %d %v", code, body)
 	}
 
@@ -351,8 +355,11 @@ func TestSuperseded(t *testing.T) {
 		}
 	}
 	var got cellv1.Task
-	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "running"}, &got); err != nil || len(got.Status.Steps) != 1 {
-		t.Errorf("steps of the refused calls went in: %+v, %v", got.Status.Steps, err)
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "running"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if steps := h.steps("running"); len(steps) != 1 {
+		t.Errorf("steps of the refused calls went in: %v", steps)
 	}
 	// A follow-up keeps the attempt: the first process stays fenced.
 	got.Status.Phase = cellv1.RunPending

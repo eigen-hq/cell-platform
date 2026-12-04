@@ -209,7 +209,7 @@
         {/each}
         {#each working.slice(0, 5) as t (t.name)}
           {@const a = agentFor(t)}
-          {@const last = t.steps.at(-1)}
+          {@const last = t.lastStep}
           <li>
             <a class="task row" href={itemPath("/agents", t.name)}>
               <span class="who">

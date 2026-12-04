@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -255,6 +256,12 @@ func newHarness(t *testing.T, objs ...client.Object) *harness {
 }
 
 // newHarnessWith lets the fake cluster misbehave (funcs).
+func withUID(o client.Object) {
+	if o.GetUID() == "" {
+		o.SetUID(types.UID("uid-" + o.GetName()))
+	}
+}
+
 func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object) *harness {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -272,6 +279,18 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 	// The harness's agent takes every task and calls every tool.
 	ops := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
 		Spec: cellv1.AgentSpec{Kinds: []string{"diagnose", "package", "ask"}, Apps: []string{"*"}, Tools: []string{"*"}}}
+	// The fake gives no UIDs; a task's steps and transcript are keyed by its UID.
+	for _, o := range append(objs, work) {
+		withUID(o)
+	}
+	create := funcs.Create
+	funcs.Create = func(ctx context.Context, c client.WithWatch, o client.Object, opts ...client.CreateOption) error {
+		withUID(o)
+		if create != nil {
+			return create(ctx, c, o, opts...)
+		}
+		return c.Create(ctx, o, opts...)
+	}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objs, work, ops, mailboxOwners())...).WithInterceptorFuncs(funcs).
 		WithStatusSubresource(&cellv1.Task{}).Build()
 	spec, err := os.ReadFile("../../api/openapi.yaml")
@@ -282,9 +301,10 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 	ident := newFakeIdentity()
 	ident.users["admin-user"] = keycloak.User{UID: "uid-admin-user", Username: "admin-user", Active: true, Groups: []string{GroupAdmins}}
 	s := &Server{
-		Kube:     kube,
-		Pods:     k8sfake.NewSimpleClientset(pods...).CoreV1(),
-		Identity: ident,
+		Kube:        kube,
+		Transcripts: &store.Memory{},
+		Pods:        k8sfake.NewSimpleClientset(pods...).CoreV1(),
+		Identity:    ident,
 		Authenticate: func(_ context.Context, token string) (*Caller, error) {
 			switch token {
 			case "admin", "viewer", "none":
@@ -328,7 +348,7 @@ func newHarnessWith(t *testing.T, funcs interceptor.Funcs, objs ...client.Object
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, kube: kube, srv: httptest.NewServer(s.Handler()), router: router, server: s, agentTask: agentWork}
+	h := &harness{t: t, kube: kube, srv: httptest.NewServer(s.Handler()), router: router, server: s, agentTask: agentWork, attempt: "0"}
 	t.Cleanup(h.srv.Close)
 	return h
 }

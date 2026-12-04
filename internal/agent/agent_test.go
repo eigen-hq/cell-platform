@@ -158,10 +158,19 @@ func (c *cell) task(t *testing.T, name string) (*cellv1.Task, []string) {
 		t.Fatal(err)
 	}
 	var calls []string
-	for _, s := range task.Status.Steps {
+	for _, s := range c.steps(t, name) {
 		calls = append(calls, s.Call)
 	}
 	return &task, calls
+}
+
+func (c *cell) steps(t *testing.T, name string) []store.Step {
+	t.Helper()
+	steps, err := c.items.Steps(context.Background(), "uid-"+name, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
 }
 
 func (c *cell) changes(t *testing.T) []cellv1.ChangeRequest {
@@ -256,8 +265,8 @@ func TestDiagnose(t *testing.T) {
 		t.Errorf("transcript %q, want %q", got, want)
 	}
 	// The change call is keyed by the place of its item (E-184); reads are not.
-	if i := len(got.Status.Steps) - 1; i != 3 || got.Status.Steps[i].Key != "10" || got.Status.Steps[0].Key != "" {
-		t.Errorf("step keys %+v", got.Status.Steps)
+	if steps := c.steps(t, "board-diagnose-1"); len(steps) != 4 || steps[3].Key != "10" || steps[0].Key != "" {
+		t.Errorf("step keys %+v", steps)
 	}
 }
 
@@ -1447,7 +1456,7 @@ func TestResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.agent.wg.Wait()
-	if got, steps := c.task(t, "board-ask-1"); got.Status.Phase != cellv1.RunRunning || len(c.changes(t)) != 1 || len(steps) != 1 || got.Status.Steps[0].Key != "2" {
+	if got, steps := c.task(t, "board-ask-1"); got.Status.Phase != cellv1.RunRunning || len(c.changes(t)) != 1 || len(steps) != 1 || c.steps(t, "board-ask-1")[0].Key != "2" {
 		t.Fatalf("after the first run: task %+v, %d changes", got.Status, len(c.changes(t)))
 	}
 	// The agent starts again, with another task it ran: its outputs went

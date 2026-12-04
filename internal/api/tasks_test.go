@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 func pendingTask(name string) *cellv1.Task {
@@ -36,15 +37,25 @@ func pendingTask(name string) *cellv1.Task {
 
 func (h *harness) steps(task string) []string {
 	h.t.Helper()
+	var calls []string
+	for _, s := range h.stepsOf(task) {
+		calls = append(calls, s.Call)
+	}
+	return calls
+}
+
+// stepsOf are the steps of task, with their excerpts.
+func (h *harness) stepsOf(task string) []store.Step {
+	h.t.Helper()
 	var t cellv1.Task
 	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: task}, &t); err != nil {
 		h.t.Fatal(err)
 	}
-	var calls []string
-	for _, s := range t.Status.Steps {
-		calls = append(calls, s.Call)
+	steps, err := h.server.Transcripts.Steps(context.Background(), string(t.UID), true)
+	if err != nil {
+		h.t.Fatal(err)
 	}
-	return calls
+	return steps
 }
 
 // Agents work only in tasks they claimed, and the API records every
@@ -106,6 +117,7 @@ func TestAgentsWorkInTasks(t *testing.T) {
 			req, _ := http.NewRequest("GET", h.srv.URL+"/v0/apps/notes/events", nil)
 			req.Header.Set("Authorization", "Bearer agent")
 			req.Header.Set(TaskHeader, "notes-diagnose-1")
+			req.Header.Set(AttemptHeader, "0")
 			if resp, err := h.srv.Client().Do(req); err == nil {
 				codes[i] = resp.StatusCode
 				_ = resp.Body.Close()
@@ -155,9 +167,14 @@ func TestAgentsWorkInTasks(t *testing.T) {
 
 	// A runaway agent stops at the step limit.
 	full := pendingTask("notes-diagnose-3")
-	full.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, Steps: make([]cellv1.TaskStep, maxSteps)}
+	full.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}
 	if err := h.kube.Create(context.Background(), full); err != nil {
 		t.Fatal(err)
+	}
+	for range maxSteps {
+		if _, _, err := h.server.Transcripts.AddStep(context.Background(), string(full.UID), store.Step{Run: full.Status.Run(), Call: "GET /v0/apps"}, maxSteps, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := h.kube.Status().Update(context.Background(), full); err != nil {
 		t.Fatal(err)

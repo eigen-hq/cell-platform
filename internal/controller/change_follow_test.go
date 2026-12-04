@@ -22,9 +22,8 @@ var followAgent = cell.AgentAccount("ops", "uid-ops")
 // answeredTask is a diagnose task of app probe that the ops agent answered.
 func answeredTask() *cellv1.Task {
 	return &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "probe-fix"},
-		Spec: cellv1.TaskSpec{Kind: "diagnose", App: "probe", Requester: cellv1.Requester{Kind: "Operator", Name: operatorName}},
-		Status: cellv1.TaskStatus{Phase: cellv1.RunSucceeded, Assignee: followAgent, Result: "proposed probe-update",
-			Steps: make([]cellv1.TaskStep, 3)}}
+		Spec:   cellv1.TaskSpec{Kind: "diagnose", App: "probe", Requester: cellv1.Requester{Kind: "Operator", Name: operatorName}},
+		Status: cellv1.TaskStatus{Phase: cellv1.RunSucceeded, Assignee: followAgent, Result: "proposed probe-update"}}
 }
 
 // followRig is a check rig whose change task proposed, with the ops agent.

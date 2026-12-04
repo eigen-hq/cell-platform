@@ -82,14 +82,11 @@ func AgentOf(account string) (name, uid string, ok bool) {
 }
 
 // CannotGoOn says why no agent could go on in task t after a reply, or
-// "": the task is full, was not worked on by an agent, or its agent is
+// "": the task was not worked on by an agent, or its agent is
 // gone, being deleted, made again (another UID) or no longer takes such
 // tasks. A person's reply (E-99) and the platform's news (E-109) both
 // need an agent that goes on.
 func CannotGoOn(ctx context.Context, c client.Reader, t *cellv1.Task) (string, error) {
-	if len(t.Status.Steps) >= cellv1.MaxSteps {
-		return fmt.Sprintf("task %s has %d steps, the most a task can have", t.Name, cellv1.MaxSteps), nil
-	}
 	name, uid, ok := AgentOf(t.Status.Assignee)
 	if !ok {
 		return fmt.Sprintf("task %s was not worked on by an agent", t.Name), nil

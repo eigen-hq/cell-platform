@@ -89,7 +89,7 @@ All are in the API group `cell.internal`.
 - **`App`**: an installed app. The spec is the manifest plus the customer's inputs; the status shows phase, version, URL and last backup. For the structure see `app-manifest.md`.
 - **`ChangeRequest`**: a proposed or executed change. It holds the originator (human, agent, operator), the diff on the `App` spec, the reason, risk level, snapshot reference and result. The sum of all `ChangeRequest`s is the change log.
 - **`Backup`** and **`Restore`**: a backup or a restore of an app, respectively.
-- **`Task`**: a job for an agent (diagnosis, ask or packaging), with every API call of the agent as a step and its answer. Together with the `ChangeRequest`s it names, it belongs to the change log (E-34). Its transcript, the items of the conversation, lives in the platform database (E-98). Planned (E-89): the `Task` stays the header of a conversation (state, stage, links); its turns and steps move there too.
+- **`Task`**: a job for an agent (diagnosis, ask or packaging), with its answer. Together with the `ChangeRequest`s it names, it belongs to the change log (E-34). Its transcript, the items of the conversation (E-98), and its steps, every API call of the agent with an excerpt of the response (E-245), live in the platform database; the `Task` is the header of the conversation (state, links, answer).
 
 The catalog is a folder in the repo (`catalog/<app>/manifest.yaml`), not a resource of its own.
 

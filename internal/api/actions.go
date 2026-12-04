@@ -107,10 +107,34 @@ func pathTargets(path string, r *http.Request) []string {
 	return out
 }
 
-// statusWriter keeps the status of the answer.
+// statusWriter keeps the status of the answer and, for a step, the start
+// and the end of its body (E-245).
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	status     int
+	step       bool
+	head, tail []byte
+	size       int
+}
+
+// The parts of a step's body it keeps: what the agent hands the model
+// (maxResult in internal/agent) holds no more of the start or the end.
+const (
+	excerptHead = 10000
+	excerptTail = 20000
+)
+
+// excerpt is the step's body as the model saw it: all of it, or its start
+// and its end with a line between that says how many bytes it left out.
+func (w *statusWriter) excerpt() string {
+	tail := w.tail[max(len(w.tail)-excerptTail, 0):]
+	s := string(w.head)
+	if left := w.size - len(w.head) - len(tail); left > 0 {
+		s += fmt.Sprintf("\n[%d bytes left out]\n", left)
+	}
+	s += string(tail)
+	// Postgres text takes neither NUL nor broken UTF-8.
+	return strings.ToValidUTF8(strings.ReplaceAll(s, "\x00", "\uFFFD"), "\uFFFD")
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -123,6 +147,18 @@ func (w *statusWriter) WriteHeader(code int) {
 func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
+	}
+	if w.step {
+		w.size += len(b)
+		rest := b
+		if n := min(excerptHead-len(w.head), len(rest)); n > 0 {
+			w.head, rest = append(w.head, rest[:n]...), rest[n:]
+		}
+		w.tail = append(w.tail, rest...)
+		// Copied down only now and then: a long stream stays linear.
+		if len(w.tail) > 2*excerptTail {
+			w.tail = append(w.tail[:0:0], w.tail[len(w.tail)-excerptTail:]...)
+		}
 	}
 	return w.ResponseWriter.Write(b)
 }
