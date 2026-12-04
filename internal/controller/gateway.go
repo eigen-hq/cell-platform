@@ -109,6 +109,11 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 	// person in the username header after checking their rights; only the
 	// API reaches it (E-143).
 	agents := []any{}
+	// Agents reach tools only through the API, which acts for the task's
+	// requester: their own tokens get none here. An agent's token always
+	// names its group; the identity leaves the claim out for an account
+	// without groups.
+	notAgent := "!(has(jwt.groups) && " + strconv.Quote(cell.AgentGroup) + " in jwt.groups)"
 	for _, app := range apps {
 		if app.Spec.MCP == nil || app.Status.MCPEndpoint == "" || !app.DeletionTimestamp.IsZero() {
 			continue
@@ -126,11 +131,7 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 			"matches":  []any{map[string]any{"path": map[string]any{"exact": "/apps/" + app.Name + "/mcp"}}},
 			"backends": []any{map[string]any{"mcp": map[string]any{"statefulMode": "stateless", "prefixMode": "conditional", "targets": []any{target}}}},
 		})
-		// Agents reach app tools only through the API, which acts for the
-		// task's requester: their own tokens get none here. A token without
-		// groups (one asked for without the profile scope) cannot show it is
-		// no agent's, so it gets none either.
-		rule := "mcp.tool.target == " + strconv.Quote(app.Name) + " && has(jwt.groups) && !(" + strconv.Quote(cell.AgentGroup) + " in jwt.groups)"
+		rule := "mcp.tool.target == " + strconv.Quote(app.Name) + " && " + notAgent
 		// An app open to some accounts: theirs carry its access role,
 		// through a group, a parent department or as the owner.
 		if len(app.Spec.Access.Groups) > 0 || app.Spec.Owner != "" {
@@ -149,7 +150,7 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 		"openapi":  map[string]any{"host": "http://cell-api." + cell.SystemNamespace + ".svc.cluster.local:80", "schema": map[string]any{"file": "/config/" + apiContract}},
 		"policies": map[string]any{"backendAuth": map[string]any{"passthrough": map[string]any{}}},
 	})
-	rules = append(rules, "mcp.tool.target == "+strconv.Quote(apiTarget)+" && has(jwt.groups) && !("+strconv.Quote(cell.AgentGroup)+" in jwt.groups)")
+	rules = append(rules, "mcp.tool.target == "+strconv.Quote(apiTarget)+" && "+notAgent)
 	// The gateway passes the client's headers on to the app. Apps behind
 	// the login proxy may trust its headers, so the gateway sets them from
 	// the token: the username, the rest removed. The token itself stays at

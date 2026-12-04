@@ -188,14 +188,15 @@ func TestGatewayConfig(t *testing.T) {
 		want   bool
 	}{
 		{"notes", map[string]any{"groups": []any{}}, true},
-		// No groups claim: the token was asked for without the profile scope.
-		{"notes", map[string]any{}, false},
+		// No groups claim: an account without groups. An agent's token
+		// always names its group.
+		{"notes", map[string]any{}, true},
 		// An app open to some: their tokens carry its access role.
 		{"journal", map[string]any{"groups": []any{}, "resource_access": access("journal")}, true},
 		{"journal", map[string]any{"groups": []any{hostile}}, false},
 		{"journal", map[string]any{"groups": []any{"team"}, "resource_access": access("notes")}, false},
 		{"journal", map[string]any{"groups": []any{}}, false},
-		{"journal", map[string]any{"resource_access": access("journal")}, false},
+		{"journal", map[string]any{"resource_access": access("journal")}, true},
 		{"pending", map[string]any{"groups": []any{"team"}}, false},
 		{"plain", map[string]any{"groups": []any{"team"}}, false},
 		// An agent's own token: its tools are the API's (E-143).
@@ -203,7 +204,7 @@ func TestGatewayConfig(t *testing.T) {
 		{"journal", map[string]any{"groups": []any{cell.AgentGroup}, "resource_access": access("journal")}, false},
 		// The API's tools: any person, no agent; the API checks the rest.
 		{"cell-api", map[string]any{"groups": []any{}}, true},
-		{"cell-api", map[string]any{}, false},
+		{"cell-api", map[string]any{}, true},
 		{"cell-api", map[string]any{"groups": []any{cell.AgentGroup}}, false},
 	} {
 		if got := allowed(c.target, c.claims); got != c.want {
