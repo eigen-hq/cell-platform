@@ -189,10 +189,10 @@ func (c *Client) EnsureAPIClient(ctx context.Context, slug, title string, validi
 		"standardFlowEnabled": gateway, "directAccessGrantsEnabled": !gateway, "consentRequired": gateway,
 		"implicitFlowEnabled": false, "serviceAccountsEnabled": false,
 		"redirectUris": []string{}, "webOrigins": []string{}, "attributes": attrs,
-		// The gateway lets a token use a restricted app by the app's access
-		// role in resource_access; Keycloak leaves roles out of the tokens of
-		// a client with consent unless it is told otherwise.
-		"fullScopeAllowed": true,
+		// The gateway's tokens go to assistants outside the cell: they carry
+		// only the roles ScopeAccess maps to the client, never an admin's
+		// rights in the identity.
+		"fullScopeAllowed": !gateway,
 	}
 	mappers := []map[string]any{groupsMapper, audienceMapper("platform audience", PlatformClient)}
 	if gateway {
@@ -373,6 +373,35 @@ func (c *Client) EnsureAccess(ctx context.Context, slug string, groups []string,
 		}
 	}
 	return nil
+}
+
+// ScopeAccess lets the tokens of client carry the access role of the app
+// slug, which the client's tokens hold no other way (no full scope).
+func (c *Client) ScopeAccess(ctx context.Context, client, slug string) error {
+	cid, err := c.clientID(ctx, client)
+	if err != nil {
+		return err
+	}
+	id, err := c.clientID(ctx, slug)
+	if err != nil {
+		return err
+	}
+	if cid == "" || id == "" {
+		return fmt.Errorf("clients %q and %q: %w", client, slug, ErrNotFound)
+	}
+	var r role
+	if err := c.do(ctx, http.MethodGet, "clients/"+id+"/roles/"+accessRole, nil, &r); err != nil {
+		return err
+	}
+	path := "clients/" + cid + "/scope-mappings/clients/" + id
+	var have []role
+	if err := c.do(ctx, http.MethodGet, path, nil, &have); err != nil {
+		return err
+	}
+	if slices.ContainsFunc(have, func(h role) bool { return h.Name == accessRole }) {
+		return nil
+	}
+	return c.do(ctx, http.MethodPost, path, []role{r}, nil)
 }
 
 // open removes what restricted an unbound app: its flow copy and its role.
