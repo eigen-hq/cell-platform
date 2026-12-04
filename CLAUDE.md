@@ -79,4 +79,5 @@ Read a doc when the task needs it, and only the part you need. Never read all of
 - No central control service across cells, no billing.
 - No migration tools for existing customers.
 - No push except to the agreed remote (E-09).
+- No wait loop on `pgrep -f`/`ps | grep` for a process (an install, a test run): the loop's own command line contains the pattern, matches itself and never ends. Wait for an end marker in the output file (`Cell ready`, `error:`) instead.
 - No branch on the shared test cell (the VPS). Only `main`, after its pull request is merged, is deployed there; a branch is tested locally. Before a deploy, make sure no other install runs on the cell.
