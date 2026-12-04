@@ -67,6 +67,9 @@ spec:
       labels:
         app.kubernetes.io/name: backup-gateway
     spec:
+      # On the first machine with the platform (E-240).
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
       containers:
         - name: rclone
           image: rclone/rclone:${RCLONE_VERSION}

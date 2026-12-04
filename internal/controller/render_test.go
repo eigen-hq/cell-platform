@@ -299,17 +299,21 @@ func TestHelmArchitecture(t *testing.T) {
 			patches = pr[0].(map[string]any)["kustomize"].(map[string]any)["patches"].([]any)
 		}
 	}
-	if len(patches) != 7 {
+	if len(patches) != 9 {
 		t.Fatalf("patches: %v", patches)
 	}
 	if p := patches[1].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, "kubernetes.io/arch: amd64") {
 		t.Errorf("deployment patch: %s", p)
 	}
+	// Its pods prefer joined machines (E-240).
+	if p := patches[4].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, "{key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}") {
+		t.Errorf("placement patch: %s", p)
+	}
 	// A credential entered anew restarts the chart's pods.
-	if p := patches[4].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
+	if p := patches[6].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
 		t.Errorf("credentials patch: %s", p)
 	}
-	if p := patches[6].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: DaemonSet") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
+	if p := patches[8].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: DaemonSet") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
 		t.Errorf("credentials patch of a DaemonSet: %s", p)
 	}
 }
@@ -400,5 +404,34 @@ func TestServicePortsKeepRouted(t *testing.T) {
 	})
 	if got != want {
 		t.Errorf("got %s, want %s", got, want)
+	}
+}
+
+// An app's pods prefer joined machines; its login stays with the platform
+// on the first machine (E-240).
+func TestPlacement(t *testing.T) {
+	app := &cellv1.App{Spec: cellv1.AppSpec{Needs: cellv1.Needs{Database: &cellv1.Database{Engine: "postgres"}}}}
+	app.Name = "x"
+	for _, o := range slices.Concat(imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "", nil), loginProxyObjects(app, "x.example", "auth.example")) {
+		d, ok := o.(*appsv1.Deployment)
+		if !ok {
+			continue
+		}
+		spec := d.Spec.Template.Spec
+		switch d.Name {
+		case "x":
+			if a := spec.Affinity; a == nil || a.NodeAffinity == nil || len(a.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution) != 1 ||
+				a.NodeAffinity.PreferredDuringSchedulingIgnoredDuringExecution[0].Preference.MatchExpressions[0].Key != serverLabel {
+				t.Errorf("app affinity: %+v", spec.Affinity)
+			}
+		case loginProxy:
+			if spec.NodeSelector[serverLabel] != "true" {
+				t.Errorf("login proxy node selector: %v", spec.NodeSelector)
+			}
+		}
+	}
+	na := database(app, "").Object["spec"].(map[string]any)["affinity"].(map[string]any)["nodeAffinity"].(map[string]any)
+	if term := na["preferredDuringSchedulingIgnoredDuringExecution"].([]any)[0].(map[string]any); term["weight"] != int64(100) {
+		t.Errorf("database affinity: %v", na)
 	}
 }

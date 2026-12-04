@@ -20,6 +20,9 @@ spec:
       labels:
         app.kubernetes.io/name: cell-models
     spec:
+      # On the first machine with the platform (E-240).
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
       automountServiceAccountToken: false
       containers:
         - name: gateway
