@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -132,9 +131,7 @@ func (h *HealthChecker) machines(ctx context.Context, st health.Status, now time
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
 		set := map[string]any{}
-		ready := slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
-			return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
-		})
+		ready := nodeReady(n)
 		want := ""
 		if began := heal[n.Name]; began != "" && (ready || strings.HasPrefix(n.Annotations[HealAnnotation], began+" ")) {
 			want = fmt.Sprintf("%s %d", began, now.Unix())
