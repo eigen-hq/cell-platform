@@ -531,11 +531,11 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 								", which is declared gone: the move off it goes on from here")
 						}
 					}
-					msg, err := releaseGaveUp(ctx, r, ns)
+					msg, err := releaseFailed(ctx, r, ns)
 					if err != nil || msg == "" {
 						return wait, err
 					}
-					return fail("Flux gave up deploying the app's spec (" + msg + "); the app was not started")
+					return fail("Flux could not deploy the app's spec (" + msg + "); the app was not started")
 				}
 				if err := r.start(ctx, &rs, ns); err != nil {
 					return ctrl.Result{}, err
@@ -850,9 +850,10 @@ func ownsField(obj client.Object, manager string, path ...string) bool {
 	return false
 }
 
-// releaseGaveUp returns why Flux stopped trying to deploy a Helm release of
-// the app's current spec (Stalled, e.g. retries exceeded), or "".
-func releaseGaveUp(ctx context.Context, c client.Reader, ns string) (string, error) {
+// releaseFailed returns why Flux could not deploy a Helm release of the
+// app's current spec, or "": its last install or upgrade failed (Flux tries
+// again later, E-243) or it stalled.
+func releaseFailed(ctx context.Context, c client.Reader, ns string) (string, error) {
 	var list unstructured.UnstructuredList
 	list.SetGroupVersionKind(gvkHelmRelease.GroupVersion().WithKind("HelmReleaseList"))
 	if err := c.List(ctx, &list, client.InNamespace(ns)); err != nil {
@@ -866,8 +867,9 @@ func releaseGaveUp(ctx context.Context, c client.Reader, ns string) (string, err
 		}
 		conds, _, _ := unstructured.NestedSlice(hr.Object, "status", "conditions")
 		for _, raw := range conds {
-			if c, _ := raw.(map[string]any); c["type"] == "Stalled" && c["status"] == "True" {
-				return fmt.Sprint(c["message"]), nil
+			cond, _ := raw.(map[string]any)
+			if cond["type"] == "Released" && cond["status"] == "False" || cond["type"] == "Stalled" && cond["status"] == "True" {
+				return fmt.Sprint(cond["message"]), nil
 			}
 		}
 	}

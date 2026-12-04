@@ -877,8 +877,8 @@ func (r *AppReconciler) deleteOtherSources(ctx context.Context, app *cellv1.App,
 // the source's current artifact (Flux puts its digest into the version as
 // build metadata, 1.2.3+<digest prefix>).
 func helmReady(source, hr *unstructured.Unstructured, chartVersion string) (bool, string, error) {
-	// Flux records a generation as observed once it is done with it (ready
-	// or stalled), so the field is absent before its first pass.
+	// Flux records a generation as observed once it is done with it (ready,
+	// failed or stalled), so the field is absent before its first pass.
 	for _, u := range []*unstructured.Unstructured{source, hr} {
 		if observed, _, _ := unstructured.NestedInt64(u.Object, "status", "observedGeneration"); observed < u.GetGeneration() {
 			return false, fmt.Sprintf("%s%s generation %d not done yet", fluxPrefix, u.GetKind(), u.GetGeneration()), nil
