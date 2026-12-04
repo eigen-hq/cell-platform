@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -81,6 +82,11 @@ const (
 // not do what it asked.
 var runtimeReasons = []string{"FailedKillPod", "FailedCreatePodSandBox", "FailedPodSandBoxStatus", "ContainerGCFailed", "ImageGCFailed"}
 
+// diskFull is the kubelet's ImageGCFailed when the disk is past the image
+// cleanup line (E-104) and no unused image is left: the runtime works, the
+// disk is filling (E-251). The group is its use, "66% of 74.8 GiB used".
+var diskFull = regexp.MustCompile(`^Insufficient free disk space on the node's image filesystem \(([^()]*)\)`)
+
 // Run checks the cell from inside: everything but what only a person's
 // way in shows (the login through the public address).
 func Run(ctx context.Context, rd client.Reader, cfg cell.Config, now time.Time) []Result {
@@ -131,7 +137,7 @@ func checkMachines(ctx context.Context, rd client.Reader, now time.Time) []Resul
 	var events corev1.EventList
 	eventsErr := rd.List(ctx, &events)
 
-	stuck, reported := map[string][]string{}, map[string][]string{}
+	stuck, reported, disk := map[string][]string{}, map[string][]string{}, map[string]string{}
 	seen, heal := map[string]time.Time{}, map[string]time.Time{}
 	// An app's sandbox that does not start can be the app's own (a runtime
 	// class the machine lacks); any other report speaks for the machine.
@@ -163,6 +169,10 @@ func checkMachines(ctx context.Context, rd client.Reader, now time.Time) []Resul
 		}
 		last := lastSeen(e)
 		if e.Type != corev1.EventTypeWarning || host == "" || now.Sub(last) > eventsFor {
+			continue
+		}
+		if m := diskFull.FindStringSubmatch(e.Message); e.Reason == "ImageGCFailed" && m != nil {
+			disk[host] = m[1]
 			continue
 		}
 		// Only the report's reason: its message can quote the app.
@@ -200,6 +210,12 @@ func checkMachines(ctx context.Context, rd client.Reader, now time.Time) []Resul
 			}
 		}
 		out = append(out, r)
+		// It only warns: a disk that is really full fails the machine
+		// through the kubelet's DiskPressure.
+		if use, ok := disk[n.Name]; ok {
+			out = append(out, Result{ID: "disk/" + n.Name, Layer: Machine, Component: n.Name, Severity: Warn,
+				Detail: use + ", past the line where unused images go, and none is left to remove"})
+		}
 	}
 	if len(unplaced) > 0 {
 		out = append(out, Result{ID: "scheduling", Layer: Kubernetes, Severity: placing,
