@@ -70,6 +70,9 @@ type Caller struct {
 	Via string `json:"via,omitempty"`
 	// Checked is when the identity last vouched for the login; zero when not known.
 	Checked time.Time `json:"-"`
+	// For is the role of the person an agent's task works for, when that
+	// person is no admin: the agent reads as they would (E-234).
+	For string `json:"-"`
 }
 
 // ViaAssistant marks a call a person's assistant makes through the MCP
@@ -479,6 +482,12 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 				if err == nil && strings.HasPrefix(rt.path, "/v0/deploys/{name}") {
 					err = s.deployOfTask(r.Context(), r.PathValue("name"))
+				}
+				if err == nil {
+					var narrow *Caller
+					if narrow, err = s.forRequester(ctx, c, rt); err == nil {
+						c = narrow
+					}
 				}
 				if err != nil {
 					s.refuse(rt, w, r, c, err)

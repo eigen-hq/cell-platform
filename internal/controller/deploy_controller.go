@@ -175,8 +175,14 @@ func (r *DeployReconciler) step(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 		}
 		d.Status.From = from
 	}
-	if d.Spec.Cancelled {
-		return r.cancel(ctx, d)
+	// A deploy runs for the account that started it (E-234): one that
+	// names none ends as a cancelled one does.
+	if st := d.Spec.Start; d.Spec.Cancelled || st != nil && st.ByID == "" {
+		res, err := r.cancel(ctx, d)
+		if err == nil && !d.Spec.Cancelled && d.Status.Stage == cellv1.DeployCancelled {
+			r.to(d, cellv1.DeployCancelled, "Deploy "+d.Name+" names no account it runs for: start it again.")
+		}
+		return res, err
 	}
 	switch d.Status.Stage {
 	case "", cellv1.DeployQueued, cellv1.DeployReading:
@@ -671,7 +677,7 @@ func (r *DeployReconciler) openPacker(ctx context.Context, d *cellv1.Deploy, bri
 	t := &cellv1.Task{
 		ObjectMeta: metav1.ObjectMeta{Name: packerTask(d), Labels: map[string]string{cellv1.LabelDeploy: d.Name}},
 		Spec: cellv1.TaskSpec{Kind: "package", App: d.Spec.Start.Name, Input: brief + input,
-			Requester: cellv1.Requester{Kind: "Human", Name: d.Spec.Start.By}},
+			Requester: cellv1.Requester{Kind: "Human", Name: d.Spec.Start.By, ID: d.Spec.Start.ByID}},
 	}
 	if err := r.Create(ctx, t); err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
@@ -731,7 +737,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 		ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-r%d", d.Name, rev), Labels: map[string]string{cellv1.LabelDeploy: d.Name}},
 		Spec: cellv1.ChangeRequestSpec{
 			App: st.Name, Action: actionInstall, Patch: &apiextensionsv1.JSON{Raw: desired},
-			Requester: cellv1.Requester{Kind: "Human", Name: st.By},
+			Requester: cellv1.Requester{Kind: "Human", Name: st.By, ID: st.ByID},
 			Reason:    fmt.Sprintf("Deploy %s (%s): %s", d.Name, d.Spec.Input.Kind, cmp.Or(d.Status.Summary, "install")),
 			Risk:      "high",
 			Approval:  cellv1.Approval{Required: true},

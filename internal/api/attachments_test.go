@@ -143,7 +143,7 @@ func TestAttachments(t *testing.T) {
 	_, loose := h.upload("admin", "loose.png", png)
 	lateID, looseID := late["id"].(string), loose["id"].(string)
 	held := pendingTask("held")
-	held.Spec.Requester = cellv1.Requester{Kind: "Human", Name: "admin-user"}
+	held.Spec.Requester = cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}
 	held.Spec.Attachments = []cellv1.TaskAttachment{{ID: lateID, Name: "late.pdf", MediaType: "application/pdf", Size: 9}}
 	held.Status = cellv1.TaskStatus{Phase: cellv1.RunSucceeded, Assignee: opsAccount}
 	if err := h.kube.Create(context.Background(), held); err != nil {
