@@ -62,6 +62,11 @@ type Price struct {
 	Output float64 `json:"output"`
 }
 
+// cost is what in input and out output tokens cost at p.
+func (p Price) cost(in, out int64) float64 {
+	return (float64(in)*p.Input + float64(out)*p.Output) / 1e6
+}
+
 // UnmarshalJSON wants both rates: a missing one is no free one.
 func (p *Price) UnmarshalJSON(b []byte) error {
 	var v struct{ Input, Output *float64 }
@@ -258,7 +263,7 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 			sp.unpricedOf[r.Agent] = l
 			continue
 		}
-		cost := (float64(r.Input)*p.Input + float64(r.Output)*p.Output) / 1e6
+		cost := p.cost(r.Input, r.Output)
 		sp.Agents[r.Agent] += cost
 		sp.All += cost
 	}
@@ -279,7 +284,7 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 			sp.keysUnpriced[name] = l
 			continue
 		}
-		sp.Keys[name] += (float64(r.Input)*p.Input + float64(r.Output)*p.Output) / 1e6
+		sp.Keys[name] += p.cost(r.Input, r.Output)
 	}
 	sp.Reached, sp.Nearly = over(sp.All, b.Monthly), nearly(sp.All, b.Monthly)
 	// A bounded key that used a model without a price spends blind: it

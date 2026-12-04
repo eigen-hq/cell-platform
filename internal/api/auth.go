@@ -25,7 +25,6 @@ import (
 // here. A token of Assistant, the client of the MCP gateway, belongs to a
 // person's own assistant (E-141): it works only for the operations the
 // contract opens to assistants, never for an agent's account.
-
 type Tokens struct {
 	// Introspect is the identity's introspection endpoint; the platform's
 	// client (keycloak.PlatformClient) asks it with Secret.
