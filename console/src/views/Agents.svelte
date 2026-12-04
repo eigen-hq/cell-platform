@@ -78,7 +78,7 @@
   // Its transcript, from the platform database: the task shows without it.
   let entries = $state<Entry[] | null>(null);
   let entriesFailed = $state("");
-  // What its model says in its turn as it comes, until the transcript holds it (E-246).
+  // What its model says in its turn as it comes, until the transcript holds it (E-248).
   let heard = $state(quiet);
 
   const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -270,7 +270,7 @@
   });
 
   // While the task runs, a reader of its transcript follows its own stream
-  // (E-246): what the model says shows as it comes. Steps and the turn that
+  // (E-248): what the model says shows as it comes. Steps and the turn that
   // ended come with the transcript, which the events above read again.
   const streamed = $derived(open && t?.name === open && t.phase === "Running" && entries ? open : "");
   $effect(() => {

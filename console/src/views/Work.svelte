@@ -2,7 +2,7 @@
   // What the agent did in one turn, folded to one line: the steps it took,
   // what it thought between them, and what each call gave back. While it
   // works the fold is open and its last step shimmers; while the model
-  // thinks or writes (doing) that comes last, as it comes (E-246).
+  // thinks or writes (doing) that comes last, as it comes (E-248).
   import { plural } from "../lib/text";
   import type { Step } from "../lib/thread";
   import { stamp } from "../lib/time";

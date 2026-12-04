@@ -737,7 +737,7 @@ export function mock(): Plugin {
           req.on("close", () => (clearInterval(beat), streams.delete(res)));
           return;
         }
-        // A running task's own stream (E-246): its model thinks, then
+        // A running task's own stream (E-248): its model thinks, then
         // writes, a few words at a time; the turn ends and the next starts.
         const run = /^\/v0\/tasks\/([^/]+)\/stream$/.exec(path);
         if (run) {

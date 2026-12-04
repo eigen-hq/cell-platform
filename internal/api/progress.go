@@ -16,7 +16,7 @@ import (
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
 
-// agEvent is one event of a task's live stream (E-246), in the
+// agEvent is one event of a task's live stream (E-248), in the
 // vocabulary of AG-UI (https://docs.ag-ui.com/concepts/events): the run,
 // its steps, and what the agent says and thinks in the turn in flight.
 type agEvent struct {
@@ -69,7 +69,7 @@ const maxLive = maxItemSize
 // turns holds, by task UID, what the agents of running tasks do right now:
 // the text and reasoning of the turn in flight and the steps not yet
 // answered. It goes to the task's stream only, never into the transcript,
-// the Task or /v0/events (E-246).
+// the Task or /v0/events (E-248).
 // ponytail: in-process, like grown: the one API replica hears every agent;
 // LISTEN/NOTIFY in the platform database when it runs more.
 type turns struct {
@@ -251,7 +251,7 @@ type progressRequest struct {
 }
 
 // postProgress takes what the agent of a running task said and thought in
-// its turn since its last post, for the task's stream (E-246). It is no
+// its turn since its last post, for the task's stream (E-248). It is no
 // step and goes nowhere else: the turn goes into the transcript once it
 // ends.
 func (s *Server) postProgress(w http.ResponseWriter, r *http.Request, c *Caller) error {
@@ -281,7 +281,7 @@ func (s *Server) postProgress(w http.ResponseWriter, r *http.Request, c *Caller)
 	return nil
 }
 
-// taskStream streams what the agent of a task does as it happens (E-246),
+// taskStream streams what the agent of a task does as it happens (E-248),
 // as AG-UI events: the run as its phase changes, each step while it runs,
 // and the text and reasoning of the model's turn as it comes. A reader
 // that connects mid-turn gets the turn so far first. A turn ends when the

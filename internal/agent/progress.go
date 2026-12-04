@@ -13,7 +13,7 @@ import (
 
 // progress shows what the model streams of a turn to the people who follow
 // the task: it posts the text and reasoning that came, every 300 ms and
-// when the turn ends (POST /v0/tasks/{name}/progress, E-246). They are
+// when the turn ends (POST /v0/tasks/{name}/progress, E-248). They are
 // shown, not kept: the turn goes into the transcript as before, and a post
 // that fails is logged and lost.
 type progress struct {

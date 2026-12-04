@@ -11,7 +11,7 @@ import (
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
 
-// A task's stream (E-246) shows its run, its steps and what the model says
+// A task's stream (E-248) shows its run, its steps and what the model says
 // in its turn as it comes, to whoever reads the transcript; only the
 // task's agent says it, and it goes nowhere else.
 func TestTaskStream(t *testing.T) {

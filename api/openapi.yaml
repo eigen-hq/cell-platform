@@ -1412,7 +1412,7 @@ paths:
     get:
       operationId: streamTask
       description: |
-        Server-sent events (E-246): what the task's agent does as it
+        Server-sent events (E-248): what the task's agent does as it
         happens, one JSON `RunEvent` per event, in the vocabulary of AG-UI.
         RUN_STARTED, RUN_FINISHED (with an interrupt when it waits for
         input) and RUN_ERROR follow the task's phase; STEP_STARTED and
@@ -1433,7 +1433,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/task"}]
     post:
       operationId: postTaskProgress
-      description: "The agent that works on the task sends what the model said and thought in its turn since its last post (E-246), for the task's stream. It is no step and nothing of it is kept: the turn goes into the transcript once it ends."
+      description: "The agent that works on the task sends what the model said and thought in its turn since its last post (E-248), for the task's stream. It is no step and nothing of it is kept: the turn goes into the transcript once it ends."
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/TaskProgress"}}}
