@@ -86,14 +86,15 @@ func (a *apiClient) bearer(t *testing.T) string {
 	if a.token != "" && time.Since(a.at) < 45*time.Minute {
 		return a.token
 	}
-	a.token, a.at = a.login(t, "cell-api"), time.Now()
+	a.token, a.at = a.login(t), time.Now()
 	return a.token
 }
 
-// login gets a token for one of the identity's clients: cell-api for the
-// platform API, cell-mcp for the MCP gateway.
-func (a *apiClient) login(t *testing.T, client string) string {
+// login gets a token for the platform API (client cell-api) with the
+// account's password.
+func (a *apiClient) login(t *testing.T) string {
 	t.Helper()
+	const client = "cell-api"
 	resp, err := a.tc.grant(client, a.username, a.password)
 	if err != nil {
 		t.Fatal(err)

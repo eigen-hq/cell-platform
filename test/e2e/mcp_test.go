@@ -4,12 +4,17 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
+	"net/url"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -17,6 +22,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // An MCP client sees the tools of two installed apps through the one
@@ -25,6 +31,7 @@ import (
 // catalog, one for everyone, one for a group.
 func TestMCPGateway(t *testing.T) {
 	tc := newTestCell(t)
+	tc.passwordOnly(t)
 	admin := tc.adminAPI(t)
 	member := admin.account(t, "e2e-mcp-member", "e2e-Mcp-member-1", "e2e-mcp-team", "cell-viewers")
 	outsider := admin.account(t, "e2e-mcp-outsider", "e2e-Mcp-outsider-1")
@@ -32,7 +39,7 @@ func TestMCPGateway(t *testing.T) {
 	admin.installedAs(t, "journal", refApp(t, "memos", map[string]any{"name": "journal", "subdomain": "journal",
 		"groups": []string{"e2e-mcp-team"}}), 10*time.Minute)
 
-	memberToken, outsiderToken := member.login(t, "cell-mcp"), outsider.login(t, "cell-mcp")
+	memberToken, outsiderToken := member.gatewayToken(t), outsider.gatewayToken(t)
 	// Tokens for the gateway are short-lived (E-74).
 	if d := lifetime(t, memberToken); d <= 0 || d > 5*time.Minute {
 		t.Errorf("a token for the gateway lasts %s, want at most 5m", d)
@@ -48,7 +55,7 @@ func TestMCPGateway(t *testing.T) {
 		return nil
 	})
 	// The wait may have used up most of the tokens' lifetime.
-	memberToken, outsiderToken = member.login(t, "cell-mcp"), outsider.login(t, "cell-mcp")
+	memberToken, outsiderToken = member.gatewayToken(t), outsider.gatewayToken(t)
 	_, msg := tc.mcp(t, memberToken, "tools/list", nil)
 	t.Logf("through https://%s/mcp a member of e2e-mcp-team sees %d tools of notes and journal, e.g. %s", tc.cfg.Host("mcp"), len(toolNames(msg)), call)
 	code, msg := tc.mcp(t, outsiderToken, "tools/list", nil)
@@ -130,7 +137,7 @@ func TestMCPGateway(t *testing.T) {
 	tc.pauseAgent(t, "ops")
 	worker := tc.agentAccount(t, "e2e-tools", cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"notes"},
 		Tools: []string{"listAppTools", "callAppTool"}, Paused: true})
-	agentToken := worker.login(t, "cell-mcp")
+	agentToken := worker.gatewayToken(t)
 	if code, msg := tc.mcp(t, agentToken, "tools/list", nil); code != http.StatusOK || msg["result"] == nil || len(toolNames(msg)) != 0 {
 		t.Errorf("an agent's own token lists at the gateway: HTTP %d %v", code, msg)
 	}
@@ -238,6 +245,81 @@ func (tc *testCell) assistantSignIn(t *testing.T) {
 	if auth, _ := server["authorization_endpoint"].(string); !strings.HasPrefix(auth, "https://"+tc.cfg.Host("auth")+"/") || server["issuer"] == nil {
 		t.Errorf("authorization server metadata: %v", server)
 	}
+}
+
+// consentForm and consentCode find the identity's consent page and the code
+// it carries (Keycloak's login-oauth-grant.ftl).
+var (
+	consentForm = regexp.MustCompile(`<form class="form-actions" action="([^"]+)"`)
+	consentCode = regexp.MustCompile(`<input type="hidden" name="code" value="([^"]+)"`)
+)
+
+// gatewayToken signs the account in to the MCP gateway as a person's
+// assistant does (E-140): code with PKCE at the identity, the password
+// form, the consent page the first time, back to a loopback address. The
+// gateway's client takes no password grant. It needs passwordOnly.
+func (a *apiClient) gatewayToken(t *testing.T) string {
+	t.Helper()
+	const client, redirect = "cell-mcp", "http://127.0.0.1/callback"
+	b := a.tc.browser(t)
+	b.CheckRedirect = func(req *http.Request, _ []*http.Request) error {
+		if req.URL.Hostname() == "127.0.0.1" {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	}
+	issuer := keycloak.Issuer("https://" + a.tc.cfg.Host("auth"))
+	verifier := rand.Text() + rand.Text()
+	sum := sha256.Sum256([]byte(verifier))
+	resp, err := b.Get(issuer + "/protocol/openid-connect/auth?" + url.Values{"response_type": {"code"}, "client_id": {client},
+		"redirect_uri": {redirect}, "scope": {"openid profile"}, "state": {"e2e"},
+		"code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "code_challenge_method": {"S256"}}.Encode())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// post sends the form found on the page with fields.
+	post := func(resp *http.Response, form *regexp.Regexp, fields url.Values) *http.Response {
+		t.Helper()
+		page := readBody(t, resp)
+		m := form.FindStringSubmatch(page)
+		if m == nil {
+			t.Fatalf("signing %s in to the gateway: no form at %s (HTTP %d): %.300s", a.username, resp.Request.URL, resp.StatusCode, page)
+		}
+		action, err := resp.Request.URL.Parse(html.UnescapeString(m[1]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c := consentCode.FindStringSubmatch(page); form == consentForm && c != nil {
+			fields.Set("code", html.UnescapeString(c[1]))
+		}
+		next, err := b.PostForm(action.String(), fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return next
+	}
+	resp = post(resp, loginForm, url.Values{"username": {a.username}, "password": {a.password}, "credentialId": {""}})
+	if resp.StatusCode == http.StatusOK {
+		resp = post(resp, consentForm, url.Values{"accept": {"Yes"}})
+	}
+	resp.Body.Close()
+	back, err := resp.Location()
+	if err != nil || back.Hostname() != "127.0.0.1" || back.Query().Get("code") == "" || back.Query().Get("state") != "e2e" {
+		t.Fatalf("signing %s in to the gateway ended at HTTP %d, %v %v", a.username, resp.StatusCode, back, err)
+	}
+	resp, err = a.tc.hc.PostForm(issuer+"/protocol/openid-connect/token", url.Values{"grant_type": {"authorization_code"},
+		"code": {back.Query().Get("code")}, "redirect_uri": {redirect}, "client_id": {client}, "code_verifier": {verifier}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := readBody(t, resp)
+	var tok struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal([]byte(data), &tok); err != nil || tok.AccessToken == "" {
+		t.Fatalf("gateway token for %s: HTTP %d %s", a.username, resp.StatusCode, data)
+	}
+	return tok.AccessToken
 }
 
 // lifetime is how long a JWT is valid from its issue (exp - iat).
