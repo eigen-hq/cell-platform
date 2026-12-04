@@ -119,9 +119,12 @@ func (s *Server) newChild(ctx context.Context, c *Caller, parent taskRef, agent,
 		return nil, err
 	}
 	// A person may have stopped the parent since the call began (E-170).
-	if i := slices.IndexFunc(all.Items, func(x cellv1.Task) bool { return x.Name == parent.Name }); i < 0 || all.Items[i].Status.Phase != cellv1.RunRunning {
+	i := slices.IndexFunc(all.Items, func(x cellv1.Task) bool { return x.Name == parent.Name })
+	if i < 0 || all.Items[i].Status.Phase != cellv1.RunRunning {
 		return nil, errorf(http.StatusConflict, "task %s no longer runs", parent.Name)
 	}
+	// A call the agent made in parallel may have marked it (E-235).
+	parent.Private = parent.Private || all.Items[i].IsPrivate()
 	if n := len(slices.DeleteFunc(all.Items, func(x cellv1.Task) bool { return x.Spec.Parent != parent.Name })); n >= maxChildren {
 		return nil, errorf(http.StatusConflict, "task %s asked for %d child tasks, the most there can be: do the rest yourself", parent.Name, n)
 	}

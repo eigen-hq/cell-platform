@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 	"k8s.io/client-go/util/retry"
 )
@@ -188,6 +189,19 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if err := superseded(r, t); err != nil {
 		return err
 	}
+	if t.IsPrivate() {
+		// Only positions not stored yet: a post sent again after a lost
+		// answer goes through.
+		// ponytail: reads the whole transcript of a private task per post,
+		// at most 200 items.
+		have, err := ts.Items(r.Context(), key)
+		if err != nil {
+			return err
+		}
+		if dropped(t, req.Items[min(max(len(have)-req.From, 0), len(req.Items)):]) {
+			return errorf(http.StatusConflict, "task %s read what only %s reads since the agent fetched a message another person sent: that message no longer reaches it", t.Name, t.Spec.Requester.Name)
+		}
+	}
 	if err := ts.Append(r.Context(), key, req.From, raw); err != nil {
 		if errors.Is(err, store.ErrGap) {
 			return errorf(http.StatusConflict, "task %s: %v", t.Name, err)
@@ -224,6 +238,30 @@ func read(q []cellv1.TaskReply, items []item) int {
 		}
 	}
 	return n
+}
+
+// dropped tells whether items hold a person's message that is neither
+// queued for private task t nor a reply it keeps: one the agent fetched
+// before t was marked, which the mark dropped (E-235).
+func dropped(t *cellv1.Task, items []item) bool {
+	n, q := 0, t.Status.Queued
+	for _, it := range items {
+		if it.Type != "message" || it.Role != "user" || it.Name == "" {
+			continue
+		}
+		text := ""
+		if len(it.Parts) > 0 {
+			text = it.Parts[0].Text
+		}
+		switch r := t.Status.Reply; {
+		case n < len(q) && it.Name == q[n].By && text == q[n].Text:
+			n++
+		case strings.HasPrefix(it.Name, cell.AgentPrefix), r != nil && it.Name == r.By && text == r.Text && !others(t, *r):
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // recordUsage keeps what the agent's model calls used, once per position

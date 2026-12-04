@@ -276,6 +276,9 @@ func (s *Server) searchContext(w http.ResponseWriter, r *http.Request, c *Caller
 	if err := s.name(r.Context(), es); err != nil {
 		return err
 	}
+	if err := s.readPrivate(r.Context(), c, es); err != nil {
+		return err
+	}
 	writeJSON(w, http.StatusOK, es)
 	return nil
 }
@@ -303,6 +306,9 @@ func (s *Server) getContextEntry(w http.ResponseWriter, r *http.Request, c *Call
 	}
 	es[0].Mine = es[0].OwnerID == c.ID
 	if err := s.name(r.Context(), es); err != nil {
+		return err
+	}
+	if err := s.readPrivate(r.Context(), c, es); err != nil {
 		return err
 	}
 	writeJSON(w, http.StatusOK, es[0])

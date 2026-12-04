@@ -88,8 +88,10 @@ type taskRef struct {
 	Parent    string
 	Ancestors []string
 	Effort    string
-	// For is the role the task ran under (E-234).
-	For string
+	// For is the role the task ran under (E-234); Private says it read
+	// what only its requester reads (E-235).
+	For     string
+	Private bool
 	// At is when the step was recorded, to the second as it is stored.
 	At time.Time
 	// Key names the step's call in the run (E-184); Ran says how the call
@@ -161,7 +163,7 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 		if err != nil {
 			return err
 		}
-		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors, Effort: t.Spec.Effort, For: ranUnder(t)}
+		ref = taskRef{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Requester: t.Spec.Requester, Parent: t.Spec.Parent, Ancestors: t.Spec.Ancestors, Effort: t.Spec.Effort, For: ranUnder(t), Private: t.IsPrivate()}
 		if t.Status.Phase != cellv1.RunRunning || t.Status.Assignee != c.Username {
 			return errorf(http.StatusConflict, "task %s is not running for you (phase %s, assignee %q)", name, t.Status.Phase, t.Status.Assignee)
 		}
@@ -290,6 +292,11 @@ type taskView struct {
 	// Attempt is how often the run was taken up again; its agent sends it
 	// back in AttemptHeader (E-184).
 	Attempt int32 `json:"attempt"`
+	// Private: the task read what only its requester reads (E-235).
+	Private bool `json:"private,omitempty"`
+	// ReplyClosed tells the caller they may not reply to it or decide its
+	// proposal (E-235).
+	ReplyClosed bool `json:"replyClosed,omitempty"`
 	// Changes the agent proposed in the task (only for a single task).
 	Changes []string `json:"changes,omitempty"`
 	// Attachments are the files the person sent with the task (E-209).
@@ -316,7 +323,7 @@ func viewTask(t *cellv1.Task) taskView {
 		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
 		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
-		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Steps: []stepView{}, Attempt: t.Status.Attempts, Attachments: t.Spec.Attachments}
+		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Steps: []stepView{}, Attempt: t.Status.Attempts, Attachments: t.Spec.Attachments, Private: t.IsPrivate()}
 	if v.Phase == "" {
 		v.Phase = string(cellv1.RunPending)
 	}
@@ -342,6 +349,7 @@ func viewTask(t *cellv1.Task) taskView {
 // which may quote what its requester alone reads (E-227).
 func taskFor(ctx context.Context, c *Caller, t *cellv1.Task) taskView {
 	v := viewTask(t)
+	v.ReplyClosed = onlyRequester(ctx, c, t) != nil
 	if agentOf(ctx) != nil && t.Status.Assignee != c.Username {
 		v.Reply, v.Proposal, v.Queued, v.Result, v.Answer = nil, nil, []replyView{}, "", nil
 	}
@@ -491,6 +499,9 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 		}
 		if p.For != "" {
 			metav1.SetMetaDataAnnotation(&t.ObjectMeta, forAnnotation, p.For)
+		}
+		if p.Private {
+			metav1.SetMetaDataAnnotation(&t.ObjectMeta, cellv1.PrivateAnnotation, "true")
 		}
 	}
 	metav1.SetMetaDataAnnotation(&t.ObjectMeta, assistantAnnotation, strconv.FormatBool(c.Via != ""))
@@ -1070,11 +1081,13 @@ func (s *Server) reply(ctx context.Context, c *Caller, name, text string, ids []
 		return nil, err
 	}
 	defer release()
-	return s.replyClaimed(ctx, c, name, text, ids, check)
+	return s.replyClaimed(ctx, c, name, text, ids, check, true)
 }
 
 // replyClaimed is reply for a caller that holds the claim of task name.
-func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string, ids []string, check func(*cellv1.Task) error) (*cellv1.Task, error) {
+// The text is c's own words when words is set: a private task hears them
+// only from its requester (E-235); an approval's reply is the platform's.
+func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string, ids []string, check func(*cellv1.Task) error, words bool) (*cellv1.Task, error) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return nil, errorf(http.StatusBadRequest, "a reply needs text")
@@ -1096,6 +1109,16 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 			if err := check(t); err != nil {
 				return err
 			}
+		}
+		if words {
+			if err := onlyRequester(ctx, c, t); err != nil {
+				return err
+			}
+		}
+		// A private task's answer carries what it read into the child it
+		// answers (E-235).
+		if c.Role == RoleAgent && taskOf(ctx).Private {
+			t.Status.Private = true
 		}
 		// A person's message while the agent works waits for its next model
 		// call (E-218); a proposal is rejected, and an agent answers, only
@@ -1157,7 +1180,11 @@ func (s *Server) replyClaimed(ctx context.Context, c *Caller, name, text string,
 				return errorf(http.StatusConflict, "a file of the reply went to another task: send it again")
 			}
 		}
-		r := cellv1.TaskReply{By: c.Username, At: metav1.NewTime(s.now()), Text: text, Attachments: files}
+		via := c.Via
+		if !words {
+			via = ViaPlatform
+		}
+		r := cellv1.TaskReply{By: c.Username, ByID: c.ID, Via: via, At: metav1.NewTime(s.now()), Text: text, Attachments: files}
 		if queue {
 			t.Status.Queued = append(t.Status.Queued, r)
 			return s.Kube.Status().Update(ctx, t)

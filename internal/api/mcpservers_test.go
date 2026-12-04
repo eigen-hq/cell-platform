@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -37,8 +38,9 @@ func TestMCPServers(t *testing.T) {
 	// tools/list as an event stream; /new speaks 2026-07-28 without one.
 	type seen struct{ path, auth, method, session string }
 	var calls []seen
-	var called []string // each tools/call: its tool and arguments
-	var onCall func()   // runs as a tools/call arrives
+	var called []string   // each tools/call: its tool and arguments
+	var onCall func()     // runs as a tools/call arrives
+	var onDiscover func() // runs as a server/discover arrives
 	sessions := map[string]bool{}
 	// repo mirrors two arguments into headers; broken marks one MCP does not allow.
 	// /old gives them in two pages, with a cursor that holds only in its session.
@@ -79,6 +81,9 @@ func TestMCPServers(t *testing.T) {
 			if onCall != nil {
 				onCall()
 			}
+		}
+		if req.Method == "server/discover" && onDiscover != nil {
+			onDiscover()
 		}
 		refuse := func(code int, msg string) {
 			w.Header().Set("Content-Type", "application/json")
@@ -304,6 +309,30 @@ func TestMCPServers(t *testing.T) {
 	if fmt.Sprint(calls) != fmt.Sprint(want) {
 		t.Fatalf("the server saw %v, want %v", calls, want)
 	}
+	// A call the agent made in parallel marks the task private while this
+	// one waits for the server: it does not go (E-235).
+	mark := func(private bool) {
+		var work cellv1.Task
+		if err := h.kube.Get(context.Background(), client.ObjectKey{Name: agentWork}, &work); err != nil {
+			t.Error(err)
+			return
+		}
+		work.Status.Private = private
+		if err := h.kube.Status().Update(context.Background(), &work); err != nil {
+			t.Error(err)
+		}
+	}
+	calls, onDiscover = nil, func() { mark(true) }
+	code, body = h.do("POST", "/v0/mcp-servers/docs/tools/search", "agent", map[string]any{"arguments": map[string]any{"q": "vpn"}})
+	onDiscover = nil
+	if code != 403 || slices.ContainsFunc(calls, func(c seen) bool { return c.method == "tools/call" }) {
+		t.Fatalf("call after a parallel private read: %d %v, the server saw %v", code, body, calls)
+	}
+	// The cell kept that call: it says nothing of the server.
+	if code, body := h.do("GET", "/v0/mcp-servers", "admin", nil); code != 200 || field(field(nth(body, 0), "lastCall"), "ok") != true {
+		t.Errorf("server after a call the cell kept: %d %v", code, body)
+	}
+	mark(false)
 
 	// An agent proposes a call of a tool not marked read-only: a person
 	// approves it, and it goes once, with the arguments as written.

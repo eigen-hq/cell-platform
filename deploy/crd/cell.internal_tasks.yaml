@@ -423,6 +423,12 @@ spec:
                 - RolledBack
                 - Rejected
                 type: string
+              private:
+                description: |-
+                  Private says the task read what only the person it works for reads
+                  (E-235): it writes no note, calls no outside tool and messages no
+                  remote agent, and only that person replies to it.
+                type: boolean
               proposal:
                 description: |-
                   Proposal is a setting of the cell the agent proposed in the task
@@ -529,6 +535,11 @@ spec:
                       type: array
                     by:
                       type: string
+                    byID:
+                      description: |-
+                        ByID is the account id of the person who sent it: a private task
+                        keeps only its requester's messages (E-235).
+                      type: string
                     change:
                       description: |-
                         Change is set when the reply is the platform's news of that change
@@ -537,6 +548,12 @@ spec:
                       type: string
                     text:
                       maxLength: 16384
+                      type: string
+                    via:
+                      description: |-
+                        Via is "a2a" when an outside agent sent it with the person's token:
+                        a private task drops it as well (E-235); ViaPlatform when the platform
+                        wrote it for the person, such as the confirmation of their decision.
                       type: string
                   required:
                   - at
@@ -600,6 +617,11 @@ spec:
                     type: array
                   by:
                     type: string
+                  byID:
+                    description: |-
+                      ByID is the account id of the person who sent it: a private task
+                      keeps only its requester's messages (E-235).
+                    type: string
                   change:
                     description: |-
                       Change is set when the reply is the platform's news of that change
@@ -608,6 +630,12 @@ spec:
                     type: string
                   text:
                     maxLength: 16384
+                    type: string
+                  via:
+                    description: |-
+                      Via is "a2a" when an outside agent sent it with the person's token:
+                      a private task drops it as well (E-235); ViaPlatform when the platform
+                      wrote it for the person, such as the confirmation of their decision.
                     type: string
                 required:
                 - at

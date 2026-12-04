@@ -268,6 +268,13 @@ func (s *Server) keepProposal(w http.ResponseWriter, r *http.Request, op string,
 		// One setting at a time: a person decides on it as a whole. The
 		// agent may revise its proposal of the same setting, but a call is
 		// no revision of another: each waits for its decision.
+		// A call of a private task does not go out (E-235): read now, as
+		// a parallel call may have marked it.
+		for path, sp := range proposable {
+			if sp.op == op && carriesOut[path] && t.IsPrivate() {
+				return errorf(http.StatusForbidden, "task %s read what only %s reads: its %s does not go out", t.Name, t.Spec.Requester.Name, op)
+			}
+		}
 		if q := t.Status.Proposal; q != nil && (q.Operation != op || op == "callMCPTool") {
 			return errorf(http.StatusConflict, "task %s holds your proposal %s of step %d: answer, and propose %s after the person decided on it", ref.Name, q.Operation, q.Step, op)
 		}
@@ -302,6 +309,9 @@ func (s *Server) approveProposal(w http.ResponseWriter, r *http.Request, c *Call
 	ctx := r.Context()
 	t, err := s.task(ctx, r.PathValue("name"))
 	if err != nil {
+		return err
+	}
+	if err := onlyRequester(ctx, c, t); err != nil {
 		return err
 	}
 	p := t.Status.Proposal
@@ -359,12 +369,24 @@ func (s *Server) approveProposal(w http.ResponseWriter, r *http.Request, c *Call
 	if set.handle == nil {
 		return fmt.Errorf("no route for operation %s", p.Operation)
 	}
+	if t.IsPrivate() && carriesOut[path] {
+		return errorf(http.StatusForbidden, "task %s read what only %s reads: its %s does not go out", t.Name, t.Spec.Requester.Name, p.Operation)
+	}
 	body, err := json.Marshal(values)
 	if err != nil {
 		return err
 	}
 	// The operator tells the task no news while the approval runs.
-	if err := s.markApproving(ctx, t.Name, p.Step, s.now().Add(backupWait+time.Minute)); err != nil {
+	// The approver is checked against the task as it is now: a child may
+	// have marked it meanwhile (E-235).
+	until := metav1.NewTime(s.now().Add(backupWait + time.Minute))
+	if err := s.onProposal(ctx, t.Name, p.Step, p.Operation, func(t *cellv1.Task, q *cellv1.TaskProposal) error {
+		if err := onlyRequester(ctx, c, t); err != nil {
+			return err
+		}
+		q.ApprovingUntil = &until
+		return nil
+	}); err != nil {
 		return err
 	}
 	defer func() {
@@ -376,10 +398,16 @@ func (s *Server) approveProposal(w http.ResponseWriter, r *http.Request, c *Call
 	// restart of the API sends it twice, though the agent then hears nothing.
 	name, sent := t.Name, false
 	out := func() error {
-		if err := s.onProposal(context.WithoutCancel(r.Context()), name, p.Step, p.Operation, func(q *cellv1.TaskProposal) bool {
-			ok := q.Sent == nil
+		if err := s.onProposal(context.WithoutCancel(r.Context()), name, p.Step, p.Operation, func(t *cellv1.Task, q *cellv1.TaskProposal) error {
+			// A child may have marked it while the call waited (E-235).
+			if t.IsPrivate() && carriesOut[path] {
+				return errorf(http.StatusForbidden, "task %s read what only %s reads: its %s does not go out", t.Name, t.Spec.Requester.Name, p.Operation)
+			}
+			if q.Sent != nil {
+				return errorf(http.StatusConflict, "the proposal of step %d of task %s was sent already", p.Step, t.Name)
+			}
 			q.Sent = &metav1.Time{Time: s.now()}
-			return ok
+			return nil
 		}); err != nil {
 			return err
 		}
@@ -433,7 +461,7 @@ func (s *Server) approveProposal(w http.ResponseWriter, r *http.Request, c *Call
 	// The reply clears the proposal.
 	stopped := t.Status.Stopped != nil
 	if err == nil {
-		t, err = s.replyClaimed(ctx, c, t.Name, text, nil, s.approvedCheck(stopped, applied, p))
+		t, err = s.replyClaimed(ctx, c, t.Name, text, nil, s.approvedCheck(stopped, applied, p), false)
 	}
 	if err != nil && sent {
 		// What went out is the outcome; the task keeps it on the sent
@@ -443,9 +471,12 @@ func (s *Server) approveProposal(w http.ResponseWriter, r *http.Request, c *Call
 		if errors.As(err, &refused) {
 			why = refused.Msg
 		}
-		if err := s.onProposal(ctx, name, p.Step, p.Operation, func(q *cellv1.TaskProposal) bool {
+		if err := s.onProposal(ctx, name, p.Step, p.Operation, func(t *cellv1.Task, q *cellv1.TaskProposal) error {
+			if q.Sent == nil {
+				return errorf(http.StatusConflict, "the proposal of step %d of task %s was not sent", p.Step, t.Name)
+			}
 			q.Outcome = done
-			return q.Sent != nil
+			return nil
 		}); err != nil {
 			why += "; its outcome is not kept: " + err.Error()
 		}
@@ -512,15 +543,18 @@ func (s *Server) callResult(ctx context.Context, t *cellv1.Task, id string, p *c
 
 // onProposal changes the proposal of step on task name; one gone, replaced
 // or one change refuses, decided elsewhere meanwhile, is a 409.
-func (s *Server) onProposal(ctx context.Context, name string, step int32, op string, change func(*cellv1.TaskProposal) bool) error {
+func (s *Server) onProposal(ctx context.Context, name string, step int32, op string, change func(*cellv1.Task, *cellv1.TaskProposal) error) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		t, err := s.task(ctx, name)
 		if err != nil {
 			return err
 		}
 		p := t.Status.Proposal
-		if p == nil || p.Step != step || p.Operation != op || !change(p) {
+		if p == nil || p.Step != step || p.Operation != op {
 			return errorf(http.StatusConflict, "the proposal of step %d of task %s was decided meanwhile", step, name)
+		}
+		if err := change(t, p); err != nil {
+			return err
 		}
 		return s.Kube.Status().Update(ctx, t)
 	})

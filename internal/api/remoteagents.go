@@ -456,6 +456,9 @@ func (s *Server) sendRemoteMessage(w http.ResponseWriter, r *http.Request, _ *Ca
 	if err := s.ownRun(r.Context(), ra, "remote-context", body.ContextID); err != nil {
 		return err
 	}
+	if err := s.stillOpen(r.Context()); err != nil { // after the lookups (E-235)
+		return err
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), remoteWait)
 	defer cancel()
 	msg := map[string]any{"messageId": rand.Text(), "role": "ROLE_USER", "parts": []a2aPart{{body.Text}}}

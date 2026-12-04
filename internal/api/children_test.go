@@ -32,7 +32,7 @@ func TestAskAgent(t *testing.T) {
 		Spec: cellv1.AgentSpec{Kinds: []string{"ask"}, Apps: []string{"*"}, Tools: []string{"*"}}}
 	parent := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "parent"},
 		Spec:   cellv1.TaskSpec{Kind: "ask", App: "notes", Effort: "low", Requester: cellv1.Requester{Kind: "Human", Name: "admin-user", ID: "uid-admin-user"}},
-		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-narrow.narrow-1", For: RoleAdmin}}
+		Status: cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: "cell-agent-narrow.narrow-1", For: RoleAdmin, Private: true}}
 	h := newHarness(t, installed("notes", "oidc"), narrow, wide, parent)
 	wait0, poll0 := remoteWait, a2aPoll
 	t.Cleanup(func() { remoteWait, a2aPoll = wait0, poll0 })
@@ -67,6 +67,10 @@ func TestAskAgent(t *testing.T) {
 	// role (E-234).
 	if got := ranUnder(&child); got != RoleAdmin {
 		t.Errorf("the child runs under %q", got)
+	}
+	// And it read what only the requester reads (E-235).
+	if !child.IsPrivate() {
+		t.Error("the child of a private task is not private")
 	}
 
 	// Wide works in the child: it may not call what narrow may not.

@@ -2,11 +2,19 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
+
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/util/retry"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // asRequester are the agent calls a person who is no admin makes through
@@ -124,3 +132,109 @@ func ranUnder(t *cellv1.Task) string {
 
 // forAnnotation holds the role a child's parent ran under (E-234).
 var forAnnotation = cellv1.GroupVersion.Group + "/for"
+
+// carriesOut are the agent calls that take what a task read past the person
+// it works for: a note other tasks read, an outside tool, a remote agent
+// (E-235). An app's tools run with that person's own login and stay open.
+var carriesOut = map[string]bool{
+	"POST /v0/notes": true, "PUT /v0/notes/{id}": true, "DELETE /v0/notes/{id}": true,
+	"POST /v0/mcp-servers/{name}/tools/{tool}": true, "POST /v0/remote-agents/{name}/messages": true,
+}
+
+// privateEntry is an entry neither everyone nor the admins read: an agent
+// reads it only for the person its task works for (E-235).
+func privateEntry(e store.ContextEntry) bool {
+	return !slices.Contains(e.Readers, store.ReadersAll) && !slices.Contains(e.Readers, store.Group(GroupAdmins))
+}
+
+// readPrivate marks the caller's task when what it read holds a private
+// entry (E-235).
+func (s *Server) readPrivate(ctx context.Context, c *Caller, es []store.ContextEntry) error {
+	if task := taskOf(ctx); c.Role == RoleAgent && !task.Private && slices.ContainsFunc(es, privateEntry) {
+		return s.taint(ctx, task.Name)
+	}
+	return nil
+}
+
+// taint marks task name private, and the tasks above it first: each reads
+// the answer of the one it asked for, and a task marked has its parents
+// marked (E-235). Messages other people queued for it before are dropped:
+// they would reach the agent after it read what they may not.
+func (s *Server) taint(ctx context.Context, name string) error {
+	var t cellv1.Task
+	if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &t); apierrors.IsNotFound(err) {
+		return nil
+	} else if err != nil || t.Status.Private {
+		return err
+	}
+	if p := t.Spec.Parent; p != "" {
+		if err := s.taint(ctx, p); err != nil {
+			return err
+		}
+	}
+	// Not between a transcript post's read of the task and its write: what
+	// the mark drops does not go in after it; nor between the list and the
+	// create of a child it asks for, which takes the mark (newChild).
+	asking.Lock()
+	defer asking.Unlock()
+	appending.Lock()
+	defer appending.Unlock()
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &t); err != nil {
+			return err
+		}
+		t.Status.Private = true
+		t.Status.Queued = slices.DeleteFunc(t.Status.Queued, func(r cellv1.TaskReply) bool { return others(&t, r) })
+		// So does one the next run has yet to read; one a run took up
+		// just before stays out of its transcript (dropped).
+		switch r := t.Status.Reply; {
+		case t.Status.Phase != cellv1.RunPending || r == nil || !others(&t, *r):
+		case r.ByID == "":
+			// The operator's news of another's rejection: the reason
+			// stays on the change, the news goes on.
+			if head, _, ok := strings.Cut(r.Text, "): "); ok {
+				r.Text = head + ")."
+			}
+			r.Via = ViaPlatform
+		default:
+			t.Status.Reply = &cellv1.TaskReply{By: r.By, At: r.At, Via: ViaPlatform, Text: fmt.Sprintf("A message from %s was dropped: this task read what only %s reads.", r.By, t.Spec.Requester.Name)}
+		}
+		return s.Kube.Status().Update(ctx, &t)
+	})
+}
+
+// ViaPlatform marks a reply the platform writes for a person (E-235).
+const ViaPlatform = cellv1.ViaPlatform
+
+// others tells whether r is a message to task t from another person, or an
+// outside agent holding its person's token: a private task drops it (E-235).
+func others(t *cellv1.Task, r cellv1.TaskReply) bool {
+	return r.Change == "" && r.Via != ViaPlatform && (r.ByID != t.Spec.Requester.ID || r.Via == ViaA2A) && !strings.HasPrefix(r.By, cell.AgentPrefix)
+}
+
+// stillOpen refuses what an agent's call sends out of its task once a call
+// it made in parallel marked the task (E-235): checked right before it goes.
+func (s *Server) stillOpen(ctx context.Context) error {
+	task := taskOf(ctx)
+	if agentOf(ctx) == nil || task.Name == "" {
+		return nil
+	}
+	t, err := s.task(ctx, task.Name)
+	if err != nil {
+		return err
+	}
+	if t.IsPrivate() {
+		return errorf(http.StatusForbidden, "task %s read what only %s reads: it calls no outside tool and messages no remote agent", t.Name, t.Spec.Requester.Name)
+	}
+	return nil
+}
+
+// onlyRequester refuses a reply to a private task from anyone but the
+// person it works for, and from an outside agent holding their token; the
+// agent that asked for a child task still answers its question (E-235).
+func onlyRequester(ctx context.Context, c *Caller, t *cellv1.Task) error {
+	if !t.IsPrivate() || c.ID != "" && c.ID == t.Spec.Requester.ID && c.Via != ViaA2A || c.Role == RoleAgent && t.Spec.Parent != "" && taskOf(ctx).Name == t.Spec.Parent {
+		return nil
+	}
+	return errorf(http.StatusForbidden, "task %s read what only %s reads: only %s replies to it", t.Name, t.Spec.Requester.Name, t.Spec.Requester.Name)
+}

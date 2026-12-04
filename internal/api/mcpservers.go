@@ -76,7 +76,7 @@ type mcpLastCall struct {
 // per replica; a status on the resource when that matters.
 func (s *Server) call(ctx context.Context, m *cellv1.MCPServer, c remoteCred, method string, params map[string]any) (json.RawMessage, error) {
 	res, err := mcpCall(ctx, m, c, method, params)
-	if ctx.Err() == nil { // the caller left: says nothing of the server
+	if ctx.Err() == nil && !errors.As(err, new(notSent)) { // the caller left, or the cell kept the call: says nothing of the server
 		last := mcpLastCall{OK: err == nil || errors.As(err, new(mcpAnswered)), At: time.Now().UTC()}
 		if !last.OK {
 			last.Error = err.Error()
@@ -85,6 +85,11 @@ func (s *Server) call(ctx context.Context, m *cellv1.MCPServer, c remoteCred, me
 	}
 	return res, err
 }
+
+// notSent is a call the cell refused before it went out.
+type notSent struct{ error }
+
+func (e notSent) Unwrap() error { return e.error }
 
 func mcpView(m *cellv1.MCPServer, creds map[string]remoteCred) mcpServerView {
 	c := creds[m.Name]
@@ -314,7 +319,11 @@ func (s *Server) callMCPTool(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if want, ok := r.Context().Value(mcpEndpointKey{}).(string); ok && m.Spec.Endpoint != want {
 		return errorf(http.StatusConflict, "MCP server %s was saved again after the agent proposed the call: reject it, and the agent may propose it again", m.Name)
 	}
-	res, err := s.call(r.Context(), m, c, "tools/call", map[string]any{"name": tool, "arguments": body.Arguments})
+	ctx := r.Context()
+	if _, approved := ctx.Value(sentKey{}).(func() error); !approved && agentOf(ctx) != nil {
+		ctx = context.WithValue(ctx, sentKey{}, func() error { return s.stillOpen(ctx) })
+	}
+	res, err := s.call(ctx, m, c, "tools/call", map[string]any{"name": tool, "arguments": body.Arguments})
 	if err != nil {
 		return err
 	}
@@ -426,7 +435,7 @@ func mcpCall(ctx context.Context, m *cellv1.MCPServer, c remoteCred, method stri
 	}
 	if out, ok := ctx.Value(sentKey{}).(func() error); ok {
 		if err := out(); err != nil {
-			return nil, err
+			return nil, notSent{err}
 		}
 	}
 	res, refused, err = send(method, params, h)

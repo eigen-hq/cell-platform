@@ -207,6 +207,32 @@ func TestRejectionWakesItsTask(t *testing.T) {
 	if got := g.at(start.Add(time.Minute)); got.Status.Told == "" || g.task("probe-fix").Status.Reply != nil {
 		t.Fatalf("stopped task: told %q, reply %+v", got.Status.Told, g.task("probe-fix").Status.Reply)
 	}
+	// A private task hears no one's words but its requester's (E-235).
+	task = answeredTask()
+	task.Status.Private = true
+	g = rejected(task)
+	g.at(start)
+	g.at(start.Add(time.Minute))
+	if r := g.task("probe-fix").Status.Reply; r == nil || r.Text != "Rejected your change probe-update (update of probe)." || r.Via != cellv1.ViaPlatform {
+		t.Fatalf("private task: %+v", r)
+	}
+	// The requester's own words reach it.
+	task = answeredTask()
+	task.Status.Private, task.Spec.Requester = true, cellv1.Requester{Kind: "Human", Name: "bob", ID: "uid-bob"}
+	g = rejected(task)
+	var bobs cellv1.ChangeRequest
+	if err := g.c.Get(context.Background(), client.ObjectKey{Name: "probe-update"}, &bobs); err != nil {
+		t.Fatal(err)
+	}
+	bobs.Spec.Approval.ByID = "uid-bob"
+	if err := g.c.Update(context.Background(), &bobs); err != nil {
+		t.Fatal(err)
+	}
+	g.at(start)
+	g.at(start.Add(time.Minute))
+	if r := g.task("probe-fix").Status.Reply; r == nil || !strings.HasSuffix(r.Text, ": Not during office hours.") || r.ByID != "uid-bob" {
+		t.Fatalf("private task, its requester's rejection: %+v", r)
+	}
 	// Only admins may reply to tasks: a manager's rejection (a decider with
 	// a scope) wakes the task without the manager's words.
 	cr, app := checkedUpdate(t, start)
