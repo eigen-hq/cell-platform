@@ -49,7 +49,7 @@ func (h *HealthChecker) moveOff(ctx context.Context, cfg cell.Config) error {
 			errs = append(errs, h.forget(ctx, name))
 		case err != nil:
 			errs = append(errs, err)
-		case nodeReady(&n):
+		case cell.NodeReady(&n):
 			// It is back: the mark goes first, so a machine on the list
 			// never runs without being moved off or freed again.
 			err := h.markOutOfService(ctx, &n, false)
@@ -141,13 +141,7 @@ func readyMachine(ctx context.Context, rd client.Reader, sel map[string]string) 
 	if err := rd.List(ctx, &nodes, client.MatchingLabels(sel)); err != nil {
 		return false, err
 	}
-	return slices.ContainsFunc(nodes.Items, func(n corev1.Node) bool { return nodeReady(&n) && !n.Spec.Unschedulable }), nil
-}
-
-func nodeReady(n *corev1.Node) bool {
-	return slices.ContainsFunc(n.Status.Conditions, func(c corev1.NodeCondition) bool {
-		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
-	})
+	return slices.ContainsFunc(nodes.Items, func(n corev1.Node) bool { return cell.NodeReady(&n) && !n.Spec.Unschedulable }), nil
 }
 
 // lostVolumes maps each Longhorn volume that had a copy on one of the gone
@@ -162,11 +156,12 @@ func lostVolumes(ctx context.Context, rd client.Reader, gone []string) (map[stri
 	for _, r := range list.Items {
 		volume, _, _ := unstructured.NestedString(r.Object, "spec", "volumeName")
 		node, _, _ := unstructured.NestedString(r.Object, "spec", "nodeID")
+		healthy, _, _ := unstructured.NestedString(r.Object, "spec", "healthyAt")
 		failed, _, _ := unstructured.NestedString(r.Object, "spec", "failedAt")
 		switch {
 		case slices.Contains(gone, node):
 			on[volume] = node
-		case node != "" && failed == "":
+		case node != "" && healthy != "" && failed == "":
 			kept[volume] = true
 		}
 	}
@@ -188,7 +183,7 @@ func goneDown(ctx context.Context, rd client.Reader) (map[string]string, error) 
 		var n corev1.Node
 		if err := rd.Get(ctx, client.ObjectKey{Name: name}, &n); client.IgnoreNotFound(err) != nil {
 			return nil, err
-		} else if err == nil && nodeReady(&n) {
+		} else if err == nil && cell.NodeReady(&n) {
 			continue
 		}
 		down[name], _, _ = strings.Cut(v, " ")

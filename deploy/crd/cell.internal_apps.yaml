@@ -494,6 +494,12 @@ spec:
                     type: array
                     x-kubernetes-list-type: set
                 type: object
+              secondCopy:
+                description: |-
+                  SecondCopy keeps a second copy of each of the app's volumes, its
+                  database's included, on another machine (E-244): it moves off a
+                  machine that dies without data loss, for double the disk and writes.
+                type: boolean
               source:
                 description: |-
                   Source says where the app comes from. Strings in it may contain
@@ -1165,6 +1171,36 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              data:
+                description: |-
+                  Data is what the app keeps on its volumes; set on cells with
+                  Longhorn storage.
+                properties:
+                  copied:
+                    format: int32
+                    type: integer
+                  secondCopy:
+                    description: SecondCopy is Off, Copying, On or Waiting.
+                    type: string
+                  size:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: Size is what the app's volume claims ask for together.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  volumes:
+                    description: |-
+                      Volumes counts the app's volumes, Copied those with a healthy copy
+                      on two machines.
+                    format: int32
+                    type: integer
+                required:
+                - copied
+                - secondCopy
+                - size
+                - volumes
+                type: object
               expiresAt:
                 description: |-
                   ExpiresAt is when the operator removes a personal app unless its

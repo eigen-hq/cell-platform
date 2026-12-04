@@ -104,7 +104,7 @@ func (h *HealthChecker) Check(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	err = errors.Join(h.machines(ctx, st, now), h.moveOff(ctx, cfg))
+	err = errors.Join(h.machines(ctx, st, now), h.moveOff(ctx, cfg), h.moveCopied(ctx, cfg, now))
 	if st.State == health.StateDegraded {
 		err = errors.Join(err, h.askAgent(ctx, st))
 	}
@@ -131,7 +131,7 @@ func (h *HealthChecker) machines(ctx context.Context, st health.Status, now time
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
 		set := map[string]any{}
-		ready := nodeReady(n)
+		ready := cell.NodeReady(n)
 		want := ""
 		if began := heal[n.Name]; began != "" && (ready || strings.HasPrefix(n.Annotations[HealAnnotation], began+" ")) {
 			want = fmt.Sprintf("%s %d", began, now.Unix())

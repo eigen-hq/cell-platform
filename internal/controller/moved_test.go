@@ -22,7 +22,7 @@ import (
 )
 
 func replica(volume, node, failedAt string) *unstructured.Unstructured {
-	u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"volumeName": volume, "nodeID": node, "failedAt": failedAt}}}
+	u := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"volumeName": volume, "nodeID": node, "healthyAt": "2026-12-01T00:00:00Z", "failedAt": failedAt}}}
 	u.SetGroupVersionKind(gvkReplicaList.GroupVersion().WithKind("Replica"))
 	u.SetNamespace("longhorn-system")
 	u.SetName(volume + "-" + node)

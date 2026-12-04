@@ -150,7 +150,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Include app-own backups (hooks in the manifest: app export, maintenance mode): before and after, fail or continue on error, a timeout, the result kept on the backup. Learned from: Velero (backup hooks) | open | E-52 |
 | Restore test: the latest backup restored on a schedule as a copy, checked and removed again. Learned from: Cloudron | open | Restore as a copy |
 | Export of all data and move to own infrastructure | open | |
-| Second copy of an app's data, chosen per app by people in the console or by agents through the API: its volumes keep a copy on another machine, so when a machine dies the app moves on its own within minutes and loses nothing, with no machine declared gone and no restore; the console shows the cost (double disk and writes) before it is turned on; off by default (E-244) | open | Two or more machines |
 
 ### Audit and security
 

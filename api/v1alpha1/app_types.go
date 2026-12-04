@@ -69,6 +69,10 @@ type AppSpec struct {
 	// (E-237): ones that cannot open the app to more people, run code or
 	// reach outside the cell. A change of the list itself waits for one.
 	SafeConfig SafeConfig `json:"safeConfig,omitempty"`
+	// SecondCopy keeps a second copy of each of the app's volumes, its
+	// database's included, on another machine (E-244): it moves off a
+	// machine that dies without data loss, for double the disk and writes.
+	SecondCopy bool `json:"secondCopy,omitempty"`
 }
 
 // SafeConfig names settings of an image app (source.image).
@@ -465,9 +469,32 @@ type AppStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Hosts []HostStatus `json:"hosts,omitempty"`
+	// Data is what the app keeps on its volumes; set on cells with
+	// Longhorn storage.
+	Data *DataStatus `json:"data,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// Where the second copy of an app's data stands (E-244).
+const (
+	CopyOff     = "Off"     // one copy of each volume
+	CopyCopying = "Copying" // a second copy is being made
+	CopyOn      = "On"      // each volume has a copy on two machines
+	CopyWaiting = "Waiting" // for a second machine the app can run on
+)
+
+// DataStatus is the size of an app's volumes and their copies.
+type DataStatus struct {
+	// Size is what the app's volume claims ask for together.
+	Size resource.Quantity `json:"size"`
+	// Volumes counts the app's volumes, Copied those with a healthy copy
+	// on two machines.
+	Volumes int32 `json:"volumes"`
+	Copied  int32 `json:"copied"`
+	// SecondCopy is Off, Copying, On or Waiting.
+	SecondCopy string `json:"secondCopy"`
 }
 
 // States of an app's port.

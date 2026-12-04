@@ -90,6 +90,7 @@ spec:
 | `backup.schedule` | `none`, `hourly`, `daily` (default), `weekly`. Apps with a database or volumes are backed up, the first time right after installation. Retention is the cell's, 30 days at first (E-174) |
 | `safeConfig` | `env` (variable names) and `files` (paths of `source.image.files`): settings an agent may change without a person, as plain values (E-237). Name only ones that cannot open the app to more people, run code or reach outside the cell. A change of the list itself waits for a person |
 | `architectures` | `amd64`, `arm64`: the CPU architectures the app's images run on. With one, the app's pods (for charts: Deployments, StatefulSets and Jobs) run only on machines of it. Empty: every machine |
+| `secondCopy` | `true`: each of the app's volumes, the database's included, keeps a second copy on another machine, so the app moves off a dead machine on its own and loses nothing (E-244, E-246). Costs the same disk again, and every write goes to both machines. Needs Longhorn and two ready machines the app can run on. Default `false` |
 
 Not implemented yet and therefore not in the schema: backup hooks (O-10), `update` (O-09), `provisioning`, MCP server as a separate container (O-19), object storage, SMTP (E-113).
 
@@ -141,6 +142,7 @@ Image apps trust the cell CA automatically (mounted bundle, `SSL_CERT_FILE`, `RE
 - `version`: version with which the last health check passed
 - `lastBackup`: name and time of the last complete backup
 - `url`: address of the app
+- `data`: size and number of the app's volumes, how many have their second copy, and `secondCopy`: `Off`, `Copying`, `On` or `Waiting` (fewer than two machines the app can run on). Only on cells with Longhorn
 - `conditions`: `DatabaseReady`, `LoginReady`, `WorkloadReady`, `Ready`, after a failed change `LastChangeSucceeded=False`, each with a readable reason
 
 ## Day-2 operation

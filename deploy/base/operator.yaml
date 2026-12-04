@@ -88,9 +88,14 @@ rules:
     resources: [volumesnapshotclasses]
     verbs: [list]
   # Replicas: which volumes a machine declared gone took with it (E-229).
+  # An app's second copy (E-244): how many copies its volumes keep, and
+  # the surplus one removed when it is turned off.
   - apiGroups: [longhorn.io]
-    resources: [volumes, replicas]
-    verbs: [list]
+    resources: [volumes]
+    verbs: [get, list, patch]
+  - apiGroups: [longhorn.io]
+    resources: [replicas]
+    verbs: [list, delete]
   - apiGroups: [cert-manager.io]
     resources: [clusterissuers, certificates]
     verbs: [get]
@@ -131,9 +136,10 @@ rules:
   - apiGroups: [""]
     resources: [configmaps, secrets, services, persistentvolumeclaims, serviceaccounts]
     verbs: [get, list, create, update, patch, delete]
+  # delete: a pod stuck on a dead machine moves to its second copy (E-244).
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list]
+    verbs: [get, list, delete]
   - apiGroups: [apps]
     resources: [deployments, statefulsets]
     verbs: [get, list, create, update, patch, delete]
