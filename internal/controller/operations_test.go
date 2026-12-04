@@ -1416,7 +1416,8 @@ func TestRestoreWaitsForFluxToPause(t *testing.T) {
 // A Helm app starts again only once Flux deployed the release for its
 // spec. Flux records its generation also for a failed upgrade, which may
 // have left the old templates in place; the restore waits, and fails when
-// Flux gives up, instead of starting those templates on the restored data.
+// the upgrade failed, instead of starting those templates on the restored
+// data.
 func TestRestoreStartNeedsDeployedRelease(t *testing.T) {
 	ctx := context.Background()
 	app := &cellv1.App{
@@ -1479,8 +1480,8 @@ func TestRestoreStartNeedsDeployedRelease(t *testing.T) {
 		t.Fatalf("restore at %s", rs.Status.Step)
 	}
 	flux(map[string]any{"type": "Ready", "status": "False", "reason": "UpgradeFailed", "message": "pre-upgrade hook failed"},
-		map[string]any{"type": "Stalled", "status": "True", "reason": "RetriesExceeded", "message": "Failed to upgrade after 1 attempt(s)"})
-	if rs := restorePhase(t, "beacon-r", cellv1.RunFailed); !strings.Contains(rs.Status.Message, "Flux gave up deploying the app's spec (Failed to upgrade after 1 attempt(s))") {
+		map[string]any{"type": "Released", "status": "False", "reason": "UpgradeFailed", "message": "Helm upgrade failed: pre-upgrade hook failed"})
+	if rs := restorePhase(t, "beacon-r", cellv1.RunFailed); !strings.Contains(rs.Status.Message, "Flux could not deploy the app's spec (Helm upgrade failed: pre-upgrade hook failed)") {
 		t.Errorf("restore failed with %q", rs.Status.Message)
 	}
 }

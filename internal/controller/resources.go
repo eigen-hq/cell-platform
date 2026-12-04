@@ -593,6 +593,11 @@ func helmWorkload(app *cellv1.App, src cellv1.HelmSource, credentials string) ([
 		// restore scaled to zero) is put back to the chart's state.
 		"suspend":        false,
 		"driftDetection": map[string]any{"mode": "enabled"},
+		// A failed install or upgrade is tried again every five minutes
+		// instead of stalling for good: the cause is often gone by then (a
+		// volume that attaches again, E-243).
+		"install": map[string]any{"strategy": map[string]any{"name": "RetryOnFailure"}},
+		"upgrade": map[string]any{"strategy": map[string]any{"name": "RetryOnFailure"}},
 	}
 	patches := []any{map[string]any{
 		"target": map[string]any{"kind": "PersistentVolumeClaim"},

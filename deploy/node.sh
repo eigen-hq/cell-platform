@@ -85,7 +85,7 @@ if [ "$CELL_STORAGE" = longhorn ]; then
   systemctl enable --now iscsid >/dev/null 2>&1
   # A session whose instance manager died tries to reconnect forever by
   # default, and nothing can log it out meanwhile: its volume never attaches
-  # on this machine again. iscsid gives up after about five minutes (E-242);
+  # on this machine again. iscsid gives up within about 20 minutes (E-242);
   # it reads the limit of running sessions when it starts, and its restart
   # keeps them.
   if ! grep -qx 'node.session.reopen_max = 150' /etc/iscsi/iscsid.conf; then
