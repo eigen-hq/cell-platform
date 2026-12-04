@@ -215,16 +215,18 @@ a {
   overflow: hidden;
   isolation: isolate;
 }
+/* The comet turns natively: a typed angle animates the gradient itself. */
+@property --ring-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
 .ring-spin {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 1240px;
-  height: 1240px;
-  margin: -620px 0 0 -620px;
+  inset: 0;
   z-index: 0;
-  background: conic-gradient(from 0deg in oklch, transparent 0deg 210deg, var(--color-agent) 285deg, var(--color-warn) 335deg, transparent 360deg);
-  animation: spin 11s linear infinite;
+  background: conic-gradient(from var(--ring-angle) in oklch, transparent 0deg 210deg, var(--color-agent) 285deg, var(--color-warn) 335deg, transparent 360deg);
+  animation: ring-turn 11s linear infinite;
 }
 .ring-fast .ring-spin {
   animation-duration: 3.2s;
@@ -261,6 +263,11 @@ a {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+@keyframes ring-turn {
+  to {
+    --ring-angle: 360deg;
   }
 }
 @keyframes flow {
