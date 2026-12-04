@@ -142,7 +142,9 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		} else {
 			r.passes.Delete(passKey(&cr))
 		}
-		if cr.Status.Phase == cellv1.RunRejected && cr.Spec.Task != "" {
+		// One set aside for another option of its answer: the task hears
+		// of the approved one (E-247).
+		if cr.Status.Phase == cellv1.RunRejected && cr.Spec.Task != "" && cr.Spec.Approval.By != cellv1.PolicyExclusive {
 			return r.tellRejected(ctx, &cr)
 		}
 		if cr.Status.FollowedBy != followTask {

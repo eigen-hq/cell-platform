@@ -70,7 +70,8 @@
       // Only admins add apps here: the one who asks approves at once (E-49,
       // E-221), so an install from the catalog is one click.
       asked[e.name] = { text: "Installing" };
-      must(await api.POST("/v0/changes/{name}/approve", { params: { path: { name: ch.name } } }));
+      // An install has no app yet: its revision is "" (E-247).
+      must(await api.POST("/v0/changes/{name}/approve", { params: { path: { name: ch.name } }, body: { revision: "" } }));
       await load();
       delete asked[e.name];
     } catch (err) {

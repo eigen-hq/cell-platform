@@ -572,6 +572,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const change = find(c.changes, b!, "change");
       if (change.phase !== "WaitingForApproval") throw new Refused(409, `${b} does not wait for a decision.`);
       const approved = d === "approve";
+      if (approved && typeof body.revision !== "string") throw new Refused(400, `an approval names the revision of app ${change.app} it saw: send the change's revision`);
+      if (approved && body.revision !== (change.revision ?? "")) throw new Refused(409, `app ${change.app} changed since you looked at change ${change.name}: look at it again`);
       const reason = approved ? "" : String(body.reason ?? "").trim();
       change.approval = { ...change.approval, decision: approved ? "Approved" : "Rejected", by: me.username, at: now, ...(reason ? { reason } : {}) };
       change.phase = approved ? "Succeeded" : "Rejected";

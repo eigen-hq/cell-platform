@@ -154,7 +154,7 @@ func TestManagerDecides(t *testing.T) {
 			t.Errorf("manager approves %s: %d", name, code)
 		}
 	}
-	if code, body := h.do("POST", "/v0/changes/crm-update/approve", "manager:sales", nil); code != 200 || field(body, "approval", "by") != "manager-user" {
+	if code, body := h.approve("crm-update", "manager:sales"); code != 200 || field(body, "approval", "by") != "manager-user" {
 		t.Errorf("manager approves crm-update: %d %v", code, body)
 	}
 	// The operator checks the app against the manager's scope again when
@@ -169,7 +169,7 @@ func TestManagerDecides(t *testing.T) {
 	if got := approval("crm-update"); !slices.Equal(got.Scope, []string{"sales", "sales-east"}) || got.AppUID != "crm-uid" {
 		t.Errorf("approval of crm-update: %+v", got)
 	}
-	if code, _ := h.do("POST", "/v0/changes/wiki-update/approve", "admin", nil); code != 200 || approval("wiki-update").Scope != nil || approval("wiki-update").AppUID != "" {
+	if code, _ := h.approve("wiki-update", "admin"); code != 200 || approval("wiki-update").Scope != nil || approval("wiki-update").AppUID != "" {
 		t.Errorf("admin approves wiki-update: %d, %+v", code, approval("wiki-update"))
 	}
 	if code, body := h.do("POST", "/v0/changes/board-restart/reject", "manager:sales", nil); code != 200 || field(body, "approval", "decision") != "Rejected" {

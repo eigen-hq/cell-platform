@@ -894,6 +894,12 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		if err := steps(fmt.Sprintf("finding %d", i+1), f.Steps); err != nil {
 			return err
 		}
+		if err := long(fmt.Sprintf("finding %d's quote", i+1), f.Quote, 300); err != nil {
+			return err
+		}
+		if f.Quote != "" && !slices.ContainsFunc(f.Steps, func(n int32) bool { return quoted(all[n-1].Excerpt, f.Quote) }) {
+			return bad("finding %d quotes what none of its steps' results holds: quote word for word from the start or end of a result, or drop the quote", i+1)
+		}
 	}
 	if len(a.Affected) > 8 || len(a.Healthy) > 8 || len(a.Unchecked) > 8 {
 		return bad("an answer lists at most 8 affected, 8 healthy and 8 unchecked items")
@@ -917,7 +923,8 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 			return err
 		}
 	}
-	recommended, changes := 0, 0
+	recommended := 0
+	var changes []*cellv1.ChangeRequest
 	for i, o := range a.Options {
 		if strings.TrimSpace(o.Title) == "" {
 			return bad("option %d needs a title", i+1)
@@ -934,19 +941,13 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		if err := long(fmt.Sprintf("option %d's done", i+1), o.Done, 300); err != nil {
 			return err
 		}
-		if o.Risk != "" && o.Risk != "low" && o.Risk != "medium" && o.Risk != "high" {
-			return bad("option %d's risk is low, medium or high", i+1)
-		}
 		if o.Recommended {
 			recommended++
 		}
+		// The risk is the change's (E-247): the model's word is not taken.
+		a.Options[i].Risk = ""
 		if o.Change == "" {
 			continue
-		}
-		// ponytail: one option per change; options that exclude each other
-		// need approvals that know of each other
-		if changes++; changes > 1 {
-			return bad("at most one option names a change")
 		}
 		cr, err := s.taskChange(ctx, t, o.Change)
 		if err != nil {
@@ -955,9 +956,22 @@ func (s *Server) checkAnswer(ctx context.Context, t *cellv1.Task, a *cellv1.Task
 		if cr == nil {
 			return bad("option %d names change %q, which this task did not propose", i+1, o.Change)
 		}
+		if slices.ContainsFunc(changes, func(c *cellv1.ChangeRequest) bool { return c.Name == cr.Name }) {
+			return bad("option %d names change %s again: one option per change", i+1, cr.Name)
+		}
+		a.Options[i].Risk = cr.Spec.Risk
+		changes = append(changes, cr)
 	}
 	if recommended > 1 {
 		return bad("at most one option is recommended")
+	}
+	// Options that name changes exclude each other (E-247): a person
+	// approves one and the API rejects the others. So each still waits for
+	// a decision; one that applied itself (E-95) is done, not an option.
+	for _, cr := range changes {
+		if len(changes) > 1 && (cr.Spec.Approval.Decision != "" || cr.Status.FinishedAt != nil) {
+			return bad("change %s was decided already: only changes that wait for a person can be options against each other, name it in the summary instead", cr.Name)
+		}
 	}
 	if err := s.checkBlocks(ctx, t, a.Blocks, all); err != nil {
 		return err
@@ -997,6 +1011,19 @@ func (s *Server) checkReceipt(ctx context.Context, t *cellv1.Task, rc *cellv1.Ta
 	return nil
 }
 
+// quoted tells whether excerpt holds quote, whitespace aside (a model
+// spaces JSON as it likes), as the model read it or as it stands in the
+// JSON of the result.
+func quoted(excerpt, quote string) bool {
+	flat := func(s string) string { return strings.Join(strings.Fields(s), "") }
+	e, q := flat(excerpt), flat(quote)
+	if q == "" {
+		return false
+	}
+	j := strconv.Quote(q)
+	return strings.Contains(e, q) || strings.Contains(e, j[1:len(j)-1])
+}
+
 // taskChange is change name if task t proposed it, or nil. A change that
 // does not exist and one of another task look the same: an agent learns no
 // names of changes outside its task.
@@ -1024,6 +1051,9 @@ func render(a *cellv1.TaskAnswer) string {
 	}
 	for _, f := range a.Findings {
 		fmt.Fprintf(&b, "\n- [%s] %s%s", f.Status, f.Claim, stepsText(f.Steps))
+		if f.Quote != "" {
+			fmt.Fprintf(&b, " %q", f.Quote)
+		}
 	}
 	renderBlocks(&b, a.Blocks)
 	if len(a.Options) > 0 {

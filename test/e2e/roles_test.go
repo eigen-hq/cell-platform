@@ -63,7 +63,7 @@ func TestRoles(t *testing.T) {
 	auditor.do(t, http.MethodPost, "/v0/changes/"+mine+"/approve", nil, http.StatusForbidden)
 	admin.do(t, http.MethodPost, "/v0/changes/"+other+"/reject", nil, http.StatusOK)
 
-	cr := manager.do(t, http.MethodPost, "/v0/changes/"+mine+"/approve", nil, http.StatusOK)
+	cr := manager.approve(t, mine)
 	if by := field(cr, "approval", "by"); by != "e2e-manager" {
 		t.Errorf("approved by %v", by)
 	}

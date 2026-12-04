@@ -36,7 +36,7 @@
       const why = reason.trim();
       must(
         await (verb === "approve"
-          ? api.POST("/v0/changes/{name}/approve", path)
+          ? api.POST("/v0/changes/{name}/approve", { ...path, body: { revision: c.revision ?? "" } })
           : api.POST("/v0/changes/{name}/reject", why ? { ...path, body: { reason: why } } : path)),
       );
       ondecided();

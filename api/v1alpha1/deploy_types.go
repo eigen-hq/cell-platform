@@ -135,6 +135,9 @@ const (
 	// PolicyAutonomy decides an agent's change the operator can undo
 	// (ChangeRequestSpec.AppliesItself).
 	PolicyAutonomy = "policy:autonomy"
+	// PolicyExclusive rejects the other options of an answer when a person
+	// approves one (E-247): the task hears of the approved one alone.
+	PolicyExclusive = "policy:exclusive"
 )
 
 // Stages of a deploy.

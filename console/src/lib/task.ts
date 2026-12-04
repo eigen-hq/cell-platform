@@ -163,7 +163,9 @@ export function stages(t: Task, changes: Change[]): Stage[] {
   const o = a.options ?? [];
   if (o.length) out.push({ key: "options", label: "Options", state: "done", note: o.find((x) => x.recommended)?.title ?? `${o.length} to choose from` });
   // The answer to a change's news (E-109) is about that change, unless it proposes another.
-  const name = (o.find((x) => x.recommended && x.change) ?? o.find((x) => x.change))?.change ?? a.receipt?.change;
+  // Of options that exclude each other (E-247), the one a person approved.
+  const approved = o.find((x) => x.change && changes.find((c) => c.name === x.change)?.approval.decision === "Approved");
+  const name = (approved ?? o.find((x) => x.recommended && x.change) ?? o.find((x) => x.change))?.change ?? a.receipt?.change;
   if (!name) return [...out, { key: "done", label: "Done", state: "done", note: "" }];
   // A change the list does not hold yet stands nowhere, and is never done.
   const c = changes.find((x) => x.name === name);
