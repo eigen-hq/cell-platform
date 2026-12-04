@@ -74,6 +74,8 @@ func (f *fakeIdentity) EnsureAccess(_ context.Context, slug string, groups []str
 	return nil
 }
 
+func (f *fakeIdentity) ScopeAccess(context.Context, string, string) error { return nil }
+
 func (f *fakeIdentity) EnsureOIDC(_ context.Context, o keycloak.OIDC) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
