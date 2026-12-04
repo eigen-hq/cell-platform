@@ -4,8 +4,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/health"
 )
+
+// The login check asks the Keycloak realm, which the identity's ingress
+// serves; the old authentik path is gone.
+func TestLoginURL(t *testing.T) {
+	want := "https://auth.cell.test/realms/cell/.well-known/openid-configuration"
+	if got := loginURL(cell.Config{Domain: "cell.test"}); got != want {
+		t.Errorf("loginURL = %q, want %q", got, want)
+	}
+}
 
 // A failure within its grace (a machine with brief disk pressure) fails
 // no status; one the operator confirmed does, unless the operator stopped.
