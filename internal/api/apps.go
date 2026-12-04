@@ -1393,7 +1393,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 			return errorf(http.StatusConflict, "change %s already ended: %s", cr.Name, cr.Status.Message)
 		}
 		if decision == "Approved" {
-			if err := s.approving(r.Context(), cr, revision); err != nil {
+			if err := s.approving(r.Context(), c, mine, cr, revision); err != nil {
 				return err
 			}
 		}
@@ -1457,8 +1457,9 @@ func (s *Server) appNow(ctx context.Context, name string) (*cellv1.App, error) {
 // approving checks a person's approval of cr against the app's revision
 // they saw, pins cr to it, and rejects the changes of the other options of
 // the answer that offered cr (E-247). Those go first: of two approvals at
-// once, at most one goes through.
-func (s *Server) approving(ctx context.Context, cr *cellv1.ChangeRequest, revision *string) error {
+// once, at most one goes through. The caller must be one who may decide
+// each of them: choosing an option decides the others too.
+func (s *Server) approving(ctx context.Context, c *Caller, mine func(*cellv1.ChangeRequest, *cellv1.App) bool, cr *cellv1.ChangeRequest, revision *string) error {
 	app, err := s.appNow(ctx, cr.Spec.App)
 	if err != nil {
 		return err
@@ -1487,6 +1488,28 @@ func (s *Server) approving(ctx context.Context, cr *cellv1.ChangeRequest, revisi
 	a := t.Status.Answer
 	if a == nil || !slices.ContainsFunc(a.Options, func(o cellv1.TaskOption) bool { return o.Change == cr.Name }) {
 		return nil
+	}
+	for _, o := range a.Options {
+		if o.Change == "" || o.Change == cr.Name {
+			continue
+		}
+		var other cellv1.ChangeRequest
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: o.Change}, &other); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return err
+		}
+		if other.Spec.Approval.Decision != "" || other.Status.FinishedAt != nil {
+			continue
+		}
+		oa, err := s.appOrNil(ctx, c, other.Spec.App)
+		if err != nil {
+			return err
+		}
+		if !mine(&other, oa) {
+			return errorf(http.StatusForbidden, "change %s, another option of the same answer, waits for an admin: the options exclude each other, so an admin decides between them", other.Name)
+		}
 	}
 	for _, o := range a.Options {
 		if o.Change == "" || o.Change == cr.Name {

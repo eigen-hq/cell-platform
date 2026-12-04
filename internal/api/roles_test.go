@@ -88,6 +88,13 @@ func TestManagerDecides(t *testing.T) {
 	// A scope set by whoever proposed the change does not stay.
 	planted := waiting("wiki-update", "wiki", "update", `{"version":"2"}`)
 	planted.Spec.Approval.Scope, planted.Spec.Approval.AppUID = []string{"wiki"}, "wiki-uid"
+	// Options of one answer exclude each other (E-247): choosing one decides
+	// the others too, so only one who may decide each chooses.
+	port, remove := waiting("crm-port", "crm", "update", `{"access":{"port":8080}}`), waiting("crm-remove", "crm", "remove", "")
+	port.Spec.Task, remove.Spec.Task = "crm-fix", "crm-fix"
+	fix := pendingTask("crm-fix")
+	fix.Status = cellv1.TaskStatus{Phase: cellv1.RunSucceeded, Answer: &cellv1.TaskAnswer{Summary: "x",
+		Options: []cellv1.TaskOption{{Title: "Move the port", Change: "crm-port"}, {Title: "Remove it", Change: "crm-remove"}}}}
 	// One of their app that is done they see as a viewer does.
 	done := waiting("crm-done", "crm", "update", `{"version":"1"}`)
 	done.Status.Phase = cellv1.RunSucceeded
@@ -104,11 +111,11 @@ func TestManagerDecides(t *testing.T) {
 		// Read as the operator reads it: a key in other case still opens
 		// the app, a patch of access without groups keeps them.
 		waiting("crm-case", "crm", "update", `{"Access":{"groups":[]}}`),
-		waiting("crm-port", "crm", "update", `{"access":{"port":8080}}`),
+		port, fix,
 		// A port it opens reaches past the department; closing all opens none.
 		waiting("crm-open-port", "crm", "update", `{"access":{"ports":[{"name":"rtc","port":17882,"protocol":"UDP"}]}}`),
 		waiting("crm-close-ports", "crm", "update", `{"access":{"ports":[]}}`),
-		waiting("crm-remove", "crm", "remove", ""),
+		remove,
 		waiting("shop-install", "shop", "install", `{"title":"Shop"}`),
 		fromDeploy,
 	)
@@ -165,6 +172,12 @@ func TestManagerDecides(t *testing.T) {
 			t.Fatal(err)
 		}
 		return cr.Spec.Approval
+	}
+	if code, body := h.approve("crm-port", "manager:sales"); code != 403 || approval("crm-remove").Decision != "" || approval("crm-port").Decision != "" {
+		t.Errorf("manager chooses an option against one only an admin decides: %d %v", code, body)
+	}
+	if code, body := h.approve("crm-port", "admin"); code != 200 || approval("crm-remove").By != cellv1.PolicyExclusive {
+		t.Errorf("admin chooses an option: %d %v, other %+v", code, body, approval("crm-remove"))
 	}
 	if got := approval("crm-update"); !slices.Equal(got.Scope, []string{"sales", "sales-east"}) || got.AppUID != "crm-uid" {
 		t.Errorf("approval of crm-update: %+v", got)
