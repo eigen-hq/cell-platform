@@ -60,12 +60,14 @@ const maxResumes = 3
 const maxSteps = cellv1.MaxSteps
 
 // taskFree are the calls an agent makes outside a task: finding, claiming
-// and finishing tasks, hearing of new ones, recording their transcripts,
-// and whether there is a model to work with.
+// and finishing tasks, hearing of new ones, recording their transcripts
+// and what the model says as it comes, and whether there is a model to
+// work with.
 var taskFree = map[string]bool{
 	"GET /v0/whoami": true, "GET /v0/tasks": true, "GET /v0/tasks/{name}": true, "GET /v0/events": true,
 	"POST /v0/tasks/{name}/claim": true, "POST /v0/tasks/{name}/finish": true,
 	"GET /v0/tasks/{name}/items": true, "POST /v0/tasks/{name}/items": true, "GET /v0/tasks/{name}/attachments/{id}": true,
+	"GET /v0/tasks/{name}/stream": true, "POST /v0/tasks/{name}/progress": true,
 }
 
 // freeOfTask tells whether an agent's call is outside a task. Its runtime
@@ -225,6 +227,7 @@ func (s *Server) inTask(r *http.Request, c *Caller) (context.Context, error) {
 	}
 	ref.Step, ref.Key = n, key
 	s.grown.send(t.Name)
+	s.turns.step(ref.UID, n, call)
 	return context.WithValue(r.Context(), taskKey{}, ref), nil
 }
 
@@ -249,6 +252,7 @@ func (s *Server) answerStep(ctx context.Context, ref taskRef, code int, excerpt 
 	if err != nil {
 		return err
 	}
+	s.turns.stepDone(ref.UID, ref.Step)
 	if err := ts.AnswerStep(ctx, ref.UID, ref.Step, code, excerpt); err != nil {
 		return err
 	}

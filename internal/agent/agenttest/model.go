@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -84,8 +85,12 @@ type request struct {
 			Name string `json:"name"`
 		} `json:"function"`
 	} `json:"tools"`
-	Effort string `json:"reasoning_effort"`
-	Model  string `json:"model"`
+	Effort        string `json:"reasoning_effort"`
+	Model         string `json:"model"`
+	Stream        bool   `json:"stream"`
+	StreamOptions struct {
+		IncludeUsage bool `json:"include_usage"`
+	} `json:"stream_options"`
 }
 
 // ErrRefused, wrapped in a script's error, answers HTTP 400 as a provider
@@ -112,7 +117,11 @@ func Serve(script Script) *Model {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
-		turn, err := m.answer(r, script)
+		turn, req, err := m.answer(r, script)
+		if err == nil && req.Stream {
+			stream(w, turn, req.StreamOptions.IncludeUsage)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if errors.Is(err, ErrRefused) {
 			w.WriteHeader(http.StatusBadRequest)
@@ -161,10 +170,63 @@ func reasoning(n int) (text, signature string) {
 	return fmt.Sprintf("thinking on turn %d", n), fmt.Sprintf("sig-%d", n)
 }
 
-func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
+// stream sends turn as the gateway streams it (agentgateway's translation
+// of Anthropic's stream): role and reasoning first, then the signature, the
+// text, each tool call's name and then its arguments in pieces, the finish
+// reason, and usage only if asked for. Odd turns send usage with the finish
+// reason, even turns in a chunk of its own without choices.
+func stream(w http.ResponseWriter, turn map[string]any, usage bool) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	f, _ := w.(http.Flusher)
+	send := func(choices []any, extra map[string]any) {
+		c := map[string]any{"id": turn["id"], "object": "chat.completion.chunk", "model": turn["model"], "choices": choices}
+		maps.Copy(c, extra)
+		b, _ := json.Marshal(c)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", b)
+		if f != nil {
+			f.Flush()
+		}
+	}
+	delta := func(d map[string]any) { send([]any{map[string]any{"index": 0, "delta": d}}, nil) }
+	halves := func(s string) []string { return []string{s[:len(s)/2], s[len(s)/2:]} }
+	choice := turn["choices"].([]any)[0].(map[string]any)
+	msg := choice["message"].(map[string]any)
+	r := halves(msg["reasoning_content"].(string))
+	delta(map[string]any{"role": "assistant", "reasoning_content": r[0]})
+	delta(map[string]any{"reasoning_content": r[1]})
+	delta(map[string]any{"reasoning_signature": msg["reasoning_signature"]})
+	if text, ok := msg["content"].(string); ok {
+		for _, part := range halves(text) {
+			delta(map[string]any{"content": part})
+		}
+	}
+	calls, _ := msg["tool_calls"].([]map[string]any)
+	for i, c := range calls {
+		fn := c["function"].(map[string]any)
+		delta(map[string]any{"tool_calls": []any{map[string]any{"index": i, "id": c["id"], "type": "function", "function": map[string]any{"name": fn["name"]}}}})
+		for _, part := range halves(fn["arguments"].(string)) {
+			delta(map[string]any{"tool_calls": []any{map[string]any{"index": i, "function": map[string]any{"arguments": part}}}})
+		}
+	}
+	finish := []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": choice["finish_reason"]}}
+	var n int
+	_, _ = fmt.Sscanf(turn["id"].(string), "chatcmpl-%d", &n)
+	switch {
+	case !usage:
+		send(finish, nil)
+	case n%2 == 1:
+		send(finish, map[string]any{"usage": turn["usage"]})
+	default:
+		send(finish, nil)
+		send([]any{}, map[string]any{"usage": turn["usage"]})
+	}
+	_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+}
+
+func (m *Model) answer(r *http.Request, script Script) (map[string]any, request, error) {
 	var req request
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		return nil, err
+		return nil, req, err
 	}
 	c := Conversation{Effort: req.Effort, Model: req.Model}
 	for _, t := range req.Tools {
@@ -176,10 +238,10 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 	for i, msg := range req.Messages {
 		text, files, err := content(msg.Content)
 		if err != nil {
-			return nil, fmt.Errorf("message %d: %w", i, err)
+			return nil, req, fmt.Errorf("message %d: %w", i, err)
 		}
 		if msg.Role != "tool" && len(open) > 0 {
-			return nil, fmt.Errorf("message %d: tool calls %v without a result", i, open)
+			return nil, req, fmt.Errorf("message %d: tool calls %v without a result", i, open)
 		}
 		switch msg.Role {
 		case "system":
@@ -187,7 +249,7 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 		case "assistant":
 			if msg.ReasoningContent != "" || msg.ReasoningSignature != "" {
 				if want, sig := reasoning(c.Turn); msg.ReasoningContent != want || msg.ReasoningSignature != sig {
-					return nil, fmt.Errorf("turn %d came back with reasoning %q, signature %q", c.Turn, msg.ReasoningContent, msg.ReasoningSignature)
+					return nil, req, fmt.Errorf("turn %d came back with reasoning %q, signature %q", c.Turn, msg.ReasoningContent, msg.ReasoningSignature)
 				}
 				c.Reasoned++
 			}
@@ -205,7 +267,7 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 			}
 		case "tool":
 			if !open[msg.ToolCallID] {
-				return nil, fmt.Errorf("message %d: result for call %q, which is not open", i, msg.ToolCallID)
+				return nil, req, fmt.Errorf("message %d: result for call %q, which is not open", i, msg.ToolCallID)
 			}
 			delete(open, msg.ToolCallID)
 			step := 0
@@ -217,14 +279,14 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 		}
 	}
 	if len(open) > 0 {
-		return nil, fmt.Errorf("tool calls %v without a result", open)
+		return nil, req, fmt.Errorf("tool calls %v without a result", open)
 	}
 	if c.Task == "" {
-		return nil, fmt.Errorf("no user message")
+		return nil, req, fmt.Errorf("no user message")
 	}
 	turn, err := script(c)
 	if err != nil {
-		return nil, err
+		return nil, req, err
 	}
 	m.mu.Lock()
 	m.n++
@@ -240,7 +302,7 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 	for i, call := range turn.Calls {
 		args, err := json.Marshal(call.Input)
 		if err != nil {
-			return nil, err
+			return nil, req, err
 		}
 		calls = append(calls, map[string]any{"id": fmt.Sprintf("call_%d_%d", id, i), "type": "function",
 			"function": map[string]any{"name": call.Tool, "arguments": string(args)}})
@@ -256,7 +318,7 @@ func (m *Model) answer(r *http.Request, script Script) (map[string]any, error) {
 		"id": fmt.Sprintf("chatcmpl-%d", id), "object": "chat.completion", "model": "scripted",
 		"choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": finish}},
 		"usage":   map[string]any{"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-	}, nil
+	}, req, nil
 }
 
 // content is a message's text: a string, or the text of its parts; and

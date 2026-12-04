@@ -43,8 +43,9 @@ func run(log *slog.Logger) error {
 		Poll: 30 * time.Second,
 	}
 	if key := os.Getenv("CELL_MODELS_KEY"); key != "" {
-		// The gateway sends the model an admin set (E-80). A turn of the
-		// model can take minutes.
+		// The gateway sends the model an admin set (E-80). The timeout
+		// bounds each wait for more of a streamed turn (Model.post): a
+		// provider that answers unstreamed can take minutes.
 		a.Model = &agent.Model{URL: env("CELL_MODELS_URL", cell.ModelsURL), Key: key, Name: cell.ModelAlias,
 			HTTP: &http.Client{Timeout: 10 * time.Minute}, Retries: 2}
 	}

@@ -8,7 +8,7 @@
   import type { components } from "../lib/api/schema";
   import { ended, headline, type Change } from "../lib/change";
   import { isUp } from "../lib/home";
-  import { follow } from "../lib/live";
+  import { follow, hear, quiet, settled, type RunEvent } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
   import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
@@ -37,7 +37,7 @@
   } from "../lib/task";
   import { reader, type Reading } from "../lib/readaloud";
   import { plural } from "../lib/text";
-  import { lasted, turns } from "../lib/thread";
+  import { lasted, turns, type Step } from "../lib/thread";
   import { ago, stamp } from "../lib/time";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
@@ -78,6 +78,8 @@
   // Its transcript, from the platform database: the task shows without it.
   let entries = $state<Entry[] | null>(null);
   let entriesFailed = $state("");
+  // What its model says in its turn as it comes, until the transcript holds it (E-248).
+  let heard = $state(quiet);
 
   const msg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -137,6 +139,7 @@
       t = answer[0].task;
       keep(answer[1]);
       entries = answer[0].items;
+      heard = settled(heard);
       entriesFailed = answer[0].err;
       taskFailed = "";
     } catch (e) {
@@ -265,6 +268,29 @@
       stop();
     };
   });
+
+  // While the task runs, a reader of its transcript follows its own stream
+  // (E-248): what the model says shows as it comes. Steps and the turn that
+  // ended come with the transcript, which the events above read again.
+  const streamed = $derived(open && t?.name === open && t.phase === "Running" && entries ? open : "");
+  $effect(() => {
+    const name = streamed;
+    if (!name) return;
+    const stop = follow<RunEvent>(
+      (signal) => api.GET("/v0/tasks/{name}/stream", { params: { path: { name } }, parseAs: "stream", signal }),
+      (e) => (heard = hear(heard, e)),
+      () => {}, // a stream that is back starts with the run and the turn so far
+      true,
+    );
+    return () => {
+      stop();
+      heard = quiet;
+    };
+  });
+  let saying = $derived<Step[]>([
+    ...(heard.reasoning ? [{ kind: "thought" as const, at: "", text: heard.reasoning.length > 240 ? "..." + heard.reasoning.slice(-240) : heard.reasoning }] : []),
+    ...(heard.text ? [{ kind: "said" as const, at: "", text: heard.text }] : []),
+  ]);
 
   const title = (app: string) => titles.get(app) ?? app;
   const byName = $derived(new Map(apps.map((a) => [a.name, a])));
@@ -538,7 +564,7 @@
           {/if}
 
           {#if running(t) || current?.steps.length}
-            <div class="work"><Work steps={current?.steps ?? []} live={running(t)} took={running(t) || !current ? "" : lasted(current)} status={s.label} /></div>
+            <div class="work"><Work steps={[...(current?.steps ?? []), ...saying]} live={running(t)} doing={heard.text ? "Writing" : heard.reasoning ? "Thinking" : ""} took={running(t) || !current ? "" : lasted(current)} status={s.label} /></div>
           {/if}
 
           {#if answer.first}

@@ -737,6 +737,37 @@ export function mock(): Plugin {
           req.on("close", () => (clearInterval(beat), streams.delete(res)));
           return;
         }
+        // A running task's own stream (E-248): its model thinks, then
+        // writes, a few words at a time; the turn ends and the next starts.
+        const run = /^\/v0\/tasks\/([^/]+)\/stream$/.exec(path);
+        if (run) {
+          if (role !== "admin") return send(403, { error: "an agent reads only the transcripts of its own tasks" });
+          const name = decodeURIComponent(run[1]!);
+          res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+          const say = (e: S["RunEvent"]) => res.write(`data: ${JSON.stringify(e)}\n\n`);
+          say({ type: "RUN_STARTED", threadId: name, runId: `${name}-0` });
+          const words = (s: string) => s.match(/(\S+\s*){1,3}/g) ?? [];
+          const turn = (id: string): S["RunEvent"][] => [
+            { type: "REASONING_MESSAGE_START", messageId: `${id}-reasoning`, role: "reasoning" },
+            ...words("The disk of m3 fills by about 2 GB a day. The logs of nextcloud grow fastest; I check whether their rotation runs before I name a cause.").map(
+              (delta) => ({ type: "REASONING_MESSAGE_CONTENT", messageId: `${id}-reasoning`, delta }) as const,
+            ),
+            { type: "TEXT_MESSAGE_START", messageId: id, role: "assistant" },
+            ...words("The disk of m3 fills with the logs of nextcloud: their rotation stopped on Tuesday, so they grew to 41 GB.").map(
+              (delta) => ({ type: "TEXT_MESSAGE_CONTENT", messageId: id, delta }) as const,
+            ),
+            { type: "REASONING_MESSAGE_END", messageId: `${id}-reasoning` },
+            { type: "TEXT_MESSAGE_END", messageId: id },
+          ];
+          let n = 0;
+          let queue: S["RunEvent"][] = [];
+          const beat = setInterval(() => {
+            if (!queue.length) queue = turn(`${name}-m${n++}`);
+            say(queue.shift()!);
+          }, 250);
+          req.on("close", () => clearInterval(beat));
+          return;
+        }
         // A followed log: its end, then a new line every second or two. Like
         // the API (after 15 minutes), it ends after a while: here 90 seconds.
         const logs = /^\/v0\/apps\/([^/]+)\/logs$/.exec(path);

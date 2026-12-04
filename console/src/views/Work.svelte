@@ -1,13 +1,20 @@
 <script lang="ts">
   // What the agent did in one turn, folded to one line: the steps it took,
   // what it thought between them, and what each call gave back. While it
-  // works the fold is open and its last step shimmers.
+  // works the fold is open and its last step shimmers; while the model
+  // thinks or writes (doing) that comes last, as it comes (E-248).
   import { plural } from "../lib/text";
   import type { Step } from "../lib/thread";
   import { stamp } from "../lib/time";
   import Icon from "../lib/ui/Icon.svelte";
 
-  let { steps, live = false, took = "", status = "" }: { steps: Step[]; live?: boolean; took?: string; status?: string } = $props();
+  let {
+    steps,
+    live = false,
+    doing = "",
+    took = "",
+    status = "",
+  }: { steps: Step[]; live?: boolean; doing?: string; took?: string; status?: string } = $props();
   const calls = $derived(steps.filter((s) => s.kind === "call"));
   const last = $derived(calls.at(-1));
   const failed = $derived(calls.filter((s) => s.kind === "call" && s.failed).length);
@@ -17,7 +24,7 @@
   <summary>
     <span class="mark" aria-hidden="true">{#if live}<span class="spinner"></span>{:else}<Icon name="check" size={13} stroke={2.2} />{/if}</span>
     {#if live}
-      <span class="head"><strong>Working</strong> <span class="shimmer">{last ? `${last.label}${last.detail ? `, ${last.detail}` : ""}` : status || "Starting"}</span></span>
+      <span class="head"><strong>Working</strong> <span class="shimmer">{doing || (last ? `${last.label}${last.detail ? `, ${last.detail}` : ""}` : status || "Starting")}</span></span>
     {:else}
       <span class="head"><strong>{calls.length ? `Worked through ${plural(calls.length, "step")}` : "Thought it through"}</strong>{#if failed}<span class="bad">, {failed} refused</span>{/if}</span>
     {/if}
@@ -26,7 +33,7 @@
   </summary>
   <ol class="trail">
     {#each steps as s, i (i)}
-      <li class={s.kind} class:failed={s.kind === "call" && s.failed} class:now={live && s === last}>
+      <li class={s.kind} class:failed={s.kind === "call" && s.failed} class:now={live && (doing ? i === steps.length - 1 : s === last)}>
         <span class="dot" aria-hidden="true"></span>
         {#if s.kind === "call"}
           <details class="call">
@@ -176,6 +183,10 @@
   }
   .said p {
     color: var(--color-text);
+  }
+  /* A thought as it comes shows its end, which the page keeps short. */
+  li.now.thought p {
+    display: block;
   }
   .note p {
     font-size: 12px;
