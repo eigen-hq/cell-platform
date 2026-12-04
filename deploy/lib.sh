@@ -6,7 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/ui.sh"
 # render prints deploy/base/<file> with ${VAR} replaced from the environment;
 # an unset variable is an error.
 render() {
-  perl -pe 's/\$\{([A-Z_]+)\}/defined $ENV{$1} ? $ENV{$1} : die "unset variable $1\n"/ge' "$BASE_DIR/$1" | pin_images lax
+  perl -pe 's/\$\{([A-Z][A-Z0-9_]*)\}/defined $ENV{$1} ? $ENV{$1} : die "unset variable $1\n"/ge' "$BASE_DIR/$1" | pin_images lax
 }
 
 # pin_images adds the digest from images.lock to every repository:tag of the

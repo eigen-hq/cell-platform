@@ -18,8 +18,8 @@ var (
 	pinnedRe = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
 	sumRe    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	// An image field, or the value that follows an env var named *_IMAGE.
-	imageRe = regexp.MustCompile(`(?m)^\s*(?:-\s+)?image(?:Name)?:[ \t]+"?([^"\s#]+)|^\s*-?\s*name:\s+[A-Z_]*_IMAGE[ \t]*\n\s*value:[ \t]+"?([^"\s#]+)`)
-	varRe   = regexp.MustCompile(`\$\{([A-Z_]+)\}`)
+	imageRe = regexp.MustCompile(`(?m)^\s*(?:-\s+)?image(?:Name)?:[ \t]+"?([^"\s#]+)|^\s*-?\s*name:\s+[A-Z0-9_]*_IMAGE[ \t]*\n\s*value:[ \t]+"?([^"\s#]+)`)
+	varRe   = regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*)\}`)
 	fromRe  = regexp.MustCompile(`(?m)^FROM\s+(?:--\S+\s+)*(\S+)`)
 	ours    = "registry.cell.internal/cell-operator:test"
 )
@@ -165,7 +165,7 @@ func TestManifestVersionsAreExported(t *testing.T) {
 		t.Fatalf("no manifests: %v", err)
 	}
 	for _, f := range files {
-		for _, m := range regexp.MustCompile(`\$\{([A-Z_]+)\}`).FindAllStringSubmatch(read(t, f), -1) {
+		for _, m := range regexp.MustCompile(`\$\{([A-Z][A-Z0-9_]*)\}`).FindAllStringSubmatch(read(t, f), -1) {
 			if _, ok := env[m[1]]; ok && !exported[m[1]] {
 				t.Errorf("%s: no script exports %s", f, m[1])
 			}
