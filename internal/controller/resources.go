@@ -753,7 +753,7 @@ func ingress(app *cellv1.App, host, svc string, extra []extraHost) []client.Obje
 func loginProxyObjects(app *cellv1.App, host, authHost string) []client.Object {
 	// No app label: the app's services select by it.
 	pods := map[string]string{componentLabel: loginProxy}
-	issuer := "https://" + authHost + "/realms/" + keycloak.Realm
+	issuer := keycloak.Issuer("https://" + authHost)
 	inside := "http://keycloak." + cell.SystemNamespace + ".svc.cluster.local:8080/realms/" + keycloak.Realm + "/protocol/openid-connect/"
 	args := []string{
 		"--provider=keycloak-oidc", "--client-id=" + app.Name,

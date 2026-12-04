@@ -688,7 +688,7 @@ func rolledOut(d *appsv1.Deployment) bool {
 func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg cell.Config, host string, data map[string]any) error {
 	ns := Namespace(app.Name)
 	authURL := "https://" + cfg.Host("auth")
-	issuer := authURL + "/realms/" + keycloak.Realm
+	issuer := keycloak.Issuer(authURL)
 	mode := app.Spec.Access.Auth.Mode
 	switch mode {
 	case "oidc":

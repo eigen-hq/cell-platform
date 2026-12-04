@@ -159,7 +159,7 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 	for _, h := range proxyHeaders[1:] {
 		remove = append(remove, strings.ToLower(h))
 	}
-	issuer := "https://" + cfg.Host("auth") + "/realms/" + keycloak.Realm
+	issuer := keycloak.Issuer("https://" + cfg.Host("auth"))
 	jwks := map[string]any{"url": "http://keycloak." + cell.SystemNamespace + ".svc.cluster.local:8080/realms/" + keycloak.Realm + "/protocol/openid-connect/certs"}
 	conf := map[string]any{
 		"gateways": map[string]any{"default": map[string]any{"port": 3000}, "agents": map[string]any{"port": cell.AppToolsPort}},
