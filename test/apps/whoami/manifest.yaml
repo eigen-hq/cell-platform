@@ -1,6 +1,6 @@
 # Placeholder for a self-built app (e.g. from the office suite): a ready-made
 # container without own login. The platform puts it behind the identity's
-# login proxy and passes the user as X-authentik-* headers.
+# login proxy (oauth2-proxy) and passes the user as X-Auth-Request-* headers.
 apiVersion: cell.internal/v1alpha1
 kind: App
 metadata:

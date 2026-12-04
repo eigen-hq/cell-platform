@@ -21,8 +21,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
@@ -416,7 +416,7 @@ func TestWatchCommits(t *testing.T) {
 		// A locked account and one that lost the right update nothing.
 		git("w-locked", "main", "wg", strings.Repeat("a", 40)), appWithUID("wg", "ug", "bob"),
 		git("w-demoted", "main", "wh", strings.Repeat("a", 40)), appWithUID("wh", "uh", "cy"))
-	h.server.Identity.(*fakeIdentity).users = map[string]authentik.User{
+	h.server.Identity.(*fakeIdentity).users = map[string]keycloak.User{
 		"ada": {Username: "ada", Groups: []string{GroupAdmins}, Active: true},
 		"bob": {Username: "bob", Groups: []string{GroupAdmins}},
 		"cy":  {Username: "cy", Groups: []string{GroupViewers}, Active: true}}

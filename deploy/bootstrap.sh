@@ -50,7 +50,7 @@ source "$here/versions.env"
 export BRIDGE_IMAGE=${BRIDGE_IMAGE:-}
 case $CELL_DOMAIN in *.localhost | localhost) [ -n "$BRIDGE_IMAGE" ] || die "BRIDGE_IMAGE must be set for *.localhost cells" ;; esac
 export CELL_JOIN_SERVER=${CELL_JOIN_SERVER:-}
-export CELL_DOMAIN AUTHENTIK_CHART_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION BARMAN_PLUGIN_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION AUTHENTIK_DIGEST STALWART_VERSION MAIL_IMAGE VICTORIAMETRICS_VERSION VALKEY_VERSION SPEECH_VERSION TTS_VERSION ZOT_VERSION BUILDKIT_VERSION RAILPACK_VERSION LLAMA_CPP_VERSION
+export CELL_DOMAIN KEYCLOAK_VERSION OAUTH2_PROXY_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION BARMAN_PLUGIN_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION STALWART_VERSION MAIL_IMAGE VICTORIAMETRICS_VERSION VALKEY_VERSION SPEECH_VERSION TTS_VERSION ZOT_VERSION BUILDKIT_VERSION RAILPACK_VERSION LLAMA_CPP_VERSION
 export CELL_TLS=${CELL_TLS:-selfsigned}
 export CELL_ACME_EMAIL=${CELL_ACME_EMAIL:-}
 export CELL_ACME_SERVER=${CELL_ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
@@ -214,27 +214,24 @@ case $CELL_TLS in
   *) die "unknown CELL_TLS=$CELL_TLS" ;;
 esac
 
-step "Identity (authentik $AUTHENTIK_CHART_VERSION)"
-dbpw=$(secret_value cell-system identity-db-credentials password)
-[ -n "$dbpw" ] || dbpw=$(rand)
+step "Identity (Keycloak $KEYCLOAK_VERSION)"
 ensure_secret cell-system identity-db-credentials kubernetes.io/basic-auth \
-  username=authentik password="$dbpw"
-ensure_secret cell-system identity Opaque \
-  AUTHENTIK_SECRET_KEY="$(rand)$(rand)" \
-  AUTHENTIK_POSTGRESQL__HOST=identity-db-rw \
-  AUTHENTIK_POSTGRESQL__NAME=authentik \
-  AUTHENTIK_POSTGRESQL__USER=authentik \
-  AUTHENTIK_POSTGRESQL__PASSWORD="$dbpw" \
-  AUTHENTIK_BOOTSTRAP_PASSWORD="$(rand)" \
-  AUTHENTIK_BOOTSTRAP_TOKEN="$(rand)" \
-  AUTHENTIK_BOOTSTRAP_EMAIL="admin@$CELL_DOMAIN" \
-  AUTHENTIK_ERROR_REPORTING__ENABLED=false
-# The platform's own token (E-77), created once.
+  username=keycloak password="$(rand)"
+# The first admin's password, replaced at the first sign-in, and the secret
+# of the platform's own client (E-77), each created once.
+ensure_secret cell-system identity-admin Opaque password="$(rand)"
 ensure_secret cell-system identity-platform Opaque token="$(rand)"
+# The login pages and mails in the console's look; server-side apply keeps
+# the font out of the size-limited last-applied annotation.
+theme=("$BASE_DIR"/identity-theme/*)
+kubectl -n cell-system create configmap identity-theme "${theme[@]/#/--from-file=}" --dry-run=client -o yaml |
+  kubectl apply --server-side --field-manager=cell-bootstrap -f - >/dev/null
+IDENTITY_THEME_SUM=$(cat "${theme[@]}" | shasum | cut -c1-12)
+export IDENTITY_THEME_SUM
 retry apply identity.yaml
 progress "starting its database"
 retry kubectl -n cell-system wait cluster/identity-db --for=condition=Ready --timeout=10s >/dev/null
-wait_ready authentik cell-system 10 authentik-server authentik-worker
+wait_ready Keycloak cell-system 10 keycloak
 
 step "Login page"
 cacert=()
@@ -257,10 +254,10 @@ else
     awk '$3 == "Ingress" && $4 != "<none>" {print $1, $2}' |
     while read -r ns name; do kubectl -n "$ns" delete certificate "$name" --cascade=foreground --timeout=2m >/dev/null; done
 fi
-# The flow executor answers with the first login stage once the default flows exist.
+# The realm's discovery document answers once the realm is imported.
 login_ready() {
   curl -fsS -o /dev/null "${cacert[@]}" --resolve "auth.$CELL_DOMAIN:443:$CELL_INGRESS_IP" \
-    "https://auth.$CELL_DOMAIN/api/v3/flows/executor/default-authentication-flow/"
+    "https://auth.$CELL_DOMAIN/realms/cell/.well-known/openid-configuration"
 }
 for i in $(seq 72); do
   login_ready 2>/dev/null && break
@@ -274,20 +271,17 @@ for i in $(seq 72); do
   fi
   sleep 5
 done
-# The worker applies the platform's account from a blueprint in the
-# background; operator and API wait for it, the installer checks it once.
-# The header goes in on stdin, not the command line.
+# The platform's client signs in with its secret; the secret goes in on
+# stdin, not the command line.
 ptoken=$(secret_value cell-system identity-platform token)
 [ -n "$ptoken" ] || die "secret cell-system/identity-platform has no token"
 platform_ready() {
-  local me
-  me=$(printf 'header = "Authorization: Bearer %s"\n' "$ptoken" |
-    curl -fsS -K - "${cacert[@]}" --resolve "auth.$CELL_DOMAIN:443:$CELL_INGRESS_IP" \
-      "https://auth.$CELL_DOMAIN/api/v3/core/users/me/") || return
-  [[ $me =~ \"username\":\ *\"cell-platform\" ]]
+  printf 'data = "grant_type=client_credentials&client_id=cell-platform&client_secret=%s"\n' "$ptoken" |
+    curl -fsS -o /dev/null -K - "${cacert[@]}" --resolve "auth.$CELL_DOMAIN:443:$CELL_INGRESS_IP" \
+      "https://auth.$CELL_DOMAIN/realms/cell/protocol/openid-connect/token"
 }
-progress "the platform's account"
-retry platform_ready || die "authentik does not accept the platform's token: kubectl -n cell-system logs deployment/authentik-worker"
+progress "the platform's client"
+retry platform_ready || die "Keycloak does not accept the platform's secret: kubectl -n cell-system logs deployment/keycloak"
 step "App delivery (Flux $FLUX_VERSION)"
 # Flux may write anywhere (cluster-admin), and namespace admins may write
 # HelmReleases. A release that names no ServiceAccount therefore runs as its

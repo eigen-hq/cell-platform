@@ -35,7 +35,7 @@ import (
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/agent/agenttest"
 	cellapi "github.com/eigen-hq/eigen-platform/internal/api"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -55,7 +55,7 @@ const opsAccount = "cell-agent-ops.ops-1"
 // approval, the operator's applies itself where it may (E-205).
 type noAdmins struct{ cellapi.Identity }
 
-func (noAdmins) ListGroups(context.Context) ([]authentik.Group, error) { return nil, nil }
+func (noAdmins) ListGroups(context.Context) ([]keycloak.Group, error) { return nil, nil }
 
 func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell {
 	t.Helper()
@@ -99,7 +99,7 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 	}).Handler())
 	t.Cleanup(api.Close)
 	identity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.FormValue("grant_type") != "client_credentials" || r.FormValue("client_id") != "cell-api" ||
+		if r.FormValue("grant_type") != "password" || r.FormValue("client_id") != "cell-api" ||
 			r.FormValue("username") != opsAccount || r.FormValue("password") != "app-password" {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
@@ -261,7 +261,7 @@ func TestDiagnose(t *testing.T) {
 func TestPackage(t *testing.T) {
 	compose := "services:\n  memo:\n    image: example/memo:0.25.3\n    ports: [\"5230:5230\"]\n    volumes: [\"./data:/var/opt/memo\"]\n"
 	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "memo-package-1"},
-		Spec: cellv1.TaskSpec{Kind: "package", App: "memo", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "akadmin"}}}
+		Spec: cellv1.TaskSpec{Kind: "package", App: "memo", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "admin"}}}
 	manifest := map[string]any{"version": "0.25.3", "source": map[string]any{"image": map[string]any{"repository": "example/memo"}},
 		"needs":  map[string]any{"volumes": []any{map[string]any{"name": "data", "size": "1Gi", "mountPath": "/var/opt/memo"}}},
 		"access": map[string]any{"subdomain": "memo", "port": 5230, "auth": map[string]any{"mode": "proxy"}}}
@@ -316,7 +316,7 @@ func TestPackageServices(t *testing.T) {
 	compose := "services:\n  web:\n    image: example/board:2.1.0\n    ports: [\"8000:8000\"]\n    environment: {REDIS_HOST: redis}\n" +
 		"  worker:\n    image: example/board:2.1.0\n    command: [board, worker]\n  redis:\n    image: redis:8\n"
 	task := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: "board-package-1"},
-		Spec: cellv1.TaskSpec{Kind: "package", App: "board", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "akadmin"}}}
+		Spec: cellv1.TaskSpec{Kind: "package", App: "board", Input: compose, Requester: cellv1.Requester{Kind: "Human", Name: "admin"}}}
 	manifest := map[string]any{"version": "2.1.0",
 		"source": map[string]any{"image": map[string]any{"repository": "example/board",
 			"env":        []any{map[string]any{"name": "REDIS_HOST", "value": "{{ .cache.host }}"}},

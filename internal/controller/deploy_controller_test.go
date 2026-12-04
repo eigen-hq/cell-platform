@@ -98,9 +98,9 @@ func TestDeployImagePersonal(t *testing.T) {
 		cr.Labels[cellv1.LabelDeploy] != "dep-whoami" || cr.Spec.Requester.Name != "ada" {
 		t.Fatalf("change %+v %v", cr.Spec, cr.Labels)
 	}
-	outpostReady.Store(true)
 	healthy.Store("whoami", true)
 	kubelet(t, "app-whoami", "whoami")
+	kubelet(t, "app-whoami", loginProxy)
 	issued(t, "whoami", "whoami.cell.localhost")
 	app := phase(t, "whoami", cellv1.PhaseReady)
 	if app.Spec.Owner != "ada" || app.Spec.Access.Auth.Mode != "proxy" {

@@ -29,8 +29,8 @@ import (
 	"sigs.k8s.io/yaml"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 // oneYAMLDocument returns the single document of a YAML file as JSON. A
@@ -486,7 +486,7 @@ func (s *Server) appliesItself(ctx context.Context, spec cellv1.ChangeRequestSpe
 		if err != nil {
 			return false, identityError(err)
 		}
-		i := slices.IndexFunc(groups, func(g authentik.Group) bool { return g.Name == GroupAdmins })
+		i := slices.IndexFunc(groups, func(g keycloak.Group) bool { return g.Name == GroupAdmins })
 		if i < 0 || !slices.Contains(groups[i].Members, requester.Name) {
 			return false, nil
 		}
@@ -496,7 +496,7 @@ func (s *Server) appliesItself(ctx context.Context, spec cellv1.ChangeRequestSpe
 			return false, identityError(err)
 		}
 		// A machine account in the admins is no person who could decide.
-		return slices.ContainsFunc(users, func(u authentik.User) bool { return u.Username == requester.Name && u.Active && !u.Machine }), nil
+		return slices.ContainsFunc(users, func(u keycloak.User) bool { return u.Username == requester.Name && u.Active && !u.Machine }), nil
 	}
 	return false, nil
 }
@@ -1238,12 +1238,12 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 	}
 	scope := []string{}
 	for _, g := range groups {
-		if g.Kind == authentik.KindDepartment && slices.Contains(c.Groups, g.Name) {
+		if g.Kind == keycloak.KindDepartment && slices.Contains(c.Groups, g.Name) {
 			scope = append(scope, g.Name)
 		}
 	}
 	for _, g := range groups {
-		if g.Kind == authentik.KindTeam && slices.Contains(scope, g.Parent) {
+		if g.Kind == keycloak.KindTeam && slices.Contains(scope, g.Parent) {
 			scope = append(scope, g.Name)
 		}
 	}

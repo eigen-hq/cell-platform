@@ -23,7 +23,12 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
+
+// LoginProxyImage is the login proxy in front of a proxy app (oauth2-proxy,
+// E-207), set once at start from OAUTH2_PROXY_IMAGE.
+var LoginProxyImage string
 
 // PostgresImage is the operand image of every app database, set once at
 // start from POSTGRES_IMAGE (pinned by digest, E-76). Empty (tests): the
@@ -37,15 +42,18 @@ const (
 	dbCredentials = "db-credentials"
 	oidcSecret    = "oidc"
 	filesConfig   = "files"
-	authMiddle    = "authentik"
-	authentikSvc  = "authentik-server"
-	hibernateKey  = "cnpg.io/hibernation"
-	helmDeployer  = "helm-deployer"
-	appNetwork    = "cell-ingress"
-	appEgress     = "cell-egress"
-	cacheName     = "cell-cache"
-	hostRoutes    = "cell-hosts"
-	cachePort     = 6379
+	authMiddle    = "login"
+	loginProxy    = "login-proxy"
+	loginPort     = 4180
+	// componentLabel marks the login proxy's pods.
+	componentLabel = "app.kubernetes.io/component"
+	hibernateKey   = "cnpg.io/hibernation"
+	helmDeployer   = "helm-deployer"
+	appNetwork     = "cell-ingress"
+	appEgress      = "cell-egress"
+	cacheName      = "cell-cache"
+	hostRoutes     = "cell-hosts"
+	cachePort      = 6379
 )
 
 // Namespace of an app.
@@ -112,6 +120,23 @@ func network(app *cellv1.App) []client.Object {
 	}
 	public := networkingv1.NetworkPolicyPeer{IPBlock: &networkingv1.IPBlock{CIDR: "0.0.0.0/0",
 		Except: []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16"}}}
+	if app.Spec.Access.Auth.Mode == "proxy" {
+		// The login proxy redeems the sign-in at the identity inside the cell.
+		objs = append(objs, &networkingv1.NetworkPolicy{
+			ObjectMeta: meta(app, loginProxy),
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{componentLabel: loginProxy}},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+				Egress: []networkingv1.NetworkPolicyEgressRule{{
+					To: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: cell.SystemNamespace}},
+						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "keycloak"}},
+					}},
+					Ports: []networkingv1.NetworkPolicyPort{{Port: ptr(intstr.FromInt32(8080))}},
+				}},
+			},
+		})
+	}
 	return append(objs, &networkingv1.NetworkPolicy{
 		ObjectMeta: meta(app, appEgress),
 		Spec: networkingv1.NetworkPolicySpec{
@@ -657,9 +682,8 @@ func extraHosts(app *cellv1.App, cfg cell.Config) (hosts []extraHost, wait strin
 
 // ingress publishes the app under its subdomain and its extra hosts with its
 // certificate: http hosts on its Ingress, tcp hosts on a TCP route whose TLS
-// ends at the ingress. Proxy apps (never with extra hosts) get the
-// authentik forward-auth middleware and a route for the outpost endpoints
-// on their host.
+// ends at the ingress. Proxy apps (never with extra hosts) go through the
+// login proxy's middleware (loginProxyObjects).
 func ingress(app *cellv1.App, host, svc string, extra []extraHost) []client.Object {
 	prefix := networkingv1.PathTypePrefix
 	rule := func(host, path, service string, port int32) networkingv1.IngressRule {
@@ -716,31 +740,98 @@ func ingress(app *cellv1.App, host, svc string, extra []extraHost) []client.Obje
 		return objs
 	}
 	ing.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] = Namespace(app.Name) + "-" + authMiddle + "@kubernetescrd"
-	objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
-		"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
-		"metadata": map[string]any{"name": authMiddle, "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
-		"spec": map[string]any{"forwardAuth": map[string]any{
-			"address":             "http://" + authentikSvc + "." + cell.SystemNamespace + ".svc.cluster.local/outpost.goauthentik.io/auth/traefik",
-			"trustForwardHeader":  true,
-			"authResponseHeaders": toAnySlice(proxyHeaders),
-		}},
-	}})
-	outpost := &networkingv1.Ingress{
-		ObjectMeta: metav1.ObjectMeta{Name: outpostIngress(app), Namespace: cell.SystemNamespace, Labels: labels(app),
-			Annotations: map[string]string{"traefik.ingress.kubernetes.io/router.tls": "true"}},
-		Spec: networkingv1.IngressSpec{
-			IngressClassName: ptr("traefik"),
-			Rules:            []networkingv1.IngressRule{rule(host, "/outpost.goauthentik.io", authentikSvc, 80)},
-		},
-	}
-	return append(objs, outpost)
+	return objs
 }
 
-func outpostIngress(app *cellv1.App) string { return "outpost-" + app.Name }
+// loginProxyObjects put an oauth2-proxy in front of a proxy app (E-207):
+// Traefik asks it about every request (forward auth); it sends who is not
+// signed in to the identity and passes the person on as headers. Its own
+// paths (/oauth2: callback, sign-out) bypass the check. It redeems the
+// sign-in at the identity inside the cell; the browser goes to the public
+// one. An app open to some accounts lets in only those with its access
+// role, checked again at each token refresh (5 minutes).
+func loginProxyObjects(app *cellv1.App, host, authHost string) []client.Object {
+	// No app label: the app's services select by it.
+	pods := map[string]string{componentLabel: loginProxy}
+	issuer := "https://" + authHost + "/realms/" + keycloak.Realm
+	inside := "http://keycloak." + cell.SystemNamespace + ".svc.cluster.local:8080/realms/" + keycloak.Realm + "/protocol/openid-connect/"
+	args := []string{
+		"--provider=keycloak-oidc", "--client-id=" + app.Name,
+		"--redirect-url=https://" + host + "/oauth2/callback", "--whitelist-domain=" + host,
+		"--oidc-issuer-url=" + issuer, "--skip-oidc-discovery", "--login-url=" + issuer + "/protocol/openid-connect/auth",
+		"--redeem-url=" + inside + "token", "--oidc-jwks-url=" + inside + "certs",
+		"--profile-url=" + inside + "userinfo", "--validate-url=" + inside + "userinfo",
+		"--upstream=static://202", "--reverse-proxy", "--set-xauthrequest", "--skip-provider-button",
+		"--code-challenge-method=S256", "--cookie-refresh=5m", "--cookie-expire=24h",
+		// People need no mail address: the username stands in for it.
+		"--scope=openid profile", "--oidc-email-claim=preferred_username", "--insecure-oidc-allow-unverified-email", "--email-domain=*",
+		fmt.Sprintf("--http-address=0.0.0.0:%d", loginPort),
+	}
+	if len(app.Spec.Access.Groups) > 0 || app.Spec.Owner != "" {
+		args = append(args, "--allowed-role="+app.Name+":access")
+	}
+	secret := func(env, key string) corev1.EnvVar {
+		return corev1.EnvVar{Name: env, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+			LocalObjectReference: corev1.LocalObjectReference{Name: loginProxy}, Key: key}}}
+	}
+	port := intstr.FromInt32(loginPort)
+	prefix := networkingv1.PathTypePrefix
+	return []client.Object{
+		&appsv1.Deployment{
+			ObjectMeta: meta(app, loginProxy),
+			Spec: appsv1.DeploymentSpec{
+				Replicas: ptr(int32(1)),
+				Selector: &metav1.LabelSelector{MatchLabels: pods},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: pods},
+					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), AutomountServiceAccountToken: ptr(false), Containers: []corev1.Container{{
+						Name: "proxy", Image: LoginProxyImage, Args: args,
+						Env:            []corev1.EnvVar{secret("OAUTH2_PROXY_CLIENT_SECRET", "client-secret"), secret("OAUTH2_PROXY_COOKIE_SECRET", "cookie-secret")},
+						Ports:          []corev1.ContainerPort{{Name: "http", ContainerPort: loginPort}},
+						ReadinessProbe: &corev1.Probe{ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: "/ping", Port: port}}},
+						Resources: corev1.ResourceRequirements{
+							Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("5m"), corev1.ResourceMemory: resource.MustParse("32Mi")},
+							Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+						},
+						SecurityContext: &corev1.SecurityContext{
+							RunAsUser: ptr(int64(65532)), RunAsNonRoot: ptr(true), ReadOnlyRootFilesystem: ptr(true),
+							AllowPrivilegeEscalation: ptr(false), Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+						},
+					}}},
+				},
+			},
+		},
+		&corev1.Service{
+			ObjectMeta: meta(app, loginProxy),
+			Spec:       corev1.ServiceSpec{Selector: pods, Ports: []corev1.ServicePort{{Name: "http", Port: loginPort, TargetPort: port}}},
+		},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "traefik.io/v1alpha1", "kind": "Middleware",
+			"metadata": map[string]any{"name": authMiddle, "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
+			"spec": map[string]any{"forwardAuth": map[string]any{
+				"address":             fmt.Sprintf("http://%s.%s.svc.cluster.local:%d/", loginProxy, Namespace(app.Name), loginPort),
+				"trustForwardHeader":  true,
+				"authResponseHeaders": toAnySlice(proxyHeaders),
+			}},
+		}},
+		&networkingv1.Ingress{
+			ObjectMeta: meta(app, loginProxy),
+			Spec: networkingv1.IngressSpec{
+				IngressClassName: ptr("traefik"),
+				TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: app.Name + "-tls"}},
+				Rules: []networkingv1.IngressRule{{Host: host, IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+					Paths: []networkingv1.HTTPIngressPath{{Path: "/oauth2", PathType: &prefix, Backend: networkingv1.IngressBackend{
+						Service: &networkingv1.IngressServiceBackend{Name: loginProxy, Port: networkingv1.ServiceBackendPort{Number: loginPort}},
+					}}},
+				}}}},
+			},
+		},
+	}
+}
 
-// proxyHeaders name the user the login proxy let in (auth mode proxy).
-// Apps may trust them; the MCP gateway sets them as well.
-var proxyHeaders = []string{"X-authentik-username", "X-authentik-groups", "X-authentik-email", "X-authentik-name", "X-authentik-uid"}
+// proxyHeaders name the person the login proxy let in (auth mode proxy).
+// Apps may trust them; the MCP gateway sets the first and removes the rest.
+var proxyHeaders = []string{cell.UserHeader, "X-Auth-Request-User", "X-Auth-Request-Email", "X-Auth-Request-Groups"}
 
 func toAnySlice(s []string) []any {
 	out := make([]any, len(s))

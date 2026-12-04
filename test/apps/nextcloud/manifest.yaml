@@ -73,7 +73,7 @@ spec:
             fi
             occ app:list --output=json | grep -q '"user_oidc"' || occ app:install user_oidc
             occ app:enable user_oidc
-            occ user_oidc:provider authentik \
+            occ user_oidc:provider cell \
               --clientid="$OIDC_CLIENT_ID" --clientsecret="$OIDC_CLIENT_SECRET" \
               --discoveryuri="$OIDC_DISCOVERY_URL" --scope="openid email profile" \
               --unique-uid=0 --mapping-uid=preferred_username \

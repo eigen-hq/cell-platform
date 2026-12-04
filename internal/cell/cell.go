@@ -47,7 +47,7 @@ const (
 	// server; only the platform API reaches it.
 	TTSAddr = "cell-tts.cell-system.svc.cluster.local:10200"
 	// UserHeader names the person to an app behind the login proxy.
-	UserHeader = "X-authentik-username"
+	UserHeader = "X-Auth-Request-Preferred-Username"
 )
 
 // AgentAccount is the account in the identity of the Agent name with UID

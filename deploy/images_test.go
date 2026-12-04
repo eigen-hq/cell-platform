@@ -64,9 +64,6 @@ func lock(t *testing.T) map[string]string {
 
 func TestBaseImagesAreLocked(t *testing.T) {
 	env, locked := versionEnv(t), lock(t)
-	if !sumRe.MatchString(env["AUTHENTIK_DIGEST"]) {
-		t.Errorf("versions.env: AUTHENTIK_DIGEST is not a sha256 digest")
-	}
 	files, err := filepath.Glob("base/*.yaml")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no manifests in base/: %v", err)

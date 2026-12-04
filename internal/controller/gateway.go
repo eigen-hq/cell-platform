@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	corev1ac "k8s.io/client-go/applyconfigurations/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -18,6 +19,7 @@ import (
 	apidoc "github.com/eigen-hq/eigen-platform/api"
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
 const (
@@ -30,7 +32,7 @@ const (
 	// gateway checks tokens offline (signature and expiry, no revocation),
 	// so this bounds how long a stolen token or a removed access still
 	// works (E-74).
-	GatewayTokenValidity = "minutes=5"
+	GatewayTokenValidity = 5 * time.Minute
 	// apiTarget names the platform API among the gateway's targets. No
 	// app is called that: app names never start with "cell-".
 	apiTarget = "cell-api"
@@ -95,9 +97,9 @@ func (r *GatewayReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 // gatewayConfig renders the gateway's configuration. Tokens must come from
-// the identity for the gateway's client; each target is open to the app's
-// access groups (to everyone if it has none), the rule the app's login
-// follows. Tool names start with the app's name.
+// the identity for the gateway's client; each target is open to the
+// accounts with the app's access role (to everyone if it has none), the
+// rule the app's login follows. Tool names start with the app's name.
 func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 	apps = slices.Clone(apps)
 	slices.SortFunc(apps, func(a, b cellv1.App) int { return strings.Compare(a.Name, b.Name) })
@@ -129,12 +131,11 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 		// groups (one asked for without the profile scope) cannot show it is
 		// no agent's, so it gets none either.
 		rule := "mcp.tool.target == " + strconv.Quote(app.Name) + " && has(jwt.groups) && !(" + strconv.Quote(cell.AgentGroup) + " in jwt.groups)"
-		if groups := app.Spec.Access.Groups; len(groups) > 0 {
-			quoted := make([]string, len(groups))
-			for i, g := range groups {
-				quoted[i] = strconv.Quote(g)
-			}
-			rule += " && [" + strings.Join(quoted, ", ") + "].exists(g, g in jwt.groups)"
+		// An app open to some accounts: theirs carry its access role,
+		// through a group, a parent department or as the owner.
+		if len(app.Spec.Access.Groups) > 0 || app.Spec.Owner != "" {
+			q := strconv.Quote(app.Name)
+			rule += " && has(jwt.resource_access) && " + q + " in jwt.resource_access && \"access\" in jwt.resource_access[" + q + "].roles"
 		}
 		rules = append(rules, rule)
 	}
@@ -158,9 +159,8 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 	for _, h := range proxyHeaders[1:] {
 		remove = append(remove, strings.ToLower(h))
 	}
-	identity := "/application/o/" + GatewayClient + "/"
-	issuer := "https://" + cfg.Host("auth") + identity
-	jwks := map[string]any{"url": "http://" + authentikSvc + "." + cell.SystemNamespace + ".svc.cluster.local" + identity + "jwks/"}
+	issuer := "https://" + cfg.Host("auth") + "/realms/" + keycloak.Realm
+	jwks := map[string]any{"url": "http://keycloak." + cell.SystemNamespace + ".svc.cluster.local:8080/realms/" + keycloak.Realm + "/protocol/openid-connect/certs"}
 	conf := map[string]any{
 		"gateways": map[string]any{"default": map[string]any{"port": 3000}, "agents": map[string]any{"port": cell.AppToolsPort}},
 		"routes": append([]any{map[string]any{
@@ -185,7 +185,7 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 				// The login check: every request needs a valid token from
 				// the identity for the gateway's client, whose answer tells
 				// the client where to log in. Clients register as that one
-				// public client (authentik has no dynamic registration). The
+				// public client (no dynamic registration). The
 				// gateway turns it into the route's jwtAuth, so its claims
 				// fill the username header; a jwtAuth of the route's own
 				// would replace it and let requests without a token through.
@@ -194,7 +194,7 @@ func gatewayConfig(cfg cell.Config, apps []cellv1.App) (string, error) {
 					"issuer":    issuer,
 					"audiences": []string{GatewayClient},
 					"jwks":      jwks,
-					"provider":  map[string]any{"authentik": map[string]any{}},
+					"provider":  map[string]any{"keycloak": map[string]any{}},
 					"clientId":  GatewayClient,
 					"resourceMetadata": map[string]any{
 						"resource":               "https://" + cfg.Host("mcp") + "/mcp",

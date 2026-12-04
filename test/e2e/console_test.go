@@ -34,7 +34,7 @@ func TestConsoleLogin(t *testing.T) {
 	admin.account(t, "e2e-console-manager", password, "cell-managers")
 
 	// The page and its policy.
-	resp, err := tc.akHTTP.Get(origin + "/")
+	resp, err := tc.hc.Get(origin + "/")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,7 +46,7 @@ func TestConsoleLogin(t *testing.T) {
 	}
 
 	// Where to log in, asked on the console's own origin.
-	resp, err = tc.akHTTP.Get(origin + "/v0/login")
+	resp, err = tc.hc.Get(origin + "/v0/login")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestConsoleLogin(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPost, login.TokenEndpoint, strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", origin)
-		resp, err := tc.akHTTP.Do(req)
+		resp, err := tc.hc.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +105,7 @@ func TestConsoleLogin(t *testing.T) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodGet, origin+path, nil)
 		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := tc.akHTTP.Do(req)
+		resp, err := tc.hc.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}

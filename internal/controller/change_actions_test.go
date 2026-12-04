@@ -345,18 +345,16 @@ func TestWaitingForHostIsNoError(t *testing.T) {
 	}
 }
 
-// An app removed without its namespace still gives up its host, also the
-// login proxy's route to it in the system namespace.
+// An app removed without its namespace still gives up its host.
 func TestRemoveWithoutNamespaceFreesHost(t *testing.T) {
 	ctx := context.Background()
 	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "gone", Finalizers: []string{finalizer}}, Spec: plainSpec("gone")}
-	outpost := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: outpostIngress(app)}}
 	host := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "host-gone", Labels: map[string]string{hostLabel: "gone"}}}
-	r := &AppReconciler{Client: fakeClient(k8s.Scheme(), app, outpost, host), Identity: &fakeIdentity{}}
+	r := &AppReconciler{Client: fakeClient(k8s.Scheme(), app, host), Identity: &fakeIdentity{}}
 	if _, err := r.remove(ctx, app, false); err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range []client.Object{outpost, host} {
+	for _, o := range []client.Object{host} {
 		if err := r.Get(ctx, client.ObjectKeyFromObject(o), o); !apierrors.IsNotFound(err) {
 			t.Errorf("%T %s left behind: %v", o, o.GetName(), err)
 		}

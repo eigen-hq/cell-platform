@@ -33,7 +33,7 @@ func run(log *slog.Logger) error {
 	a := &agent.Agent{
 		API: &agent.API{
 			URL:      env("CELL_API_URL", "http://cell-api.cell-system.svc.cluster.local"),
-			TokenURL: env("CELL_TOKEN_URL", "http://authentik-server.cell-system.svc.cluster.local/application/o/token/"),
+			TokenURL: env("CELL_TOKEN_URL", "http://keycloak.cell-system.svc.cluster.local:8080/realms/cell/protocol/openid-connect/token"),
 			ClientID: "cell-api", Username: username, Password: password,
 			HTTP: &http.Client{Timeout: 60 * time.Second},
 		},

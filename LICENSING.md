@@ -53,5 +53,6 @@ changes; you keep the copyright in your work. How to agree to it:
 ## Third-party components
 
 The platform installs and uses other software (for example k3s, Flux,
-authentik, CloudNativePG, rclone, Traefik). Each keeps its own license; the
-AGPL of this repository does not apply to it.
+Keycloak, oauth2-proxy, CloudNativePG, rclone, Traefik). Each keeps its own
+license; the AGPL of this repository does not apply to it. The sign-in page
+ships the Geist font under the SIL Open Font License 1.1.

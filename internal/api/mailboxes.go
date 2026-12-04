@@ -18,8 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
@@ -98,19 +98,19 @@ func (s *Server) mailServer(ctx context.Context) (Mailboxes, *ownMail, error) {
 // person is the active person of that name: 404 without one, 409 while
 // locked. Superusers and machine accounts get no mailbox, as they get no
 // invite: mail to their address could reset their sign-in.
-func (s *Server) person(ctx context.Context, name string) (authentik.User, error) {
+func (s *Server) person(ctx context.Context, name string) (keycloak.User, error) {
 	users, err := s.Identity.ListUsers(ctx)
 	if err != nil {
-		return authentik.User{}, identityError(err)
+		return keycloak.User{}, identityError(err)
 	}
-	i := slices.IndexFunc(users, func(u authentik.User) bool { return u.Username == name })
+	i := slices.IndexFunc(users, func(u keycloak.User) bool { return u.Username == name })
 	switch {
 	case i < 0:
-		return authentik.User{}, errorf(http.StatusNotFound, "no person %q", name)
+		return keycloak.User{}, errorf(http.StatusNotFound, "no person %q", name)
 	case users[i].Superuser || users[i].Machine:
-		return authentik.User{}, errorf(http.StatusForbidden, "%s is a superuser or machine account; those get no mailbox", name)
+		return keycloak.User{}, errorf(http.StatusForbidden, "%s is a superuser or machine account; those get no mailbox", name)
 	case !users[i].Active:
-		return authentik.User{}, errorf(http.StatusConflict, "%s is locked", name)
+		return keycloak.User{}, errorf(http.StatusConflict, "%s is locked", name)
 	}
 	return users[i], nil
 }
@@ -135,12 +135,12 @@ func (s *Server) mailboxOwners(ctx context.Context) (map[string]string, error) {
 // owner is the person a mailbox was made for: the account of its username
 // and the fixed id its record names. A later account of the same username, or another
 // one renamed to it, is not: the mail is the earlier person's.
-func owner(users []authentik.User, owners map[string]string, m stalwart.Mailbox) (authentik.User, bool) {
-	i := slices.IndexFunc(users, func(u authentik.User) bool {
+func owner(users []keycloak.User, owners map[string]string, m stalwart.Mailbox) (keycloak.User, bool) {
+	i := slices.IndexFunc(users, func(u keycloak.User) bool {
 		return u.Username == m.Name && u.UID != "" && !m.Created.IsZero() && owners[m.Name] == ownerRecord(m, u.UID)
 	})
 	if i < 0 {
-		return authentik.User{}, false
+		return keycloak.User{}, false
 	}
 	return users[i], true
 }
@@ -266,7 +266,7 @@ func (s *Server) createMailPassword(w http.ResponseWriter, r *http.Request, _ *C
 		if err != nil {
 			return err
 		}
-		if _, ok := owner([]authentik.User{u}, owners, list[i]); !ok {
+		if _, ok := owner([]keycloak.User{u}, owners, list[i]); !ok {
 			return errorf(http.StatusConflict, "%s@ holds the mail of an earlier person of that name; remove the mailbox first", name)
 		}
 	}

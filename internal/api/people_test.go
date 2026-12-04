@@ -7,24 +7,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 )
 
-// fakePerson is the person guard of the adapter: akadmin is a superuser,
+// fakePerson is the person guard of the adapter: admin is a superuser,
 // cell-agent-ops a service account.
-func (f *fakeIdentity) fakePerson(username string) (authentik.User, error) {
+func (f *fakeIdentity) fakePerson(username string) (keycloak.User, error) {
 	switch username {
-	case "akadmin":
-		return authentik.User{}, fmt.Errorf("user %q: %w", username, authentik.ErrSuperuser)
+	case "admin":
+		return keycloak.User{}, fmt.Errorf("user %q: %w", username, keycloak.ErrSuperuser)
 	case "cell-agent-ops":
-		return authentik.User{}, fmt.Errorf("user %q: %w", username, authentik.ErrNotPerson)
+		return keycloak.User{}, fmt.Errorf("user %q: %w", username, keycloak.ErrNotPerson)
 	}
 	u, ok := f.users[username]
 	if !ok {
-		return u, fmt.Errorf("user %q: %w", username, authentik.ErrNotFound)
+		return u, fmt.Errorf("user %q: %w", username, keycloak.ErrNotFound)
 	}
 	if u.Superuser {
-		return authentik.User{}, fmt.Errorf("user %q: %w", username, authentik.ErrSuperuser)
+		return keycloak.User{}, fmt.Errorf("user %q: %w", username, keycloak.ErrSuperuser)
 	}
 	return u, nil
 }
@@ -36,7 +36,7 @@ func (f *fakeIdentity) CheckPerson(_ context.Context, username string) error {
 	return err
 }
 
-func (f *fakeIdentity) UpdateUser(_ context.Context, username string, name, email *string) (authentik.User, error) {
+func (f *fakeIdentity) UpdateUser(_ context.Context, username string, name, email *string) (keycloak.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	u, err := f.fakePerson(username)
@@ -45,7 +45,7 @@ func (f *fakeIdentity) UpdateUser(_ context.Context, username string, name, emai
 	}
 	if name != nil {
 		if strings.TrimSpace(*name) == "" {
-			return u, authentik.ErrInvalidName
+			return u, keycloak.ErrInvalidName
 		}
 		u.Name = strings.TrimSpace(*name)
 	}
@@ -56,7 +56,7 @@ func (f *fakeIdentity) UpdateUser(_ context.Context, username string, name, emai
 	return u, nil
 }
 
-func (f *fakeIdentity) setActive(username string, active bool) (authentik.User, error) {
+func (f *fakeIdentity) setActive(username string, active bool) (keycloak.User, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	u, err := f.fakePerson(username)
@@ -68,11 +68,11 @@ func (f *fakeIdentity) setActive(username string, active bool) (authentik.User, 
 	return u, nil
 }
 
-func (f *fakeIdentity) LockUser(_ context.Context, username string) (authentik.User, error) {
+func (f *fakeIdentity) LockUser(_ context.Context, username string) (keycloak.User, error) {
 	return f.setActive(username, false)
 }
 
-func (f *fakeIdentity) UnlockUser(_ context.Context, username string) (authentik.User, error) {
+func (f *fakeIdentity) UnlockUser(_ context.Context, username string) (keycloak.User, error) {
 	return f.setActive(username, true)
 }
 
@@ -100,13 +100,13 @@ func (f *fakeIdentity) SecondFactors(context.Context) (map[string]int, error) {
 	return out, nil
 }
 
-func (f *fakeIdentity) LoginPolicy(context.Context) (authentik.LoginPolicy, error) {
+func (f *fakeIdentity) LoginPolicy(context.Context) (keycloak.LoginPolicy, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.policy, nil
 }
 
-func (f *fakeIdentity) SetLoginPolicy(_ context.Context, p authentik.LoginPolicy) (authentik.LoginPolicy, error) {
+func (f *fakeIdentity) SetLoginPolicy(_ context.Context, p keycloak.LoginPolicy) (keycloak.LoginPolicy, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.policy = p
@@ -157,17 +157,17 @@ func TestSecurity(t *testing.T) {
 	recent, old := now.Add(-24*time.Hour), now.Add(-100*24*time.Hour)
 	f.mu.Lock()
 	f.factors = map[string]int{"alice": 1, "dave": 2, "root": 1}
-	for name, set := range map[string]func(*authentik.User){
-		"alice": func(u *authentik.User) { u.Groups, u.Joined, u.LastLogin = []string{GroupAdmins}, old, &recent },
-		"bob":   func(u *authentik.User) { u.Joined, u.LastLogin = old, &old },
-		"carol": func(u *authentik.User) { u.Joined, u.Active = old, false },
-		"dave":  func(u *authentik.User) { u.Joined = recent },
+	for name, set := range map[string]func(*keycloak.User){
+		"alice": func(u *keycloak.User) { u.Groups, u.Joined, u.LastLogin = []string{GroupAdmins}, old, &recent },
+		"bob":   func(u *keycloak.User) { u.Joined, u.LastLogin = old, &old },
+		"carol": func(u *keycloak.User) { u.Joined, u.Active = old, false },
+		"dave":  func(u *keycloak.User) { u.Joined = recent },
 	} {
 		u := f.users[name]
 		set(&u)
 		f.users[name] = u
 	}
-	f.users["root"] = authentik.User{Username: "root", Active: true, Superuser: true, Joined: recent}
+	f.users["root"] = keycloak.User{Username: "root", Active: true, Superuser: true, Joined: recent}
 	f.mu.Unlock()
 
 	if code, _ := h.do("GET", "/v0/security", "viewer", nil); code != 403 {
@@ -195,7 +195,7 @@ func TestAccountHelp(t *testing.T) {
 		}{
 			{"alice", "viewer", 403},
 			{"alice", "agent", 403},
-			{"akadmin", "admin", 403},
+			{"admin", "admin", 403},
 			{"cell-agent-ops", "admin", 400},
 			{"bob", "admin", 404},
 		} {
@@ -239,7 +239,7 @@ func TestUpdateUser(t *testing.T) {
 		{"alice", "admin", map[string]any{}, 400},
 		{"alice", "admin", map[string]any{"name": " "}, 400},
 		{"alice", "admin", map[string]any{"role": "admin"}, 400},
-		{"akadmin", "admin", map[string]any{"email": "x@example.org"}, 403},
+		{"admin", "admin", map[string]any{"email": "x@example.org"}, 403},
 		{"cell-agent-ops", "admin", map[string]any{"name": "Ops"}, 400},
 		{"bob", "admin", map[string]any{"name": "Bob"}, 404},
 	} {

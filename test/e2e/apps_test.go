@@ -63,7 +63,7 @@ var referenceApps = []referenceApp{
 				t.Fatal(err)
 			}
 			for _, line := range strings.Split(readBody(t, resp), "\n") {
-				if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(k, "X-Authentik-Username") {
+				if k, v, ok := strings.Cut(line, ":"); ok && strings.EqualFold(k, "X-Auth-Request-Preferred-Username") {
 					return strings.TrimSpace(v)
 				}
 			}
@@ -71,7 +71,7 @@ var referenceApps = []referenceApp{
 		},
 	},
 	{
-		name: "forgejo", timeout: 10 * time.Minute, loginPath: "/user/oauth2/authentik",
+		name: "forgejo", timeout: 10 * time.Minute, loginPath: "/user/oauth2/cell",
 		whoAmI: func(t *testing.T, b *http.Client, base string) string {
 			// The API wants tokens; the settings page shows the signed-in
 			// user's name, or redirects to the login page.

@@ -55,7 +55,7 @@ func TestServeBeforeIdentity(t *testing.T) {
 	defer close(release)
 	mail := httptest.NewServer(http.NotFoundHandler())
 	defer mail.Close()
-	for k, v := range map[string]string{"AUTHENTIK_TOKEN": "t", "AUTHENTIK_URL": identity.URL, "CELL_DOMAIN": "example.test",
+	for k, v := range map[string]string{"CELL_PLATFORM_SECRET": "t", "KEYCLOAK_URL": identity.URL, "CELL_DOMAIN": "example.test",
 		"CELL_DB_URI": "postgres://cell@127.0.0.1:1/cell", "MAIL_ADMIN_PASSWORD": "pw", "MAIL_URL": mail.URL,
 		"CONSOLE_DIR": "", "CELL_JOIN_SERVER": "", "MESH_CLIENT_SECRET": ""} {
 		t.Setenv(k, v)

@@ -107,7 +107,7 @@ func TestMCPGateway(t *testing.T) {
 		}
 		req, _ := http.NewRequest(method, "https://"+tc.cfg.Host("api")+path, nil)
 		req.Header.Set("Authorization", "Bearer "+memberToken)
-		resp, err := tc.akHTTP.Do(req)
+		resp, err := tc.hc.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +182,7 @@ func (tc *testCell) mcp(t *testing.T, token, method string, params any) (int, ma
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := tc.akHTTP.Do(req)
+	resp, err := tc.hc.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func (tc *testCell) mcp(t *testing.T, token, method string, params any) (int, ma
 // names the identity as its authorization server (E-140).
 func (tc *testCell) assistantSignIn(t *testing.T) {
 	t.Helper()
-	resp, err := tc.akHTTP.Post("https://"+tc.cfg.Host("mcp")+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	resp, err := tc.hc.Post("https://"+tc.cfg.Host("mcp")+"/mcp", "application/json", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func (tc *testCell) assistantSignIn(t *testing.T) {
 		t.Errorf("/mcp without a token: HTTP %d, WWW-Authenticate %q", resp.StatusCode, challenge)
 	}
 	get := func(url string) map[string]any {
-		resp, err := tc.akHTTP.Get(url)
+		resp, err := tc.hc.Get(url)
 		if err != nil {
 			t.Fatal(err)
 		}

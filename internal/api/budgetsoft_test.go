@@ -11,8 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/authentik"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -31,7 +31,7 @@ func TestBudgetSoft(t *testing.T) {
 	h.agentTask = ""
 	mem := &store.Memory{}
 	h.server.Transcripts, h.server.Usage = mem, mem
-	h.server.Identity.(*fakeIdentity).users = map[string]authentik.User{
+	h.server.Identity.(*fakeIdentity).users = map[string]keycloak.User{
 		"ann": {Username: "ann", Email: "ann@example.org", Groups: []string{cell.AdminGroup}, Active: true},
 		"bob": {Username: "bob", Email: "bob@example.org", Active: true},
 		"dan": {Username: "dan", Email: "dan@example.org", Groups: []string{cell.AdminGroup}, Active: true}, // refused at first

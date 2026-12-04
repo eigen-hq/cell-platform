@@ -38,7 +38,7 @@ func TestRoles(t *testing.T) {
 		}
 		return false
 	}
-	if !recorded("akadmin", "group/e2e-dept") {
+	if !recorded(admin.username, "group/e2e-dept") {
 		t.Error("the auditor does not read the admin's change of e2e-dept")
 	}
 
