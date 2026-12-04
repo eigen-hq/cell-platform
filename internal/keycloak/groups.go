@@ -297,33 +297,6 @@ func (c *Client) setMember(ctx context.Context, g kgroup, username string, in bo
 	return c.do(ctx, method, "users/"+u.ID+"/groups/"+g.ID, nil, nil)
 }
 
-// SetGroupMembers makes exactly the given users members of the group.
-func (c *Client) SetGroupMembers(ctx context.Context, group string, usernames []string) (Group, error) {
-	g, err := c.memberGroup(ctx, group)
-	if err != nil {
-		return Group{}, err
-	}
-	have, err := c.members(ctx, g.ID)
-	if err != nil {
-		return Group{}, err
-	}
-	// Every new member first, so a name that does not exist fails before
-	// anyone is removed.
-	for _, u := range usernames {
-		if err := c.setMember(ctx, g, u, true); err != nil {
-			return Group{}, err
-		}
-	}
-	for _, u := range have {
-		if !slices.ContainsFunc(usernames, func(n string) bool { return strings.EqualFold(n, u.Username) }) {
-			if err := c.do(ctx, http.MethodDelete, "users/"+u.ID+"/groups/"+g.ID, nil, nil); err != nil {
-				return Group{}, err
-			}
-		}
-	}
-	return c.group(ctx, group)
-}
-
 // ChangeGroupMembers adds and removes single users and returns the group as
 // it is afterwards.
 func (c *Client) ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (Group, error) {
