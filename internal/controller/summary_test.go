@@ -22,7 +22,7 @@ func TestSummary(t *testing.T) {
 	change := func(name, by string, ended time.Duration) *cellv1.ChangeRequest {
 		at := metav1.NewTime(now.Add(-ended))
 		return &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: cellv1.ChangeRequestSpec{App: "wiki", Action: "restart", Task: "t-1", Reason: "It hung.",
+			Spec: cellv1.ChangeRequestSpec{App: "wiki", Action: "restart", Task: "t-1", Reason: "It\n\nhung.",
 				Requester: cellv1.Requester{Kind: "Agent", Name: "ops"}, Approval: cellv1.Approval{Decision: "Approved", By: by}},
 			Status: cellv1.ChangeRequestStatus{Phase: cellv1.RunSucceeded, FinishedAt: &at}}
 	}

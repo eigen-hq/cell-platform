@@ -875,6 +875,7 @@ func TestAgentChangesApplyThemselves(t *testing.T) {
 		{"other env", image("env", map[string]any{"name": "ADMIN_GROUP", "value": "all"}), ""},
 		{"safe env from a secret", image("env", map[string]any{"name": "LOG_LEVEL", "valueFrom": map[string]any{"secretKeyRef": map[string]any{"name": "s", "key": "k"}}}), ""},
 		{"safe env templated", image("env", map[string]any{"name": "LOG_LEVEL", "value": "{{ .Secret }}"}), ""},
+		{"safe env reading another", image("env", map[string]any{"name": "LOG_LEVEL", "value": "$(DB_PASSWORD)"}), ""},
 		{"safe file executable", image("files", map[string]any{"path": "/etc/notes.conf", "content": "x", "executable": true}), ""},
 		{"the list itself", map[string]any{"safeConfig": map[string]any{"env": []string{"ADMIN_GROUP"}}}, ""},
 	} {

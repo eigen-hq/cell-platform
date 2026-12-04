@@ -83,9 +83,15 @@ func (s *Summary) Summarize(ctx context.Context, now time.Time) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Agents made these %d changes in the cell %s without a person, as each can be undone (E-95):\n\n", len(due), cfg.Domain)
 	for _, cr := range due {
+		// The agent wrote the reason: one line, cut short, so it reads as a
+		// note and not as a mail of its own.
+		reason := strings.Join(strings.Fields(cr.Spec.Reason), " ")
+		if r := []rune(reason); len(r) > 200 {
+			reason = string(r[:200]) + "..."
+		}
 		fmt.Fprintf(&b, "- %s: %s of %s by agent %s (task %s), %s. %s\n  https://%s/apps/%s\n",
 			cr.Status.FinishedAt.UTC().Format("2006-01-02 15:04 UTC"), cmp.Or(cr.Spec.Action, actionUpdate), cr.Spec.App,
-			cr.Spec.Requester.Name, cr.Spec.Task, strings.ToLower(string(cr.Status.Phase)), cr.Spec.Reason, cfg.Host("console"), cr.Spec.App)
+			cr.Spec.Requester.Name, cr.Spec.Task, strings.ToLower(string(cr.Status.Phase)), reason, cfg.Host("console"), cr.Spec.App)
 	}
 	b.WriteString("\nAn update undoes itself in one click in the console; an install goes with a remove. Admins narrow what agents do on their own in Agents (Ask first).\n")
 	subject := fmt.Sprintf("What agents changed on their own (%s)", cfg.Domain)
