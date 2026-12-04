@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/yaml"
@@ -131,4 +132,28 @@ func TestRealm(t *testing.T) {
 		}
 	}
 	t.Error("no admin in the realm")
+}
+
+// Headscale signs in at the cell's Keycloak realm: with another issuer its
+// OIDC discovery fails and the mesh does not start (E-56, E-235).
+func TestMeshIssuer(t *testing.T) {
+	for _, doc := range docs(t, "mesh.yaml", "ConfigMap") {
+		var cm corev1.ConfigMap
+		if err := yaml.Unmarshal([]byte(doc), &cm); err != nil {
+			t.Fatal(err)
+		}
+		if cm.Name != "cell-mesh" {
+			continue
+		}
+		var cfg struct{ OIDC struct{ Issuer string } }
+		if err := yaml.Unmarshal([]byte(cm.Data["config.yaml"]), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		// docs() filled ${CELL_DOMAIN} with "x".
+		if want := keycloak.Issuer("https://auth.x"); cfg.OIDC.Issuer != want {
+			t.Errorf("mesh issuer %q, want %q", cfg.OIDC.Issuer, want)
+		}
+		return
+	}
+	t.Fatal("no ConfigMap cell-mesh")
 }
