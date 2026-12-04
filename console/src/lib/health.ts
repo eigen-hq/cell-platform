@@ -23,13 +23,14 @@ export function what(f: Finding): string {
   const [kind, name = ""] = f.id.split("/", 2);
   if (kind === "machine") return `Machine ${machineName(name)}`;
   if (kind === "runtime") return `Containers on ${machineName(name)}`;
+  if (kind === "disk") return `Disk of ${machineName(name)}`;
   if (kind === "workloads") return `Services in ${name}`;
   return names[f.id] ?? f.id;
 }
 
 /** The findings about one machine. */
 export const onMachine = (h: Health | null, name: string) =>
-  h?.findings.filter((f) => f.id === `machine/${name}` || f.id === `runtime/${name}`) ?? [];
+  h?.findings.filter((f) => [`machine/${name}`, `runtime/${name}`, `disk/${name}`].includes(f.id)) ?? [];
 
 /** Since when, if the operator ever checked. */
 export const known = (f: Finding) => !f.since.startsWith("0001-");
