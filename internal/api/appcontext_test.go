@@ -18,14 +18,15 @@ import (
 // An own app writes its documents with its key; its word names author and
 // readers, in the cell's accounts and groups (E-239).
 func TestAppDocuments(t *testing.T) {
-	app := func(name string, context bool) *cellv1.App {
+	app := func(name string, context bool, mode string, groups ...string) *cellv1.App {
 		return &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: name},
-			Spec: cellv1.AppSpec{Needs: cellv1.Needs{Context: context}, Access: cellv1.Access{Groups: []string{"sales"}}}}
+			Spec: cellv1.AppSpec{Needs: cellv1.Needs{Context: context}, Access: cellv1.Access{Groups: groups, Auth: cellv1.Auth{Mode: mode}}}}
 	}
 	key := func(app, k string) *corev1.Secret {
 		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-" + app, Name: cell.AppContextSecret}, Data: map[string][]byte{cell.AppContextKey: []byte(k)}}
 	}
-	h := newHarness(t, app("wiki", true), key("wiki", "wiki-key"), app("plain", false), key("plain", "plain-key"))
+	h := newHarness(t, app("wiki", true, "oidc", "sales"), key("wiki", "wiki-key"), app("plain", false, "oidc"), key("plain", "plain-key"),
+		app("local", true, "none"), key("local", "local-key"))
 	ix := &store.Memory{}
 	h.server.ContextIndex = ix
 	id := h.server.Identity.(*fakeIdentity)
@@ -69,6 +70,17 @@ func TestAppDocuments(t *testing.T) {
 	}
 	if e := got["3"]; e.OwnerID != "uid-admin-user" || !slices.Equal(e.Readers, []string{"group:sales", "user:uid-viewer-user"}) {
 		t.Errorf("a person and a group: %+v", e)
+	}
+	// An app with accounts of its own names no one of the cell.
+	if code, body := put("local", "local-key", map[string]any{"documents": []any{doc("1", "document", "Notes", "admin-user", "*", "user:viewer-user", "group:sales")}}); code != 200 {
+		t.Fatalf("local write: %d %v", code, body)
+	}
+	if es, _ := ix.ContextEntries(context.Background(), store.ContextQuery{Apps: []string{"local"}, Principals: []string{"*"}, User: "app:local", Limit: 10}); len(es) != 1 ||
+		es[0].OwnerID != "app:local" || !slices.Equal(es[0].Readers, []string{"*"}) {
+		t.Errorf("an app's own names: %+v", es)
+	}
+	if code, body := put("local", "local-key", map[string]any{"deleted": []string{"1"}}); code != 200 || field(body, "deleted") != float64(1) {
+		t.Errorf("local delete: %d %v", code, body)
 	}
 	// Its author reads it and changes nothing of it.
 	code, body = h.do("GET", "/v0/context", "viewer", nil)

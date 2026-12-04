@@ -10,6 +10,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
@@ -26,8 +27,9 @@ type appDocument struct {
 	Title string `json:"title"`
 	Body  string `json:"body"`
 	URL   string `json:"url"`
-	// Author is the username of the person who wrote it; empty or unknown
-	// makes it the app's own.
+	// Author is the username of the person who wrote it; empty or unknown,
+	// or an app that does not sign in with the cell's accounts, makes it the
+	// app's own.
 	Author string `json:"author"`
 	// Readers are *, group:<name> and user:<username>, as in the app;
 	// none, or only unknown ones, keep it to its author.
@@ -101,18 +103,29 @@ func (s *Server) writingApp(ctx context.Context, name, auth string) (*cellv1.App
 	if !ok || key == "" || !appName.MatchString(name) {
 		return nil, denied
 	}
-	app, err := s.app(ctx, name)
-	if err != nil || !app.Spec.Needs.Context || app.DeletionTimestamp != nil {
+	// What is not there is denied; a cluster that does not answer is an
+	// error of the API, logged, not a wrong key.
+	var app cellv1.App
+	if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &app); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, denied
+		}
+		return nil, err
+	}
+	if !app.Spec.Needs.Context || app.DeletionTimestamp != nil {
 		return nil, denied
 	}
 	var sec corev1.Secret
 	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: "app-" + name, Name: cell.AppContextSecret}, &sec); err != nil {
-		return nil, denied
+		if apierrors.IsNotFound(err) {
+			return nil, denied
+		}
+		return nil, err
 	}
 	if want := sec.Data[cell.AppContextKey]; len(want) == 0 || subtle.ConstantTimeCompare(want, []byte(key)) != 1 {
 		return nil, denied
 	}
-	return app, nil
+	return &app, nil
 }
 
 // appEntries checks the documents as entries and turns the app's names
@@ -140,6 +153,10 @@ func (s *Server) appEntries(ctx context.Context, app *cellv1.App, docs []appDocu
 	for _, g := range all {
 		groups[g.Name] = true
 	}
+	// Only an app that signs people in with the cell's accounts names them as
+	// the cell does; another app's names are its own, and one of them may be
+	// an admin's: its entries are its own and read by everyone or nobody.
+	cellNames := app.Spec.Access.Auth.Mode == "oidc" || app.Spec.Access.Auth.Mode == "proxy"
 	es := make([]store.ContextEntry, 0, len(docs))
 	for i, d := range docs {
 		bad := func(format string, args ...any) error {
@@ -155,7 +172,7 @@ func (s *Server) appEntries(ctx context.Context, app *cellv1.App, docs []appDocu
 			return nil, bad("refs: at most %d ids of 1 to %d bytes", maxAppRefs, maxAppID)
 		}
 		owner, ownerID := appOwner(app.Name), appOwner(app.Name)
-		if ids[d.Author] != "" {
+		if cellNames && ids[d.Author] != "" {
 			owner, ownerID = d.Author, ids[d.Author]
 		}
 		e, err := entry(contextRequest{Title: d.Title, Body: d.Body, Ref: d.URL, App: app.Name, Readers: d.Readers}, &Caller{Username: owner, ID: ownerID})
@@ -171,9 +188,9 @@ func (s *Server) appEntries(ctx context.Context, app *cellv1.App, docs []appDocu
 				}
 			case rd == store.ReadersAll:
 				readers = append(readers, rd)
-			case isUser && ids[name] != "":
+			case isUser && cellNames && ids[name] != "":
 				readers = append(readers, person+ids[name])
-			case strings.HasPrefix(rd, "group:") && groups[strings.TrimPrefix(rd, "group:")]:
+			case strings.HasPrefix(rd, "group:") && cellNames && groups[strings.TrimPrefix(rd, "group:")]:
 				readers = append(readers, rd)
 			}
 		}
