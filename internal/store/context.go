@@ -40,6 +40,13 @@ type ContextEntry struct {
 	ReviewBy string `json:"reviewBy,omitempty"`
 	// Snippet is where the body matched a search, as plain text.
 	Snippet string `json:"snippet,omitempty"`
+	// ExternalID is the id the app App gave an entry it wrote itself, empty
+	// for a person's entry (E-239). Only that app changes it.
+	ExternalID string `json:"externalId,omitempty"`
+	// Kind is what an app's entry is: document, ticket or person.
+	Kind string `json:"kind,omitempty"`
+	// Refs are the ids of the app's other entries an app's entry names.
+	Refs []string `json:"refs,omitempty"`
 }
 
 // ReadersAll stands for every person of the cell.
@@ -71,11 +78,11 @@ var ErrNoEntry = errors.New("no such entry")
 // ErrStaleEntry is a change to an entry that changed since it was read.
 var ErrStaleEntry = errors.New("the entry changed since it was read")
 
-const entryCols = "id, title, body, ref, app, owner, owner_id, readers, created_at, updated_at, coalesce(to_char(review_by, 'YYYY-MM-DD'), '')"
+const entryCols = "id, title, body, ref, app, owner, owner_id, readers, created_at, updated_at, coalesce(to_char(review_by, 'YYYY-MM-DD'), ''), external_id, kind, refs"
 
 func scanEntry(row pgx.CollectableRow) (ContextEntry, error) {
 	var e ContextEntry
-	err := row.Scan(&e.ID, &e.Title, &e.Body, &e.Ref, &e.App, &e.Owner, &e.OwnerID, &e.Readers, &e.CreatedAt, &e.UpdatedAt, &e.ReviewBy, &e.Snippet)
+	err := row.Scan(&e.ID, &e.Title, &e.Body, &e.Ref, &e.App, &e.Owner, &e.OwnerID, &e.Readers, &e.CreatedAt, &e.UpdatedAt, &e.ReviewBy, &e.ExternalID, &e.Kind, &e.Refs, &e.Snippet)
 	return e, err
 }
 
@@ -119,6 +126,42 @@ func (d *DB) AddContextEntry(ctx context.Context, e ContextEntry) (ContextEntry,
 	return pgx.CollectExactlyOneRow(rows, scanEntry)
 }
 
+// PutAppEntries writes what the app app sends (E-239): es by their
+// ExternalID, new or replacing the app's entry of that id, and deletes the
+// app's entries of the ids in gone; all or nothing.
+func (d *DB) PutAppEntries(ctx context.Context, app string, es []ContextEntry, gone []string) (int64, error) {
+	if err := d.migrate(ctx); err != nil {
+		return 0, err
+	}
+	var n int64
+	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		for _, e := range es {
+			if _, err := tx.Exec(ctx, `insert into context_entries (title, body, ref, app, owner, owner_id, readers, external_id, kind, refs)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::text[], '{}'))
+				on conflict (app, external_id) where external_id <> '' do update set title = excluded.title, body = excluded.body, ref = excluded.ref,
+				owner = excluded.owner, owner_id = excluded.owner_id, readers = excluded.readers, kind = excluded.kind, refs = excluded.refs,
+				updated_at = greatest(now(), context_entries.updated_at + interval '1 microsecond')`,
+				e.Title, e.Body, e.Ref, app, e.Owner, e.OwnerID, e.Readers, e.ExternalID, e.Kind, e.Refs); err != nil {
+				return err
+			}
+		}
+		tag, err := tx.Exec(ctx, "delete from context_entries where app = $1 and external_id <> '' and external_id = any($2)", app, gone)
+		n = tag.RowsAffected()
+		return err
+	})
+	return n, err
+}
+
+// DropAppEntries deletes what apps wrote that are not among keep: an app
+// that is gone or writes no more takes its entries along.
+func (d *DB) DropAppEntries(ctx context.Context, keep []string) (int64, error) {
+	if err := d.migrate(ctx); err != nil {
+		return 0, err
+	}
+	tag, err := d.pool.Exec(ctx, "delete from context_entries where external_id <> '' and not app = any(coalesce($1::text[], '{}'))", keep)
+	return tag.RowsAffected(), err
+}
+
 // UpdateContextEntry replaces what entry e.ID says and who reads it, if
 // the account e.OwnerID owns it and it was last changed at e.UpdatedAt.
 func (d *DB) UpdateContextEntry(ctx context.Context, e ContextEntry) (ContextEntry, error) {
@@ -129,7 +172,7 @@ func (d *DB) UpdateContextEntry(ctx context.Context, e ContextEntry) (ContextEnt
 		-- The version moves on, also when the clock repeats or goes back.
 		updated_at = greatest(now(), updated_at + interval '1 microsecond')
 		-- pgx sends microseconds: a finer version ($10 false) is none the database gave.
-		where id = $1 and owner_id = $2 and updated_at = $9 and $10 returning `+entryCols+", ''",
+		where id = $1 and owner_id = $2 and external_id = '' and updated_at = $9 and $10 returning `+entryCols+", ''",
 		e.ID, e.OwnerID, e.Title, e.Body, e.Ref, e.App, e.Readers, e.Owner, e.UpdatedAt, e.UpdatedAt.Nanosecond()%1000 == 0, e.ReviewBy)
 	if err != nil {
 		return ContextEntry{}, err
@@ -139,7 +182,7 @@ func (d *DB) UpdateContextEntry(ctx context.Context, e ContextEntry) (ContextEnt
 		return out, err
 	}
 	var owned bool
-	if err := d.pool.QueryRow(ctx, "select exists (select 1 from context_entries where id = $1 and owner_id = $2)", e.ID, e.OwnerID).Scan(&owned); err != nil {
+	if err := d.pool.QueryRow(ctx, "select exists (select 1 from context_entries where id = $1 and owner_id = $2 and external_id = '')", e.ID, e.OwnerID).Scan(&owned); err != nil {
 		return ContextEntry{}, err
 	}
 	if owned {
@@ -153,7 +196,7 @@ func (d *DB) DeleteContextEntry(ctx context.Context, id int64, owner string) err
 	if err := d.migrate(ctx); err != nil {
 		return err
 	}
-	tag, err := d.pool.Exec(ctx, "delete from context_entries where id = $1 and owner_id = $2", id, owner)
+	tag, err := d.pool.Exec(ctx, "delete from context_entries where id = $1 and owner_id = $2 and external_id = ''", id, owner)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = fmt.Errorf("%w: %d of %s", ErrNoEntry, id, owner)
 	}
@@ -207,7 +250,7 @@ func (m *Memory) AddContextEntry(_ context.Context, e ContextEntry) (ContextEntr
 }
 
 func (m *Memory) entry(id int64, owner string) (int, error) {
-	i := slices.IndexFunc(m.entries, func(e ContextEntry) bool { return e.ID == id && e.OwnerID == owner })
+	i := slices.IndexFunc(m.entries, func(e ContextEntry) bool { return e.ID == id && e.OwnerID == owner && e.ExternalID == "" })
 	if i < 0 {
 		return 0, fmt.Errorf("%w: %d of %s", ErrNoEntry, id, owner)
 	}
@@ -248,4 +291,34 @@ func (m *Memory) DeleteContextEntry(_ context.Context, id int64, owner string) e
 	}
 	m.entries = slices.Delete(m.entries, i, i+1)
 	return nil
+}
+
+func (m *Memory) PutAppEntries(_ context.Context, app string, es []ContextEntry, gone []string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range es {
+		e.App, e.Snippet, e.Readers, e.Refs = app, "", slices.Clone(e.Readers), slices.Clone(e.Refs)
+		i := slices.IndexFunc(m.entries, func(o ContextEntry) bool { return o.App == app && o.ExternalID == e.ExternalID })
+		if i < 0 {
+			m.ids++
+			e.ID, e.CreatedAt, e.UpdatedAt = m.ids, time.Now().UTC(), time.Now().UTC()
+			m.entries = append(m.entries, e)
+			continue
+		}
+		e.ID, e.CreatedAt, e.UpdatedAt = m.entries[i].ID, m.entries[i].CreatedAt, later(m.entries[i].UpdatedAt)
+		m.entries[i] = e
+	}
+	n := len(m.entries)
+	m.entries = slices.DeleteFunc(m.entries, func(e ContextEntry) bool {
+		return e.App == app && e.ExternalID != "" && slices.Contains(gone, e.ExternalID)
+	})
+	return int64(n - len(m.entries)), nil
+}
+
+func (m *Memory) DropAppEntries(_ context.Context, keep []string) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := len(m.entries)
+	m.entries = slices.DeleteFunc(m.entries, func(e ContextEntry) bool { return e.ExternalID != "" && !slices.Contains(keep, e.App) })
+	return int64(n - len(m.entries)), nil
 }

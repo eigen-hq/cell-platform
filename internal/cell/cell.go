@@ -48,7 +48,17 @@ const (
 	TTSAddr = "cell-tts.cell-system.svc.cluster.local:10200"
 	// UserHeader names the person to an app behind the login proxy.
 	UserHeader = "X-Auth-Request-Preferred-Username"
+	// APIURL is the platform API inside the cell.
+	APIURL = "http://cell-api.cell-system.svc.cluster.local"
+	// AppContextSecret holds, in key AppContextKey, the key an app that
+	// needs.context writes to the context index with (E-239), in the
+	// app's namespace.
+	AppContextSecret = "cell-context"
+	AppContextKey    = "key"
 )
+
+// AppDocumentsURL is where the app name writes its documents (E-239).
+func AppDocumentsURL(name string) string { return APIURL + "/v0/apps/" + name + "/documents" }
 
 // AgentAccount is the account in the identity of the Agent name with UID
 // uid (E-97). A later Agent of the name is another account, so nothing the

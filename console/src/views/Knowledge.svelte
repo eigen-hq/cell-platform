@@ -60,6 +60,9 @@
   const byApp = $derived(new Map((apps ?? []).map((a) => [a.name, a])));
   const title = (app: string) => byApp.get(app)?.title ?? app;
   const mine = (e: Entry) => e.mine;
+  // An app's entries (E-239) change only in the app; its author or the app.
+  const who = (e: Entry) => (mine(e) ? "You" : e.owner.startsWith("app:") ? title(e.owner.slice(4)) : e.owner);
+  const from = (e: Entry) => `${(e.kind ?? "document").replace(/^./, (c) => c.toUpperCase())} from ${title(e.app ?? "")}`;
   const reader = (r: string, names?: Record<string, string>) => (r === "*" ? "Everyone" : (names?.[r] ?? r.replace(/^(group|user):/, "")));
 
   // One request at a time; the list is read again after it.
@@ -174,6 +177,7 @@
 {/snippet}
 
 {#snippet readers(e: Entry)}
+  {#if e.externalId}<Tag>{from(e)}</Tag>{/if}
   {#if !e.readers.length}<Tag>Only you</Tag>{/if}
   {#each e.readers as r (r)}<Tag>{reader(r, e.names)}</Tag>{/each}
 {/snippet}
@@ -210,7 +214,7 @@
               <small>{e.snippet || (e.app ? `About ${title(e.app)}` : "About the whole cell")}{#if e.ref}<Icon name="external" size={12} />{/if}</small>
             </span>
             <span class="tags">{@render readers(e)}</span>
-            <small class="by">{#if due(e)}<span class="due">Review due</span>{:else}{mine(e) ? "You" : e.owner}, {ago(e.updatedAt)}{/if}</small>
+            <small class="by">{#if due(e)}<span class="due">Review due</span>{:else}{who(e)}, {ago(e.updatedAt)}{/if}</small>
           </button>
         </li>
       {/each}
@@ -224,7 +228,7 @@
 
 {#if shown}
   {@const e = shown.entry}
-  <Drawer title={e?.title ?? "Reading the entry"} subtitle={e ? `${mine(e) ? "You" : e.owner} shared it ${ago(e.createdAt)}${e.updatedAt !== e.createdAt ? `, changed ${ago(e.updatedAt)}` : ""}${e.reviewBy ? `; review ${due(e) ? "due since" : "by"} ${e.reviewBy}` : ""}` : ""} onclose={() => !busy && (shown = null)}>
+  <Drawer title={e?.title ?? "Reading the entry"} subtitle={e ? `${who(e)} shared it ${ago(e.createdAt)}${e.updatedAt !== e.createdAt ? `, changed ${ago(e.updatedAt)}` : ""}${e.reviewBy ? `; review ${due(e) ? "due since" : "by"} ${e.reviewBy}` : ""}` : ""} onclose={() => !busy && (shown = null)}>
     {#if shown.failed}<p class="fail" role="alert">{shown.failed}</p>{/if}
     {#if e}
       <div class="read">

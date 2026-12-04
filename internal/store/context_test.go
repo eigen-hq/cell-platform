@@ -17,9 +17,16 @@ type contextIndex interface {
 	DeleteContextEntry(ctx context.Context, id int64, owner string) error
 }
 
+type appIndex interface {
+	contextIndex
+	PutAppEntries(ctx context.Context, app string, es []ContextEntry, gone []string) (int64, error)
+	DropAppEntries(ctx context.Context, keep []string) (int64, error)
+}
+
 func TestMemoryContext(t *testing.T) {
 	m := &Memory{}
 	testContext(t, m)
+	testAppEntries(t, &Memory{})
 	testClockBack(t, m, func(id int64) {
 		m.entries[slices.IndexFunc(m.entries, func(e ContextEntry) bool { return e.ID == id })].UpdatedAt = time.Now().Add(time.Hour)
 	})
@@ -52,6 +59,10 @@ func TestDBContext(t *testing.T) {
 	if got, err := db.ContextEntries(ctx, ContextQuery{Text: "!!", User: "a1", Limit: 10}); err != nil || len(got) != 0 {
 		t.Fatalf("punctuation: %+v, %v", got, err)
 	}
+	if _, err := db.pool.Exec(ctx, "delete from context_entries"); err != nil {
+		t.Fatal(err)
+	}
+	testAppEntries(t, db)
 	testClockBack(t, db, func(id int64) {
 		if _, err := db.pool.Exec(ctx, "update context_entries set updated_at = now() + interval '1 hour' where id = $1", id); err != nil {
 			t.Fatal(err)
@@ -191,4 +202,57 @@ func testContext(t *testing.T, s contextIndex) {
 	}
 	// Put back for the ranking check of the database.
 	add(ContextEntry{Title: "VPN setup", Body: "Install the client.", Owner: "alice", OwnerID: "a1", Readers: []string{}})
+}
+
+// An app writes its entries by its own ids, replaces and deletes them;
+// no person changes them, and they go with the app (E-239).
+func testAppEntries(t *testing.T, s appIndex) {
+	ctx := context.Background()
+	doc := func(id, title string) ContextEntry {
+		return ContextEntry{ExternalID: id, Kind: "document", Title: title, Body: "text of " + title, Owner: "alice", OwnerID: "a1", Readers: []string{ReadersAll}}
+	}
+	all := ContextQuery{Principals: []string{ReadersAll}, Limit: 10}
+	if _, err := s.PutAppEntries(ctx, "wiki", []ContextEntry{doc("1", "Onboarding"), doc("2", "Payroll")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutAppEntries(ctx, "tickets", []ContextEntry{{ExternalID: "1", Kind: "ticket", Title: "VPN down", Body: "x", Owner: "app:tickets", OwnerID: "app:tickets", Readers: []string{}, Refs: []string{"7"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	was, err := s.ContextEntries(ctx, ContextQuery{Text: "onboarding", Principals: []string{ReadersAll}, Limit: 10})
+	if err != nil || len(was) != 1 || was[0].App != "wiki" || was[0].ExternalID != "1" || was[0].Kind != "document" {
+		t.Fatalf("written: %+v %v", was, err)
+	}
+	// The same id again replaces the entry; ids are per app.
+	n, err := s.PutAppEntries(ctx, "wiki", []ContextEntry{doc("1", "Onboarding guide")}, []string{"2", "9"})
+	if err != nil || n != 1 {
+		t.Fatalf("replace and delete: %d %v", n, err)
+	}
+	got, err := s.ContextEntries(ctx, all)
+	if err != nil || len(got) != 1 || got[0].ID != was[0].ID || got[0].Title != "Onboarding guide" || !got[0].UpdatedAt.After(was[0].UpdatedAt) {
+		t.Fatalf("after: %+v %v", got, err)
+	}
+	if got, err := s.ContextEntries(ctx, ContextQuery{User: "app:tickets", Limit: 10}); err != nil || len(got) != 1 || !slices.Equal(got[0].Refs, []string{"7"}) {
+		t.Fatalf("ticket: %+v %v", got, err)
+	}
+	// Its author changes nothing of it.
+	e := got[0]
+	if _, err := s.UpdateContextEntry(ctx, ContextEntry{ID: was[0].ID, OwnerID: "a1", Title: "Mine now", Body: "x", Readers: []string{}, UpdatedAt: e.UpdatedAt}); !errors.Is(err, ErrNoEntry) {
+		t.Errorf("a person changed an app's entry: %v", err)
+	}
+	if err := s.DeleteContextEntry(ctx, was[0].ID, "a1"); !errors.Is(err, ErrNoEntry) {
+		t.Errorf("a person deleted an app's entry: %v", err)
+	}
+	person, err := s.AddContextEntry(ctx, ContextEntry{Title: "Mine", Body: "x", Owner: "alice", OwnerID: "a1", Readers: []string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DropAppEntries(ctx, []string{"tickets"}); err != nil || n != 1 {
+		t.Fatalf("drop: %d %v", n, err)
+	}
+	if n, err := s.DropAppEntries(ctx, nil); err != nil || n != 1 {
+		t.Fatalf("drop all: %d %v", n, err)
+	}
+	if got, err := s.ContextEntries(ctx, ContextQuery{User: "a1", Principals: []string{ReadersAll}, Limit: 10}); err != nil || len(got) != 1 || got[0].ID != person.ID {
+		t.Fatalf("left: %+v %v", got, err)
+	}
 }

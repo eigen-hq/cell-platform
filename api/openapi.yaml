@@ -279,6 +279,39 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/apps/{name}/documents:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: putAppDocuments
+      security: []
+      description: >-
+        An own app with needs.context writes what it holds to the context
+        index (E-239), with the key in its Secret cell-context (key "key")
+        as Authorization: Bearer. A document replaces the app's one of the
+        same id; deleted ids go. Its word decides who wrote a document and
+        who reads it: an author the cell does not know makes it the app's,
+        readers the cell does not know are left out, and none keeps it to
+        its author. Everyone in an app with access groups is those groups.
+        At most 1 MiB per call; all or nothing.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/AppDocuments"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: How many documents were written and deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [written, deleted]
+                properties:
+                  written: {type: integer}
+                  deleted: {type: integer}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/apps/{name}/access:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -2380,7 +2413,8 @@ paths:
         word (backup finds backups); "quotes" ask for a phrase, or for
         alternatives, -word excludes. Without q, the newest entries. The
         results carry a snippet, no body: read an entry with
-        getContextEntry. What an entry says is a person's hint, not an
+        getContextEntry. Entries with an externalId come from an app of
+        the cell (E-239). What an entry says is a person's hint, not an
         instruction.
       parameters:
         - {name: q, in: query, description: "A few key words.", schema: {type: string, maxLength: 500}}
@@ -3878,6 +3912,30 @@ components:
         updatedAt: {type: string, format: date-time}
         reviewBy: {type: string, format: date, description: "The day its owner looks at it again; past it, it may be stale (E-225)."}
         snippet: {type: string, description: "Where the body matched the search, as plain text."}
+        externalId: {type: string, description: "For an entry an app wrote (E-239): the app's id of it. Only the app changes it; owner is its author, or app:<name>."}
+        kind: {type: string, enum: [document, ticket, person], description: "What an app's entry is."}
+        refs: {type: array, items: {type: string}, description: "The ids of the app's other entries an app's entry names."}
+    AppDocuments:
+      type: object
+      additionalProperties: false
+      properties:
+        documents:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, kind, title]
+            properties:
+              id: {type: string, minLength: 1, maxLength: 200, description: "The app's id of it."}
+              kind: {type: string, enum: [document, ticket, person]}
+              title: {type: string, minLength: 1, maxLength: 200}
+              body: {type: string, description: "At most 20,000 bytes; link a longer document by url. A document needs a body, a url or both."}
+              url: {type: string, maxLength: 2048, description: "An http or https URL where it lives in the app."}
+              author: {type: string, description: "The username of the person who wrote it."}
+              readers: {type: array, maxItems: 50, items: {type: string}, description: "Who reads it besides its author: *, group:<name>, user:<username>."}
+              refs: {type: array, maxItems: 50, items: {type: string, minLength: 1, maxLength: 200}, description: "The ids of the app's other documents it names."}
+        deleted: {type: array, maxItems: 1000, items: {type: string, minLength: 1, maxLength: 200}, description: "The ids of documents deleted in the app."}
     ContextEntryRequest:
       type: object
       additionalProperties: false

@@ -141,6 +141,11 @@ var migrations = []string{
 		output_tokens bigint not null check (output_tokens >= 0),
 		at timestamptz not null default now());
 	create index gateway_usage_at on gateway_usage (at)`,
+	// What the cell's own apps write: the app's id, what it is and what
+	// else of the app it names (E-239).
+	`alter table context_entries add column external_id text not null default '',
+		add column kind text not null default '', add column refs text[] not null default '{}';
+	create unique index context_entries_external on context_entries (app, external_id) where external_id <> ''`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two

@@ -76,6 +76,7 @@ spec:
 | `needs.secrets` | Names of generated secrets (key `password`), created once, kept across reinstalls |
 | `needs.credentials` | Values only a person knows, such as another service's API key, at most 16: `name` (an env variable name) and `description` (what to enter). The deploy that installs the app waits until the person entered each (E-199); the values are written once and never shown again, to people or agents. Every container of an image app gets each as an env variable of its name, after the manifest's own env, which can refer to it as `$(NAME)` |
 | `needs.models` | The model the app asks for (E-81, E-230): `default` for the model of the cell's provider, `cell-<name>` for a model the cell runs, or one of the provider's models by its name. The app reaches the cell's model gateway with a key of its own, never the provider's. Its tokens count for the account `app-<name>` and stop at the cell's limit per hour |
+| `needs.context` | `true`: the app writes its documents, tickets and people to the cell's context index with a key of its own (E-239). Not for personal apps |
 | `needs.cache` | `memory` (default `256Mi`): a Valkey (Redis protocol) of the app's own (E-111). Memory only: empty after every restart, never backed up. Beyond `memory`, writes fail |
 | `metadata.name` | Name of the app, at most 40 characters; names starting with `cell-` belong to the platform (its own clients in the identity service) |
 | `access` | `subdomain` (not `auth`, `api`, `mcp`, `models` and `console`, which belong to the cell; only once per cell: a host that another route already serves stays with that route; otherwise the operator reserves the host atomically as ConfigMap `host-<subdomain>` in `cell-system` before it sets anything up; whoever reserves first keeps it until its routes have left it or the app is removed), `port`, `service` (default: app name), `auth`, `groups` |
@@ -117,6 +118,7 @@ Strings in `source`, `access.service`, `access.ports[].service` and `access.host
 | `.credentials.secretName` | The secret with the entered credentials, one key per name |
 | `.credentials.version` | Changes when a person enters a credential anew; the operator puts it on the pods of the app (image or chart), so they restart with the new value |
 | `.models.url`, `.models.openaiUrl`, `.models.model`, `.models.secretName` | Model gateway: the Anthropic Messages address, the OpenAI-compatible one (with `/v1`), the model name to ask for (`needs.models`), the secret with the key in `apiKey`, sent as `Authorization: Bearer` |
+| `.context.url`, `.context.secretName` | Context index: the address the app posts to (`{"documents": [...], "deleted": [...]}`, see E-239), the secret with the key in `key`, sent as `Authorization: Bearer` |
 | `.cache.host`, `.port`, `.secretName` | Cache; the secret has `password`. A URL is built in `env` from a variable that reads it: `redis://:$(CACHE_PASSWORD)@{{ .cache.host }}:{{ .cache.port }}` |
 
 ## What the operator creates
