@@ -212,6 +212,7 @@ type Server struct {
 	TTS string
 
 	grown  grown
+	turns  turns
 	rights rights
 	// mailMu keeps a new mail password and a person's lock, removal or
 	// second-factor reset apart, so none is made after its revocation, and
@@ -343,6 +344,8 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/tasks/{name}/items", RoleAgent, s.listItems},
 		{"GET", "/v0/tasks/{name}/attachments/{id}", RoleAgent, s.getAttachment},
 		{"POST", "/v0/tasks/{name}/items", RoleAgent, s.appendItems},
+		{"GET", "/v0/tasks/{name}/stream", RoleAgent, s.taskStream},
+		{"POST", "/v0/tasks/{name}/progress", RoleAgent, s.postProgress},
 		{"GET", "/v0/notes", RoleAdmin, s.listNotes},
 		{"POST", "/v0/notes", RoleAgent, s.createNote},
 		{"PUT", "/v0/notes/{id}", RoleAgent, s.updateNote},

@@ -1338,9 +1338,15 @@ func TestEventStream(t *testing.T) {
 // stream ends. Every event must match openapi.yaml.
 func (h *harness) stream(token string) <-chan map[string]any {
 	h.t.Helper()
+	return h.streamOf(token, "/v0/events", "Event")
+}
+
+// streamOf follows the stream at path as token, each event a schema.
+func (h *harness) streamOf(token, path, schemaName string) <-chan map[string]any {
+	h.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	h.t.Cleanup(cancel)
-	req, _ := http.NewRequestWithContext(ctx, "GET", h.srv.URL+"/v0/events", nil)
+	req, _ := http.NewRequestWithContext(ctx, "GET", h.srv.URL+path, nil)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := h.srv.Client().Do(req)
 	if err != nil {
@@ -1350,7 +1356,7 @@ func (h *harness) stream(token string) <-chan map[string]any {
 		h.t.Fatalf("stream as %s: %d", token, resp.StatusCode)
 	}
 	doc, _ := openapi3.NewLoader().LoadFromData(h.server.OpenAPI)
-	schema := doc.Components.Schemas["Event"].Value
+	schema := doc.Components.Schemas[schemaName].Value
 	out := make(chan map[string]any, 100)
 	go func() {
 		defer close(out)

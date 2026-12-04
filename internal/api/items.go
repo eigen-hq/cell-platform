@@ -240,6 +240,7 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 		}
 	}
 	s.grown.send(t.Name)
+	s.turns.grew(key)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

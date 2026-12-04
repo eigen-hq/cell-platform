@@ -1407,6 +1407,44 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/tasks/{name}/stream:
+    parameters: [{$ref: "#/components/parameters/task"}]
+    get:
+      operationId: streamTask
+      description: |
+        Server-sent events (E-246): what the task's agent does as it
+        happens, one JSON `RunEvent` per event, in the vocabulary of AG-UI.
+        RUN_STARTED, RUN_FINISHED (with an interrupt when it waits for
+        input) and RUN_ERROR follow the task's phase; STEP_STARTED and
+        STEP_FINISHED frame each call of the agent; TEXT_MESSAGE_* and
+        REASONING_MESSAGE_* carry what the model says and thinks in its
+        turn as it comes. A reader that connects mid-turn gets the turn so
+        far first. A turn ends when the transcript grows: what went in is
+        read there (listTaskItems). Nothing of the stream is kept. For
+        whoever may read the transcript. The stream ends when the task goes
+        or the reader falls behind: reconnect.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Event stream., content: {text/event-stream: {schema: {type: string}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+  /v0/tasks/{name}/progress:
+    parameters: [{$ref: "#/components/parameters/task"}]
+    post:
+      operationId: postTaskProgress
+      description: "The agent that works on the task sends what the model said and thought in its turn since its last post (E-246), for the task's stream. It is no step and nothing of it is kept: the turn goes into the transcript once it ends."
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/TaskProgress"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Passed on.}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/tasks/{name}/attachments/{id}:
     parameters:
       - {$ref: "#/components/parameters/task"}
@@ -3446,6 +3484,46 @@ components:
       properties:
         text: {type: string, minLength: 1, maxLength: 500, description: "One fact, with its evidence (a step, a log line, who said it). Plain text."}
         app: {type: string, description: "For people: the app the note is about, empty for the whole cell. An agent's note is about what its task is about; leave it out."}
+    TaskProgress:
+      type: object
+      additionalProperties: false
+      required: [message]
+      properties:
+        message: {type: string, minLength: 1, maxLength: 64, description: "Names the turn: a new name ends the one before, as when the model starts a turn again."}
+        text: {type: string, description: What the model said since the last post.}
+        reasoning: {type: string, description: What the model thought since the last post.}
+    RunEvent:
+      type: object
+      additionalProperties: false
+      required: [type]
+      description: "An event of a task's stream, as AG-UI defines it."
+      properties:
+        type:
+          type: string
+          enum: [RUN_STARTED, RUN_FINISHED, RUN_ERROR, STEP_STARTED, STEP_FINISHED, TEXT_MESSAGE_START, TEXT_MESSAGE_CONTENT, TEXT_MESSAGE_END, REASONING_MESSAGE_START, REASONING_MESSAGE_CONTENT, REASONING_MESSAGE_END]
+        threadId: {type: string, description: The task's name.}
+        runId: {type: string, description: "The run, <task>-<number>, as A2A names it."}
+        messageId: {type: string}
+        role: {type: string, enum: [assistant, reasoning]}
+        delta: {type: string}
+        stepName: {type: string, description: "The agent's call, as the task's steps show it."}
+        message: {type: string, description: "RUN_ERROR: the run's result."}
+        outcome:
+          type: object
+          additionalProperties: false
+          required: [type, interrupts]
+          properties:
+            type: {type: string, enum: [interrupt]}
+            interrupts:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, reason]
+                properties:
+                  id: {type: string}
+                  reason: {type: string, enum: [input]}
+                  message: {type: string, description: "What the agent asks."}
     AppendTaskItems:
       type: object
       additionalProperties: false
