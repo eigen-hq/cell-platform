@@ -83,7 +83,8 @@ func (a *apiClient) bearer(t *testing.T) string {
 	t.Helper()
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.token != "" && time.Since(a.at) < 45*time.Minute {
+	// The identity's access tokens last 5 minutes (deploy/base/identity.yaml).
+	if a.token != "" && time.Since(a.at) < 4*time.Minute {
 		return a.token
 	}
 	a.token, a.at = a.login(t), time.Now()
