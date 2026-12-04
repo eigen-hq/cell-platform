@@ -1,12 +1,15 @@
 package agent
 
 import (
+	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strconv"
@@ -141,17 +144,49 @@ func content(msg message, sent map[string]bool) any {
 	return parts
 }
 
+// delta is what a model call streamed since the last one: text and
+// reasoning as they come. Start says an answer starts: what came before,
+// of an attempt that failed, is void.
+type delta struct {
+	Text, Reasoning string
+	Start           bool
+}
+
+// completion is the gateway's answer, streamed or not.
+type completion struct {
+	Model   string   `json:"model"`
+	Choices []choice `json:"choices"`
+	Usage   *struct {
+		Input  int64 `json:"prompt_tokens"`
+		Output int64 `json:"completion_tokens"`
+		Total  int64 `json:"total_tokens"`
+		// CacheWrite is in Input too: Anthropic's cache writes.
+		CacheWrite int64 `json:"cache_creation_input_tokens"`
+	} `json:"usage"`
+}
+
+type choice struct {
+	Message      wireMessage `json:"message"`
+	FinishReason string      `json:"finish_reason"`
+}
+
 // complete asks the model for its next turn at an effort (low, medium,
 // high). stop is why the model ended it: "stop", "tool_calls", "length" or
-// "content_filter"; used is what the call used.
-func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effort string) (reply message, stop string, used usage, err error) {
+// "content_filter"; used is what the call used. The answer streams: on, if
+// set, gets its text and reasoning as they come.
+func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effort string, on func(delta)) (reply message, stop string, used usage, err error) {
+	type streamOptions struct {
+		IncludeUsage bool `json:"include_usage"`
+	}
 	req := struct {
-		Model     string        `json:"model"`
-		Messages  []wireMessage `json:"messages"`
-		Tools     []wireTool    `json:"tools,omitempty"`
-		MaxTokens int           `json:"max_completion_tokens"`
-		Effort    string        `json:"reasoning_effort"`
-	}{Model: m.Name, MaxTokens: 16000, Effort: effort}
+		Model         string        `json:"model"`
+		Messages      []wireMessage `json:"messages"`
+		Tools         []wireTool    `json:"tools,omitempty"`
+		MaxTokens     int           `json:"max_completion_tokens"`
+		Effort        string        `json:"reasoning_effort"`
+		Stream        bool          `json:"stream"`
+		StreamOptions streamOptions `json:"stream_options"`
+	}{Model: m.Name, MaxTokens: 16000, Effort: effort, Stream: true, StreamOptions: streamOptions{IncludeUsage: true}}
 	sent := map[string]bool{}
 	for _, msg := range msgs {
 		w := wireMessage{Role: msg.Role, Content: content(msg, sent), ToolCallID: msg.CallID,
@@ -168,31 +203,17 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 		wt.Function.Name, wt.Function.Description, wt.Function.Parameters = t.Name, t.Description, t.Params
 		req.Tools = append(req.Tools, wt)
 	}
+	if on == nil {
+		on = func(delta) {}
+	}
 	var body []byte
-	out, err := m.post(ctx, func() ([]byte, error) {
+	res, err := m.post(ctx, func() ([]byte, error) {
 		req.Model = m.Name
 		body, err = json.Marshal(req)
 		return body, err
-	})
+	}, on)
 	if err != nil {
 		return message{}, "", usage{}, err
-	}
-	var res struct {
-		Model   string `json:"model"`
-		Choices []struct {
-			Message      wireMessage `json:"message"`
-			FinishReason string      `json:"finish_reason"`
-		} `json:"choices"`
-		Usage *struct {
-			Input  int64 `json:"prompt_tokens"`
-			Output int64 `json:"completion_tokens"`
-			Total  int64 `json:"total_tokens"`
-			// CacheWrite is in Input too: Anthropic's cache writes.
-			CacheWrite int64 `json:"cache_creation_input_tokens"`
-		} `json:"usage"`
-	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return message{}, "", usage{}, fmt.Errorf("answer of the gateway: %w", err)
 	}
 	if len(res.Choices) == 0 {
 		return message{}, "", usage{}, errors.New("answer of the gateway without a choice")
@@ -222,38 +243,33 @@ func (m *Model) complete(ctx context.Context, msgs []message, tools []tool, effo
 	return reply, res.Choices[0].FinishReason, used, nil
 }
 
-// post sends one request, again while the gateway is busy or unreachable.
-// It does not wait on the cell's token limit: the gateway's 429 asks to
-// wait until the hour refills (E-81), which would hold the task that long.
-func (m *Model) post(ctx context.Context, body func() ([]byte, error)) ([]byte, error) {
+// errIdle cuts a call whose answer stopped coming.
+var errIdle = errors.New("the gateway sent nothing for too long")
+
+// post sends one request, again while the gateway is busy or unreachable
+// or its answer breaks off. It does not wait on the cell's token limit: the
+// gateway's 429 asks to wait until the hour refills (E-81), which would
+// hold the task that long. The HTTP client's timeout bounds each wait for
+// the answer's next bytes, not the whole answer: a long turn streams for
+// minutes.
+func (m *Model) post(ctx context.Context, body func() ([]byte, error), on func(delta)) (*completion, error) {
+	hc := *m.HTTP
+	hc.Timeout = 0
 	for attempt := 0; ; attempt++ {
 		b, err := body()
 		if err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.URL, "/")+"/v1/chat/completions", bytes.NewReader(b))
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+m.Key)
-		wait := time.Duration(500<<attempt) * time.Millisecond
-		retry := true
-		res, err := m.HTTP.Do(req)
+		on(delta{Start: true})
+		res, retry, err := m.ask(ctx, &hc, b, on)
 		if err == nil {
-			out, rerr := io.ReadAll(res.Body)
-			_ = res.Body.Close()
-			switch {
-			case rerr != nil:
-				err = rerr
-			case res.StatusCode == http.StatusOK:
-				return out, nil
-			default:
-				err = &statusError{Code: res.StatusCode, Header: res.Header, Body: out}
-				retry = res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= http.StatusInternalServerError
-				if s, perr := strconv.Atoi(res.Header.Get("Retry-After")); perr == nil {
-					wait, retry = time.Duration(s)*time.Second, retry && s <= 60
-				}
+			return res, nil
+		}
+		wait := time.Duration(500<<attempt) * time.Millisecond
+		var se *statusError
+		if errors.As(err, &se) {
+			if s, perr := strconv.Atoi(se.Header.Get("Retry-After")); perr == nil {
+				wait, retry = time.Duration(s)*time.Second, retry && s <= 60
 			}
 		}
 		if !retry || attempt >= m.Retries {
@@ -272,6 +288,177 @@ func (m *Model) post(ctx context.Context, body func() ([]byte, error)) ([]byte, 
 			m.Name = name
 		}
 	}
+}
+
+// ask sends one request and reads its answer, streamed or not; retry tells
+// whether asking again may help.
+func (m *Model) ask(ctx context.Context, hc *http.Client, b []byte, on func(delta)) (res *completion, retry bool, err error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	idle := m.HTTP.Timeout
+	var timer *time.Timer
+	if idle > 0 {
+		timer = time.AfterFunc(idle, func() { cancel(errIdle) })
+		defer timer.Stop()
+	}
+	cut := func(err error) error {
+		if errors.Is(context.Cause(ctx), errIdle) {
+			return fmt.Errorf("%w (%s)", errIdle, idle)
+		}
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(m.URL, "/")+"/v1/chat/completions", bytes.NewReader(b))
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+m.Key)
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, true, cut(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	r := &idleReader{r: resp.Body, timer: timer, idle: idle}
+	if resp.StatusCode != http.StatusOK {
+		out, err := io.ReadAll(r)
+		if err != nil {
+			return nil, true, cut(err)
+		}
+		retry = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError
+		return nil, retry, &statusError{Code: resp.StatusCode, Header: resp.Header, Body: out}
+	}
+	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "text/event-stream" {
+		res, err = stream(r, on)
+		if err != nil {
+			return nil, true, cut(err)
+		}
+		return res, false, nil
+	}
+	out, err := io.ReadAll(r)
+	if err != nil {
+		return nil, true, cut(err)
+	}
+	res = &completion{}
+	if err := json.Unmarshal(out, res); err != nil {
+		return nil, false, fmt.Errorf("answer of the gateway: %w", err)
+	}
+	return res, false, nil
+}
+
+// idleReader pushes the idle limit back with each read that brings bytes.
+type idleReader struct {
+	r     io.Reader
+	timer *time.Timer
+	idle  time.Duration
+}
+
+func (r *idleReader) Read(p []byte) (int, error) {
+	n, err := r.r.Read(p)
+	if n > 0 && r.timer != nil {
+		r.timer.Reset(r.idle)
+	}
+	return n, err
+}
+
+// stream reads a streamed answer (server-sent chat.completion.chunk events)
+// into the answer the gateway sends unstreamed: text and reasoning joined,
+// each tool call's arguments joined by its index, the finish reason and the
+// last usage. A stream that ends without usage broke off: the gateway asks
+// for usage always, and drops a provider's error mid-stream, ending the
+// stream so.
+func stream(body io.Reader, on func(delta)) (*completion, error) {
+	var c struct {
+		Model   string `json:"model"`
+		Choices []struct {
+			Delta struct {
+				Content            string `json:"content"`
+				ReasoningContent   string `json:"reasoning_content"`
+				ReasoningSignature string `json:"reasoning_signature"`
+				ToolCalls          []struct {
+					Index    int    `json:"index"`
+					ID       string `json:"id"`
+					Function struct {
+						Name      string `json:"name"`
+						Arguments string `json:"arguments"`
+					} `json:"function"`
+				} `json:"tool_calls"`
+			} `json:"delta"`
+			FinishReason string `json:"finish_reason"`
+		} `json:"choices"`
+		Usage json.RawMessage `json:"usage"`
+		Error json.RawMessage `json:"error"`
+	}
+	var (
+		res                        completion
+		text, reasoning, signature strings.Builder
+		calls                      []wireCall
+		at                         = map[int]int{} // a call's index, its place in calls
+		finish                     string
+		chose, used                bool
+	)
+	lines := bufio.NewReader(body)
+	for done := false; !done; {
+		line, err := lines.ReadString('\n')
+		switch {
+		case err == io.EOF:
+			done = true
+		case err != nil:
+			return nil, err
+		}
+		data, ok := strings.CutPrefix(strings.TrimSpace(line), "data:")
+		data = strings.TrimSpace(data)
+		if !ok || data == "" {
+			continue // event names, comments, blank lines
+		}
+		if data == "[DONE]" {
+			break
+		}
+		c.Model, c.Choices, c.Usage, c.Error = "", nil, nil, nil
+		if err := json.Unmarshal([]byte(data), &c); err != nil {
+			return nil, fmt.Errorf("stream of the gateway: %w", err)
+		}
+		if len(c.Error) > 0 && string(c.Error) != "null" {
+			return nil, fmt.Errorf("stream of the gateway: %s", c.Error)
+		}
+		res.Model = cmp.Or(c.Model, res.Model)
+		if len(c.Usage) > 0 && string(c.Usage) != "null" {
+			res.Usage = nil // the last usage counts, whole
+			if err := json.Unmarshal(c.Usage, &res.Usage); err != nil {
+				return nil, fmt.Errorf("stream of the gateway: usage: %w", err)
+			}
+			used = true
+		}
+		for _, ch := range c.Choices {
+			chose = true
+			d := ch.Delta
+			if d.Content != "" || d.ReasoningContent != "" {
+				text.WriteString(d.Content)
+				reasoning.WriteString(d.ReasoningContent)
+				on(delta{Text: d.Content, Reasoning: d.ReasoningContent})
+			}
+			signature.WriteString(d.ReasoningSignature)
+			for _, tc := range d.ToolCalls {
+				i, ok := at[tc.Index]
+				if !ok {
+					i, at[tc.Index] = len(calls), len(calls)
+					calls = append(calls, wireCall{Type: "function"})
+				}
+				calls[i].ID = cmp.Or(tc.ID, calls[i].ID)
+				calls[i].Function.Name = cmp.Or(tc.Function.Name, calls[i].Function.Name)
+				calls[i].Function.Arguments += tc.Function.Arguments
+			}
+			finish = cmp.Or(ch.FinishReason, finish)
+		}
+	}
+	if !used {
+		return nil, errors.New("stream of the gateway ended without usage: it broke off")
+	}
+	if !chose {
+		return &res, nil // complete refuses an answer without a choice
+	}
+	res.Choices = []choice{{FinishReason: finish, Message: wireMessage{Role: "assistant", Content: text.String(), ToolCalls: calls,
+		ReasoningContent: reasoning.String(), ReasoningSignature: signature.String()}}}
+	return &res, nil
 }
 
 // lists tells whether the gateway lists name among its models. It asks

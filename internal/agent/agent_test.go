@@ -14,6 +14,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -884,7 +885,7 @@ func TestBilledModel(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		body = bytes.Replace(body, []byte(`"model":"scripted",`), nil, 1)
+		body = bytes.ReplaceAll(body, []byte(`"model":"scripted",`), nil)
 		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
 		r.Header.Del("Content-Length")
 		return nil
@@ -908,27 +909,129 @@ func TestUsage(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	m := &Model{URL: srv.URL, Key: "test", Name: "default", HTTP: http.DefaultClient}
-	if reply, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high"); err != nil ||
+	if reply, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", nil); err != nil ||
 		reply.Text != "hi" || used.Input < 50 || used.Output != 16000 {
 		t.Errorf("answer without usage: %+v, %+v, %v", reply, used, err)
 	}
 	answer = `{"choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}`
-	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high"); err != nil || used.Input < 50 || used.Output != 16000 {
+	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", nil); err != nil || used.Input < 50 || used.Output != 16000 {
 		t.Errorf("answer with zero usage: %+v, %v", used, err)
 	}
 	answer = `{"model":"gemini-3-pro","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],` +
 		`"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":40}}`
-	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high"); err != nil ||
+	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", nil); err != nil ||
 		used != (usage{Model: "gemini-3-pro", Input: 10, Output: 30}) {
 		t.Errorf("usage %+v, %v", used, err)
 	}
 	// Cache writes cost a quarter more than input.
 	answer = `{"model":"claude-sonnet-4-5","choices":[{"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],` +
 		`"usage":{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105,"cache_creation_input_tokens":80}}`
-	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high"); err != nil ||
+	if _, _, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", nil); err != nil ||
 		used != (usage{Model: "claude-sonnet-4-5", Input: 120, Output: 5}) {
 		t.Errorf("usage with cache writes %+v, %v", used, err)
 	}
+}
+
+// A streamed answer comes out as the unstreamed one: text, reasoning and
+// signature joined, tool calls joined by index, the last usage. The deltas
+// reach the callback as they come; a stream that breaks off (no usage) is
+// asked again and starts over, one that keeps breaking off fails.
+func TestStream(t *testing.T) {
+	broken := `data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"lost"}}]}` + "\n\n"
+	whole := `: keepalive
+
+data: {"model":"claude-x","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"thin"}}],"usage":null}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"king"}}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_signature":"sig"}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"Let me "}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"look."}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"b","type":"function","function":{"name":"getLogs"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","type":"function","function":{"name":"getApps"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"app\":"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"notes\"}"}}]}}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}
+
+data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}
+
+data: [DONE]
+`
+	var bodies atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		next := bodies.Load().([]string)
+		bodies.Store(next[1:])
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		_, _ = w.Write([]byte(next[0]))
+	}))
+	t.Cleanup(srv.Close)
+	m := &Model{URL: srv.URL, Key: "test", Name: "default", HTTP: http.DefaultClient, Retries: 1}
+	var got []delta
+	on := func(d delta) { got = append(got, d) }
+	bodies.Store([]string{broken, whole})
+	reply, stop, used, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", on)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := message{Role: "assistant", Text: "Let me look.", Reasoning: "thinking", Signature: "sig", Calls: []toolCall{
+		{ID: "b", Name: "getLogs", Args: json.RawMessage(`{"app":"notes"}`)}, {ID: "a", Name: "getApps", Args: json.RawMessage(`{}`)}}}
+	if !reflect.DeepEqual(reply, want) || stop != "tool_calls" || used != (usage{Model: "claude-x", Input: 10, Output: 5}) {
+		t.Errorf("reply %+v, stop %q, usage %+v", reply, stop, used)
+	}
+	if !reflect.DeepEqual(got, []delta{{Start: true}, {Text: "lost"}, {Start: true}, {Reasoning: "thin"}, {Reasoning: "king"}, {Text: "Let me "}, {Text: "look."}}) {
+		t.Errorf("deltas %+v", got)
+	}
+	bodies.Store([]string{broken, broken})
+	if _, _, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", nil); err == nil || !strings.Contains(err.Error(), "without usage") {
+		t.Errorf("stream without usage: %v", err)
+	}
+	bodies.Store([]string{`data: {"error":{"message":"overloaded"}}` + "\n\n", `data: {"error":{"message":"overloaded"}}` + "\n\n"})
+	if _, _, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", nil); err == nil || !strings.Contains(err.Error(), "overloaded") {
+		t.Errorf("stream with an error: %v", err)
+	}
+}
+
+// A stream that stops coming is cut after the HTTP client's timeout, which
+// bounds each wait for more, not the whole stream.
+func TestStreamIdle(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		for range 4 {
+			_, _ = w.Write([]byte(`data: {"choices":[{"index":0,"delta":{"content":"."}}]}` + "\n\n"))
+			w.(http.Flusher).Flush()
+			time.Sleep(150 * time.Millisecond)
+		}
+		if r.Header.Get("X-Hang") == "" {
+			_, _ = w.Write([]byte(`data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}` + "\n\n"))
+			return
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	m := &Model{URL: srv.URL, Key: "test", Name: "default", HTTP: &http.Client{Timeout: 400 * time.Millisecond}}
+	if reply, _, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", nil); err != nil || reply.Text != "...." {
+		t.Errorf("a stream longer than the timeout: %+v, %v", reply, err)
+	}
+	m.HTTP.Transport = headerTransport{"X-Hang", "1"}
+	if _, _, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "hi"}}, nil, "high", nil); !errors.Is(err, errIdle) {
+		t.Errorf("a stream that stops: %v", err)
+	}
+}
+
+// headerTransport sets a header on each request.
+type headerTransport struct{ key, value string }
+
+func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set(h.key, h.value)
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 // The cell's token limit fails a task at once, with what to do; a short
@@ -950,7 +1053,7 @@ func TestTokenLimit(t *testing.T) {
 	ask := func(h map[string]string) (int32, error) {
 		calls.Store(0)
 		header.Store(h)
-		_, _, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "x"}}, nil, "high")
+		_, _, _, err := m.complete(context.Background(), []message{{Role: "user", Text: "x"}}, nil, "high", nil)
 		return calls.Load(), err
 	}
 	start := time.Now()

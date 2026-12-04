@@ -656,6 +656,8 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	if cuts >= 2 {
 		return failed("stopped before an answer (cut off twice in a row)")
 	}
+	live, unfollow := a.progress(ctx, t.Name)
+	defer unfollow()
 	for i := range effort.turns - made {
 		// What people sent while the agent worked goes in before its next
 		// call (E-218).
@@ -685,7 +687,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		if why != "" {
 			return failed(why)
 		}
-		reply, stop, used, err := model.complete(ctx, trim(msgs, window), tools, level)
+		reply, stop, used, err := model.complete(ctx, trim(msgs, window), tools, level, live.add)
 		// A reply, and a run taken up again after a restart, go on under the
 		// system prompt and tools of now: other notes, other instructions,
 		// another release. Claude refuses reasoning made under another one
@@ -695,9 +697,11 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		var refused *statusError
 		if i == 0 && errors.As(err, &refused) && refused.Code == http.StatusBadRequest && unreason(msgs) {
 			if model.Name, err = model.Wait(ctx); err == nil {
-				reply, stop, used, err = model.complete(ctx, trim(msgs, window), tools, level)
+				reply, stop, used, err = model.complete(ctx, trim(msgs, window), tools, level, live.add)
 			}
 		}
+		// The rest of the turn's text is shown before the turn goes in.
+		live.send(ctx)
 		if err != nil {
 			return failed("model: " + modelError(err))
 		}
