@@ -230,7 +230,7 @@ In addition there is the one MCP endpoint of the gateway for the agents in the U
 - Credentials are created in the cell and stay there as secrets.
 - The agent service has no cluster permissions, only an API account.
 - Join keys are valid for one hour. The API may create only such keys in `kube-system` and may not read secrets (role `cell-api-join-keys` and the admission policy of the same name).
-- Only 80 and 443 (TCP) and 3478 (UDP) on the address of the cell are reachable from the internet (E-57). The machines use the ports between machines (6443, 5001 TCP, 51820 UDP) only in their shared network; the load of each machine goes out from the machine itself (E-87); the firewall blocks them from outside. They still listen on all addresses of the machine: without a firewall they would be open (6443 and 10250 require certificates, WireGuard requires keys, the mirror on 5001 is unchecked).
+- Only 80 and 443 (TCP), the TURN server (3478 TCP and UDP, relay 49152 to 49407 UDP) and the mesh's STUN (41478 UDP) on the address of the cell are reachable from the internet (E-57, E-252), besides the mail ports and the ports apps open. The machines use the ports between machines (6443, 5001 TCP, 51820 UDP) only in their shared network; the load of each machine goes out from the machine itself (E-87); the firewall blocks them from outside. They still listen on all addresses of the machine: without a firewall they would be open (6443 and 10250 require certificates, WireGuard requires keys, the mirror on 5001 is unchecked).
 - The mesh is running (E-56); "apps reachable only in the mesh" is not built yet.
 
 ## Not built yet

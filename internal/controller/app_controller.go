@@ -428,7 +428,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 			return false, "credentials: " + missing, err
 		}
 		data["credentials"] = map[string]any{"secretName": cell.AppCredentialsSecret, "version": version}
-	} else if err := r.dropCredentialCopy(ctx, ns, app); err != nil {
+	} else if err := r.dropCopy(ctx, ns, app, cell.AppCredentialsSecret); err != nil {
 		// An app that reads no credential keeps no copy; the store keeps
 		// the values for a rollback (E-199).
 		return false, "", err
@@ -446,6 +446,15 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 			return false, "", err
 		}
 		data["context"] = map[string]any{"url": cell.AppDocumentsURL(app.Name), "secretName": cell.AppContextSecret}
+	}
+	if app.Spec.Needs.Turn {
+		turn, wait, err := r.ensureTurn(ctx, app, cfg)
+		if err != nil || wait != "" {
+			return false, wait, err
+		}
+		data["turn"] = turn
+	} else if err := r.dropCopy(ctx, ns, app, cell.TurnSecret); err != nil {
+		return false, "", err
 	}
 	volumes := map[string]any{}
 	for _, v := range app.Spec.Needs.Volumes {
@@ -1225,10 +1234,13 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	case !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err):
 		return ctrl.Result{}, err
 	}
-	// The copy of what people entered goes with the store, also from a
-	// namespace kept for its data; a chart's uninstall hook may still read it.
-	if err := r.dropCredentialCopy(ctx, ns, app); err != nil {
-		return ctrl.Result{}, err
+	// The copies of what people entered and of the TURN secret go, also
+	// from a namespace kept for its data; a chart's uninstall hook may
+	// still read them.
+	for _, name := range []string{cell.AppCredentialsSecret, cell.TurnSecret} {
+		if err := r.dropCopy(ctx, ns, app, name); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	if app.Spec.Needs.Database != nil {
 		cluster := &unstructured.Unstructured{}
@@ -1326,17 +1338,52 @@ func (r *AppReconciler) ensureCredentials(ctx context.Context, app *cellv1.App) 
 	return applied[0].GetResourceVersion(), "", nil
 }
 
-// dropCredentialCopy deletes the operator's copy of what people entered for
-// app in ns, never a Secret of the name a chart or a person made.
-func (r *AppReconciler) dropCredentialCopy(ctx context.Context, ns string, app *cellv1.App) error {
+// dropCopy deletes the operator's copy name of a cell secret for app in ns
+// (what people entered, the TURN secret), never a Secret of the name a
+// chart or a person made.
+func (r *AppReconciler) dropCopy(ctx context.Context, ns string, app *cellv1.App, name string) error {
 	var copied corev1.Secret
-	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: cell.AppCredentialsSecret}, &copied); err != nil {
+	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &copied); err != nil {
 		return client.IgnoreNotFound(err)
 	}
 	if copied.Labels[cellv1.LabelApp] != app.Name || copied.Labels["app.kubernetes.io/managed-by"] != "cell-operator" {
 		return nil
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, &copied))
+}
+
+// ensureTurn copies the secret of the cell's TURN server (E-252) into the
+// app's namespace and returns what templates see as .turn; wait says why
+// the app cannot have it yet.
+func (r *AppReconciler) ensureTurn(ctx context.Context, app *cellv1.App, cfg cell.Config) (turn map[string]any, wait string, err error) {
+	var s corev1.Secret
+	err = r.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.TurnSecret}, &s)
+	if apierrors.IsNotFound(err) || err == nil && len(s.Data[cell.TurnKey]) == 0 || err == nil && cfg.PublicAddress == "" {
+		return nil, "turn: the cell runs no TURN server (only a cell with an address of its own does)", nil
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err := r.apply(ctx, &corev1.Secret{ObjectMeta: meta(app, cell.TurnSecret), Type: corev1.SecretTypeOpaque,
+		Data: map[string][]byte{cell.TurnKey: s.Data[cell.TurnKey]}}); err != nil {
+		return nil, "", err
+	}
+	host, tlsHost := cfg.PublicAddress, cfg.Host("turn")
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	at := fmt.Sprintf("%s:%d", host, cell.TurnPort)
+	// STUN apart: some apps hand STUN to every page and TURN, with its
+	// credentials, only to people in a call.
+	ice, err := json.Marshal([]map[string][]string{
+		{"urls": {"stun:" + at}},
+		{"urls": {"turn:" + at + "?transport=udp", "turn:" + at + "?transport=tcp", "turns:" + tlsHost + ":443?transport=tcp"}},
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return map[string]any{"host": cfg.PublicAddress, "port": fmt.Sprint(cell.TurnPort), "tlsHost": tlsHost,
+		"iceServers": string(ice), "secretName": cell.TurnSecret}, "", nil
 }
 
 // ensureSecret creates a secret with the given data once and returns the

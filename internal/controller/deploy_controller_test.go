@@ -145,7 +145,7 @@ func TestDeployImageUDPPorts(t *testing.T) {
 		Input: cellv1.DeployInput{Kind: "image", URL: "ghcr.io/o/media:1.0"}, Requester: cellv1.Requester{Kind: "Human", Name: "ada"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if d := stage(t, "dep-media", cellv1.DeployUnderstood); !strings.Contains(d.Status.Summary, "UDP 3478") {
+	if d := stage(t, "dep-media", cellv1.DeployUnderstood); !strings.Contains(d.Status.Summary, "UDP 3478, TURN for calls: it gets the cell's TURN server instead (needs.turn)") {
 		t.Errorf("summary %q", d.Status.Summary)
 	}
 	startDeploy(t, "dep-media", cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "media", Mode: "company"})

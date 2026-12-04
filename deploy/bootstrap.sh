@@ -488,6 +488,15 @@ print(json.loads(base64.b64decode(d[p])).get("ControlURL", "") if p in d else ""
       python3 -c 'import json, sys; sys.exit(not any(sys.argv[1] in (n.get("subnet_routes") or []) for n in json.load(sys.stdin)))' "$CELL_INGRESS_IP/32"
   }
   RETRY_ATTEMPTS=24 retry mesh_joined || die "the cell's router did not join the mesh: kubectl -n cell-system logs deployment/cell-mesh-router"
+
+  # The TURN server for the apps' calls (E-252), like the mesh only on a
+  # cell with an address of its own.
+  step "TURN server (coturn $COTURN_VERSION)"
+  ensure_secret cell-system cell-turn Opaque secret="$(rand)"
+  TURN_EXTERNAL_IP="${CELL_PUBLIC_IP:-$CELL_INGRESS_IP}/$CELL_INGRESS_IP"
+  export COTURN_VERSION TURN_EXTERNAL_IP
+  apply turn.yaml
+  kubectl -n cell-system rollout status deployment/cell-turn --timeout=5m >/dev/null
 fi
 
 step "Model gateway and ops agent"

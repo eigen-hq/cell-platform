@@ -55,6 +55,18 @@ const (
 	// app's namespace.
 	AppContextSecret = "cell-context"
 	AppContextKey    = "key"
+	// TurnSecret holds, in key TurnKey, the shared secret of the cell's
+	// TURN server (E-252) in the system namespace; an app that needs.turn
+	// gets a copy under the same name in its namespace.
+	TurnSecret = "cell-turn"
+	TurnKey    = "secret"
+	// TurnPort is the TURN server's port on the cell's address (UDP and
+	// TCP), TurnRelayFirst to TurnRelayLast its relay ports (UDP);
+	// MeshSTUNPort is the mesh relay's STUN (UDP, E-56).
+	TurnPort       = 3478
+	TurnRelayFirst = 49152
+	TurnRelayLast  = 49407
+	MeshSTUNPort   = 41478
 )
 
 // AppDocumentsURL is where the app name writes its documents (E-239).

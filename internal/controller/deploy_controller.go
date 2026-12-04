@@ -1919,6 +1919,13 @@ func udpPorts(spec *cellv1.AppSpec, ports []int32) string {
 	}
 	note := ""
 	for _, n := range ports {
+		if n == cell.TurnPort {
+			// A TURN server of its own: the cell's shared one serves calls
+			// in its place (E-252).
+			spec.Needs.Turn = true
+			note += fmt.Sprintf(" It listens on UDP %d, TURN for calls: it gets the cell's TURN server instead (needs.turn); point it there with {{ .turn.iceServers }} and the secret {{ .turn.secretName }}.", n)
+			continue
+		}
 		if cellv1.CellPort("UDP", n) {
 			note += fmt.Sprintf(" It listens on UDP %d, which the cell keeps for itself: open it on another port on the app's page.", n)
 			continue

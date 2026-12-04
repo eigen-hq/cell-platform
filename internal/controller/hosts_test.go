@@ -42,7 +42,7 @@ func TestHostValidation(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	ok := withHosts("oidc", cellv1.Host{Name: "call", Subdomain: "call"}, cellv1.Host{Name: "turn", Subdomain: "turn", Kind: "tcp", Port: 5349})
+	ok := withHosts("oidc", cellv1.Host{Name: "call", Subdomain: "call"}, cellv1.Host{Name: "turn", Subdomain: "relay", Kind: "tcp", Port: 5349})
 	if err := k8s.Create(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "hv"}, Spec: ok}, client.DryRunAll); err != nil {
 		t.Error(err)
 	}
@@ -56,7 +56,7 @@ func TestAppHosts(t *testing.T) {
 	spec := plainSpec("office")
 	spec.Access.Hosts = []cellv1.Host{
 		{Name: "call", Subdomain: "call", Service: "{{ .app.name }}-rtc", Port: 7880},
-		{Name: "turn", Subdomain: "turn", Kind: "tcp", Port: 5349},
+		{Name: "turn", Subdomain: "relay", Kind: "tcp", Port: 5349},
 	}
 	spec.Source.Image.Env = []corev1.EnvVar{{Name: "TURN", Value: "{{ .access.hosts.turn }}"}}
 	office := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "office"}, Spec: spec}
@@ -97,7 +97,7 @@ func TestAppHosts(t *testing.T) {
 	if err := k8s.Create(ctx, rtc); err != nil {
 		t.Fatal(err)
 	}
-	if env := d.Spec.Template.Spec.Containers[0].Env; !slices.Contains(env, corev1.EnvVar{Name: "TURN", Value: "turn.cell.localhost"}) {
+	if env := d.Spec.Template.Spec.Containers[0].Env; !slices.Contains(env, corev1.EnvVar{Name: "TURN", Value: "relay.cell.localhost"}) {
 		t.Errorf("env %+v", env)
 	}
 	var ing networkingv1.Ingress
@@ -121,7 +121,7 @@ func TestAppHosts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if names, _, _ := unstructured.NestedStringSlice(cert.Object, "spec", "dnsNames"); fmt.Sprint(names) != "[office.cell.localhost call.cell.localhost turn.cell.localhost]" {
+	if names, _, _ := unstructured.NestedStringSlice(cert.Object, "spec", "dnsNames"); fmt.Sprint(names) != "[office.cell.localhost call.cell.localhost relay.cell.localhost]" {
 		t.Errorf("certificate names %v", names)
 	}
 	// The addresses show once the certificate is issued.
@@ -135,7 +135,7 @@ func TestAppHosts(t *testing.T) {
 		return err
 	})
 	routes, _, _ := unstructured.NestedSlice(route.Object, "spec", "routes")
-	if fmt.Sprint(routes) != "[map[match:HostSNI(`turn.cell.localhost`) services:[map[name:office port:5349]]]]" {
+	if fmt.Sprint(routes) != "[map[match:HostSNI(`relay.cell.localhost`) services:[map[name:office port:5349]]]]" {
 		t.Errorf("routes %v", routes)
 	}
 	if s, _, _ := unstructured.NestedString(route.Object, "spec", "tls", "secretName"); s != "office-tls" {
@@ -146,7 +146,7 @@ func TestAppHosts(t *testing.T) {
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(office), &a); err != nil {
 			return err
 		}
-		if fmt.Sprint(a.Status.Hosts) != "[{call https://call.cell.localhost} {turn turn.cell.localhost:443}]" {
+		if fmt.Sprint(a.Status.Hosts) != "[{call https://call.cell.localhost} {turn relay.cell.localhost:443}]" {
 			return fmt.Errorf("status hosts %+v", a.Status.Hosts)
 		}
 		return nil
@@ -155,7 +155,7 @@ func TestAppHosts(t *testing.T) {
 	// A chart's Ingress of a host would take it, or a path of it, from
 	// either kind of route.
 	chart := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: "app-office", Name: "chart"}, Spec: networkingv1.IngressSpec{
-		Rules: []networkingv1.IngressRule{{Host: "turn.cell.localhost"}},
+		Rules: []networkingv1.IngressRule{{Host: "relay.cell.localhost"}},
 	}}
 	if err := k8s.Create(ctx, chart); err != nil {
 		t.Fatal(err)
@@ -173,7 +173,7 @@ func TestAppHosts(t *testing.T) {
 		}
 	}
 	touch()
-	says(office, "host turn: ingress chart of the app serves turn.cell.localhost over HTTPS")
+	says(office, "host turn: ingress chart of the app serves relay.cell.localhost over HTTPS")
 	if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := k8s.Get(ctx, client.ObjectKeyFromObject(chart), chart); err != nil {
 			return err
@@ -203,24 +203,24 @@ func TestAppHosts(t *testing.T) {
 			return err
 		}
 		chartTCP.Object["spec"] = map[string]any{"routes": []any{map[string]any{
-			"match": "HostSNI(`turn.cell.localhost`)", "services": []any{map[string]any{"name": "office-rtc", "port": int64(7880)}},
+			"match": "HostSNI(`relay.cell.localhost`)", "services": []any{map[string]any{"name": "office-rtc", "port": int64(7880)}},
 		}}}
 		return k8s.Update(ctx, chartTCP)
 	}); err != nil {
 		t.Fatal(err)
 	}
 	touch()
-	says(office, "host turn: TCP route chart-tcp of the app serves turn.cell.localhost")
+	says(office, "host turn: TCP route chart-tcp of the app serves relay.cell.localhost")
 	if err := k8s.Delete(ctx, chartTCP); err != nil {
 		t.Fatal(err)
 	}
 
 	// A second app wants the tcp host as its own subdomain.
-	other := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "turner"}, Spec: plainSpec("turn")}
+	other := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "turner"}, Spec: plainSpec("relay")}
 	if err := k8s.Create(ctx, other); err != nil {
 		t.Fatal(err)
 	}
-	says(other, "turn.cell.localhost is served by app-office/cell-hosts")
+	says(other, "relay.cell.localhost is served by app-office/cell-hosts")
 
 	// Dropping the tcp host takes its route and reservation away and hands
 	// the name to the waiting app.
