@@ -1,7 +1,7 @@
 // Unit checks of plain helpers, run by node (npm run check).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { backoff, follow, parseSSE, type CellEvent } from "../src/lib/live.ts";
+import { backoff, follow, hear, parseSSE, quiet, settled, type CellEvent, type RunEvent } from "../src/lib/live.ts";
 
 test("events are cut at blank lines; comments and half events wait", () => {
   const p = parseSSE(': keepalive\n\nevent: app\ndata: {"kind":"App"}\n\nevent: backup\ndata: {"ki');
@@ -51,4 +51,29 @@ test("a refused stream is reported, not read", async () => {
   await new Promise((r) => setTimeout(r, 20));
   stop();
   assert.match(why, /HTTP 503/);
+});
+
+test("what the model says shows as it comes and goes once the transcript holds it", () => {
+  const fold = (events: RunEvent[], s = quiet) => events.reduce(hear, s);
+  const turn = fold([
+    { type: "RUN_STARTED", threadId: "t", runId: "t-1" },
+    { type: "REASONING_MESSAGE_START", messageId: "m1-reasoning", role: "reasoning" },
+    { type: "REASONING_MESSAGE_CONTENT", messageId: "m1-reasoning", delta: "Check " },
+    { type: "REASONING_MESSAGE_CONTENT", messageId: "m1-reasoning", delta: "the logs." },
+    { type: "TEXT_MESSAGE_START", messageId: "m1", role: "assistant" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "Lo" },
+    { type: "TEXT_MESSAGE_CONTENT", messageId: "m1", delta: "oking" },
+  ]);
+  assert.deepEqual(turn, { text: "Looking", reasoning: "Check the logs.", done: false });
+  // Read again mid-turn, the transcript does not hold it yet.
+  assert.equal(settled(turn), turn);
+  const ended = fold([{ type: "REASONING_MESSAGE_END" }, { type: "TEXT_MESSAGE_END" }], turn);
+  assert.deepEqual(ended, { ...turn, done: true });
+  assert.deepEqual(settled(ended), quiet);
+  // The next turn starts clean, also when the transcript was not read again.
+  assert.deepEqual(fold([{ type: "TEXT_MESSAGE_START", messageId: "m2", role: "assistant" }], ended), quiet);
+  // A stream that is back starts with the run and replays the turn so far.
+  const back = fold([{ type: "RUN_STARTED" }, { type: "TEXT_MESSAGE_START" }, { type: "TEXT_MESSAGE_CONTENT", delta: "Looking" }], turn);
+  assert.deepEqual(back, { text: "Looking", reasoning: "", done: false });
+  assert.deepEqual(fold([{ type: "RUN_FINISHED" }], turn), quiet);
 });
