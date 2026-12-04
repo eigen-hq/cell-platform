@@ -204,15 +204,21 @@ type outsideSpec struct {
 	Token *string `json:"token"`
 }
 
+// safeURL tells whether raw is an https URL of at most 512 characters
+// without login or fragment, and without a query unless query.
+func safeURL(raw string, query bool) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Fragment == "" && (query || u.RawQuery == "" && !u.ForceQuery) &&
+		len(raw) <= 512 && !strings.ContainsFunc(raw, func(r rune) bool { return r <= ' ' || r >= 0x7f })
+}
+
 // check checks q for name. A URL with a query is only for an endpoint kept
 // in a Secret, as a query may carry a key.
 func (q outsideSpec) check(name, endpoint string, query bool) error {
 	if !remoteName.MatchString(name) {
 		return errorf(http.StatusBadRequest, "name: a lowercase name of at most 40 characters")
 	}
-	u, err := url.Parse(q.URL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" || !query && (u.RawQuery != "" || u.ForceQuery) ||
-		len(q.URL) > 512 || strings.ContainsFunc(q.URL, func(r rune) bool { return r <= ' ' || r >= 0x7f }) {
+	if !safeURL(q.URL, query) {
 		return errorf(http.StatusBadRequest, "url: %s, an https URL without login%s or fragment", endpoint, map[bool]string{false: ", query"}[query])
 	}
 	if len(q.Description) > 1024 {
@@ -319,14 +325,7 @@ type remoteRun struct {
 
 // settled tells whether a run's state will not change without the caller:
 // it ended, or it asks back.
-func (r remoteRun) settled() bool {
-	switch r.State {
-	case "TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED",
-		"TASK_STATE_INPUT_REQUIRED", "TASK_STATE_AUTH_REQUIRED":
-		return true
-	}
-	return false
-}
+func (r remoteRun) settled() bool { return a2aSettled(r.State) }
 
 func (r remoteRun) failed() bool {
 	return r.State == "TASK_STATE_FAILED" || r.State == "TASK_STATE_REJECTED"

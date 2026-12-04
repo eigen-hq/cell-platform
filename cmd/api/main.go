@@ -241,6 +241,7 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 	go platform.RecordRuns(ctx, 30*time.Second)
 	go platform.MeterKeys(ctx, time.Minute)
 	go platform.WatchCommits(ctx, 5*time.Minute)
+	go platform.WatchPush(ctx)
 	// Files whose time is over go within the hour, sent or read or not (E-209).
 	go func() {
 		for tick := time.NewTicker(time.Hour); ; {

@@ -2013,8 +2013,13 @@ paths:
         for the agent, or replies in its context (contextId, the task's
         name); each A2A task is one run of that task, <task>-<n>. GetTask,
         ListTasks and CancelTask see only the tasks callers addressed to
-        this agent. No streaming, no push notifications. A JSON-RPC error
-        is an answer with status 200.
+        this agent. SendStreamingMessage and SubscribeToTask answer as
+        text/event-stream: the task, then each change of its run, up to
+        its end (E-238). The push config
+        methods keep up to five https URLs per run; the cell posts each
+        new state of the run to them and drops them when it ends. Token,
+        credentials and the URL past its origin are never read back. A JSON-RPC
+        error is an answer with status 200.
       parameters:
         - {name: name, in: path, required: true, schema: {type: string}}
         - {name: A2A-Version, in: header, required: false, schema: {type: string}}
@@ -2042,6 +2047,8 @@ paths:
                     properties:
                       code: {type: integer}
                       message: {type: string}
+            text/event-stream:
+              schema: {type: string, description: "One JSON-RPC answer per data line."}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
