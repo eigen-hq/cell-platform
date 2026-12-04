@@ -13,6 +13,9 @@ metadata:
   namespace: cell-system
 spec:
   replicas: 1
+  # Without a probe (it listens on the cell's address, not the pod's), a
+  # pod that stays up 10 s counts as ready, so a bad start fails the rollout.
+  minReadySeconds: 10
   # The ports are the machine's: the old pod goes before the new one binds.
   strategy: {type: Recreate}
   selector:
@@ -38,10 +41,8 @@ spec:
             - --log-file=stdout
             - --simple-log
             - --pidfile=/tmp/turnserver.pid
-            - --no-cli
+            # CLI, DTLS and the software attribute are off by default (4.19).
             - --no-tls
-            - --no-dtls
-            - --no-software-attribute
             - --fingerprint
             - --use-auth-secret
             - --realm=${CELL_DOMAIN}
