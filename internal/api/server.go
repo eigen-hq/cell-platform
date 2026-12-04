@@ -461,7 +461,7 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 				}
 				r = r.WithContext(ctx)
 				w.Header().Set(StepHeader, strconv.Itoa(taskOf(ctx).Step))
-				sw := &statusWriter{ResponseWriter: w}
+				sw := &statusWriter{ResponseWriter: w, step: true}
 				defer func() {
 					// A call its handler aborted, such as a log stream that
 					// broke, has no answer: its step shows nothing.

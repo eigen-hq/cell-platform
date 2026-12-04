@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"fmt"
+	"github.com/eigen-hq/eigen-platform/internal/store"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"maps"
 	"net/http"
 	"net/url"
@@ -62,8 +64,9 @@ func viewAnswer(t *cellv1.Task) *answerView {
 	v := &answerView{TaskAnswer: a}
 	for _, b := range a.Blocks {
 		bv := blockView{TaskBlock: b}
-		if n := int(b.Step); n >= 1 && n <= len(t.Status.Steps) {
-			bv.Read = readOf(t.Status.Steps[n-1])
+		if b.Call != "" && b.At != nil {
+			bv.Read = readOf(b.Call, b.At.Time)
+			bv.Call, bv.At = "", nil // shown as read, not twice
 		}
 		v.Blocks = append(v.Blocks, bv)
 	}
@@ -72,8 +75,8 @@ func viewAnswer(t *cellv1.Task) *answerView {
 
 // readOf is the operation a step read with its path and query values, or
 // nil for a step that read nothing.
-func readOf(st cellv1.TaskStep) *blockRead {
-	method, uri, _ := strings.Cut(st.Call, " ")
+func readOf(call string, at time.Time) *blockRead {
+	method, uri, _ := strings.Cut(call, " ")
 	u, err := url.ParseRequestURI(uri)
 	if method != http.MethodGet || err != nil {
 		return nil
@@ -124,13 +127,15 @@ func readOf(st cellv1.TaskStep) *blockRead {
 			best.Params[k] = v[0]
 		}
 	}
-	best.At = st.At.UTC()
+	best.At = at.UTC()
 	return best
 }
 
 // checkBlocks checks that each block shows a step of the task that read
 // what its component shows, about the task's app.
-func (s *Server) checkBlocks(ctx context.Context, t *cellv1.Task, blocks []cellv1.TaskBlock) error {
+// It keeps each block's call and time with it, so the answer shows without
+// its steps.
+func (s *Server) checkBlocks(ctx context.Context, t *cellv1.Task, blocks []cellv1.TaskBlock, steps []store.Step) error {
 	bad := func(format string, args ...any) error { return errorf(http.StatusBadRequest, format, args...) }
 	if len(blocks) > 6 {
 		return bad("an answer has at most 6 blocks")
@@ -164,10 +169,11 @@ func (s *Server) checkBlocks(ctx context.Context, t *cellv1.Task, blocks []cellv
 		if b.Figure != "" && b.Figure != "memory" && b.Figure != "cpu" {
 			return bad("block %s: figure must be memory or cpu", b.ID)
 		}
-		if b.Step < 1 || int(b.Step) > len(t.Status.Steps) {
-			return bad("block %s names step %d; the task has steps 1 to %d", b.ID, b.Step, len(t.Status.Steps))
+		if b.Step < 1 || int(b.Step) > len(steps) {
+			return bad("block %s names step %d; the task has steps 1 to %d", b.ID, b.Step, len(steps))
 		}
-		read := readOf(t.Status.Steps[b.Step-1])
+		st := steps[b.Step-1]
+		read := readOf(st.Call, st.At)
 		if read == nil {
 			return bad("block %s: step %d reads nothing", b.ID, b.Step)
 		}
@@ -176,7 +182,7 @@ func (s *Server) checkBlocks(ctx context.Context, t *cellv1.Task, blocks []cellv
 		}
 		// Checked before anything is looked up: a refused step must not
 		// tell what the agent was refused.
-		if code := t.Status.Steps[b.Step-1].Code; code < 200 || code > 299 {
+		if code := st.Code; code < 200 || code > 299 {
 			return bad("block %s: step %d did not succeed (status %d): show a reading that did", b.ID, b.Step, code)
 		}
 		// The same rule as for the agent's calls: what one app's
@@ -200,6 +206,8 @@ func (s *Server) checkBlocks(ctx context.Context, t *cellv1.Task, blocks []cellv
 				return bad("block %s: step %d reads app %s; the task is about %s", b.ID, b.Step, app, t.Spec.App)
 			}
 		}
+		at := metav1.NewTime(st.At)
+		blocks[i].Call, blocks[i].At = st.Call, &at
 	}
 	return nil
 }

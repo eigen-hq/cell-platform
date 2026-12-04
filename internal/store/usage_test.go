@@ -30,7 +30,7 @@ func TestDBUsage(t *testing.T) {
 	t.Cleanup(db.Close)
 	// From scratch: another test leaves the schema at a version from the
 	// future.
-	if _, err := db.pool.Exec(ctx, "drop table if exists gateway_usage, attachments, model_usage, context_entries, actions, notes, task_items, schema_version"); err != nil {
+	if _, err := db.pool.Exec(ctx, "drop table if exists task_steps, gateway_usage, attachments, model_usage, context_entries, actions, notes, task_items, schema_version"); err != nil {
 		t.Fatal(err)
 	}
 	testUsage(t, db)

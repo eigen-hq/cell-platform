@@ -88,9 +88,8 @@ func TestAppToolsActForTheRequester(t *testing.T) {
 	if (*bodies)[3]["method"] != "tools/call" || params["name"] != "whoami" || field(params, "arguments", "verbose") != true {
 		t.Errorf("gateway got %v", (*bodies)[3])
 	}
-	var task cellv1.Task
-	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: agentWork}, &task); err != nil || len(task.Status.Steps) != 3 {
-		t.Errorf("task steps: %v %v", task.Status.Steps, err)
+	if steps := h.steps(agentWork); len(steps) != 3 {
+		t.Errorf("task steps: %v", steps)
 	}
 	// A tool that reports an error: its answer reaches the agent, the
 	// record says it failed.

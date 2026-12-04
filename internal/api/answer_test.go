@@ -41,6 +41,7 @@ func TestFinishAnswer(t *testing.T) {
 		req, _ := http.NewRequest("GET", h.srv.URL+path, nil)
 		req.Header.Set("Authorization", "Bearer agent")
 		req.Header.Set(TaskHeader, "notes-diagnose-1")
+		req.Header.Set(AttemptHeader, "0")
 		resp, err := h.srv.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -293,7 +294,7 @@ func TestFinishBlocks(t *testing.T) {
 	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "notes-diagnose-1"}, &task); err != nil {
 		t.Fatal(err)
 	}
-	steps := task.Status.Steps
+	steps := h.stepsOf(task.Name)
 	for i, want := range []struct {
 		op     string
 		params map[string]any
@@ -320,13 +321,13 @@ func TestAnsweredEmpty(t *testing.T) {
 		t.Fatalf("claim: %d %v", code, body)
 	}
 	h.do("GET", "/v0/apps/notes", "agent", nil)
-	ctx := context.WithValue(context.Background(), taskKey{}, taskRef{Name: "notes-diagnose-1", Step: 1})
+	ctx := context.WithValue(context.Background(), taskKey{}, taskRef{Name: "notes-diagnose-1", UID: "uid-notes-diagnose-1", Step: 1})
 	h.server.answered(ctx, &statusWriter{})
 	var task cellv1.Task
 	if err := h.kube.Get(ctx, client.ObjectKey{Name: "notes-diagnose-1"}, &task); err != nil {
 		t.Fatal(err)
 	}
-	if got := task.Status.Steps[0].Code; got != 200 {
+	if got := h.stepsOf(task.Name)[0].Code; got != 200 {
 		t.Errorf("code: %d", got)
 	}
 }
@@ -353,6 +354,7 @@ func TestAnsweredAborted(t *testing.T) {
 	req, _ := http.NewRequest("GET", h.srv.URL+"/v0/apps/notes/logs", nil)
 	req.Header.Set("Authorization", "Bearer agent")
 	req.Header.Set(TaskHeader, h.agentTask)
+	req.Header.Set(AttemptHeader, "0")
 	resp, err := h.srv.Client().Do(req)
 	if err != nil {
 		t.Fatal(err)

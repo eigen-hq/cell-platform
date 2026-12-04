@@ -92,7 +92,7 @@ A question without a change ("which machines are nearly full?") ends after Under
 - **Follow-ups.** Reply on any task an agent answered, also one it could not finish: on the task in Agents, below its answer. The same agent goes on from the conversation, with everything it already found. While it works, the task shows *Reply sent, waiting for the agent*.
 - **The agent asks you.** When it needs a decision or a fact only you have, the task shows *Waiting for your reply* with its question, on Home and in Agents. Your reply goes to the same box. It never asks whether to make a change: it proposes the change, and you approve or decline it.
 
-Only admins reply. A reply is refused while the agent works, when the agent that worked on the task is gone or no longer takes such tasks, and when the task has used its 200 steps: then ask again in a new task.
+Only admins reply. A reply is refused while the agent works, or when the agent that worked on the task is gone or no longer takes such tasks. Each reply starts a new run, and each run may take up to 200 steps and 2000 transcript items (E-245).
 
 - **Stop** (E-101). An admin stops a task that works or waits with *Stop* on the task in Agents. It shows *Stopped by* you at once, and the agent does no further step in it. What a stop does not undo: a step the agent was already doing finishes, and the model's answer it was waiting for still costs its tokens. A change it proposed stays in the change log, and you approve or decline it there; an approved change runs to its end like any approved change. A reply goes on from the conversation; the agent then checks whether a step the stop cut off ran. A task stopped before an agent took it has no conversation: ask again in a new task.
 

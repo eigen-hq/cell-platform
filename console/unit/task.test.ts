@@ -30,7 +30,7 @@ test("a transcript holds until the task moves: a reply from anyone, a step, an a
   const done = {
     name: "ask-1",
     phase: "Succeeded",
-    steps: [{ at: "2026-11-27T10:00:00Z", call: "GET /v0/apps/notes" }],
+    stepCount: 1,
     finishedAt: "2026-11-27T10:01:00Z",
     reply: null,
   } as unknown as Task;
@@ -48,7 +48,7 @@ test("a transcript holds until the task moves: a reply from anyone, a step, an a
   // A working task is always read again.
   const working = { ...done, phase: "Running", finishedAt: null } as Task;
   assert.equal(transcriptHolds(working, { ...working }), false);
-  assert.equal(transcriptHolds(done, { ...done, steps: [...done.steps, done.steps[0]] }), false);
+  assert.equal(transcriptHolds(done, { ...done, stepCount: 2 }), false);
   // A stopped task: its agent's last post may land after the stop (E-101).
   const stopped = { ...done, phase: "Failed", stopped: { by: "alice", at: "2026-11-27T10:07:00Z" } } as Task;
   assert.equal(transcriptHolds(stopped, { ...stopped }), false);
@@ -67,7 +67,7 @@ test("an option's change shows with the option; the other changes below, once ea
 });
 
 test("a stopped task is no failure of the agent", () => {
-  const t = { phase: "Failed", steps: [] } as unknown as Parameters<typeof taskState>[0];
+  const t = { phase: "Failed", stepCount: 0 } as unknown as Parameters<typeof taskState>[0];
   assert.deepEqual(taskState(t), { label: "Could not finish", tone: "bad" });
   assert.deepEqual(taskState({ ...t, stopped: { by: "alice", at: "" } }), { label: "Stopped by alice", tone: "wait" });
 });

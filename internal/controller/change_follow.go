@@ -89,7 +89,7 @@ func followed(cr *cellv1.ChangeRequest) bool {
 // tellRejected wakes the task that proposed cr, which a person rejected, once
 // (E-178): the rejection comes as that person's reply, with an admin's reason
 // if they gave one, when the task's agent is done with what it does now. A task
-// that cannot go on (gone, stopped, full, its agent gone) does not hear it.
+// that cannot go on (gone, stopped, its agent gone) does not hear it.
 func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRequest) (ctrl.Result, error) {
 	action := cr.Spec.Action
 	if action == "" {
@@ -160,7 +160,7 @@ func (r *ChangeReconciler) tellRejected(ctx context.Context, cr *cellv1.ChangeRe
 // when the task's agent is done with what it does now, and follows it until
 // the agent answered with a receipt (status.answered). A task that cannot
 // take it (gone, a package task, stopped, waiting for a person's answer,
-// full, its agent paused or gone) or that ends without a receipt (failed,
+// its agent paused or gone) or that ends without a receipt (failed,
 // or asking a person) leaves the change to diagnose tasks, as one no task
 // proposed.
 func (r *ChangeReconciler) followUp(ctx context.Context, cr *cellv1.ChangeRequest) (ctrl.Result, error) {
