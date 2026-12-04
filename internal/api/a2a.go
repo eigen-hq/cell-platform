@@ -14,6 +14,7 @@ import (
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/watch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
@@ -42,7 +43,6 @@ const (
 	rpcInternal       = -32603
 	a2aTaskNotFound   = -32001
 	a2aNotCancelable  = -32002
-	a2aNoPush         = -32003
 	a2aUnsupported    = -32004
 	a2aContentType    = -32005
 	a2aVersion        = -32009
@@ -116,7 +116,7 @@ func (s *Server) agentCard(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			"url": s.A2A.URL + "/v0/agents/" + a.Name + "/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0",
 		}},
 		"version":            strconv.FormatInt(a.Generation, 10),
-		"capabilities":       map[string]any{"streaming": false, "pushNotifications": false, "extendedAgentCard": false},
+		"capabilities":       map[string]any{"streaming": true, "pushNotifications": true, "extendedAgentCard": false},
 		"defaultInputModes":  []string{"text/plain"},
 		"defaultOutputModes": []string{"text/plain"},
 		"skills": []any{map[string]any{
@@ -131,8 +131,10 @@ func (s *Server) agentCard(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	return nil
 }
 
-// callAgent serves the A2A JSON-RPC methods of an agent. SendMessage and
-// CancelTask change the cell and are recorded as such; the reads are not.
+// callAgent serves the A2A JSON-RPC methods of an agent. The messages,
+// CancelTask and the push configs a caller keeps or deletes change the cell
+// and are recorded as such; the reads are not. SendStreamingMessage and
+// SubscribeToTask answer as server-sent events (E-238).
 func (s *Server) callAgent(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	var req struct {
 		JSONRPC string          `json:"jsonrpc"`
@@ -165,27 +167,32 @@ func (s *Server) callAgent(w http.ResponseWriter, r *http.Request, c *Caller) er
 	}
 	name := r.PathValue("name")
 	var call func(r *http.Request) (any, error)
+	stream := req.Method == "SendStreamingMessage" || req.Method == "SubscribeToTask"
 	switch req.Method {
-	case "SendMessage":
+	case "SendMessage", "SendStreamingMessage":
 		// Only a message needs an agent that answers asks; a caller still
 		// reads and cancels what it sent once the agent is gone or narrowed.
 		a, err := s.a2aAgent(r.Context(), name)
 		if err != nil {
 			return err
 		}
-		call = func(r *http.Request) (any, error) { return s.a2aSend(r.Context(), c, a, req.Params) }
+		call = func(r *http.Request) (any, error) { return s.a2aSend(r.Context(), c, a, req.Params, stream) }
+	case "SubscribeToTask":
+		call = func(r *http.Request) (any, error) { return s.a2aSubscribe(r.Context(), name, req.Params) }
 	case "CancelTask":
 		call = func(r *http.Request) (any, error) { return s.a2aCancel(r.Context(), c, name, req.Params) }
 	case "GetTask":
 		call = func(r *http.Request) (any, error) { return s.a2aGet(r.Context(), name, req.Params) }
 	case "ListTasks":
 		call = func(r *http.Request) (any, error) { return s.a2aList(r.Context(), name, req.Params) }
-	case "SendStreamingMessage", "SubscribeToTask":
-		answer(w, nil, rpcErr(a2aUnsupported, "this agent does not stream: send the message and read the task"))
-		return nil
-	case "CreateTaskPushNotificationConfig", "GetTaskPushNotificationConfig", "ListTaskPushNotificationConfigs", "DeleteTaskPushNotificationConfig":
-		answer(w, nil, rpcErr(a2aNoPush, "this agent sends no push notifications"))
-		return nil
+	case "CreateTaskPushNotificationConfig":
+		call = func(r *http.Request) (any, error) { return s.a2aPushSet(r.Context(), name, req.Params) }
+	case "GetTaskPushNotificationConfig":
+		call = func(r *http.Request) (any, error) { return s.a2aPushGet(r.Context(), name, req.Params) }
+	case "ListTaskPushNotificationConfigs":
+		call = func(r *http.Request) (any, error) { return s.a2aPushList(r.Context(), name, req.Params) }
+	case "DeleteTaskPushNotificationConfig":
+		call = func(r *http.Request) (any, error) { return s.a2aPushDelete(r.Context(), name, req.Params) }
 	case "GetExtendedAgentCard":
 		// The card says it has none: an unsupported operation, not -32007.
 		answer(w, nil, rpcErr(a2aUnsupported, "this agent has no extended card"))
@@ -194,6 +201,8 @@ func (s *Server) callAgent(w http.ResponseWriter, r *http.Request, c *Caller) er
 		answer(w, nil, rpcErr(rpcNoMethod, "no method %q", req.Method))
 		return nil
 	}
+	// The run a stream follows, once the call that opens it is recorded.
+	var streamed *a2aTask
 	run := func(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 		res, err := call(r)
 		var e *rpcError
@@ -210,15 +219,26 @@ func (s *Server) callAgent(w http.ResponseWriter, r *http.Request, c *Caller) er
 				affects(r.Context(), "task/"+t.ContextID)
 				actionDetail(r.Context(), req.Method+": "+t.ID)
 			}
+			if ok && stream {
+				streamed = &t
+				return nil
+			}
 		}
 		answer(w, res, e)
 		return nil
 	}
-	if (req.Method == "SendMessage" || req.Method == "CancelTask") && s.Actions != nil {
+	changes := []string{"SendMessage", "SendStreamingMessage", "CancelTask", "CreateTaskPushNotificationConfig", "DeleteTaskPushNotificationConfig"}
+	if slices.Contains(changes, req.Method) && s.Actions != nil {
 		s.act(route{http.MethodPost, "/v0/agents/{name}/a2a", RoleAdmin, run}, w, r, c)
-		return nil
+	} else if err := run(w, r, c); err != nil {
+		return err
 	}
-	return run(w, r, c)
+	if streamed != nil {
+		if err := s.a2aStream(r.Context(), w, req.ID, *streamed); err != nil {
+			answer(w, nil, s.rpcOf(r, err))
+		}
+	}
+	return nil
 }
 
 type a2aPart struct {
@@ -337,9 +357,10 @@ func a2aParams(raw json.RawMessage, v any) error {
 
 // a2aSend takes a message: a new request opens an ask task for agent a, a
 // message in a context is a reply to that task (E-99), and one for a run
-// that asked back answers it. Unless the caller asks for an answer at once,
-// it waits until the run answers, asks back or ends.
-func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw json.RawMessage) (any, error) {
+// that asked back answers it. Unless the caller asks for an answer at once
+// or streams it, it waits until the run answers, asks back or ends. A push
+// config in the message is kept for the run (E-238).
+func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw json.RawMessage, stream bool) (any, error) {
 	var p struct {
 		Message struct {
 			MessageID string                       `json:"messageId"`
@@ -363,8 +384,15 @@ func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw js
 	if m.MessageID == "" || len(m.Parts) == 0 {
 		return nil, rpcErr(rpcInvalidParams, "a message needs a messageId and parts")
 	}
+	var push *pushConfig
 	if len(p.Configuration.Push) > 0 && string(p.Configuration.Push) != "null" {
-		return nil, rpcErr(a2aNoPush, "this agent sends no push notifications")
+		push = &pushConfig{}
+		if err := a2aParams(p.Configuration.Push, push); err != nil {
+			return nil, err
+		}
+		if err := push.check(); err != nil {
+			return nil, err
+		}
 	}
 	var texts []string
 	for _, part := range m.Parts {
@@ -383,6 +411,20 @@ func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw js
 			return rpcErr(a2aTaskNotFound, "no task %q", t.Name)
 		}
 		return nil
+	}
+	// A config sent with an answer joins the run that asked back; one with
+	// no room is refused before the answer is taken.
+	room := func(t *cellv1.Task) error {
+		if push == nil || t.Status.Phase != cellv1.RunWaitingForInput {
+			return nil
+		}
+		cs, err := pushConfigs(t)
+		if err != nil {
+			return err
+		}
+		q := *push
+		q.TaskID = fmt.Sprintf("%s-%d", t.Name, t.Status.Run())
+		return pushRoom(cs, q)
 	}
 	var t *cellv1.Task
 	var err error
@@ -405,10 +447,15 @@ func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw js
 			if n != t.Status.Run() || t.Status.Phase != cellv1.RunWaitingForInput {
 				return rpcErr(a2aUnsupported, "task %s does not wait for input: send a follow-up in its context %s", m.TaskID, name)
 			}
-			return nil
+			return room(t)
 		})
 	case m.ContextID != "":
-		t, err = s.reply(ctx, c, m.ContextID, input, nil, addressed)
+		t, err = s.reply(ctx, c, m.ContextID, input, nil, func(t *cellv1.Task) error {
+			if err := addressed(t); err != nil {
+				return err
+			}
+			return room(t)
+		})
 	default:
 		t, err = s.newTask(ctx, c, createTaskRequest{Kind: "ask", Input: input}, a.Name)
 	}
@@ -416,7 +463,18 @@ func (s *Server) a2aSend(ctx context.Context, c *Caller, a *cellv1.Agent, raw js
 		return nil, err
 	}
 	n := t.Status.Run()
-	if !p.Configuration.ReturnImmediately {
+	if push != nil {
+		// The message is taken: its config is saved even if the caller
+		// leaves now.
+		// ponytail: a registration that lands on the same waiting run between
+		// room() and here makes it six configs; the cap bounds the
+		// annotation, not exactly. Save the config with the answer if that
+		// ever matters.
+		if err := s.addPush(context.WithoutCancel(ctx), t.Name, n, push, true); err != nil {
+			return nil, err
+		}
+	}
+	if !p.Configuration.ReturnImmediately && !stream {
 		if t, err = s.awaitRun(ctx, t, n); err != nil {
 			return nil, err
 		}
@@ -447,6 +505,138 @@ func (s *Server) awaitRun(ctx context.Context, t *cellv1.Task, n int32) (*cellv1
 		t = next
 	}
 	return t, nil
+}
+
+// a2aEnded tells whether an A2A task in state is over.
+func a2aEnded(state string) bool {
+	switch state {
+	case "TASK_STATE_COMPLETED", "TASK_STATE_FAILED", "TASK_STATE_CANCELED", "TASK_STATE_REJECTED":
+		return true
+	}
+	return false
+}
+
+// a2aSettled tells whether an A2A task in state waits for nobody but its
+// caller: it is over or asks back.
+func a2aSettled(state string) bool {
+	return a2aEnded(state) || state == "TASK_STATE_INPUT_REQUIRED" || state == "TASK_STATE_AUTH_REQUIRED"
+}
+
+// a2aSubscribe is the run a caller follows as a stream; one that is over
+// has nothing more to stream.
+func (s *Server) a2aSubscribe(ctx context.Context, agent string, raw json.RawMessage) (any, error) {
+	var p struct {
+		ID string `json:"id"`
+	}
+	if err := a2aParams(raw, &p); err != nil {
+		return nil, err
+	}
+	t, n, err := s.a2aRun(ctx, agent, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	v, _ := runView(t, n)
+	if n != t.Status.Run() || a2aEnded(v.Status.State) {
+		return nil, rpcErr(a2aUnsupported, "task %s has ended: read it with GetTask", p.ID)
+	}
+	return v, nil
+}
+
+// a2aStream answers the call id with run v as server-sent events (E-238):
+// first the task, then each new state of the run, the answer ahead of the
+// state that ends it. It stays open while the run asks back and ends once
+// the run ended (A2A 1.0), or when its watch ends (the caller subscribes
+// again). An error comes back only before the first event.
+func (s *Server) a2aStream(ctx context.Context, w http.ResponseWriter, id json.RawMessage, v a2aTask) error {
+	name, n, _ := runOf(v.ID)
+	t, err := s.task(ctx, name)
+	if err != nil {
+		return err
+	}
+	kept := false
+	if v, kept = runView(t, n); !kept {
+		return rpcErr(a2aTaskNotFound, "no task %s-%d", name, n)
+	}
+	// A watch from no version starts with the task as it is now, then
+	// brings each change in order.
+	open := func() (watch.Interface, error) {
+		return s.Kube.Watch(ctx, &cellv1.TaskList{}, client.MatchingFields{"metadata.name": name})
+	}
+	wi, err := open()
+	if err != nil {
+		return err
+	}
+	defer func() { wi.Stop() }()
+	rc := http.NewResponseController(w)
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	send := func(result map[string]any) bool {
+		data, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+		if err != nil {
+			s.log().Error("a2a stream: event unwritten", "task", v.ID, "error", err)
+			return false
+		}
+		_, err = fmt.Fprintf(w, "data: %s\n\n", data)
+		return err == nil && rc.Flush() == nil
+	}
+	if !send(map[string]any{"task": v}) {
+		return nil
+	}
+	keepalive := time.NewTicker(20 * time.Second)
+	defer keepalive.Stop()
+	for n == t.Status.Run() && !a2aEnded(v.Status.State) {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-keepalive.C:
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil || rc.Flush() != nil {
+				return nil
+			}
+		case e, ok := <-wi.ResultChan():
+			if !ok {
+				// The API server ends a watch now and then: watch on.
+				wi.Stop()
+				wi = watch.NewEmptyWatch()
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(time.Second):
+				}
+				if wi, err = open(); err != nil {
+					s.log().Warn("a2a stream: watch ended", "task", v.ID, "error", err)
+					wi = watch.NewEmptyWatch()
+					return nil
+				}
+				continue
+			}
+			o, isTask := e.Object.(*cellv1.Task)
+			if !isTask || o.Name != name {
+				continue
+			}
+			if e.Type == watch.Deleted {
+				return nil
+			}
+			t = o
+			next, kept := runView(t, n)
+			if !kept {
+				return nil
+			}
+			if next.Status.State == v.Status.State {
+				continue
+			}
+			v = next
+			for _, a := range v.Artifacts {
+				if !send(map[string]any{"artifactUpdate": map[string]any{"taskId": v.ID, "contextId": v.ContextID, "artifact": a, "lastChunk": true}}) {
+					return nil
+				}
+			}
+			if !send(map[string]any{"statusUpdate": map[string]any{"taskId": v.ID, "contextId": v.ContextID, "status": v.Status}}) {
+				return nil
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) a2aGet(ctx context.Context, agent string, raw json.RawMessage) (any, error) {

@@ -171,6 +171,7 @@ Status 2026-11-19: agent service (E-32), own model and key (E-33), `Task` resour
 | Ask tasks (E-85) | `go test ./internal/api` `TestCreateTask`; `npm run check`; test cell with Haiku 5.5 | passed (2026-11-27) |
 | Context index (E-147), shared with single people (E-161) | `go test ./internal/api -run TestContext`; `go test ./internal/store -run Context`; `make db-test` | passed locally (2026-12-01) |
 | Agent to agent, A2A 1.0 (E-145, E-146) | `go test ./internal/api -run 'TestA2A|TestRemoteAgents'`; `go test ./internal/agent -run TestAsk` | passed locally (2026-12-01) |
+| A2A streaming (`SendStreamingMessage`, `SubscribeToTask`) and push notifications to public https URLs, inbound (E-238) | `go test ./internal/api -run 'TestA2AStream|TestA2APush'` | passed locally (2026-12-04) |
 | The cell's agents listed and paused by admins, with their A2A cards, API and console (E-160) | `go test ./internal/api -run TestAgentRoster`; `make console-mock`, Agents | passed locally (2026-12-01) |
 | An agent works on several tasks at once, up to its Agent's `maxTasks` (E-164) | `go test ./internal/agent -run TestTasksAtOnce` | passed locally (2026-12-01) |
 | An agent hands part of its task to another agent as a child task, with the rights of every agent above it, three deep (E-165) | `go test ./internal/api -run TestAskAgent` | passed locally (2026-12-01) |
