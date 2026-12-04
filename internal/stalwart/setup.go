@@ -30,7 +30,10 @@ var ErrNoCertificate = errors.New("no certificate yet")
 // relay without a login, is signed with DKIM and skips the spam filter.
 // Mail clients may log in on every port once TLS is on, port 25 too, as
 // most hosts allow: Apple Mail picks 25 first and sends without a login
-// where 25 offers none (E-150). The rest keeps Stalwart's defaults.
+// where 25 offers none (E-150). A ban for failed logins ends after an hour
+// instead of never: one phone with an old password would otherwise lock a
+// whole office behind one address out for good (E-250). The rest keeps
+// Stalwart's defaults.
 var rules = []struct {
 	typ, prop string
 	value     string
@@ -40,6 +43,7 @@ var rules = []struct {
 	{"MtaStageRcpt", "allowRelaying", `{"match":{"0":{"if":"listener == 'internal'","then":"true"}},"else":"!is_empty(authenticated_as)"}`},
 	{"MtaStageData", "dkimSignDomain", `{"match":{"0":{"if":"is_local_domain(sender_domain) && (!is_empty(authenticated_as) || listener == 'internal')","then":"sender_domain"}},"else":"false"}`},
 	{"MtaStageData", "enableSpamFilter", `{"match":{"0":{"if":"listener == 'internal'","then":"false"}},"else":"is_empty(authenticated_as)"}`},
+	{"Security", "authBanPeriod", `3600000`},
 }
 
 // Setup brings the server to the cell's settings, creating or changing only
