@@ -18,8 +18,8 @@ func TestManifestsParse(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no manifests: %v", err)
 	}
-	block := regexp.MustCompile(`(?m)^(\s*)\$\{[A-Z_]+\}\s*$`)
-	vars := regexp.MustCompile(`\$\{[A-Z_]+\}`)
+	block := regexp.MustCompile(`(?m)^(\s*)\$\{[A-Z][A-Z0-9_]*\}\s*$`)
+	vars := regexp.MustCompile(`\$\{[A-Z][A-Z0-9_]*\}`)
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
