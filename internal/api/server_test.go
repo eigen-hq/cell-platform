@@ -1397,7 +1397,7 @@ func TestGrownUnread(t *testing.T) {
 func TestTokens(t *testing.T) {
 	calls := 0
 	groups := []string{"staff", "cell-agents"}
-	issued := map[string]string{"good": "cell-api", "other-app": "forgejo", "gateway": "cell-mcp", "console": "cell-console"}
+	issued := map[string]string{"good": "cell-api", "other-app": "forgejo", "gateway": "cell-mcp", "console": "cell-console", "id-token": "cell-console"}
 	exp := time.Date(2026, 11, 19, 13, 0, 0, 0, time.UTC).Unix()
 	introspect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -1406,7 +1406,8 @@ func TestTokens(t *testing.T) {
 			return
 		}
 		azp, ok := issued[r.PostFormValue("token")]
-		_ = json.NewEncoder(w).Encode(map[string]any{"active": ok, "sub": "u1", "preferred_username": "alice", "groups": groups, "azp": azp, "exp": exp})
+		typ := map[bool]string{true: "ID", false: "Bearer"}[r.PostFormValue("token") == "id-token"]
+		_ = json.NewEncoder(w).Encode(map[string]any{"active": ok, "typ": typ, "sub": "u1", "preferred_username": "alice", "groups": groups, "azp": azp, "exp": exp})
 	}))
 	defer introspect.Close()
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
@@ -1442,6 +1443,9 @@ func TestTokens(t *testing.T) {
 	}
 	if c, err := tokens.Check(ctx, "console"); err != nil || c.Username != "alice" || c.Via != "" {
 		t.Errorf("console token: %+v %v", c, err)
+	}
+	if _, err := tokens.Check(ctx, "id-token"); err == nil || !strings.Contains(err.Error(), "no access token") {
+		t.Errorf("ID token: %v", err)
 	}
 	if _, err := tokens.Check(ctx, "revoked"); err == nil {
 		t.Error("token the identity rejects was accepted")

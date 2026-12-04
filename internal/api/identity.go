@@ -401,7 +401,7 @@ func (s *Server) createUserToken(w http.ResponseWriter, r *http.Request, _ *Call
 	if err != nil {
 		return identityError(err)
 	}
-	if i := slices.IndexFunc(users, func(u keycloak.User) bool { return u.Username == name }); i >= 0 && slices.Contains(users[i].Groups, GroupAgents) {
+	if i := slices.IndexFunc(users, func(u keycloak.User) bool { return strings.EqualFold(u.Username, name) }); i >= 0 && slices.Contains(users[i].Groups, GroupAgents) {
 		return errorf(http.StatusConflict, "%s is an agent's account: the platform keeps its password", name)
 	}
 	token, err := s.Identity.CreateAppPassword(r.Context(), name)

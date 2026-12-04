@@ -66,7 +66,7 @@ func (t *Tokens) Check(ctx context.Context, token string) (*Caller, error) {
 	}
 	t.mu.Unlock()
 
-	form := url.Values{"token": {token}}
+	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, t.Introspect, strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
@@ -83,6 +83,7 @@ func (t *Tokens) Check(ctx context.Context, token string) (*Caller, error) {
 	}
 	var info struct {
 		Active   bool     `json:"active"`
+		Type     string   `json:"typ"`
 		Sub      string   `json:"sub"`
 		Username string   `json:"preferred_username"`
 		Groups   []string `json:"groups"`
@@ -94,6 +95,10 @@ func (t *Tokens) Check(ctx context.Context, token string) (*Caller, error) {
 	}
 	if !info.Active {
 		return nil, errors.New("the identity does not accept it")
+	}
+	// Keycloak also calls ID and refresh tokens active; only an access token counts.
+	if info.Type != "Bearer" {
+		return nil, fmt.Errorf("a %q token is no access token", info.Type)
 	}
 	if info.Username == "" || info.Sub == "" {
 		return nil, errors.New("token lacks preferred_username or sub")
