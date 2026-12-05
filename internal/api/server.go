@@ -389,6 +389,7 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/nodes/{name}/gone", RoleAdmin, s.declareGone},
 		{"PATCH", "/v0/nodes/{name}", RoleAdmin, s.describeMachine},
 		{"GET", "/v0/nodes/{name}/removal", RoleViewer, s.removalPlanOf},
+		{"GET", "/v0/capacity", RoleViewer, s.capacity},
 		{"POST", "/v0/nodes/{name}/removal", RoleAdmin, s.removeMachine},
 		{"DELETE", "/v0/nodes/{name}/removal", RoleAdmin, s.keepMachine},
 		{"GET", "/v0/nodes/join.sh", "", s.joinScript},

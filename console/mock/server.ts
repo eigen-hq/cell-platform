@@ -389,6 +389,23 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       tell({ type: "ADDED", kind: "ChangeRequest", name: ch.name, app: ch.app, phase: ch.phase });
       return ch;
     }
+    case "GET capacity": {
+      const ready = c.nodes.filter((n) => n.ready && !n.leaving);
+      const memory = ready.reduce((s, n) => s + n.memory, 0);
+      const cpu = ready.reduce((s, n) => s + n.cpu, 0);
+      const disk = ready.reduce((s, n) => s + n.disk, 0);
+      const used = ready.reduce((s, n) => s + (n.diskUsed ?? 0), 0);
+      return {
+        enough: false,
+        summary: "Add a machine with at least 16 GB of memory. If m2 failed, nextcloud and outline would not fit on the other machines: 16 GB of memory short.",
+        memory: { size: memory, reserved: 0.55 * memory, peak: 0.71 * memory },
+        cpu: { size: cpu, reserved: 0.2 * cpu, peak: 0.45 * cpu },
+        disk: { size: disk, used, growth: 1.6 * 2 ** 30 },
+        add: { memory: 16 * 2 ** 30 },
+        spare: { machine: "m2", apps: ["nextcloud", "outline"], short: 16 * 2 ** 30 },
+        reasons: ["If m2 failed, nextcloud and outline would not fit on the other machines: 16 GB of memory short."],
+      };
+    }
     case "GET nodes/:name/removal": {
       const n = find(c.nodes, b!, "machine");
       if (n.role === "server") return { machine: n.name, refusal: `${n.name} is the cell's server: the cell does not run without it`, apps: [], data: 0, minutes: 0, risks: [] };
