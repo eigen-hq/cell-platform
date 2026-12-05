@@ -134,6 +134,9 @@ type OIDC struct {
 	Public       bool
 	// API: the platform API takes the client's tokens (the console).
 	API bool
+	// Audience: the client's tokens are meant for this client too, an
+	// app's own client on people's devices (E-331) for its app.
+	Audience string
 }
 
 // EnsureOIDC creates or updates the login client of an app. Its issuer is
@@ -168,6 +171,9 @@ func (c *Client) EnsureOIDC(ctx context.Context, o OIDC) error {
 	mappers := []map[string]any{groupsMapper}
 	if o.API {
 		mappers = append(mappers, audienceMapper("platform audience", PlatformClient))
+	}
+	if o.Audience != "" {
+		mappers = append(mappers, audienceMapper("app audience", o.Audience))
 	}
 	return c.ensureClient(ctx, rep, mappers...)
 }

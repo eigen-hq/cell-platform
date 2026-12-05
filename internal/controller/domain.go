@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -78,4 +79,24 @@ func (r *AppReconciler) pointsHere(ctx context.Context, name, address string) bo
 		p, err := netip.ParseAddr(a)
 		return err == nil && p.Unmap() == want.Unmap()
 	})
+}
+
+// nativeClient is the client ID of one of the app's own clients (E-331):
+// "_" is in no app's name, so no app's client ID is another's.
+func nativeClient(app *cellv1.App, name string) string { return app.Name + "_" + name }
+
+// clientRedirects are where a client of the app receives the sign-in: a
+// path on each of the app's names, anything else as declared.
+func clientRedirects(c cellv1.Client, hosts []string) []string {
+	var out []string
+	for _, u := range c.RedirectURIs {
+		if !strings.HasPrefix(u, "/") {
+			out = append(out, u)
+			continue
+		}
+		for _, h := range hosts {
+			out = append(out, "https://"+h+u)
+		}
+	}
+	return out
 }
