@@ -108,7 +108,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Expiry of personal apps: 14 days without the owner opening it, warned at day 10, opening it resets the clock (E-192) | built, unit-tested (E-192); waits for the test on the cell | Personal apps, gate 1 |
 | Share with the company: a new install of the tested image, approved by an admin (E-193) | built, unit-tested (E-193); waits for the test on the cell | Personal apps, gate 1 |
 | Credentials the person enters for a deploy, write-only (E-103, E-199) | built, unit-tested (E-199); waits for the test on the cell | Deploys |
-| The packer for every input: reads the source, writes the manifest of the deploy, tries it as a personal app within 5 attempts (E-187) | built, unit-tested (E-187); waits for the test on the cell | Deploys, build pipeline |
+| The packer for every input: reads the source and its scan, writes the manifest of the deploy, tries it as a personal app within 5 attempts (E-187, E-316) | built, unit-tested (E-187, E-316); waits for the test on the cell | Deploys, build pipeline |
 | Placement and preflight: an image's platforms decide where it runs; capacity checked before a start | open | Deploys |
 | The setup's switches on a running app: the same panel as a deploy's start (E-255) on the app's page, a change goes through the app's approval | open | Deploys |
 | Deploys for outside agents: `createDeploy` and `startDeploy` as MCP tools, so an agent like Claude Code installs an app end to end with the person's rights | open | Deploys |

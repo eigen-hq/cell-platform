@@ -1276,7 +1276,7 @@ func TestDeployPackerReadsNoToken(t *testing.T) {
 			Text: "{\"services\": {\"web\": {\"image\": \"nginx\"}},\n \"allowedTokens\": [\n  \"tok-one\",\n  \"tok-two\"\n ]}"},
 			Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "json", Mode: "personal", Owner: "ada"}},
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployStartStage, Detected: &cellv1.DeployDetected{Kind: "compose"}}}
-	cl := fakeClient(k8s.Scheme(), d)
+	cl := fakeClient(k8s.Scheme(), d, modelsSet())
 	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
 	if _, err := r.start(ctx, d); err != nil {
 		t.Fatal(err)
@@ -1286,6 +1286,27 @@ func TestDeployPackerReadsNoToken(t *testing.T) {
 		!strings.Contains(task.Spec.Input, "nginx") {
 		t.Errorf("packer task: %v %q", err, task.Spec.Input)
 	}
+}
+
+// Without a model provider no packer takes the task: a Compose file
+// fails at once instead of waiting.
+func TestDeployComposeNeedsModels(t *testing.T) {
+	ctx := context.Background()
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-nomodel"},
+		Spec: cellv1.DeploySpec{Input: cellv1.DeployInput{Kind: "compose", Text: "services:\n  web:\n    image: nginx\n"},
+			Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "web", Mode: "personal", Owner: "ada"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployUnderstood, Detected: &cellv1.DeployDetected{Kind: "compose"}}}
+	cl := fakeClient(k8s.Scheme(), d)
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.start(ctx, d); err != nil || d.Status.Stage != cellv1.DeployFailed || d.Status.Task != "" {
+		t.Fatalf("%v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+}
+
+// modelsSet is the status of a cell with a model provider: agents work.
+func modelsSet() *corev1.ConfigMap {
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
+		Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"providers":[{"name":"anthropic","provider":"anthropic"}]}`}}
 }
 
 func TestDeployCancelStopsPacker(t *testing.T) {

@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
@@ -80,25 +81,26 @@ const manifestFile = "cell.yaml"
 // manifest, a Compose file, a Dockerfile, or an app Railpack knows, in
 // that order; "unknown" for none of them.
 func detect(files map[string]string) (kind, file string) {
-	has := func(f string) bool { _, ok := files[f]; return ok }
-	if has(manifestFile) {
+	if has(files, manifestFile) {
 		return "manifest", manifestFile
 	}
 	for _, f := range composeFiles {
-		if has(f) {
+		if has(files, f) {
 			return "compose", f
 		}
 	}
-	if has("Dockerfile") {
+	if has(files, "Dockerfile") {
 		return "dockerfile", "Dockerfile"
 	}
 	for _, f := range languageFiles {
-		if has(f) {
+		if has(files, f) {
 			return "language", f
 		}
 	}
 	return "unknown", ""
 }
+
+func has(files map[string]string, name string) bool { _, ok := files[name]; return ok }
 
 // readsText is whether detection needs the text of a file.
 func readsText(name string) bool {
@@ -302,7 +304,8 @@ func (b *Builder) fetchJob(d *cellv1.Deploy) *batchv1.Job {
 // the source comes in, BuildKit builds without any credential, and the
 // image goes to the registry under a tag of this deploy.
 func (b *Builder) buildJob(d *cellv1.Deploy) *batchv1.Job {
-	dir := path.Join("/work/src", d.Spec.Input.Path)
+	// The folder of what detection found: the app's, or one below it.
+	dir := path.Join("/work/src", path.Dir(d.Status.Detected.Path))
 	init := []corev1.Container{b.source("pull", "pull", d.Status.Source.Artifact, "/work/src")}
 	args := []string{"build", "--progress", "plain", "--local", "context=" + dir, "--output", "type=oci,dest=/work/out,tar=false"}
 	if d.Status.Detected.Kind == "language" {
@@ -401,8 +404,48 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		r.to(d, cellv1.DeployReading, "Reading the source again: "+err.Error())
 		return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
 	}
+	scan, err := scanSource(func(fn func(string, *tar.Header, io.Reader) error) error {
+		return r.Builder.Registry.Walk(ctx, d.Status.Source.Artifact, fn)
+	}, in.Path)
+	if err != nil {
+		if errors.Is(err, oci.ErrPermanent) {
+			return r.fail(d, "The source does not read: "+err.Error())
+		}
+		r.to(d, cellv1.DeployReading, "Reading the source again: "+err.Error())
+		return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+	}
 	kind, file := detect(files)
-	det := &cellv1.DeployDetected{Kind: kind, Path: path.Join(in.Path, file)}
+	dir := in.Path
+	switch {
+	// A Compose file that builds the folder's Dockerfile: the platform
+	// builds it, and the packer reads the Compose file from the scan.
+	case kind == "compose" && has(files, "Dockerfile") && slices.ContainsFunc(scan.Services, func(s cellv1.ScanService) bool {
+		return s.File == file && s.Build == "."
+	}):
+		kind, file = "dockerfile", "Dockerfile"
+	// Nothing in the folder: the shallowest Compose file below it, else
+	// the shallowest Dockerfile, built in its own folder.
+	case kind == "unknown":
+		for _, want := range []string{"compose", "dockerfile"} {
+			i := slices.IndexFunc(scan.Files, func(f cellv1.ScanFile) bool {
+				return f.Kind == want && (slices.Contains(composeFiles, path.Base(f.Path)) || path.Base(f.Path) == "Dockerfile")
+			})
+			if i < 0 {
+				continue
+			}
+			p := path.Join(in.Path, scan.Files[i].Path)
+			dir, file, kind = path.Dir(p), path.Base(p), want
+			if files, err = sourceFiles(ctx, r.Builder.Registry, d.Status.Source.Artifact, dir, readsText); err != nil {
+				if errors.Is(err, oci.ErrPermanent) {
+					return r.fail(d, "The source does not read: "+err.Error())
+				}
+				r.to(d, cellv1.DeployReading, "Reading the source again: "+err.Error())
+				return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+			}
+			break
+		}
+	}
+	det := &cellv1.DeployDetected{Kind: kind, Path: path.Join(dir, file), Scan: scan}
 	where := cmp.Or(in.Path, "the top folder")
 	var spec *cellv1.AppSpec
 	name, summary := proposedName(in), ""
@@ -448,7 +491,7 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		det.Port = builtPort
 		summary = fmt.Sprintf("An app with %s and no Dockerfile: the platform builds it with Railpack once you start it, listening on PORT %d.", file, builtPort)
 	default:
-		return r.fail(d, "Found no "+manifestFile+", Compose file, Dockerfile or app the builder knows in "+where+".")
+		return r.fail(d, "Found no "+manifestFile+", Compose file, Dockerfile or app the builder knows in "+where+" or below it.")
 	}
 	if spec != nil {
 		raw, err := json.Marshal(spec)
@@ -516,10 +559,7 @@ func (r *DeployReconciler) build(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	if why != "" {
 		return r.fail(d, why)
 	}
-	version := "sha256-" + strings.TrimPrefix(out.Digest, "sha256:")[:12]
-	if c := d.Status.Source.Commit; c != "" {
-		version = c[:min(12, len(c))]
-	}
+	version := builtVersion(d, out.Digest)
 	img := &cellv1.ImageSource{Repository: appRegistry + "/apps/" + d.Spec.Start.Name, Tag: d.Name}
 	port := d.Status.Detected.Port
 	if d.Status.Detected.Kind == "language" {
@@ -540,7 +580,82 @@ func (r *DeployReconciler) build(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.record(ctx, d, 0, raw)
+	// A run again keeps what its app's last deploy put in place and takes
+	// the new image: rules alone; the packer only if it fails (E-316).
+	if d.Spec.Start.AppUID != "" {
+		base, err := r.base(ctx, d)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		var was cellv1.AppSpec
+		if base != nil && json.Unmarshal(base, &was) == nil && was.Source.Image != nil && was.Source.Image.Repository == img.Repository {
+			was.Version, was.Digests, was.Architectures, was.Source.Image.Tag = spec.Version, spec.Digests, spec.Architectures, img.Tag
+			if raw, err = json.Marshal(was); err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.record(ctx, d, 0, raw)
+		}
+	}
+	// The packer writes the manifest from the build and the scan (E-316);
+	// a cell without a model installs what the rules made.
+	if ok, err := r.agentRuns(ctx); err != nil || !ok {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.record(ctx, d, 0, raw)
+	}
+	d.Status.Manifest, d.Status.Image, d.Status.Detected.Platforms = &apiextensionsv1.JSON{Raw: raw}, imageOf(spec), out.Platforms
+	brief, err := packerBrief(d, fmt.Sprintf("image %s, which the platform built from %s. The app's own container runs it: start from the manifest below, keep its source.image repository and tag, and add what the app needs to run", d.Status.Image, d.Status.Detected.Path))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.openPacker(ctx, d, brief, string(raw)); err != nil {
+		return ctrl.Result{}, err
+	}
+	r.to(d, cellv1.DeployBuild, "The image is built: the packer writes the manifest from it and the scan.")
+	return ctrl.Result{RequeueAfter: packerWait}, nil
+}
+
+// agentRuns is whether the cell has a model provider: without one, no
+// packer takes a task.
+func (r *DeployReconciler) agentRuns(ctx context.Context) (bool, error) {
+	var cm corev1.ConfigMap
+	if err := r.Reader.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus}, &cm); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	var v cell.ModelsView
+	if err := json.Unmarshal([]byte(cm.Data[cell.ModelsStatusKey]), &v); err != nil {
+		return false, fmt.Errorf("ConfigMap %s: %w", cell.ModelsStatus, err)
+	}
+	return len(v.Providers) > 0, nil
+}
+
+// builtImage pins the app's own image of a packer's manifest to the one
+// the build made, as Settle holds its name: the packer names the image,
+// the platform holds what it is.
+func (r *DeployReconciler) builtImage(ctx context.Context, d *cellv1.Deploy, spec *cellv1.AppSpec) (string, error) {
+	img := spec.Source.Image
+	repo, tag := appRegistry+"/apps/"+d.Spec.Start.Name, d.Name
+	if !builds(d) || img == nil || img.Repository != repo {
+		return "", nil
+	}
+	_, dg, _ := strings.Cut(d.Status.Image, "@")
+	if dg == "" {
+		return "", fmt.Errorf("deploy %s holds no built image", d.Name)
+	}
+	spec.Version = cmp.Or(spec.Version, builtVersion(d, dg))
+	img.Tag, spec.Digests = tag, map[string]cellv1.Digest{spec.Version: cellv1.Digest(dg)}
+	archs, why, err := r.architectures(ctx, d.Status.Detected.Platforms)
+	spec.Architectures = archs
+	return why, err
+}
+
+// builtVersion names a built image: its commit, else its digest.
+func builtVersion(d *cellv1.Deploy, digest string) string {
+	if c := d.Status.Source.Commit; c != "" {
+		return c[:min(12, len(c))]
+	}
+	return "sha256-" + strings.TrimPrefix(digest, "sha256:")[:12]
 }
 
 // stopJobs ends a cancelled deploy's fetch and build.

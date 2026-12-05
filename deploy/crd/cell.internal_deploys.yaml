@@ -568,6 +568,101 @@ spec:
                   port:
                     format: int32
                     type: integer
+                  scan:
+                    description: |-
+                      Scan is what rules read in the whole source folder (E-316): the
+                      packer starts from it, the console shows it.
+                    properties:
+                      files:
+                        items:
+                          properties:
+                            kind:
+                              description: |-
+                                Kind: manifest, compose, dockerfile, env, appjson, blueprint,
+                                procfile, chart, config, infra, kubernetes, build, proxy, script,
+                                docs or language.
+                              type: string
+                            path:
+                              description: Path in the source.
+                              type: string
+                          required:
+                          - kind
+                          - path
+                          type: object
+                        type: array
+                      needs:
+                        description: |-
+                          Needs the source points at: postgres, mysql, mariadb, mongodb,
+                          redis, s3, mail, oidc.
+                        items:
+                          type: string
+                        type: array
+                      partial:
+                        description: 'Partial: the scan stopped at a limit; listDeployFiles
+                          reads on.'
+                        type: boolean
+                      services:
+                        items:
+                          description: ScanService is a service of a Compose file.
+                          properties:
+                            build:
+                              description: Build is the folder it builds from, when
+                                it builds.
+                              type: string
+                            dependsOn:
+                              items:
+                                type: string
+                              type: array
+                            file:
+                              type: string
+                            image:
+                              type: string
+                            name:
+                              type: string
+                            ports:
+                              items:
+                                type: string
+                              type: array
+                            volumes:
+                              items:
+                                type: string
+                              type: array
+                          required:
+                          - file
+                          - name
+                          type: object
+                        type: array
+                      variables:
+                        items:
+                          description: ScanVariable is an environment variable the
+                            source names.
+                          properties:
+                            class:
+                              description: |-
+                                Class is the rules' guess: secret (generate it), credential (a
+                                person enters it), database, cache, bucket, mail, login, url, port
+                                or setting.
+                              type: string
+                            example:
+                              type: string
+                            from:
+                              description: From are the files that name it, at most
+                                three.
+                              items:
+                                type: string
+                              type: array
+                            name:
+                              type: string
+                            required:
+                              description: 'Required: a Compose file demands it (${X:?})
+                                or app.json does.'
+                              type: boolean
+                          required:
+                          - class
+                          - name
+                          type: object
+                        type: array
+                    type: object
                   services:
                     description: Services of a Compose file.
                     items:

@@ -12,6 +12,7 @@
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
+  import DeployScan from "./DeployScan.svelte";
   import DeployStart from "./DeployStart.svelte";
   import Icon from "../lib/ui/Icon.svelte";
     import Tag from "../lib/ui/Tag.svelte";
@@ -250,6 +251,7 @@
         {#if d.commit}<div><dt>Commit</dt><dd class="mono">{d.commit.slice(0, 10)}</dd></div>{/if}
         {#if d.image}<div><dt>Image</dt><dd class="mono">{d.image}</dd></div>{/if}
       </dl>
+      {#if d.detected.scan}<DeployScan scan={d.detected.scan} />{/if}
       {#if shown}
         <figure class="file">
           <figcaption class="mono">{shown.path}</figcaption>

@@ -228,6 +228,59 @@ type DeployDetected struct {
 	Platforms []string `json:"platforms,omitempty"`
 	// Services of a Compose file.
 	Services []string `json:"services,omitempty"`
+	// Scan is what rules read in the whole source folder (E-316): the
+	// packer starts from it, the console shows it.
+	Scan *DeployScan `json:"scan,omitempty"`
+}
+
+// DeployScan indexes a fetched source (E-316): the files that say how the
+// app runs, the services and variables they name, and what the app needs.
+// It holds names and classes, and a variable's example only when neither
+// its name nor its value is a secret's.
+type DeployScan struct {
+	Files     []ScanFile     `json:"files,omitempty"`
+	Services  []ScanService  `json:"services,omitempty"`
+	Variables []ScanVariable `json:"variables,omitempty"`
+	// Needs the source points at: postgres, mysql, mariadb, mongodb,
+	// redis, s3, mail, oidc.
+	Needs []string `json:"needs,omitempty"`
+	// Partial: the scan stopped at a limit; listDeployFiles reads on.
+	Partial bool `json:"partial,omitempty"`
+}
+
+type ScanFile struct {
+	// Path in the source.
+	Path string `json:"path"`
+	// Kind: manifest, compose, dockerfile, env, appjson, blueprint,
+	// procfile, chart, config, infra, kubernetes, build, proxy, script,
+	// docs or language.
+	Kind string `json:"kind"`
+}
+
+// ScanService is a service of a Compose file.
+type ScanService struct {
+	File  string `json:"file"`
+	Name  string `json:"name"`
+	Image string `json:"image,omitempty"`
+	// Build is the folder it builds from, when it builds.
+	Build     string   `json:"build,omitempty"`
+	Ports     []string `json:"ports,omitempty"`
+	Volumes   []string `json:"volumes,omitempty"`
+	DependsOn []string `json:"dependsOn,omitempty"`
+}
+
+// ScanVariable is an environment variable the source names.
+type ScanVariable struct {
+	Name string `json:"name"`
+	// Class is the rules' guess: secret (generate it), credential (a
+	// person enters it), database, cache, bucket, mail, login, url, port
+	// or setting.
+	Class   string `json:"class"`
+	Example string `json:"example,omitempty"`
+	// Required: a Compose file demands it (${X:?}) or app.json does.
+	Required bool `json:"required,omitempty"`
+	// From are the files that name it, at most three.
+	From []string `json:"from,omitempty"`
 }
 
 type DeployEvent struct {

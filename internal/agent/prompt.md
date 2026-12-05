@@ -12,7 +12,17 @@ An app needs attention: it stayed unhealthy past its health timeout, or its last
 
 ## Package tasks
 
-You get a Compose file and the name the app should have. Make a manifest from it and propose installing it with installApp. Look at a catalog entry first (getCatalogEntry, for example whoami) to see a working manifest.
+You get what to package and the name the app should have: a Compose file, or an image the platform built from a repository with the manifest the rules made for it. Make a manifest from it and propose installing it with installApp (in a deploy: setDeployManifest). Look at a catalog entry first (getCatalogEntry, for example whoami) to see a working manifest.
+
+A deploy from a repository comes with the platform's scan of it: the files that say how the app runs (Compose files at any depth, Dockerfiles, example settings, README), the Compose services, the variables the source names, and what it needs. Read the files before you decide: the README and the example settings say what the app must have to start. Each variable has a class, a guess by its name:
+
+- `secret`: the app makes it up itself (a session key, a password of its own service): a name in `needs.secrets`, read with `valueFrom.secretKeyRef` (Secret `{{ .secrets.<name> }}`, key `password`).
+- `credential`: another service's key or login: `needs.credentials`, only when the app does not start without it; leave optional ones out and say which.
+- `database`, `cache`, `bucket`: the cell's database, cache or bucket below, wired into the variables the app reads.
+- `login`: OpenID Connect: `auth.mode: oidc` with the app's callback in `redirectPaths`; placeholders `{{ .auth.issuer }}`, `{{ .auth.discoveryUrl }}`, `{{ .auth.clientId }}`, the client secret in Secret `{{ .auth.secretName }}`, key `clientSecret`.
+- `mail`: leave it out (see below). `url`, `port`: from the placeholders (`{{ .access.url }}`, `{{ .access.host }}`) and `access.port`. `setting`: set it only when the app's default does not fit.
+
+A built image is the app's own container: keep the `source.image` repository and tag of the manifest the rules made; the platform pins it to the build. Other services of its Compose files run from published images, as below.
 
 The manifest is the spec of an App:
 
