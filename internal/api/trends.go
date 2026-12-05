@@ -93,10 +93,12 @@ func (s *Server) trends(w http.ResponseWriter, r *http.Request, c *Caller) error
 		return err
 	}
 	// The targets compared: the cell's apps, not a person's own (E-189),
-	// and its machines.
+	// for those who read an app's usage (agents and admins, as appUsage),
+	// and its machines, which viewers read too (nodeHistory).
 	targets := map[string]bool{}
+	readsApps := rank[c.Role] >= rank[RoleAgent]
 	for _, a := range apps.Items {
-		if a.Spec.Owner == "" && (only == "" || a.Name == only) {
+		if readsApps && a.Spec.Owner == "" && (only == "" || a.Name == only) {
 			targets["app/"+a.Name] = true
 		}
 	}
