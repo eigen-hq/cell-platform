@@ -56,6 +56,7 @@ const (
 	appEgress      = "cell-egress"
 	cacheName      = "cell-cache"
 	hostRoutes     = "cell-hosts"
+	movedRoutes    = "cell-moved"
 	cachePort      = 6379
 	// traefikHTTPS is the ingress pods' HTTPS port (k3s's Traefik,
 	// websecure) behind the Service's 443.
@@ -853,7 +854,7 @@ func ingress(app *cellv1.App, host, svc string, extra []extraHost, domain string
 	}
 	if domain != "" {
 		ing.Spec.Rules = append(ing.Spec.Rules, rule(domain, "/", svc, app.Spec.Access.Port))
-		ing.Spec.TLS = append(ing.Spec.TLS, networkingv1.IngressTLS{Hosts: []string{domain}, SecretName: domainCert(app)})
+		ing.Spec.TLS = append(ing.Spec.TLS, networkingv1.IngressTLS{Hosts: []string{domain}, SecretName: domainCert(app, domain)})
 	}
 	objs := []client.Object{certificate(app, app.Name+"-tls", names), ing}
 	if routes != nil {
@@ -923,7 +924,7 @@ func loginProxyObjects(app *cellv1.App, host, domain, authHost string) []client.
 		},
 	}
 	if domain != "" {
-		callbacks.Spec.TLS = append(callbacks.Spec.TLS, networkingv1.IngressTLS{Hosts: []string{domain}, SecretName: domainCert(app)})
+		callbacks.Spec.TLS = append(callbacks.Spec.TLS, networkingv1.IngressTLS{Hosts: []string{domain}, SecretName: domainCert(app, domain)})
 		callbacks.Spec.Rules = append(callbacks.Spec.Rules, callback(domain))
 	}
 	secret := func(env, key string) corev1.EnvVar {

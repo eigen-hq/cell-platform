@@ -71,7 +71,7 @@ func TestAppDomain(t *testing.T) {
 	}
 	a := domain(`wiki.example.com Waiting "DNS does not point wiki.example.com at the cell yet" true`)
 	env("[{BASE https://wiki.cell.localhost nil} {CELL wiki.cell.localhost nil}]")
-	if _, err := get(ctx, gvkCertificate, "app-wiki", "wiki-domain-tls"); !apierrors.IsNotFound(err) {
+	if _, err := get(ctx, gvkCertificate, "app-wiki", domainCert(app, "wiki.example.com")); !apierrors.IsNotFound(err) {
 		t.Errorf("a certificate before DNS points: %v", err)
 	}
 	ident.mu.Lock()
@@ -86,7 +86,7 @@ func TestAppDomain(t *testing.T) {
 	dns.Store("wiki.example.com", []string{"192.0.2.10"})
 	var cert *unstructured.Unstructured
 	eventually(t, func() (err error) {
-		cert, err = get(ctx, gvkCertificate, "app-wiki", "wiki-domain-tls")
+		cert, err = get(ctx, gvkCertificate, "app-wiki", domainCert(app, "wiki.example.com"))
 		return err
 	})
 	if names, _, _ := unstructured.NestedStringSlice(cert.Object, "spec", "dnsNames"); fmt.Sprint(names) != "[wiki.example.com]" {
@@ -123,7 +123,7 @@ func TestAppDomain(t *testing.T) {
 		t.Errorf("rules %+v", ing.Spec.Rules)
 	}
 	if !slices.ContainsFunc(ing.Spec.TLS, func(t networkingv1.IngressTLS) bool {
-		return fmt.Sprint(t.Hosts) == "[wiki.example.com]" && t.SecretName == "wiki-domain-tls"
+		return fmt.Sprint(t.Hosts) == "[wiki.example.com]" && t.SecretName == domainCert(app, "wiki.example.com")
 	}) {
 		t.Errorf("TLS %+v", ing.Spec.TLS)
 	}
@@ -217,9 +217,102 @@ func TestLoginProxyDomain(t *testing.T) {
 				t.Errorf("args %v", args)
 			}
 		case *networkingv1.Ingress:
-			if len(o.Spec.Rules) != 2 || o.Spec.Rules[1].Host != "x.example.com" || o.Spec.TLS[1].SecretName != "x-domain-tls" {
+			if len(o.Spec.Rules) != 2 || o.Spec.Rules[1].Host != "x.example.com" || o.Spec.TLS[1].SecretName != domainCert(app, "x.example.com") {
 				t.Errorf("callbacks %+v", o.Spec)
 			}
 		}
+	}
+}
+
+// A move keeps the old name: it sends people on to the new one, path and
+// query kept, with the certificate it had; no sign-in returns to it. Once
+// the app drops it, its route and certificate go.
+func TestDomainMove(t *testing.T) {
+	ctx := context.Background()
+	spec := plainSpec("docs")
+	spec.Access.Auth = cellv1.Auth{Mode: "oidc", RedirectPaths: []string{"/cb"}}
+	spec.Access.Domain = "old.example.com"
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "docs"}, Spec: spec}
+	if err := k8s.Create(ctx, app); err != nil {
+		t.Fatal(err)
+	}
+	healthy.Store("docs", true)
+	dns.Store("old.example.com", []string{"192.0.2.10"})
+	dns.Store("new.example.com", []string{"192.0.2.10"})
+	kubelet(t, "app-docs", "docs")
+	issued(t, "docs", "docs.cell.localhost")
+	cert := func(name string) *unstructured.Unstructured {
+		t.Helper()
+		var c *unstructured.Unstructured
+		eventually(t, func() (err error) {
+			c, err = get(ctx, gvkCertificate, "app-docs", domainCert(app, name))
+			return err
+		})
+		return c
+	}
+	old := cert("old.example.com")
+	setReady(t, old)
+	kubelet(t, "app-docs", "docs")
+	update := func(f func(*cellv1.Access)) {
+		t.Helper()
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+				return err
+			}
+			f(&app.Spec.Access)
+			return k8s.Update(ctx, app)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update(func(a *cellv1.Access) { a.Domain, a.FormerDomains = "new.example.com", []string{"old.example.com"} })
+	setReady(t, cert("new.example.com"))
+	kubelet(t, "app-docs", "docs")
+	var route networkingv1.Ingress
+	eventually(t, func() error {
+		return k8s.Get(ctx, client.ObjectKey{Namespace: "app-docs", Name: movedRoutes}, &route)
+	})
+	if len(route.Spec.Rules) != 1 || route.Spec.Rules[0].Host != "old.example.com" || route.Spec.TLS[0].SecretName != domainCert(app, "old.example.com") ||
+		route.Annotations["traefik.ingress.kubernetes.io/router.middlewares"] != "app-docs-cell-moved@kubernetescrd" {
+		t.Errorf("moved route %+v", route)
+	}
+	// Once the new name is live, the old one sends people there for good.
+	eventually(t, func() error {
+		mw, err := get(ctx, gvkMiddleware, "app-docs", movedRoutes)
+		if err != nil {
+			return err
+		}
+		to, _, _ := unstructured.NestedString(mw.Object, "spec", "redirectRegex", "replacement")
+		permanent, _, _ := unstructured.NestedBool(mw.Object, "spec", "redirectRegex", "permanent")
+		if to != "https://new.example.com${1}" || !permanent {
+			return fmt.Errorf("redirect to %s, permanent %v", to, permanent)
+		}
+		return nil
+	})
+	// The old name kept its certificate.
+	if c := cert("old.example.com"); c.GetUID() != old.GetUID() {
+		t.Error("the old name's certificate was made anew")
+	}
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKeyFromObject(app), app); err != nil {
+			return err
+		}
+		if len(app.Status.FormerDomains) != 1 || app.Status.FormerDomains[0].State != cellv1.DomainLive || app.Status.URL != "https://new.example.com" {
+			return fmt.Errorf("status %+v, url %s", app.Status.FormerDomains, app.Status.URL)
+		}
+		return nil
+	})
+	ident.mu.Lock()
+	o := ident.oidc["docs"]
+	ident.mu.Unlock()
+	if fmt.Sprint(o.RedirectURIs) != "[https://docs.cell.localhost/cb https://new.example.com/cb]" {
+		t.Errorf("sign-ins return to %v", o.RedirectURIs)
+	}
+
+	// Dropped, the old name goes.
+	update(func(a *cellv1.Access) { a.FormerDomains = nil })
+	gone(t, &route, old, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "domain-old.example.com"}})
+	if err := k8s.Delete(ctx, app); err != nil {
+		t.Fatal(err)
 	}
 }

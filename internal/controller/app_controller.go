@@ -157,6 +157,9 @@ func (r *AppReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		}))).
 		Watches(watch(gvkCluster), byLabel).
 		Watches(watch(gvkHelmRelease), byLabel).
+		// An app goes on, or its own domain goes live, once a certificate
+		// is issued (E-330).
+		Watches(watch(gvkCertificate), byLabel).
 		Complete(r)
 }
 
@@ -379,7 +382,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	// A changed spec shows its hosts once their routes and certificate are
 	// ready: a host whose backend changes keeps its name and address.
 	if app.Status.ObservedGeneration != app.Generation {
-		app.Status.Hosts, app.Status.Domain = nil, nil
+		app.Status.Hosts, app.Status.Domain, app.Status.FormerDomains = nil, nil, nil
 	}
 	cfg, err := cell.LoadConfig(ctx, r)
 	if err != nil {
@@ -397,15 +400,10 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if wait != "" {
 		return false, wait, nil
 	}
-	// The app's own domain is claimed like its hosts once the cell can
-	// serve it (E-330).
-	domain, problem := app.Spec.Access.Domain, ""
-	if domain != "" {
-		if problem = cfg.DomainProblem(domain); problem != "" {
-			domain = ""
-		}
-	}
-	if wait, err := r.claimHost(ctx, app, host, extra, domain); err != nil || wait != "" {
+	// The app's own names are claimed like its hosts once the cell can
+	// serve them (E-330).
+	names := ownNames(app, cfg)
+	if wait, err := r.claimHost(ctx, app, host, extra, names); err != nil || wait != "" {
 		return false, wait, err
 	}
 	cellCA, err := cell.LoadCA(ctx, r, cfg)
@@ -430,7 +428,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if _, err := r.apply(ctx, append(network(app), caBundle(app, cellCA, r.SystemCAs))...); err != nil {
 		return false, "", err
 	}
-	live, err := r.ensureDomain(ctx, app, cfg, problem)
+	live, moved, err := r.ensureDomains(ctx, app, cfg)
 	if err != nil {
 		return false, "", err
 	}
@@ -581,8 +579,8 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		return false, "", err
 	}
 	keep := []string{"host-" + app.Spec.Access.Subdomain}
-	if domain != "" {
-		keep = append(keep, "domain-"+domain)
+	for _, n := range names {
+		keep = append(keep, "domain-"+n)
 	}
 	var own networkingv1.IngressList
 	if err := r.List(ctx, &own, client.InNamespace(ns)); err != nil {
@@ -634,6 +632,15 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		}
 	}
 	objs := ingress(app, host, svc, extra, live)
+	if len(moved) > 0 {
+		objs = append(objs, movedRoute(app, svc, moved, addr, live != "")...)
+	} else {
+		for _, o := range []client.Object{&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: movedRoutes}}, obj(gvkMiddleware, ns, movedRoutes)} {
+			if err := r.deleteOwn(ctx, o); err != nil {
+				return false, "", err
+			}
+		}
+	}
 	if app.Spec.Access.Auth.Mode == "proxy" {
 		objs = append(objs, loginProxyObjects(app, host, live, cfg.Host("auth"))...)
 	}
@@ -1105,13 +1112,13 @@ const hostLabel = "cell.internal/host-of"
 // reservations, a route added by hand) stays with it. An app keeps its
 // hosts until its routes left them. wait says why the app has to wait for
 // a host.
-func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host string, extra []extraHost, domain string) (wait string, err error) {
+func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host string, extra []extraHost, domains []string) (wait string, err error) {
 	subs := map[string]string{host: app.Spec.Access.Subdomain}
 	for _, h := range extra {
 		subs[h.FQDN] = h.Subdomain
 	}
-	if domain != "" {
-		subs[domain] = "" // reserved by its full name below
+	for _, d := range domains {
+		subs[d] = "" // reserved by its full name below
 	}
 	var ings networkingv1.IngressList
 	if err := r.List(ctx, &ings); err != nil {
@@ -1149,8 +1156,10 @@ func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host str
 			return wait, err
 		}
 	}
-	if domain != "" {
-		return r.reserve(ctx, app, "domain-"+domain, hostLabel, "domain "+domain)
+	for _, d := range domains {
+		if wait, err := r.reserve(ctx, app, "domain-"+d, hostLabel, "domain "+d); err != nil || wait != "" {
+			return wait, err
+		}
 	}
 	return "", nil
 }
@@ -1374,8 +1383,8 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		// the Secret when the Certificate goes.
 		obj(gvkCertificate, ns, app.Name+"-tls"),
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: app.Name + "-tls"}},
-		obj(gvkCertificate, ns, domainCert(app)),
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: domainCert(app)}},
+		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: movedRoutes}},
+		obj(gvkMiddleware, ns, movedRoutes),
 		obj(gvkMiddleware, ns, authMiddle),
 		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: loginProxy}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: loginProxy}},
@@ -1383,6 +1392,9 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		if err := r.Delete(ctx, o); err != nil && !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err) {
 			return ctrl.Result{}, fmt.Errorf("delete %T %s: %w", o, o.GetName(), err)
 		}
+	}
+	if err := r.dropDomains(ctx, app); err != nil && !apimeta.IsNoMatchError(err) {
+		return ctrl.Result{}, err
 	}
 	if err := r.deleteOwn(ctx, obj(gvkRouteTCP, ns, hostRoutes)); err != nil && !apimeta.IsNoMatchError(err) {
 		return ctrl.Result{}, err

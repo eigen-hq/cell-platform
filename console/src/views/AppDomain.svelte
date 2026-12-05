@@ -19,8 +19,12 @@
   const cellDomain = location.hostname.replace(/^console\./, "");
   const cellHost = $derived(`${String(obj(obj(app.spec).access).subdomain ?? app.name)}.${cellDomain}`);
   const asked = $derived(String(obj(obj(app.spec).access).domain ?? ""));
+  const former = $derived((obj(obj(app.spec).access).formerDomains as string[] | undefined) ?? []);
+  const addr = $derived(app.url?.replace(/^https:\/\//, "") ?? cellHost);
   const d = $derived(app.domain);
-  const pending = $derived(changes.some((c) => open(c) && c.action === "update" && "domain" in obj(obj(c.patch).access)));
+  const pending = $derived(changes.some((c) => open(c) && c.action === "update" && ("domain" in obj(obj(c.patch).access) || "formerDomains" in obj(obj(c.patch).access))));
+  // A name the app leaves keeps sending people on, so links keep working.
+  const leaving = (to: string | null) => [asked, ...former].filter((n) => n && n !== to).slice(0, 4);
 
   // DNS, certificate, live: how far the name is, as three steps.
   const steps = ["DNS record", "Certificate", "Live"] as const;
@@ -56,7 +60,7 @@
   }
   function use(e: SubmitEvent) {
     e.preventDefault();
-    if (name && !wrong) send({ domain: name }, asked ? `move ${title} from ${asked} to ${name}, from the console` : `put ${title} on ${name}, from the console`);
+    if (name && !wrong) send({ domain: name, formerDomains: leaving(name) }, asked ? `move ${title} from ${asked} to ${name}, from the console` : `put ${title} on ${name}, from the console`);
   }
 
   let copied = $state("");
@@ -67,7 +71,7 @@
   }
 </script>
 
-{#if asked || admin}
+{#if asked || former.length || admin}
   <section class="sec" aria-labelledby="h-domain">
     <div class="sec-head">
       <h2 id="h-domain">Domain</h2>
@@ -113,6 +117,16 @@
           <p class="why">Links, sign-ins and the app's own settings use {asked}. Keep the DNS record set.</p>
         {/if}
       {/if}
+      {#each app.formerDomains as f (f.name)}
+        <div class="moved">
+          <span class="name small"><Icon name="arrow" size={14} />{f.name}</span>
+          <Tag tone={f.state === "Live" ? "ok" : f.record ? "neutral" : "warn"}>{f.state === "Live" ? `Sends people on to ${addr}` : f.state === "Issuing" ? "Getting a certificate" : f.record ? "Waiting for DNS" : "Not possible here"}</Tag>
+          {#if admin && !pending}
+            <button class="go" onclick={() => send({ formerDomains: former.filter((n) => n !== f.name) }, `stop answering on ${f.name} for ${title}, from the console`)}>Stop answering on {f.name}<Icon name="arrow" size={13} stroke={2.2} /></button>
+          {/if}
+          {#if f.state === "Waiting" && f.message}<p class="why">{f.message}. Links to it break until it does.</p>{/if}
+        </div>
+      {/each}
       <div class="cell-row">
         <span class="name"><Icon name="cell" size={16} />{cellHost}</span>
         <span class="muted">{asked ? "Keeps working as a fallback, also when the domain's DNS breaks." : "The cell's address for it."}</span>
@@ -125,7 +139,7 @@
             <input bind:value={draft} placeholder="wiki.example.com" autocomplete="off" spellcheck="false" aria-invalid={!!wrong} />
           </label>
           <p class="hint">
-            {#if wrong}<span class="bad">{wrong}</span>{:else}Next you set one DNS record; the console shows which. {asked ? `${asked} stops leading to ${title} once the change runs.` : `${cellHost} keeps working.`}{/if}
+            {#if wrong}<span class="bad">{wrong}</span>{:else}Next you set one DNS record; the console shows which. {asked ? `${asked} keeps sending people on to the new name.` : `${cellHost} keeps working.`}{/if}
           </p>
           <span class="act">
             <Button size="sm" type="submit" disabled={!name || !!wrong || busy}>{asked ? "Move to this domain" : "Use this domain"}</Button>
@@ -135,8 +149,8 @@
       {:else if admin && asked && !pending}
         <div class="stop">
           {#if sure}
-            <span class="muted">{title} goes back to {cellHost}; links to {asked} stop working.</span>
-            <Button kind="warn" size="sm" onclick={() => send({ domain: null }, `stop using ${asked} for ${title}, from the console`)}>Yes, stop using {asked}</Button>
+            <span class="muted">{title} goes back to {cellHost}; {asked} sends people there until you stop it.</span>
+            <Button kind="warn" size="sm" onclick={() => send({ domain: null, formerDomains: leaving(null) }, `stop using ${asked} for ${title}, from the console`)}>Yes, stop using {asked}</Button>
             <Button kind="plain" size="sm" onclick={() => (sure = false)}>Cancel</Button>
           {:else}
             <button class="go" onclick={() => (sure = true)}>Stop using {asked}<Icon name="arrow" size={13} stroke={2.2} /></button>
@@ -262,6 +276,23 @@
   }
   .bad {
     color: var(--color-warn-text);
+  }
+  .moved {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+  .moved .go {
+    margin-left: auto;
+    font-size: 13px;
+  }
+  .moved .why {
+    flex-basis: 100%;
+  }
+  .name.small {
+    font-size: 13.5px;
+    color: var(--color-text);
   }
   .cell-row {
     display: flex;
