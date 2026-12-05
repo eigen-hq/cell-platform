@@ -531,7 +531,9 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
           { type: "MX", name, value: `10 ${own.host}`, set: name === own.cellDomain },
         ],
       };
-      if (method === "GET") return view;
+      const on = c.users.filter((u) => !u.machine && u.email?.toLowerCase().endsWith(`@${name}`));
+      const missing = on.filter((u) => !c.mailboxes.mailboxes.some((m) => m.name === u.email!.split("@")[0].toLowerCase())).map((u) => u.email!);
+      if (method === "GET") return name === own.domain ? view : { ...view, missing: missing.length ? missing : undefined };
       if (!proven) throw new Refused(409, `add the TXT record mail._domainkey.${name} first: it shows ${name} is yours and lets receivers trust its mail`);
       c.mail = { ...c.mail, from: c.mail.own ? view.from : c.mail.from, ownServer: view };
       c.mailboxes.domain = name;

@@ -269,6 +269,22 @@ func TestOwnMailDomain(t *testing.T) {
 		}
 	}
 	dns["mail._domainkey.example.com"] = []string{"v=DKIM1; k=rsa; p=KEY"}
+	// Mail to a person's address on the domain goes to the mailbox of its
+	// name once the cell takes the domain: another person's is refused.
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "anna", "name": "Anna", "email": "anna@example.org"})
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "anna.smith", "name": "Anna Smith", "email": "Anna@example.com"})
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "bob", "name": "Bob", "email": "bob@example.com"})
+	if code, body := h.do("POST", "/v0/users/anna/mailbox", "admin", nil); code != 201 {
+		t.Fatalf("mailbox: %d %v", code, body)
+	}
+	code, body = h.do("GET", "/v0/mail/domain?name=example.com", "admin", nil)
+	if code != 200 || fmt.Sprint(field(body, "taken")) != "[Anna@example.com of anna.smith]" || fmt.Sprint(field(body, "missing")) != "[bob@example.com]" {
+		t.Errorf("stray mail: %d %v", code, body)
+	}
+	if code, body := h.do("PUT", "/v0/mail/domain", "admin", map[string]any{"domain": "example.com"}); code != 409 || !strings.Contains(fmt.Sprint(body), "anna.smith") {
+		t.Errorf("switch with another person's mailbox: %d %v", code, body)
+	}
+	h.do("PATCH", "/v0/users/anna.smith", "admin", map[string]any{"email": "smith@example.org"})
 	if code, body = h.do("PUT", "/v0/mail/domain", "admin", map[string]any{"domain": "example.com"}); code != 200 {
 		t.Fatalf("switch: %d %v", code, body)
 	}
@@ -285,6 +301,13 @@ func TestOwnMailDomain(t *testing.T) {
 	}
 	if code, body = h.do("GET", "/v0/mailboxes", "admin", nil); code != 200 || field(body, "domain") != "example.com" || field(body, "host") != "mail.example.org" {
 		t.Errorf("mailboxes: %d %v", code, body)
+	}
+	// On the domain, a mailbox for a name another person's address has
+	// would take that person's mail.
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "carol", "name": "Carol", "email": "dave@Example.com"})
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "dave", "name": "Dave", "email": "d@example.org"})
+	if code, body := h.do("POST", "/v0/users/dave/mailbox", "admin", nil); code != 409 || !strings.Contains(fmt.Sprint(body), "carol") {
+		t.Errorf("mailbox for another person's address: %d %v", code, body)
 	}
 	mail.domain = ""
 	if err := h.server.SyncMailDomain(ctx); err != nil || mail.domain != "example.com" {
