@@ -160,7 +160,8 @@ spec:
               containerPort: 993
               hostPort: 993
               hostIP: ${CELL_MAIL_IP}
-            # Inside the cell only: the cell's own services and the API.
+            # Inside the cell only: the cell's own services and the API on
+            # 587, apps with a login of their own on 2525 (E-341).
             - name: submission
               containerPort: 587
             - name: apps
@@ -171,10 +172,10 @@ spec:
             httpGet: {path: /healthz/ready, port: manage}
             periodSeconds: 10
           # The server binds a new listener only when it starts: the first
-          # time the API adds the internal one (587), this restarts it. It
-          # also ends recovery mode (E-215), which leaves 587 closed.
-          # The listener the ensure pass makes last (E-341): a server
-          # that does not bind it yet restarts once and binds them all.
+          # time the API adds its listeners, this restarts it once. It
+          # probes the apps' port (2525, E-341), the one the setup makes
+          # last, so the restart binds them all. It also ends recovery mode
+          # (E-215), which leaves the mail ports closed.
           livenessProbe:
             tcpSocket: {port: apps}
             initialDelaySeconds: 120

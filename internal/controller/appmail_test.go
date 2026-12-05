@@ -74,6 +74,17 @@ func TestAppMail(t *testing.T) {
 		t.Fatalf("no server: %q %v", wait, err)
 	}
 
+	// Nor once the server is removed and its ConfigMap went with it
+	// (E-122): the app waits, and its removal does not.
+	gone := &fakeAppMail{}
+	without := &AppReconciler{Client: fakeClient(k8s.Scheme()), Mail: gone}
+	if _, wait, err := without.ensureMail(ctx, wiki); err != nil || !strings.Contains(wait, "no mail server") {
+		t.Fatalf("server removed: %q %v", wait, err)
+	}
+	if err := without.removeMail(ctx, wiki); err != nil || len(gone.removed) != 0 {
+		t.Fatalf("removal without a server: %v %v", err, gone.removed)
+	}
+
 	mail := &fakeAppMail{}
 	r.Mail = mail
 	data, wait, err := r.ensureMail(ctx, wiki)

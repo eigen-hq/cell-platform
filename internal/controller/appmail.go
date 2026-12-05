@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -34,20 +35,16 @@ func mailSends(app *cellv1.App) bool {
 // returns what templates see as .mail. A personal app or a copy gets the
 // same settings with a password the server does not know.
 func (r *AppReconciler) ensureMail(ctx context.Context, app *cellv1.App) (map[string]any, string, error) {
-	if r.Mail == nil {
-		return nil, "the cell has no mail server of its own, so it gives apps no mail login (E-341)", nil
-	}
-	var dns corev1.ConfigMap
-	if err := r.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.OwnMail}, &dns); err != nil {
+	domain, err := r.mailDomain(ctx)
+	if err != nil {
 		return nil, "", err
 	}
-	domain := dns.Data[cell.OwnMailDomain]
 	if domain == "" {
-		domain = dns.Data["domain"]
+		return nil, "the cell has no mail server of its own, so it gives apps no mail login (E-341)", nil
 	}
 	ns := Namespace(app.Name)
 	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: cell.AppMailSecret, Labels: map[string]string{cellv1.LabelApp: app.Name}}}
-	err := r.Get(ctx, client.ObjectKeyFromObject(sec), sec)
+	err = r.Get(ctx, client.ObjectKeyFromObject(sec), sec)
 	if client.IgnoreNotFound(err) != nil {
 		return nil, "", err
 	}
@@ -113,6 +110,33 @@ func (r *AppReconciler) mailRelay(ctx context.Context) string {
 	return ""
 }
 
+// mailDomain is the domain of the cell's own mail server, empty without
+// one: no client, or its ConfigMap gone with the server (E-122).
+func (r *AppReconciler) mailDomain(ctx context.Context) (string, error) {
+	if r.Mail == nil {
+		return "", nil
+	}
+	var dns corev1.ConfigMap
+	err := r.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.OwnMail}, &dns)
+	if apierrors.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return cmp.Or(dns.Data[cell.OwnMailDomain], dns.Data["domain"]), nil
+}
+
+// removeMail takes the app's account off the mail server, if there is one.
+func (r *AppReconciler) removeMail(ctx context.Context, app *cellv1.App) error {
+	domain, err := r.mailDomain(ctx)
+	if err != nil || domain == "" {
+		return err
+	}
+	r.Mail.SetDomain(domain)
+	return r.Mail.RemoveApp(ctx, app.Name)
+}
+
 // dropMail revokes the login of an app that no longer declares mail: its
 // account goes with the mail it got, and so does its Secret.
 func (r *AppReconciler) dropMail(ctx context.Context, app *cellv1.App) error {
@@ -125,8 +149,8 @@ func (r *AppReconciler) dropMail(ctx context.Context, app *cellv1.App) error {
 	if err != nil {
 		return err
 	}
-	if r.Mail != nil && len(sec.Data["passwordId"]) > 0 {
-		if err := r.Mail.RemoveApp(ctx, app.Name); err != nil {
+	if len(sec.Data["passwordId"]) > 0 {
+		if err := r.removeMail(ctx, app); err != nil {
 			return err
 		}
 	}

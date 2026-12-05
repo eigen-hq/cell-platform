@@ -242,6 +242,8 @@
   // Mail the app sends with a login of its own (E-341).
   const mail = $derived(app.mail);
   const wantsMail = $derived(obj(obj(app.spec).needs).mail === true);
+  // Why it has none yet, as the operator says it ("mail: ...").
+  const mailWait = $derived(app.conditions.find((c) => c.status === "False" && c.message?.startsWith("mail: "))?.message?.slice(6) ?? "");
   const copyOn = $derived(obj(app.spec).secondCopy === true);
   const copyAsked = $derived(changes.some((c) => open(c) && c.action === "update" && typeof obj(c.patch).secondCopy === "boolean"));
   const size = $derived(data ? data.size.replace(/^([\d.]+)([KMGTP])i$/, "$1 $2B") : "");
@@ -568,7 +570,7 @@
       <li class="port" class:ok={mail?.sends} class:warn={!mail}>
         <span class="plug"><Icon name="mail" size={16} stroke={2} /></span>
         {#if !mail}
-          <span class="txt">Getting its mail login<small>{title} starts once the cell's mail server gives it one.</small></span>
+          <span class="txt">{mailWait ? "No mail login yet" : "Getting its mail login"}<small>{mailWait || `${title} starts once the cell's mail server gives it one.`}</small></span>
           <span class="where"><Tag tone="warn">Waiting</Tag></span>
         {:else if mail.sends}
           <span class="txt">

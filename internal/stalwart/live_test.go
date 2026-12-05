@@ -234,12 +234,62 @@ func TestLiveAppMail(t *testing.T) {
 	if err := wc.Close(); err == nil {
 		t.Error("an app's mail from another address in From: taken")
 	}
+	// One address only: a list in From: would pass with the app's among them.
+	if err := sendAs(s, "wiki@corp.test", "wiki@corp.test, jane@corp.test"); err == nil {
+		t.Error("an app's mail from two addresses in From: taken")
+	}
+	// The public submission port binds the From: header too, for any login.
+	if smtpAddr := os.Getenv("STALWART_TEST_SMTP"); smtpAddr != "" {
+		conn, err := tls.Dial("tcp", smtpAddr, &tls.Config{InsecureSkipVerify: true}) // the test server's own certificate
+		if err != nil {
+			t.Fatal(err)
+		}
+		host, _, _ := net.SplitHostPort(smtpAddr)
+		p, err := smtp.NewClient(conn, host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = p.Close() }()
+		if err := p.Auth(smtp.PlainAuth("", "wiki@corp.test", login.Secret, host)); err != nil {
+			t.Fatal(err)
+		}
+		if err := sendAs(p, "wiki@corp.test", "jane@corp.test"); err == nil {
+			t.Error("mail from another address in From: taken on the public port")
+		}
+		if err := sendAs(p, "wiki@corp.test", "Wiki <wiki@corp.test>"); err != nil {
+			t.Errorf("mail from the login's own address refused on the public port: %v", err)
+		}
+	}
 	if err := c.RemoveApp(ctx, "wiki"); err != nil {
 		t.Fatal(err)
+	}
+	if err := c.RemoveApp(ctx, "jane"); err != nil {
+		t.Errorf("removing an app named like a person: %v", err)
+	}
+	if boxes, _ := c.List(ctx); !slices.ContainsFunc(boxes, func(m Mailbox) bool { return m.Name == "jane" }) {
+		t.Error("removing an app named like a person took the person's mailbox")
 	}
 	if err := login2(apps, "wiki@corp.test", login.Secret); err == nil {
 		t.Error("the removed app still logs in")
 	}
+}
+
+// sendAs sends a message with the envelope sender from and the From:
+// header header, and says whether the server took it.
+func sendAs(s *smtp.Client, from, header string) error {
+	_ = s.Reset()
+	if err := s.Mail(from); err != nil {
+		return err
+	}
+	if err := s.Rcpt("someone@outside.test"); err != nil {
+		return err
+	}
+	wc, err := s.Data()
+	if err != nil {
+		return err
+	}
+	_, _ = wc.Write([]byte("From: " + header + "\r\nTo: someone@outside.test\r\nSubject: from test\r\n\r\nhello\r\n"))
+	return wc.Close()
 }
 
 // loginAuth is AUTH LOGIN, which net/smtp lacks.

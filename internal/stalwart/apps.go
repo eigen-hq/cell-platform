@@ -106,6 +106,10 @@ func (c *Client) AppLogin(ctx context.Context, app, have string) (Login, error) 
 // an app without one has nothing to remove.
 func (c *Client) RemoveApp(ctx context.Context, app string) error {
 	a, err := c.appAccount(ctx, app)
+	if errors.Is(err, ErrTaken) || errors.Is(err, ErrNotReady) {
+		// A person's name or no domain yet: the app never had an account.
+		return nil
+	}
 	if err != nil || a == nil {
 		return err
 	}
@@ -144,20 +148,22 @@ func (a account) isApp() bool {
 	return a.ExternalID != nil && strings.HasPrefix(*a.ExternalID, appMarker)
 }
 
-// appFromScript is the system Sieve script the apps' listener runs at
-// DATA: the login binds the envelope sender (mustMatchSender), this binds
-// the From: header people see to it, so an app cannot write as another
-// address of the domain under the domain's DKIM signature.
-const appFromScript = "app-from"
+// fromScript is the system Sieve script every session with a login runs
+// at DATA, apps' and people's alike: the login binds the envelope sender
+// (mustMatchSender), this binds the From header people see to it, one
+// address only, so nobody with a login writes as another address of the
+// domain under the domain's DKIM signature (E-341).
+const fromScript = "own-from"
 
-const appFromSieve = `require ["variables", "envelope", "reject"];
-if not address :all :comparator "i;unicode-casemap" :is "from" "${envelope.from}" {
-    reject "550 5.7.1 An app sends only from its own address, in the From header too.";
+const fromSieve = `require ["variables", "envelope", "reject", "relational", "comparator-i;ascii-numeric"];
+if anyof (address :all :count "ne" :comparator "i;ascii-numeric" "from" "1",
+          not address :all :comparator "i;unicode-casemap" :is "from" "${envelope.from}") {
+    reject "550 5.7.1 Mail goes out only from the address you log in with, in the From header too.";
 }
 `
 
-// ensureAppFrom keeps the script appFromScript as it should be.
-func (c *Client) ensureAppFrom(ctx context.Context) error {
+// ensureFrom keeps the script fromScript as it should be.
+func (c *Client) ensureFrom(ctx context.Context) error {
 	var scripts []struct {
 		ID       string `json:"id"`
 		Name     string `json:"name"`
@@ -167,12 +173,12 @@ func (c *Client) ensureAppFrom(ctx context.Context) error {
 	if err := c.list(ctx, "SieveSystemScript", nil, &scripts); err != nil {
 		return err
 	}
-	want := map[string]any{"name": appFromScript, "description": "An app's mail only from its own address (E-341)", "contents": appFromSieve, "isActive": true}
+	want := map[string]any{"name": fromScript, "description": "Mail only from the address of the login (E-341)", "contents": fromSieve, "isActive": true}
 	for _, x := range scripts {
-		if x.Name != appFromScript {
+		if x.Name != fromScript {
 			continue
 		}
-		if x.Contents == appFromSieve && x.IsActive {
+		if x.Contents == fromSieve && x.IsActive {
 			return nil
 		}
 		_, err := c.set(ctx, "SieveSystemScript", map[string]any{"update": map[string]any{x.ID: want}})

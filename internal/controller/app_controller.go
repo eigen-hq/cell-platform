@@ -1315,8 +1315,8 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		return ctrl.Result{}, err
 	}
 	// The app's mail login goes with it (E-341).
-	if r.Mail != nil && mailSends(app) {
-		if err := r.Mail.RemoveApp(ctx, app.Name); err != nil {
+	if mailSends(app) {
+		if err := r.removeMail(ctx, app); err != nil {
 			return ctrl.Result{}, err
 		}
 	}

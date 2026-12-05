@@ -389,7 +389,12 @@ else
   # The DKIM key is made once and never leaves the cell; the API shows the
   # DNS records from ConfigMap cell-mail-dns (E-84). The API sets the server
   # up with its recovery admin (E-120).
+  admin_new=0
+  kubectl -n cell-system get secret cell-mail-admin >/dev/null 2>&1 || admin_new=1
   ensure_secret cell-system cell-mail-admin Opaque password="$(rand)"
+  # The operator reads it at its start to give apps their mail logins
+  # (E-341); on a new cell it started before the password was there.
+  [ "$admin_new" = 0 ] || kubectl -n cell-system rollout restart deployment/cell-operator >/dev/null
   if [ -z "$(secret_value cell-system cell-mail-dkim key)" ]; then
     key=$(openssl genrsa 2048 2>/dev/null) && [ -n "$key" ] || die "could not make the mail server's DKIM key"
     kubectl -n cell-system create secret generic cell-mail-dkim --from-file=key=<(printf '%s\n' "$key") >/dev/null
