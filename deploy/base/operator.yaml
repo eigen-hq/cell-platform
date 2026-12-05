@@ -208,6 +208,12 @@ rules:
     resources: [secrets]
     resourceNames: [cell-turn]
     verbs: [patch]
+  # A restore of the mail server's store notes beside the API's names that
+  # the mail passwords it brings back wait to be revoked again (E-276).
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [cell-mail-revoke]
+    verbs: [patch]
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]

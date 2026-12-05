@@ -230,6 +230,12 @@ func (s *Server) syncAdminMail(ctx context.Context) error {
 	if err != nil || o == nil {
 		return err
 	}
+	// Read before the list: a restore's check noted later is for a server
+	// that is stopped by then, whose store this list is not (E-276).
+	sec, held, err := s.heldMail(ctx)
+	if err != nil {
+		return err
+	}
 	boxes, err := s.Mailboxes.List(ctx)
 	if err != nil {
 		return err
@@ -242,12 +248,116 @@ func (s *Server) syncAdminMail(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := s.relockMail(ctx, sec, held, boxes, users, owners); err != nil {
+		return err
+	}
 	to := adminMailTo(users, owners, boxes, o.domain)
 	// postmaster first: it may still hold abuse@ as an alias (E-273).
 	if err := s.Mailboxes.SetAdminMail(ctx, stalwart.Postmaster, to.Postmaster); err != nil {
 		return err
 	}
 	return s.Mailboxes.SetAdminMail(ctx, stalwart.Abuse, to.Abuse)
+}
+
+// relockMail answers a restore of the mail server's store (E-276), once
+// the restored server answers: the copy brings back mail passwords revoked
+// since, so every mailbox with passwords whose person is not active
+// (locked, removed or gone) is held, and DrainMail revokes them again. It
+// lets go of the restore's check in the same write, made against the
+// Secret as read before the list (sec): a write meanwhile is a conflict,
+// and the next pass tries again.
+func (s *Server) relockMail(ctx context.Context, sec *corev1.Secret, held []string, boxes []stalwart.Mailbox, users []keycloak.User, owners map[string]string) error {
+	if _, ok := sec.Data[cell.MailRevokeCheck]; !ok {
+		return nil
+	}
+	revoked, err := revokedOf(sec)
+	if err != nil {
+		return err
+	}
+	names := slices.Clone(held)
+	for _, m := range boxes {
+		u, ok := owner(users, owners, m)
+		if len(m.Passwords) > 0 && (!ok || !u.Active) {
+			if !slices.Contains(names, m.Name) {
+				names = append(names, m.Name)
+			}
+			continue
+		}
+		// An active person's passwords that ended since the copy: all of
+		// them at a lock, a reset or a removal, or one by one.
+		rv := revoked[m.Name]
+		for _, p := range m.Passwords {
+			if (!rv.Before.IsZero() && !p.Created.After(rv.Before)) || slices.Contains(rv.IDs, passwordKey(p)) {
+				if err := s.Mailboxes.RemovePassword(ctx, m.Name, p.ID); err != nil && !errors.Is(err, stalwart.ErrNotFound) {
+					return fmt.Errorf("removing again a mail password the restored store brought back: %w", err)
+				}
+			}
+		}
+	}
+	delete(sec.Data, cell.MailRevokeCheck)
+	if err := s.writeHeld(ctx, sec, names); err != nil {
+		return fmt.Errorf("holding the mail passwords the restored store brought back: %w", err)
+	}
+	s.log().Info("mail store restored: mail passwords of people who are not active wait to be revoked again", "names", names)
+	return nil
+}
+
+// mailRevoked is what Secret cell.MailRevoke keeps under key
+// cell.MailRevokeRecord per mailbox, for a restore of an older copy of the
+// mail server's store (E-276): when all its passwords ended last (a lock, a
+// reset, a removal, the mailbox removed) and each password removed alone,
+// as passwordKey. ponytail: it only grows, by a line per removed password.
+type mailRevoked struct {
+	Before time.Time `json:"before,omitzero"`
+	IDs    []string  `json:"ids,omitempty"`
+}
+
+// passwordKey names a password across restores: an id the server gives
+// again after a restore has another time.
+func passwordKey(p stalwart.Password) string {
+	return p.ID + "@" + p.Created.UTC().Format(time.RFC3339Nano)
+}
+
+func revokedOf(sec *corev1.Secret) (map[string]mailRevoked, error) {
+	out := map[string]mailRevoked{}
+	if raw, ok := sec.Data[cell.MailRevokeRecord]; ok {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("secret %s/%s, key %s: %w", cell.SystemNamespace, cell.MailRevoke, cell.MailRevokeRecord, err)
+		}
+	}
+	return out, nil
+}
+
+// setRevoked changes the record of name in sec, which the caller writes.
+func setRevoked(sec *corev1.Secret, name string, change func(*mailRevoked)) error {
+	all, err := revokedOf(sec)
+	if err != nil {
+		return err
+	}
+	rv := all[name]
+	change(&rv)
+	all[name] = rv
+	raw, err := json.Marshal(all)
+	if err != nil {
+		return err
+	}
+	if sec.Data == nil {
+		sec.Data = map[string][]byte{}
+	}
+	sec.Data[cell.MailRevokeRecord] = raw
+	return nil
+}
+
+// noteRevoked writes a change of the record of name.
+func (s *Server) noteRevoked(ctx context.Context, name string, change func(*mailRevoked)) error {
+	sec, names, err := s.heldMail(ctx)
+	if err != nil {
+		return err
+	}
+	if err := setRevoked(sec, name, change); err != nil {
+		return err
+	}
+	return s.writeHeld(ctx, sec, names)
 }
 
 // KeepAdminMail keeps postmaster@ and abuse@ on the admins: a new admin,
@@ -313,7 +423,11 @@ func (s *Server) removeMailbox(w http.ResponseWriter, r *http.Request, _ *Caller
 	if err != nil {
 		return err
 	}
-	if err := mb.Remove(r.Context(), r.PathValue("name")); err != nil {
+	name := r.PathValue("name")
+	if err := s.noteRevoked(r.Context(), name, func(rv *mailRevoked) { rv.Before = s.now() }); err != nil {
+		return errorf(http.StatusBadGateway, "nothing is changed: the platform could not note that the mail passwords of %s end: %v", name, err)
+	}
+	if err := mb.Remove(r.Context(), name); err != nil {
 		return mailboxError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -379,7 +493,25 @@ func (s *Server) removeMailPassword(w http.ResponseWriter, r *http.Request, _ *C
 	if err != nil {
 		return err
 	}
-	if err := mb.RemovePassword(r.Context(), r.PathValue("name"), r.PathValue("id")); err != nil {
+	name, id := r.PathValue("name"), r.PathValue("id")
+	list, err := mb.List(r.Context())
+	if err != nil {
+		return mailboxError(err)
+	}
+	var p *stalwart.Password
+	for _, m := range list {
+		if i := slices.IndexFunc(m.Passwords, func(p stalwart.Password) bool { return p.ID == id }); m.Name == name && i >= 0 {
+			p = &m.Passwords[i]
+		}
+	}
+	if p == nil {
+		return mailboxError(stalwart.ErrNotFound)
+	}
+	// Noted first: a restore of an older copy would bring it back (E-276).
+	if err := s.noteRevoked(r.Context(), name, func(rv *mailRevoked) { rv.IDs = append(rv.IDs, passwordKey(*p)) }); err != nil {
+		return errorf(http.StatusBadGateway, "nothing is changed: the platform could not note that the password ends: %v", err)
+	}
+	if err := mb.RemovePassword(r.Context(), name, id); err != nil {
 		return mailboxError(err)
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -451,6 +583,11 @@ func (s *Server) holdMail(ctx context.Context, name string) error {
 	if slices.Contains(names, name) {
 		return nil
 	}
+	// Every password the name has now ends; a restore must not bring one
+	// back (E-276). None is made while the name is held.
+	if err := setRevoked(sec, name, func(rv *mailRevoked) { rv.Before = s.now() }); err != nil {
+		return errorf(http.StatusBadGateway, "nothing is changed: %v", err)
+	}
 	if err := s.writeHeld(ctx, sec, append(names, name)); err != nil {
 		return errorf(http.StatusBadGateway, "%s is not changed, but their mail passwords may still be revoked: the platform could not confirm its note that they are to be revoked (%v). Check them and try again.", name, err)
 	}
@@ -484,16 +621,20 @@ func (s *Server) heldMail(ctx context.Context) (*corev1.Secret, []string, error)
 	return sec, names, err
 }
 
-// writeHeld writes the names into Secret sec, as heldMail read it.
+// writeHeld writes the names into Secret sec, as heldMail read it; a
+// restore's check beside them stays (E-276).
 func (s *Server) writeHeld(ctx context.Context, sec *corev1.Secret, names []string) error {
-	sec.Data = nil
+	delete(sec.Data, cell.MailRevokeNames)
 	if len(names) > 0 {
 		slices.Sort(names)
 		raw, err := json.Marshal(names)
 		if err != nil {
 			return err
 		}
-		sec.Data = map[string][]byte{cell.MailRevokeNames: raw}
+		if sec.Data == nil {
+			sec.Data = map[string][]byte{}
+		}
+		sec.Data[cell.MailRevokeNames] = raw
 	}
 	if sec.ResourceVersion == "" {
 		return s.Kube.Create(ctx, sec)
@@ -516,8 +657,11 @@ func (s *Server) DrainMail(ctx context.Context) error {
 	rctx, cancel := context.WithTimeout(ctx, drainFor)
 	defer cancel()
 	sec, names, err := s.heldMail(rctx)
-	if err != nil || len(sec.Data) == 0 {
+	if err != nil {
 		return err
+	}
+	if _, ok := sec.Data[cell.MailRevokeNames]; !ok {
+		return nil
 	}
 	failed := s.Mailboxes.RevokePasswords(rctx, names...)
 	left := slices.Sorted(maps.Keys(failed))

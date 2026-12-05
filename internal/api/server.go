@@ -321,6 +321,8 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v0/channels/{name}", RoleAdmin, s.removeChannel},
 		{"POST", "/v0/channels/{name}/test", RoleAdmin, s.testChannel},
 		{"GET", "/v0/mail/revoking", RoleAdmin, s.getRevoking},
+		{"GET", "/v0/mail/backup", RoleAdmin, s.getMailBackup},
+		{"POST", "/v0/mail/restore", RoleAdmin, s.restoreMail},
 		{"PUT", "/v0/mail", RoleAdmin, s.setMail},
 		{"GET", "/v0/models", RoleAgent, s.getModels},
 		{"PUT", "/v0/models", RoleAdmin, s.setModels},
