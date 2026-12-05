@@ -27,6 +27,8 @@
   type Node = components["schemas"]["Node"];
   type Join = components["schemas"]["Join"];
   type Plan = components["schemas"]["RemovalPlan"];
+  type Capacity = components["schemas"]["Capacity"];
+  type Room = components["schemas"]["Room"];
 
   let { cell, admin }: { cell: string; admin: boolean } = $props();
   let nodes = $state<Node[] | null>(null);
@@ -34,16 +36,19 @@
   let health = $state<Health | null>(null);
   let failed = $state("");
   let join = $state<Join | null>(null);
+  let capacity = $state<Capacity | null>(null);
   let joinError = $state("");
   let joining = $state(false);
 
   const guard = newest();
   async function load() {
     try {
-      const answer = await guard(Promise.all([api.GET("/v0/nodes"), api.GET("/v0/apps"), healthOf()]));
+      const answer = await guard(Promise.all([api.GET("/v0/nodes"), api.GET("/v0/apps"), healthOf(), api.GET("/v0/capacity")]));
       if (answer === STALE) return;
-      const [n, a, h] = answer;
+      const [n, a, h, cap] = answer;
       nodes = must(n);
+      // The machines show without the room when it fails.
+      capacity = cap.data ?? null;
       apps = new Map(must(a).map((x) => [x.name, x]));
       // The machines show without the findings when those fail.
       health = h;
@@ -140,6 +145,23 @@
       removeError = e instanceof Error ? e.message : String(e);
     }
   }
+
+  // A bar of the cell's room (E-357): what the pods reserve, filled; the
+  // week's peak, a tick; the line the cell should stay under, dashed.
+  type Bar = { label: string; icon: IconName; size: number; fill: number; tick?: number; line: number; text: string };
+  const bars = $derived.by((): Bar[] => {
+    if (!capacity) return [];
+    const of = (r: Room, fmt: (v: number) => string, unit = "") =>
+      `${fmt(r.reserved)}${unit} reserved${r.peak !== undefined ? `, ${fmt(r.peak)}${unit} at the peak` : ""}, of ${fmt(r.size)}${unit}`;
+    const out: Bar[] = [
+      { label: "Memory", icon: "mem", size: capacity.memory.size, fill: capacity.memory.reserved, tick: capacity.memory.peak, line: 0.8, text: of(capacity.memory, gb) },
+      { label: "Processor", icon: "cpu", size: capacity.cpu.size, fill: capacity.cpu.reserved, tick: capacity.cpu.peak, line: 0.8, text: of(capacity.cpu, num, " cores") },
+    ];
+    const d = capacity.disk;
+    if (d) out.push({ label: "Disk", icon: "disk", size: d.size, fill: d.used, line: 0.75, text: `${gb(d.used)} of ${gb(d.size)} full${d.growth > 2 ** 20 ? `, growing ${gb(d.growth)} a day` : ""}` });
+    return out;
+  });
+  const share = (v: number | undefined, size: number) => (v === undefined || size <= 0 ? 0 : Math.min(100, (100 * v) / size));
 
   // One copy button per value; the label says which value it copied.
   let copied = $state<{ label: string; text: string } | null>(null);
@@ -283,6 +305,39 @@
 {#if joinError}<p class="fail" role="alert">{joinError}</p>{/if}
 {#if goneError}<p class="fail" role="alert">{goneError}</p>{/if}
 {#if removeError}<p class="fail" role="alert">{removeError}</p>{/if}
+
+{#if capacity}
+  <section class="sec" aria-labelledby="h-room">
+    <div class="sec-head">
+      <h2 id="h-room">Room</h2>
+      <span>What the apps reserve and use at their peak, against what the machines have.</span>
+    </div>
+    <div class="room" class:grow={!capacity.enough}>
+      <p class="verdict">{capacity.summary}</p>
+      <div class="bars">
+        {#each bars as b (b.label)}
+          <div class="bar">
+            <span class="bl"><Icon name={b.icon} size={12} stroke={2} />{b.label}</span>
+            <span class="btrack" aria-hidden="true">
+              <span class="bfill" class:hot={b.fill > b.line * b.size || (b.tick ?? 0) > b.line * b.size} style:width="{share(b.fill, b.size)}%"></span>
+              {#if b.tick !== undefined}<span class="btick" style:left="{share(b.tick, b.size)}%"></span>{/if}
+              <span class="bline" style:left="{b.line * 100}%"></span>
+            </span>
+            <span class="bt">{b.text}</span>
+          </div>
+        {/each}
+      </div>
+      {#if capacity.reasons.length > 1 || capacity.spare}
+        <ul class="reasons">
+          {#each capacity.reasons.slice(1) as r (r)}<li>{r}</li>{/each}
+        </ul>
+      {/if}
+      {#if !capacity.enough && admin}
+        <div><Button size="sm" onclick={addMachine} disabled={joining}><Icon name="plus" size={13} stroke={2} />Add a machine</Button></div>
+      {/if}
+    </div>
+  </section>
+{/if}
 
 {#if nodes && figures}
   <section class="sec" aria-labelledby="h-where">
@@ -529,6 +584,84 @@
 {/if}
 
 <style>
+  .room {
+    display: grid;
+    gap: 16px;
+    padding: 20px 22px;
+    border-radius: var(--radius-panel);
+    border: 1px solid var(--color-line);
+    border-left: 3px solid var(--color-ok);
+    background: var(--color-surface);
+  }
+  .room.grow {
+    border-left-color: var(--color-warn);
+  }
+  .verdict {
+    margin: 0;
+    font-size: 16px;
+    color: var(--color-ink);
+  }
+  .bars {
+    display: grid;
+    gap: 12px;
+  }
+  .bar {
+    display: grid;
+    grid-template-columns: 110px minmax(120px, 1fr) minmax(0, 1.3fr);
+    align-items: center;
+    gap: 14px;
+    font-size: 12.5px;
+  }
+  .bl {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--color-text);
+  }
+  .btrack {
+    position: relative;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--color-track);
+  }
+  .bfill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    border-radius: inherit;
+    background: var(--color-ok-dot);
+  }
+  .bfill.hot {
+    background: var(--color-warn);
+  }
+  .btick {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--color-ink);
+  }
+  .bline {
+    position: absolute;
+    top: -5px;
+    bottom: -5px;
+    border-left: 1.5px dashed var(--color-muted);
+  }
+  .bt {
+    color: var(--color-muted);
+  }
+  .reasons {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 13px;
+    color: var(--color-warn-text);
+  }
+  @media (max-width: 700px) {
+    .bar {
+      grid-template-columns: 1fr;
+      gap: 6px;
+    }
+  }
   .board {
     margin-top: 4px;
     border-radius: var(--radius-hero);

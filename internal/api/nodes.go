@@ -152,7 +152,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			v.Gone = true
 		}
 	}
-	held, _, _ := s.disks(ctx)
+	disks, _ := s.disks(ctx)
 	for i := range nodes.Items {
 		n := &nodes.Items[i]
 		since, by, ok := strings.Cut(said[n.Name].Leaving, " ")
@@ -160,7 +160,7 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			continue
 		}
 		unix, _ := strconv.ParseInt(since, 10, 64)
-		l := &leaving{Since: time.Unix(unix, 0).UTC(), By: by, Stage: "moving", Data: held[n.Name]}
+		l := &leaving{Since: time.Unix(unix, 0).UTC(), By: by, Stage: "moving", Data: disks[n.Name].Held}
 		if n.Labels[cell.LabelLeave] != "" {
 			l.Stage = "stopping"
 		}

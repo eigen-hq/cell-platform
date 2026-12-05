@@ -47,28 +47,40 @@ type movingApp struct {
 // ponytail: a fixed guess; measure it once moves run on real cells.
 const copyRate = 30 << 20
 
-// disks are each machine's Longhorn disks: the bytes the copies of volumes
-// on it hold, and the room left before Longhorn's 25 % line. ok is false
-// on a cell without Longhorn.
-func (s *Server) disks(ctx context.Context) (held, room map[string]int64, ok bool) {
+// disk is a machine's Longhorn disks together, in bytes.
+type disk struct {
+	Size, Free int64
+	// Held is what the copies of volumes on it hold.
+	Held int64
+}
+
+// Room is what is left before Longhorn's 25 % line.
+func (d disk) Room() int64 { return max(0, d.Free-d.Size/4) }
+
+// disks are each machine's Longhorn disks; ok is false on a cell without
+// Longhorn.
+func (s *Server) disks(ctx context.Context) (map[string]disk, bool) {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "longhorn.io", Version: "v1beta2", Kind: "NodeList"})
 	if err := s.Kube.List(ctx, list, client.InNamespace("longhorn-system")); err != nil {
-		return nil, nil, false
+		return nil, false
 	}
-	held, room = map[string]int64{}, map[string]int64{}
+	out := map[string]disk{}
 	for _, n := range list.Items {
 		status, _, _ := unstructured.NestedMap(n.Object, "status", "diskStatus")
-		for _, d := range status {
-			m, _ := d.(map[string]any)
+		d := out[n.GetName()]
+		for _, raw := range status {
+			m, _ := raw.(map[string]any)
 			replicas, _ := m["scheduledReplica"].(map[string]any)
 			for _, size := range replicas {
-				held[n.GetName()] += number(size)
+				d.Held += number(size)
 			}
-			room[n.GetName()] += max(0, number(m["storageAvailable"])-number(m["storageMaximum"])/4)
+			d.Size += number(m["storageMaximum"])
+			d.Free += number(m["storageAvailable"])
 		}
+		out[n.GetName()] = d
 	}
-	return held, room, true
+	return out, true
 }
 
 // planRemoval works out what removing machine name does. The cell refuses
@@ -165,11 +177,11 @@ func (s *Server) planRemoval(ctx context.Context, name string) (*removalPlan, er
 		p.Apps = append(p.Apps, movingApp{Name: app, To: to})
 		apps = append(apps, &a)
 	}
-	if held, room, ok := s.disks(ctx); ok {
-		p.Data = held[name]
+	if disks, ok := s.disks(ctx); ok {
+		p.Data = disks[name].Held
 		var left int64
 		for _, n := range others {
-			left += room[n.Name]
+			left += disks[n.Name].Room()
 		}
 		if p.Data > left {
 			return refuse("its volumes hold %s; the other machines have room for %s. Add disk or a machine first",

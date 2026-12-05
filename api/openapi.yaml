@@ -2152,6 +2152,27 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/capacity:
+    get:
+      operationId: capacity
+      x-agent: true
+      description: |
+        Whether the cell has room, by rule (E-357): `enough`, or `add`, the
+        least a machine added should bring, with the reasons. It grows when
+        it needs more than 80 % of its memory or processor at its peak
+        (what the pods reserve, or the most the machines used at once over
+        the last 7 days), when its disks are more than 65 % full or reach
+        Longhorn's 75 % within 30 days, or when the apps of a joined
+        machine would not fit on the others if it failed (`spare`). For
+        "do we need to buy more" and "why is the cell slow": tell the admin
+        which machine to add (people join it, E-44), or propose moving an
+        app to a machine with room by its placement (`updateApp`); nothing
+        moves without the app's approval.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The cell's room., content: {application/json: {schema: {$ref: "#/components/schemas/Capacity"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/nodes/{name}/removal:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -4438,6 +4459,50 @@ components:
             by: {type: string}
             stage: {type: string, enum: [moving, stopping]}
             data: {type: integer, format: int64, description: Bytes the copies of volumes still on it hold.}
+    Room:
+      type: object
+      additionalProperties: false
+      required: [size, reserved]
+      properties:
+        size: {type: number, description: "On the ready machines: bytes of memory, or cores."}
+        reserved: {type: number, description: What the pods of the apps and the platform request.}
+        peak: {type: number, description: The most in use at once over the last 7 days; absent without the metrics store.}
+    Capacity:
+      type: object
+      additionalProperties: false
+      required: [enough, summary, memory, cpu, reasons]
+      properties:
+        enough: {type: boolean}
+        summary: {type: string, description: One sentence for people.}
+        memory: {$ref: "#/components/schemas/Room"}
+        cpu: {$ref: "#/components/schemas/Room"}
+        disk:
+          type: object
+          additionalProperties: false
+          description: Longhorn's disks of the ready machines together; absent without Longhorn.
+          required: [size, used, growth]
+          properties:
+            size: {type: integer, format: int64}
+            used: {type: integer, format: int64}
+            growth: {type: integer, format: int64, description: Bytes a day.}
+        add:
+          type: object
+          additionalProperties: false
+          description: The least a machine added should bring; absent when the cell has room.
+          properties:
+            memory: {type: integer, format: int64, description: Bytes.}
+            cpu: {type: integer, description: Cores.}
+            disk: {type: integer, format: int64, description: Bytes.}
+        spare:
+          type: object
+          additionalProperties: false
+          description: The joined machine whose loss the others could not absorb.
+          required: [machine, apps, short]
+          properties:
+            machine: {type: string}
+            apps: {type: array, items: {type: string}}
+            short: {type: integer, format: int64, description: Bytes of memory missing.}
+        reasons: {type: array, items: {type: string}}
     RemovalPlan:
       type: object
       additionalProperties: false

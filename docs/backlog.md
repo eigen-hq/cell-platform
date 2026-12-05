@@ -124,7 +124,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |
 | Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82), the default warnings (E-260), security warnings (E-261) and backup health (E-262), also to chat, push and incident services (E-267); other events open | System mail |
-| Capacity: when the cell needs to grow | open | Metrics |
 
 ### Backups and data
 
@@ -259,7 +258,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 - Add a machine: join command from the console (E-44)
 - Add a machine over SSH from the console, building on the join command
 - Hardware load per machine and app
-- Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves
 - Latency per site
 - Connection between the machines (WireGuard, E-42)
