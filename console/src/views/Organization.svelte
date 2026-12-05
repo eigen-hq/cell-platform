@@ -238,7 +238,7 @@
     }
   }
   const money = (n: number) => n.toLocaleString("en", { style: "currency", currency: budget?.currency || "USD" });
-  let bounded = $derived(!!budget && (budget.monthly > 0 || Object.keys(budget.agents).length > 0 || Object.keys(budget.keys).length > 0 || Object.keys(budget.apps).length > 0));
+  let bounded = $derived(!!budget && (budget.monthly > 0 || Object.keys(budget.agents).length > 0 || Object.keys(budget.keys).length > 0 || Object.keys(budget.apps).length > 0 || Object.keys(budget.departments).length > 0));
   let allReached = $derived(!!budget?.spent.reached);
   // At 80 percent the admins get a mail (E-176); the screen says it too.
   let allNearly = $derived(!!budget?.spent.nearly && !allReached);
@@ -268,6 +268,8 @@
   };
   let keyRows = $derived(budget ? meteredRows(budget.keys, budget.spent.keys, budget.spent.keysReached, budget.spent.keysNearly) : []);
   let appRows = $derived(budget ? meteredRows(budget.apps, budget.spent.apps, budget.spent.appsReached, budget.spent.appsNearly) : []);
+  // What agents spent on each department's tasks (E-284).
+  let departmentRows = $derived(budget ? meteredRows(budget.departments, budget.spent.departments, budget.spent.departmentsReached, budget.spent.departmentsNearly) : []);
   let price = $derived(budget && models?.model ? budget.prices[bare(models.model)] : undefined);
 
   $effect(() => {
@@ -787,9 +789,10 @@
   type PriceField = { input: number | null; output: number | null };
   let editingBudget = $state(false);
   let budgetAgents = $state<string[]>([]);
-  let budgetForm = $state({ currency: "USD", monthly: null as number | null, agents: {} as Record<string, number | null>, keys: {} as Record<string, number | null>, apps: {} as Record<string, number | null>, prices: {} as Record<string, PriceField> });
+  let budgetForm = $state({ currency: "USD", monthly: null as number | null, agents: {} as Record<string, number | null>, keys: {} as Record<string, number | null>, apps: {} as Record<string, number | null>, departments: {} as Record<string, number | null>, prices: {} as Record<string, PriceField> });
   let budgetKeys = $state<string[]>([]);
   let budgetApps = $state<string[]>([]);
+  let budgetDepartments = $state<string[]>([]);
   // Each agent's own model, empty for the cell's (E-201): an agent of the
   // roster the form bounds needs a price for the model it calls, as the API
   // checks it; a kept cap of a deleted agent needs none.
@@ -827,11 +830,12 @@
     for (const m of [...chain(), bare(models?.longContext?.model ?? ""), ...Object.keys(b?.prices ?? {}), ...(b?.spent.unpriced ?? [])].filter((m) => m && !m.startsWith("cell-"))) {
       prices[m] = { input: b?.prices[m]?.input ?? null, output: b?.prices[m]?.output ?? null };
     }
-    budgetForm = { currency: b?.currency ?? "USD", monthly: b?.monthly || null, agents: { ...(b?.agents ?? {}) }, keys: { ...(b?.keys ?? {}) }, apps: { ...(b?.apps ?? {}) }, prices };
+    budgetForm = { currency: b?.currency ?? "USD", monthly: b?.monthly || null, agents: { ...(b?.agents ?? {}) }, keys: { ...(b?.keys ?? {}) }, apps: { ...(b?.apps ?? {}) }, departments: { ...(b?.departments ?? {}) }, prices };
     budgetAgents = Object.keys(budgetForm.agents).sort();
     budgetKeys = [...new Set([...Object.keys(budgetForm.keys), ...(modelKeys ?? []).map((k) => k.name)])].sort();
     // Apps that call models with a key of their own (needs.models).
     budgetApps = [...new Set([...Object.keys(budgetForm.apps), ...apps.filter((a) => obj(a.spec.needs).models).map((a) => a.name)])].sort();
+    budgetDepartments = [...new Set([...Object.keys(budgetForm.departments), ...groups.filter((g) => g.kind === "department").map((g) => g.name)])].sort();
     budgetNote = null;
     newModel = "";
     prefilled = [];
@@ -865,9 +869,11 @@
       for (const [name, v] of Object.entries(f.keys)) if (v) keys[name] = v;
       const appCaps: Record<string, number> = {};
       for (const [name, v] of Object.entries(f.apps)) if (v) appCaps[name] = v;
+      const departments: Record<string, number> = {};
+      for (const [name, v] of Object.entries(f.departments)) if (v) departments[name] = v;
       const prices: Record<string, { input: number; output: number }> = {};
       for (const [m, p] of Object.entries(f.prices)) if (p.input != null && p.output != null) prices[m] = { input: p.input, output: p.output };
-      budget = must(await api.PUT("/v0/models/budget", { body: { currency: f.currency.trim().toUpperCase(), monthly: f.monthly || 0, agents, keys, apps: appCaps, prices } }));
+      budget = must(await api.PUT("/v0/models/budget", { body: { currency: f.currency.trim().toUpperCase(), monthly: f.monthly || 0, agents, keys, apps: appCaps, departments, prices } }));
       // A guarded reload: a poll started before the save cannot bring the old budget back.
       loadBudget();
       loadModelKeys();
@@ -1550,7 +1556,7 @@
   <section class="sec" aria-labelledby="h-budget">
     <div class="sec-head">
       <h2 id="h-budget">Budget</h2>
-      <span>what agents, apps and keys from outside may spend on models each month</span>
+      <span>what agents, departments, apps and keys from outside may spend on models each month</span>
       <!-- Only from a loaded budget: an empty form would replace it. -->
       {#if budget}<span class="end"><Button kind="outline" size="sm" onclick={editBudget} disabled={savingBudget}>{bounded ? "Change" : "Set up"}</Button></span>{/if}
     </div>
@@ -1577,6 +1583,17 @@
                 <span class="acct">{r.name} agent</span>
                 <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached || r.nearly} style:width="{r.share * 100}%"></span></span>
                 <small class="mono" class:over={r.reached || r.nearly}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", reached" : r.nearly ? ", nearly used" : ""}</small>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if departmentRows.length}
+          <ul class="usage" aria-label="Spend on each department's tasks this month">
+            {#each departmentRows as r (r.name)}
+              <li>
+                <span class="acct">{r.name} department</span>
+                <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached || r.nearly} style:width="{r.share * 100}%"></span></span>
+                <small class="mono" class:over={r.reached || r.nearly}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", its tasks wait" : r.nearly ? ", nearly used" : ""}</small>
               </li>
             {/each}
           </ul>
@@ -1838,6 +1855,9 @@
         <label class="field">All agents together<input type="number" min="0" step="0.01" bind:value={budgetForm.monthly} placeholder="no bound" /><small>a month; the agents' own budgets share it</small></label>
         {#each budgetAgents as name (name)}
           <label class="field">{name} agent<input type="number" min="0" step="0.01" bind:value={budgetForm.agents[name]} placeholder="no budget of its own" /></label>
+        {/each}
+        {#each budgetDepartments as name (name)}
+          <label class="field">{name} department<input type="number" min="0" step="0.01" bind:value={budgetForm.departments[name]} placeholder="no budget" /><small>a month for agents' work on tasks of its people and its teams</small></label>
         {/each}
         {#each budgetApps as name (name)}
           <label class="field">{name} app<input type="number" min="0" step="0.01" bind:value={budgetForm.apps[name]} placeholder="no budget" /><small>a month for its own model calls, apart from the agents' budget</small></label>

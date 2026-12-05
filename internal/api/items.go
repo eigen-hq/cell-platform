@@ -196,7 +196,7 @@ func (s *Server) appendItems(w http.ResponseWriter, r *http.Request, c *Caller) 
 	}
 	// A call that ended after a person stopped the task was paid for all
 	// the same: its usage counts, its turn does not go in.
-	if err := s.recordUsage(r.Context(), key, req); err != nil {
+	if err := s.recordUsage(r.Context(), t, key, req); err != nil {
 		return err
 	}
 	s.warnLater(r.Context())
@@ -285,7 +285,7 @@ func dropped(t *cellv1.Task, items []item) bool {
 // recordUsage keeps what the agent's model calls used, once per position
 // and call: an agent that sends again after a lost answer is not counted
 // twice.
-func (s *Server) recordUsage(ctx context.Context, task string, req appendItemsRequest) error {
+func (s *Server) recordUsage(ctx context.Context, t *cellv1.Task, key string, req appendItemsRequest) error {
 	a := agentOf(ctx)
 	if req.Usage == nil || s.Usage == nil || a == nil || req.Usage.Input+req.Usage.Output == 0 {
 		return nil
@@ -296,14 +296,19 @@ func (s *Server) recordUsage(ctx context.Context, task string, req appendItemsRe
 		if err != nil {
 			return err
 		}
-		m, err := s.modelFor(ctx, a, task)
+		m, err := s.modelFor(ctx, a, t.Name)
 		if err != nil {
 			return err
 		}
 		model = cell.ProviderModel(cmp.Or(m, v.Model))
 	}
-	return s.Usage.RecordUsage(ctx, store.Usage{Task: task, Seq: req.From, Call: req.Usage.Call, Agent: a.Name, Model: model,
-		Input: req.Usage.Input, Output: req.Usage.Output})
+	// A person's task counts toward their departments (E-284).
+	requester := ""
+	if t.Spec.Requester.Kind == "Human" {
+		requester = t.Spec.Requester.Name
+	}
+	return s.Usage.RecordUsage(ctx, store.Usage{Task: key, Seq: req.From, Call: req.Usage.Call, Agent: a.Name, Model: model,
+		Input: req.Usage.Input, Output: req.Usage.Output, Requester: requester})
 }
 
 // listItems is a task's transcript, for people who may read the task and

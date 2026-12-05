@@ -12,6 +12,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -191,5 +192,62 @@ func TestBudget(t *testing.T) {
 	h.server.Now = func() time.Time { return time.Now().AddDate(0, 1, 0) }
 	if r := reached("agent"); r != "" {
 		t.Errorf("next month: %q", r)
+	}
+}
+
+// A department's budget bounds what agents spend on the tasks of its
+// people, its teams' too; others' tasks go on (E-284).
+func TestDepartmentBudget(t *testing.T) {
+	task := func(name, requester string) *cellv1.Task {
+		tk := pendingTask(name)
+		tk.UID = types.UID("u-" + name)
+		tk.Spec.Requester = cellv1.Requester{Kind: "Human", Name: requester, ID: "id-" + requester}
+		tk.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount, For: RoleAdmin}
+		return tk
+	}
+	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
+		Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"model":"anthropic/m1","providers":[{"name":"anthropic","provider":"anthropic","model":"m1"}]}`}}
+	budget := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.Budget}}
+	h := newHarness(t, task("by-ann", "ann"), task("by-bob", "bob"), task("by-carl", "carl"), status, budget)
+	h.agentTask = ""
+	id := h.server.Identity.(*fakeIdentity)
+	id.users = map[string]keycloak.User{}
+	for _, n := range []string{"ann", "bob", "carl"} {
+		id.users[n] = keycloak.User{UID: "id-" + n, Username: n, Groups: []string{cell.AdminGroup}, Active: true}
+	}
+	id.groups = map[string][]string{"sales": {"ann"}, "inbound": {"bob"}, "misc": {"carl"}}
+	id.structure = map[string]keycloak.Group{"sales": {Kind: keycloak.KindDepartment}, "inbound": {Kind: keycloak.KindTeam, Parent: "sales"}}
+	mem := &store.Memory{}
+	h.server.Transcripts, h.server.Usage = mem, mem
+	price := map[string]any{"m1": map[string]any{"input": 1, "output": 10}}
+	for _, d := range []string{"nope", "misc"} {
+		if code, _ := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "departments": map[string]any{d: 1}, "prices": price}); code != 400 {
+			t.Errorf("a budget for %s, no department: %d", d, code)
+		}
+	}
+	if code, body := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "departments": map[string]any{"sales": 1}, "prices": price}); code != 200 {
+		t.Fatalf("set: %d %v", code, body)
+	}
+	msg := map[string]any{"type": "message", "role": "assistant", "parts": []any{map[string]any{"mediaType": "text/plain", "text": "x"}}}
+	if code, body := h.do("POST", "/v0/tasks/by-ann/items", "agent", map[string]any{"from": 0, "items": []any{msg},
+		"usage": map[string]any{"inputTokens": 1_000_000}}); code != 204 {
+		t.Fatalf("post with usage: %d %v", code, body)
+	}
+	reached := func(task string) string {
+		t.Helper()
+		code, body := h.do("GET", "/v0/models?task="+task, "agent", nil)
+		if code != 200 {
+			t.Fatalf("models: %d %v", code, body)
+		}
+		r, _ := field(body, "budgetReached").(string)
+		return r
+	}
+	for task, want := range map[string]string{"by-ann": "department sales spent 1.00 of its 1.00", "by-bob": "department sales", "by-carl": ""} {
+		if r := reached(task); !strings.Contains(r, want) || want == "" && r != "" {
+			t.Errorf("%s: %q", task, r)
+		}
+	}
+	if _, body := h.do("GET", "/v0/models/budget", "admin", nil); field(body, "spent", "departments", "sales") != 1.0 || fmt.Sprint(field(body, "spent", "departmentsReached")) != "[sales]" {
+		t.Errorf("spent: %v", body)
 	}
 }

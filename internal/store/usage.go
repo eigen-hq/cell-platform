@@ -21,14 +21,17 @@ type Usage struct {
 	Agent         string
 	Model         string
 	Input, Output int64
+	// Requester is the person the task works for, "" for the platform's
+	// (E-284).
+	Requester string
 	// At is when it was recorded; the store sets it.
 	At time.Time
 }
 
-// Spend is the tokens an agent used of a model.
+// Spend is the tokens an agent used of a model for a requester.
 type Spend struct {
-	Agent, Model  string
-	Input, Output int64
+	Agent, Requester, Model string
+	Input, Output           int64
 }
 
 // RecordUsage keeps u; a call recorded already stays as it is.
@@ -36,19 +39,19 @@ func (d *DB) RecordUsage(ctx context.Context, u Usage) error {
 	if err := d.migrate(ctx); err != nil {
 		return err
 	}
-	_, err := d.pool.Exec(ctx, `insert into model_usage (task, seq, call_id, agent, model, input_tokens, output_tokens)
-		values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing`, u.Task, u.Seq, u.Call, u.Agent, u.Model, u.Input, u.Output)
+	_, err := d.pool.Exec(ctx, `insert into model_usage (task, seq, call_id, agent, model, input_tokens, output_tokens, requester)
+		values ($1, $2, $3, $4, $5, $6, $7, $8) on conflict do nothing`, u.Task, u.Seq, u.Call, u.Agent, u.Model, u.Input, u.Output, u.Requester)
 	return err
 }
 
-// Spent is what each agent used of each model since a time, by agent and
-// model.
+// Spent is what each agent used of each model since a time, by agent,
+// requester and model.
 func (d *DB) Spent(ctx context.Context, since time.Time) ([]Spend, error) {
 	if err := d.migrate(ctx); err != nil {
 		return nil, err
 	}
-	rows, err := d.pool.Query(ctx, `select agent, model, sum(input_tokens)::bigint, sum(output_tokens)::bigint
-		from model_usage where at >= $1 group by agent, model order by agent, model`, since)
+	rows, err := d.pool.Query(ctx, `select agent, requester, model, sum(input_tokens)::bigint, sum(output_tokens)::bigint
+		from model_usage where at >= $1 group by agent, requester, model order by agent, requester, model`, since)
 	if err != nil {
 		return nil, err
 	}
@@ -73,14 +76,16 @@ func (m *Memory) Spent(_ context.Context, since time.Time) ([]Spend, error) {
 		if u.At.Before(since) {
 			continue
 		}
-		i := slices.IndexFunc(out, func(s Spend) bool { return s.Agent == u.Agent && s.Model == u.Model })
+		i := slices.IndexFunc(out, func(s Spend) bool { return s.Agent == u.Agent && s.Requester == u.Requester && s.Model == u.Model })
 		if i < 0 {
-			out, i = append(out, Spend{Agent: u.Agent, Model: u.Model}), len(out)
+			out, i = append(out, Spend{Agent: u.Agent, Requester: u.Requester, Model: u.Model}), len(out)
 		}
 		out[i].Input += u.Input
 		out[i].Output += u.Output
 	}
-	slices.SortFunc(out, func(a, b Spend) int { return cmp.Or(cmp.Compare(a.Agent, b.Agent), cmp.Compare(a.Model, b.Model)) })
+	slices.SortFunc(out, func(a, b Spend) int {
+		return cmp.Or(cmp.Compare(a.Agent, b.Agent), cmp.Compare(a.Requester, b.Requester), cmp.Compare(a.Model, b.Model))
+	})
 	return out, nil
 }
 

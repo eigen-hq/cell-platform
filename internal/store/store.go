@@ -159,6 +159,8 @@ var migrations = []string{
 		excerpt text not null default '',
 		primary key (task, n));
 	create index task_steps_key on task_steps (task, key) where key <> ''`,
+	// The person a model call worked for, for a department's budget (E-284).
+	`alter table model_usage add column requester text not null default ''`,
 }
 
 // migrate brings the schema up to date on first use; the lock keeps two
