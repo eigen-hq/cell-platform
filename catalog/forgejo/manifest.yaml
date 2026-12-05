@@ -1,7 +1,9 @@
 # Forgejo (Git hosting, GPL-3.0-or-later, E-302): official Helm chart,
 # Postgres and a bucket from the platform, login via OIDC with automatic
 # sign-up. Repositories stay on the volume; attachments, LFS, packages,
-# avatars and archives go into the bucket.
+# avatars and archives go into the bucket. Forgejo Actions runs on a runner
+# of the cell (E-306): jobs run in its container ("host" mode), labels
+# ubuntu-latest and self-hosted.
 apiVersion: cell.internal/v1alpha1
 kind: App
 metadata:
@@ -47,6 +49,125 @@ spec:
             mountPath: /etc/ssl/certs/cell-ca.crt
             subPath: ca.crt
             readOnly: true
+        # Registers the cell's runner with the shared secret once the
+        # database is set up (Forgejo's offline registration, idempotent).
+        extraContainers:
+          - name: runner-registration
+            image: "code.forgejo.org/forgejo/forgejo:{{ .app.version }}-rootless@{{ .app.digest }}"
+            command: ["/bin/sh", "-c"]
+            args:
+              - |
+                secret=$(printf %s "$RUNNER_SECRET" | cut -c1-40)
+                until forgejo forgejo-cli actions register --name cell --secret "$secret"; do sleep 10; done
+                echo "runner cell registered"
+                while :; do sleep 3600; done
+            env:
+              - {name: GITEA_APP_INI, value: /data/gitea/conf/app.ini}
+              - {name: GITEA_CUSTOM, value: /data/gitea}
+              - {name: GITEA_WORK_DIR, value: /data}
+              - {name: GITEA_TEMP, value: /tmp/gitea}
+              - {name: HOME, value: /data/gitea/git}
+              - name: RUNNER_SECRET
+                valueFrom:
+                  secretKeyRef:
+                    name: "{{ .secrets.runner }}"
+                    key: password
+            volumeMounts:
+              - {name: data, mountPath: /data}
+              - {name: temp, mountPath: /tmp}
+            resources:
+              requests: {memory: 16Mi}
+              limits: {memory: 256Mi}
+        # The runner: its binary from the runner image, jobs in a Debian
+        # image with Node (actions are Node programs), as root inside its
+        # container only (pod security baseline). No service account token.
+        extraDeploy:
+          - apiVersion: v1
+            kind: ConfigMap
+            metadata:
+              name: "{{ .app.name }}-runner"
+            data:
+              start.sh: |
+                set -eu
+                secret=${RUNNER_SECRET:0:40}
+                printf %s "$secret" > /data/token
+                # The runner's id is the first 16 characters of the secret.
+                hex=$(printf %s "${secret:0:16}" | od -An -tx1 | tr -d ' \n')
+                uuid=$(echo "$hex" | sed -E 's/^(.{8})(.{4})(.{4})(.{4})(.{12})$/\1-\2-\3-\4-\5/')
+                cat > /data/config.yaml <<EOF
+                log:
+                  level: info
+                runner:
+                  capacity: 1
+                  labels: ["ubuntu-latest:host", "self-hosted:host"]
+                host:
+                  workdir_parent: /data/work
+                server:
+                  connections:
+                    forgejo:
+                      url: $FORGEJO_URL
+                      uuid: $uuid
+                      token_url: file:/data/token
+                EOF
+                # Forgejo registers the secret once its database is ready.
+                until /runner/forgejo-runner daemon --config /data/config.yaml; do sleep 15; done
+          - apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: "{{ .app.name }}-runner"
+            spec:
+              replicas: 1
+              strategy:
+                type: Recreate
+              selector:
+                matchLabels:
+                  app.kubernetes.io/component: runner
+              template:
+                metadata:
+                  labels:
+                    app.kubernetes.io/component: runner
+                spec:
+                  automountServiceAccountToken: false
+                  initContainers:
+                    - name: runner-binary
+                      image: code.forgejo.org/forgejo/runner:13.3.0@sha256:99467ac759767c1e47088d766dc452d70a64cd737b077e9a374cf97927c2f015
+                      command: ["cp", "/bin/forgejo-runner", "/runner/forgejo-runner"]
+                      volumeMounts:
+                        - {name: runner, mountPath: /runner}
+                  containers:
+                    - name: runner
+                      image: docker.io/library/node:26-trixie@sha256:7cac8c49096be811e6fd4b965ace0998580f863837b09ad882cc236c461ac48a
+                      command: ["/bin/bash", "/start/start.sh"]
+                      env:
+                        - name: FORGEJO_URL
+                          value: "http://{{ .app.name }}-http.{{ .app.namespace }}.svc.cluster.local:3000/"
+                        - name: RUNNER_SECRET
+                          valueFrom:
+                            secretKeyRef:
+                              name: "{{ .secrets.runner }}"
+                              key: password
+                        - {name: NODE_EXTRA_CA_CERTS, value: /etc/ssl/certs/cell-ca.crt}
+                      volumeMounts:
+                        - {name: runner, mountPath: /runner}
+                        - {name: start, mountPath: /start}
+                        - {name: data, mountPath: /data}
+                        - {name: cell-ca, mountPath: /etc/ssl/certs/cell-ca.crt, subPath: ca.crt, readOnly: true}
+                        - {name: cell-ca, mountPath: /etc/ssl/certs/ca-certificates.crt, subPath: ca-certificates.crt, readOnly: true}
+                      resources:
+                        requests: {cpu: 100m, memory: 256Mi}
+                        limits: {memory: 2Gi}
+                  volumes:
+                    - name: runner
+                      emptyDir: {}
+                    - name: data
+                      emptyDir:
+                        sizeLimit: 10Gi
+                    - name: start
+                      configMap:
+                        name: "{{ .app.name }}-runner"
+                    - name: cell-ca
+                      configMap:
+                        name: "{{ .cell.caConfigMap }}"
         gitea:
           admin:
             username: ""
@@ -103,6 +224,8 @@ spec:
               MINIO_BUCKET_LOOKUP: path
               MINIO_USE_SSL: false
               SERVE_DIRECT: false
+            actions:
+              ENABLED: true
             session:
               # Sessions in the database survive pod restarts (chart default: memory).
               PROVIDER: db
@@ -112,6 +235,7 @@ spec:
       engine: postgres
       size: 2Gi
     bucket: true
+    secrets: [runner]
   access:
     subdomain: git
     port: 3000
