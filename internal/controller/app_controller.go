@@ -1178,8 +1178,10 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	}
 	r.loginSynced.Delete(app.Name)
 	ns := Namespace(app.Name)
+	// A personal app reads its namespace's real state: on the pass after
+	// it went, hasNamespace is false already.
 	nsGone := false
-	if hasNamespace && app.Spec.Owner != "" {
+	if app.Spec.Owner != "" {
 		var cur corev1.Namespace
 		err := r.Get(ctx, client.ObjectKey{Name: ns}, &cur)
 		if client.IgnoreNotFound(err) != nil {
