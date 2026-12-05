@@ -660,3 +660,45 @@ func window(t *testing.T, ns, sn string, first *time.Time) {
 		return k8s.Status().Update(context.Background(), store)
 	})
 }
+
+// A failed backup is tried again once, 10 minutes after it ended; a retry
+// that fails waits for the schedule (E-265).
+func TestBackupRetry(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	failed := func(name, reason string, ended time.Duration) *cellv1.Backup {
+		at := metav1.NewTime(now.Add(-ended))
+		return &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: metav1.NewTime(at.Add(-time.Minute))},
+			Spec: cellv1.BackupSpec{App: "notes", Reason: reason}, Status: cellv1.BackupStatus{Phase: cellv1.RunFailed, CompletedAt: &at}}
+	}
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}}
+	app.Spec.Needs.Bucket = true
+	for _, tc := range []struct {
+		b      *cellv1.Backup
+		reason string // of the backup it starts; "" for none
+	}{
+		{failed("notes-1", "scheduled", 11*time.Minute), cellv1.BackupRetry},
+		{failed("notes-1", "scheduled", 5*time.Minute), ""},
+		{failed("notes-1", cellv1.BackupRetry, 11*time.Minute), ""},
+		{failed("notes-1", "manual, by ann", time.Hour), cellv1.BackupRetry},
+	} {
+		c := fakeClient(k8s.Scheme(), settings("30"), tc.b)
+		r := &AppReconciler{Client: c, Now: func() time.Time { return now }}
+		if err := r.scheduleBackup(ctx, app.DeepCopy(), &backupTarget{KeepDays: 30}, true); err != nil {
+			t.Fatal(err)
+		}
+		var list cellv1.BackupList
+		if err := c.List(ctx, &list); err != nil {
+			t.Fatal(err)
+		}
+		started := ""
+		for _, b := range list.Items {
+			if b.Name != "notes-1" {
+				started = b.Spec.Reason
+			}
+		}
+		if started != tc.reason {
+			t.Errorf("after %s %q: started %q, want %q", tc.b.Status.CompletedAt.Sub(now), tc.b.Spec.Reason, started, tc.reason)
+		}
+	}
+}

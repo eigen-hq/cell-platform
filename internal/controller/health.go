@@ -288,9 +288,9 @@ func (h *HealthChecker) warn(ctx context.Context, st *health.Status, cfg cell.Co
 		if !f.Notify || f.Warned != "" || now.Sub(f.Since) < f.Grace || now.Sub(f.Since) > f.Grace+warnFor {
 			continue
 		}
-		// What the app's containers show goes to its diagnose task; the
-		// rest is mailed as it is.
-		if kind, _, _ := strings.Cut(f.ID, "/"); f.Layer == health.App && (kind == "oom" || kind == "restarts" || kind == "memory") {
+		// What the app's containers show, and a backup that failed again,
+		// goes to its diagnose task (E-265); the rest is mailed as it is.
+		if kind, _, _ := strings.Cut(f.ID, "/"); f.Layer == health.App && (kind == "oom" || kind == "restarts" || kind == "memory" || kind == "backup") {
 			if err := list(); err != nil {
 				return marked, errors.Join(append(errs, err)...)
 			}

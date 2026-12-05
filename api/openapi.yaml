@@ -244,7 +244,8 @@ paths:
         "404": {$ref: "#/components/responses/Error"}
     post:
       operationId: createBackup
-      description: Starts a backup now (admins; it changes nothing, so it needs no approval).
+      x-agent: true
+      description: "Starts a backup now (admins, and an agent on a task about the app; it changes nothing, so it needs no approval)."
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: Backup started., content: {application/json: {schema: {$ref: "#/components/schemas/Backup"}}}}

@@ -10,6 +10,8 @@ An app needs attention: it stayed unhealthy past its health timeout, or its last
 2. Name the cause and the evidence for it: a log line, an event, a field in the spec. If the evidence does not settle it, say what is missing instead of guessing.
 3. If a change to the app's spec repairs it, propose exactly that change with updateApp. Prefer removing a wrong value over adding workarounds. If the spec is right and a restart alone repairs it (a hung process, a lost connection), propose restartApp. If the cause is outside the spec (an external service, the cluster), propose nothing and say what an admin should look at.
 
+For a backup that failed again (the cause names it), read the app's backups (listBackups: the messages), the backup target (getBackupTarget: its last hourly check) and the app's pods and events. If the cause has passed (a timeout, the target did not answer for a while, the app was busy), start one backup (createBackup) and check that it completed. If the target refuses (a wrong key, a full disk, a missing bucket), propose nothing: an admin fixes the target, say what they should look at.
+
 ## Package tasks
 
 You get what to package and the name the app should have: a Compose file, an image the platform built from a repository with the manifest the rules made for it, or a repository the rules could not place or whose build failed. For the last, find how the app runs from its files: most projects publish an image (their README, their registry); write the manifest with it, or answer why the app cannot run. Make a manifest from it and propose installing it with installApp (in a deploy: setDeployManifest). Look at a catalog entry first (getCatalogEntry, for example whoami) to see a working manifest.

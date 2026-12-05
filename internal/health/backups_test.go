@@ -41,6 +41,10 @@ func TestBackupWarnings(t *testing.T) {
 		}
 		return b
 	}
+	retry := func(b *cellv1.Backup) *cellv1.Backup {
+		b.Spec.Reason = cellv1.BackupRetry
+		return b
+	}
 	nodata := app("nodata", "daily", 48*time.Hour)
 	nodata.Spec.Needs.Bucket = false
 	personal := app("personal", "daily", 48*time.Hour)
@@ -58,6 +62,10 @@ func TestBackupWarnings(t *testing.T) {
 		backup("running-2", "running", cellv1.RunRunning, 20*time.Minute, -1),
 		app("stuck", "hourly", 48*time.Hour), backup("stuck-1", "stuck", cellv1.RunRunning, 3*time.Hour, -1),
 		app("unscheduled", "none", 48*time.Hour), nodata, personal,
+		// Failed just now: the operator tries again first (E-265).
+		app("justfailed", "daily", 48*time.Hour), backup("justfailed-1", "justfailed", cellv1.RunFailed, 6*time.Minute, 5*time.Minute),
+		app("retried", "daily", 48*time.Hour), backup("retried-1", "retried", cellv1.RunFailed, 2*time.Hour, 2*time.Hour),
+		retry(backup("retried-2", "retried", cellv1.RunFailed, time.Hour, time.Hour)),
 	}
 	s := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(s); err != nil {
@@ -72,7 +80,8 @@ func TestBackupWarnings(t *testing.T) {
 		got[r.ID] = r
 	}
 	want := map[string]string{"failed": "the last backup failed: restic: no answer", "late": "the schedule is hourly",
-		"none": "no backup yet", "running": "the schedule is daily", "stuck": "no backup yet"}
+		"none": "no backup yet", "running": "the schedule is daily", "stuck": "no backup yet",
+		"justfailed": "the last backup failed: restic", "retried": "also when tried again: restic: no answer"}
 	if len(got) != len(want) {
 		t.Errorf("got %v", got)
 	}
@@ -81,7 +90,7 @@ func TestBackupWarnings(t *testing.T) {
 		if r.Layer != App || r.Component != name || r.Severity != Warn || !r.Notify || !strings.Contains(r.Detail, detail) {
 			t.Errorf("%s: %+v", name, r)
 		}
-		if r.Hold != (name == "running") {
+		if r.Hold != (name == "running" || name == "justfailed") {
 			t.Errorf("%s holds: %v", name, r.Hold)
 		}
 	}

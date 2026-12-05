@@ -58,3 +58,17 @@ func TestBackupGaps(t *testing.T) {
 		t.Errorf("agent: %d %v", code, body)
 	}
 }
+
+// An agent starts a backup of the app its task is about, no other (E-265).
+func TestAgentStartsBackup(t *testing.T) {
+	h := newHarness(t, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}}, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wiki"}})
+	if code, body := h.do("POST", "/v0/apps/notes/backups", "agent", nil); code != 201 {
+		t.Errorf("own app: %d %v", code, body)
+	}
+	if code, body := h.do("POST", "/v0/apps/wiki/backups", "agent", nil); code != 403 {
+		t.Errorf("another app: %d %v", code, body)
+	}
+	if code, _ := h.do("POST", "/v0/apps/notes/backups", "viewer", nil); code != 403 {
+		t.Errorf("viewer: %d", code)
+	}
+}

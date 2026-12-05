@@ -343,7 +343,11 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 	if !healthy || target == nil || !app.HasData() || interval == 0 {
 		return nil
 	}
-	if newest != nil && now.Sub(newest.CreationTimestamp.Time) < interval {
+	reason := "scheduled"
+	if newest != nil && newest.Status.Phase == cellv1.RunFailed && newest.Spec.Reason != cellv1.BackupRetry &&
+		newest.Status.CompletedAt != nil && now.Sub(newest.Status.CompletedAt.Time) >= cellv1.BackupRetryAfter {
+		reason = cellv1.BackupRetry // once (E-265)
+	} else if newest != nil && now.Sub(newest.CreationTimestamp.Time) < interval {
 		return nil
 	}
 	return createOnce(ctx, r, &cellv1.Backup{
@@ -351,7 +355,7 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 			Name:   app.Name + "-" + now.UTC().Format("20060102-150405"),
 			Labels: map[string]string{cellv1.LabelApp: app.Name},
 		},
-		Spec: cellv1.BackupSpec{App: app.Name, Reason: "scheduled"},
+		Spec: cellv1.BackupSpec{App: app.Name, Reason: reason},
 	})
 }
 

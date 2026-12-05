@@ -20,9 +20,9 @@ import (
 // lack of memory and its memory near the limit through one diagnose task
 // for the ops agent (whose own mail is the incident's, E-82), a certificate
 // nobody renewed through a mail of its own.
-// An app without a working backup is mailed once by the operator, with no
-// diagnose task: the agent cannot fix a target (E-262).
-func TestBackupWarningMailed(t *testing.T) {
+// An app whose backup failed again goes to the ops agent's diagnose task,
+// whose own mail tells IT (E-262, E-265); the checker mails nothing itself.
+func TestBackupWarningGoesToAgent(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Now().UTC().Truncate(time.Second)
 	m := cell.Mail{Host: "smtp.example.com", Port: 587, From: "cell@example.com"}
@@ -31,6 +31,7 @@ func TestBackupWarningMailed(t *testing.T) {
 	done := metav1.NewTime(t0.Add(-2 * time.Hour))
 	failed := &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "c-1", CreationTimestamp: done}, Spec: cellv1.BackupSpec{App: "c"},
 		Status: cellv1.BackupStatus{Phase: cellv1.RunFailed, Message: "restic: no answer", CompletedAt: &done}}
+	failed.Spec.Reason = cellv1.BackupRetry
 	c := fakeClient(healthScheme(), append(healthyCell(),
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "m1"}, Status: corev1.NodeStatus{Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: "cell-mail"}, Data: m.Data()},
@@ -49,11 +50,12 @@ func TestBackupWarningMailed(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(mails) != 1 || !strings.HasPrefix(mails[0], "c has no working backup (example.com)|") || !strings.Contains(mails[0], "restic: no answer") {
+	if len(mails) != 0 {
 		t.Fatalf("mails: %q", mails)
 	}
 	var tasks cellv1.TaskList
-	if err := c.List(ctx, &tasks); err != nil || len(tasks.Items) != 0 {
+	if err := c.List(ctx, &tasks); err != nil || len(tasks.Items) != 1 || tasks.Items[0].Spec.App != "c" ||
+		!strings.Contains(tasks.Items[0].Spec.Input, "c has no working backup: the last backup failed, also when tried again: restic: no answer") {
 		t.Fatalf("tasks: %v %+v", err, tasks.Items)
 	}
 }

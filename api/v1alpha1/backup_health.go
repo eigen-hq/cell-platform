@@ -23,6 +23,14 @@ const (
 	BackupLate   = "late"   // the newest copy is older than the schedule allows
 )
 
+// A failed backup is tried again once, BackupRetryAfter after it ended,
+// with the reason BackupRetry: most failures pass (a timeout, a busy
+// target), and only a retry that fails too warns (E-265).
+const (
+	BackupRetry      = "retry"
+	BackupRetryAfter = 10 * time.Minute
+)
+
 // BackupSlack is how long past its schedule an app's copy may come: a
 // backup waits for a healthy app and for the gateway, and takes a while.
 const BackupSlack = time.Hour
