@@ -413,6 +413,7 @@ apply metrics.yaml
 kubectl -n cell-system rollout status deployment/cell-metrics --timeout=5m >/dev/null
 kubectl -n cell-system rollout status ds/cell-metrics-collector --timeout=5m >/dev/null
 kubectl -n cell-system rollout status deployment/cell-probes --timeout=5m >/dev/null
+kubectl -n cell-system rollout status deployment/cell-probes-inside --timeout=5m >/dev/null
 
 step "Platform database"
 retry apply cell-db.yaml

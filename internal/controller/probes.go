@@ -21,8 +21,9 @@ import (
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
-// prober is the address of the cell's probes (deploy/base/metrics.yaml).
-const prober = "cell-probes.cell-system.svc.cluster.local:9115"
+// The probers of the cell, by probe (deploy/base/metrics.yaml): each runs
+// in a pod of its own, whose egress reaches only what its probes need.
+var probers = map[string]string{cell.ProbePublic: "cell-probes", cell.ProbeInside: "cell-probes-inside"}
 
 // ProbeTargets keeps the collector's targets in step with the installed
 // apps (E-310): two probes per app and the ingress's figures, each named
@@ -71,9 +72,17 @@ func (p *ProbeTargets) Sync(ctx context.Context) error {
 		}
 	}
 	services := map[string][]string{}
-	probers, err := p.running(ctx, cell.SystemNamespace, "cell-probes")
-	if err != nil {
-		return err
+	// The machine each prober runs on; a prober that does not run asks
+	// nothing.
+	node := map[string]string{}
+	for probe, name := range probers {
+		pods, err := p.running(ctx, cell.SystemNamespace, name)
+		if err != nil {
+			return err
+		}
+		if len(pods) > 0 {
+			node[probe] = pods[0].Spec.NodeName
+		}
 	}
 	var apps cellv1.AppList
 	if err := p.Client.List(ctx, &apps); err != nil {
@@ -98,7 +107,7 @@ func (p *ProbeTargets) Sync(ctx context.Context) error {
 		if named = slices.Compact(named); len(named) > 0 {
 			services[app.Name] = named
 		}
-		if app.Status.URL == "" || len(probers) == 0 {
+		if app.Status.URL == "" {
 			continue
 		}
 		// The app's own route, as the operator made it: its host and the
@@ -118,16 +127,18 @@ func (p *ProbeTargets) Sync(ctx context.Context) error {
 		if path == "" {
 			path = "/"
 		}
-		probe := func(kind, url string, extra map[string]string) fileTarget {
-			l := map[string]string{"__node": probers[0].Spec.NodeName, "__metrics_path__": "/probe",
+		probe := func(kind, url string, extra map[string]string) {
+			if node[kind] == "" {
+				return
+			}
+			l := map[string]string{"__node": node[kind], "__metrics_path__": "/probe",
 				"__param_module": kind, "__param_target": url, "app": app.Name, "probe": kind}
 			maps.Copy(l, extra)
-			return fileTarget{Targets: []string{prober}, Labels: l}
+			targets = append(targets, fileTarget{Targets: []string{probers[kind] + "." + cell.SystemNamespace + ".svc.cluster.local:9115"}, Labels: l})
 		}
-		targets = append(targets,
-			probe(cell.ProbePublic, app.Status.URL+"/", nil),
-			probe(cell.ProbeInside, fmt.Sprintf("http://%s.%s.svc.cluster.local:%d%s", svc.Name, Namespace(app.Name), svc.Port.Number, path),
-				map[string]string{"__param_hostname": rule.Host}))
+		probe(cell.ProbePublic, app.Status.URL+"/", nil)
+		probe(cell.ProbeInside, fmt.Sprintf("http://%s.%s.svc.cluster.local:%d%s", svc.Name, Namespace(app.Name), svc.Port.Number, path),
+			map[string]string{"__param_hostname": rule.Host})
 	}
 	ingress, err := p.running(ctx, "kube-system", "traefik")
 	if err != nil {

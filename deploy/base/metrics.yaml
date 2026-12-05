@@ -259,6 +259,9 @@ spec:
 # leads to included (the cell's names resolve to the ingress inside the
 # cell), and once straight at its service, as the operator checks its
 # health. The collector reads the results; the operator names the targets.
+# Each kind runs in a pod of its own whose egress reaches only what its
+# probes need: every app admits the platform's namespace, so a redirect an
+# app answers must not lead the public prober to another app's service.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -352,6 +355,51 @@ spec:
         - name: cell-ca
           configMap: {name: cell-ca, optional: true}
 ---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cell-probes-inside
+  namespace: cell-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cell-probes-inside
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cell-probes-inside
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+        - name: probes
+          image: prom/blackbox-exporter:${BLACKBOX_VERSION}
+          args:
+            - --config.file=/config/blackbox.yml
+            - --web.listen-address=:9115
+          ports:
+            - name: http
+              containerPort: 9115
+          readinessProbe:
+            httpGet: {path: /-/healthy, port: http}
+          volumeMounts:
+            - {name: config, mountPath: /config}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: config
+          configMap: {name: cell-probes}
+---
 apiVersion: v1
 kind: Service
 metadata:
@@ -365,8 +413,22 @@ spec:
       port: 9115
       targetPort: http
 ---
-# Every app admits the platform's namespace, so an open prober would be a
-# way from any pod there into any app: only the collectors ask it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cell-probes-inside
+  namespace: cell-system
+spec:
+  selector:
+    app.kubernetes.io/name: cell-probes-inside
+  ports:
+    - name: http
+      port: 9115
+      targetPort: http
+---
+# Only the collectors ask a prober. The public one reaches DNS, the ingress
+# (the cell's names resolve to it) and public addresses, where an app's
+# login may lead, nothing else of the cell.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -376,7 +438,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: cell-probes
-  policyTypes: [Ingress]
+  policyTypes: [Ingress, Egress]
   ingress:
     - from:
         - podSelector:
@@ -384,3 +446,57 @@ spec:
               app.kubernetes.io/name: cell-metrics-collector
       ports:
         - port: 9115
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: traefik}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+      ports:
+        - {protocol: TCP, port: 443}
+        - {protocol: TCP, port: 80}
+---
+# The inside prober reaches DNS and the apps' namespaces, nothing else; it
+# follows no redirect.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cell-probes-inside
+  namespace: cell-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cell-probes-inside
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-metrics-collector
+      ports:
+        - port: 9115
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - namespaceSelector:
+            matchExpressions:
+              - {key: cell.internal/app, operator: Exists}
