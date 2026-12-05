@@ -175,10 +175,14 @@ func TestLive(t *testing.T) {
 	// turns on.
 	id, err := c.clientID(ctx, SSOClientID(svc))
 	must(err)
-	var rep map[string]any
-	must(c.do(ctx, http.MethodGet, "clients/"+id, nil, &rep))
-	rep["directAccessGrantsEnabled"] = true
-	must(c.do(ctx, http.MethodPut, "clients/"+id, rep, nil))
+	byPassword := func() {
+		t.Helper()
+		var rep map[string]any
+		must(c.do(ctx, http.MethodGet, "clients/"+id, nil, &rep))
+		rep["directAccessGrantsEnabled"] = true
+		must(c.do(ctx, http.MethodPut, "clients/"+id, rep, nil))
+	}
+	byPassword()
 	tok := func(form url.Values) (int, string) {
 		t.Helper()
 		form.Set("client_id", SSOClientID(svc))
@@ -215,7 +219,9 @@ func TestLive(t *testing.T) {
 			t.Fatalf("the script's sign-in again: HTTP %d", code)
 		}
 	}
-	// So does moving its team out of the department.
+	// So does moving its team out of a department the service lets in.
+	must(c.UpdateSSO(ctx, SSOClient{Name: svc, Title: "Svc", RedirectURIs: []string{"https://svc.example.test/cb"}, Groups: []string{dept}}))
+	byPassword()
 	signIn()
 	time.Sleep(1100 * time.Millisecond)
 	_, err = c.SetGroupStructure(ctx, team, "", "")
@@ -226,6 +232,25 @@ func TestLive(t *testing.T) {
 	_, err = c.SetGroupStructure(ctx, team, KindTeam, dept)
 	must(err)
 	signIn()
+	// Leaving a group the service does not let in ends nothing there.
+	loose := "loose-" + s
+	_, err = c.CreateGroup(ctx, Group{Name: loose})
+	must(err)
+	t.Cleanup(func() {
+		if all, err := c.groups(ctx); err == nil {
+			if g, ok := byName(all, loose); ok {
+				_ = c.deleteGone(ctx, "groups/"+g.ID)
+			}
+		}
+	})
+	_, err = c.ChangeGroupMembers(ctx, loose, []string{script}, nil)
+	must(err)
+	time.Sleep(1100 * time.Millisecond)
+	_, err = c.ChangeGroupMembers(ctx, loose, nil, []string{script})
+	must(err)
+	if code, _ := tok(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}); code != http.StatusOK {
+		t.Fatalf("leaving a group the service does not let in ended its token: HTTP %d", code)
+	}
 	// An edit that shuts the script out ends its token.
 	other := "other-" + s
 	_, err = c.CreateGroup(ctx, Group{Name: other, Kind: KindTeam, Parent: dept})
@@ -253,7 +278,19 @@ func TestLive(t *testing.T) {
 	if must(c.do(ctx, http.MethodGet, "clients/"+id, nil, &on)); !on.Enabled {
 		t.Fatal("a registered service is disabled")
 	}
+	// An edit that fails halfway leaves the service shut, not open to
+	// everyone (E-270): here the copy of the sign-in flow fails.
+	bad := &Client{BaseURL: base, ClientSecret: c.ClientSecret, HTTP: &http.Client{Transport: failOn("/copy")}}
+	if err := bad.UpdateSSO(ctx, SSOClient{Name: svc, Title: "Svc 2", RedirectURIs: []string{"https://svc.example.test/cb2"}, Groups: []string{team}}); err == nil {
+		t.Fatal("the edit did not fail")
+	}
+	if must(c.do(ctx, http.MethodGet, "clients/"+id, nil, &on)); on.Enabled {
+		t.Fatal("an edit that failed halfway left the service open")
+	}
 	must(c.UpdateSSO(ctx, SSOClient{Name: svc, Title: "Svc 2", RedirectURIs: []string{"https://svc.example.test/cb2"}, Groups: []string{team}}))
+	if must(c.do(ctx, http.MethodGet, "clients/"+id, nil, &on)); !on.Enabled {
+		t.Fatal("the edit again did not open the service")
+	}
 	sso(map[string]bool{p: true, q: false})
 	must(c.RemoveSSO(ctx, svc))
 	if err := c.RemoveSSO(ctx, svc); !errors.Is(err, ErrNotFound) {
@@ -362,4 +399,14 @@ func grant(t *testing.T, base, username, password string) int {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+// failOn fails every request whose path holds the text.
+type failOn string
+
+func (f failOn) RoundTrip(r *http.Request) (*http.Response, error) {
+	if strings.Contains(r.URL.Path, string(f)) {
+		return nil, errors.New("keycloak went away")
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }

@@ -279,7 +279,7 @@ func (c *Client) SetGroupStructure(ctx context.Context, name, kind, parent strin
 		}
 		// Its members may have lost a service of the department they left (E-270).
 		if g.ParentID != "" {
-			if err := c.endSSOTokens(ctx); err != nil {
+			if err := c.endSSOTokens(ctx, g.ParentID); err != nil {
 				return Group{}, err
 			}
 		}
@@ -321,13 +321,13 @@ func (c *Client) ChangeGroupMembers(ctx context.Context, group string, add, remo
 	for i, u := range remove {
 		if err := c.setMember(ctx, g, u, false); err != nil {
 			if i > 0 {
-				err = errors.Join(err, c.endSSOTokens(ctx))
+				err = errors.Join(err, c.endSSOTokens(ctx, g.ID))
 			}
 			return Group{}, err
 		}
 	}
 	if len(remove) > 0 {
-		if err := c.endSSOTokens(ctx); err != nil {
+		if err := c.endSSOTokens(ctx, g.ID); err != nil {
 			return Group{}, err
 		}
 	}
