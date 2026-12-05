@@ -177,7 +177,10 @@ func (p *ProbeTargets) Sync(ctx context.Context) error {
 // ingressRouters are an ingress's routes as the ingress's metrics name
 // them: Traefik's <namespace>-<ingress>-<host><path>@kubernetes, with every
 // run of other characters than letters and digits one dash
-// (provider.Normalize, Traefik v3.7).
+// (provider.Normalize, Traefik v3.7), once for the plain entrypoint and
+// once with the prefix websecure-: Traefik copies a route onto every
+// entrypoint with a TLS default, as k3s's chart sets on websecure, under
+// the entrypoint's name (seen on the test cell, k3s v1.37.2).
 func ingressRouters(ing *networkingv1.Ingress) []string {
 	var out []string
 	for _, r := range ing.Spec.Rules {
@@ -185,8 +188,8 @@ func ingressRouters(ing *networkingv1.Ingress) []string {
 			continue
 		}
 		for _, p := range r.HTTP.Paths {
-			name := strings.FieldsFunc(ing.Namespace+"-"+ing.Name+"-"+r.Host+p.Path, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsNumber(c) })
-			out = append(out, strings.Join(name, "-")+"@kubernetes")
+			name := strings.Join(strings.FieldsFunc(ing.Namespace+"-"+ing.Name+"-"+r.Host+p.Path, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsNumber(c) }), "-")
+			out = append(out, name+"@kubernetes", "websecure-"+name+"@kubernetes")
 		}
 	}
 	return out
