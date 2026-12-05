@@ -152,6 +152,24 @@ export function rollbackLine(c: Change): string {
   return `A rollback brings back the backup taken right before the change: what the app writes into ${into} from then ${until} is lost`;
 }
 
+/** How the task's try of the change on the app's copy went (E-319), "" for none. */
+export function triedLine(c: Change): string {
+  const t = c.tried;
+  if (!t) return "";
+  const done = t.checks.filter((k) => k.state);
+  const passed = done.filter((k) => k.state === "Passed").length;
+  const checks = t.checks.length ? `, ${passed} of ${t.checks.length} checks passed` : "";
+  switch (t.phase) {
+    case "Succeeded":
+      return `Tried on a copy first: it ran healthy${checks}`;
+    case "Failed":
+    case "RolledBack":
+      return `Tried on a copy first: it failed${checks}${t.message ? ` (${t.message})` : ""}`;
+    default:
+      return `Being tried on a copy: ${t.phase.toLowerCase() || "waiting"}`;
+  }
+}
+
 /** What keeps the app safe while the change runs. */
 export const safety = (c: Change): string =>
   ({

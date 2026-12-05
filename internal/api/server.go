@@ -23,6 +23,7 @@ import (
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
@@ -280,7 +281,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/apps/{name}/backups", RoleViewer, s.listBackups},
 		{"POST", "/v0/apps/{name}/backups", RoleAgent, s.createBackup},
 		{"POST", "/v0/apps/{name}/restore", RoleAgent, s.restoreApp},
-		{"POST", "/v0/apps/{name}/copy", RoleAdmin, s.copyApp},
+		{"POST", "/v0/apps/{name}/copy", RoleAgent, s.copyApp},
 		{"POST", "/v0/apps/{name}/restart", RoleAgent, s.restartApp},
 		{"GET", "/v0/apps/{name}/access", RoleViewer, s.getAccess},
 		{"GET", "/v0/deploys", RoleAdmin, s.listDeploys},
@@ -513,7 +514,8 @@ func (s *Server) wrap(rt route) http.HandlerFunc {
 					err = s.ancestorsMay(ctx, task, rt.method, rt.path)
 				}
 				if err == nil && strings.HasPrefix(rt.path, "/v0/apps/{name}") && r.PathValue("name") != task.App {
-					err = errorf(http.StatusForbidden, "task %s is about app %s, not %s", task.Name, task.App, r.PathValue("name"))
+					// Or its copy (E-319), which it reads and changes too.
+					_, err = s.changeTarget(r.Context(), cellv1.ChangeRequestSpec{App: r.PathValue("name")}, task)
 				}
 				if err == nil && strings.HasPrefix(rt.path, "/v0/deploys/{name}") {
 					err = s.deployOfTask(r.Context(), r.PathValue("name"))

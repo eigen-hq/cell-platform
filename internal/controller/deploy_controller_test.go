@@ -492,6 +492,25 @@ func TestByPolicy(t *testing.T) {
 			a.Spec.Needs.Volumes = []cellv1.Volume{{Name: "data", MountPath: "/data"}}
 			return a
 		}(), ""},
+		// A copy is there to try changes on (E-319): every update, restart
+		// and removal of it applies itself, a chart's and with checks too.
+		{"an agent's new version of a copy with data", func() *cellv1.ChangeRequest {
+			cr := auto("update", `{"version":"2"}`)
+			cr.Spec.Checks = []cellv1.Check{{Kind: "noRestarts", For: 600}}
+			return cr
+		}(), false, func() *cellv1.App {
+			a := app("", "")
+			a.Spec.CopyOf = &cellv1.CopyOf{App: "other", Backup: "b"}
+			a.Spec.Needs.Volumes = []cellv1.Volume{{Name: "data", MountPath: "/data"}}
+			a.Spec.Source = cellv1.Source{Helm: &cellv1.HelmSource{Repo: "https://charts.example.org", Chart: "notes", Version: "1.0.0"}}
+			return a
+		}(), ""},
+		{"an agent's removal of a copy", auto("remove", ""), false, func() *cellv1.App {
+			a := app("", "")
+			a.Spec.CopyOf = &cellv1.CopyOf{App: "other", Backup: "b"}
+			return a
+		}(), ""},
+		{"an agent's removal of an app", auto("remove", ""), false, app("", ""), "does not apply itself"},
 	} {
 		if got := byPolicy(c.cr, c.gone, c.app, now); c.deny == "" && got != "" || c.deny != "" && !strings.Contains(got, c.deny) {
 			t.Errorf("%s: %q", c.name, got)

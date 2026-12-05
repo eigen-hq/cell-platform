@@ -302,6 +302,18 @@ func (s ChangeRequestSpec) AppliesItself() bool {
 	return false
 }
 
+// AppliesItselfOn is AppliesItself for a change of app (nil while it is not
+// installed): every update, restart and removal of a copy applies itself
+// (E-319). A copy is the agent's to try a change on: it holds no one's
+// work, reaches nothing outside its namespace and keeps no backups. Making
+// a copy waits for a person.
+func (s ChangeRequestSpec) AppliesItselfOn(app *App) bool {
+	if app != nil && app.Spec.CopyOf != nil && slices.Contains([]string{"update", "restart", "remove"}, s.Action) {
+		return true
+	}
+	return s.AppliesItself()
+}
+
 // Postgres tells whether the app's database is CloudNativePG's.
 func (a *App) Postgres() bool {
 	return a.Spec.Needs.Database != nil && a.Spec.Needs.Database.Engine == "postgres"
@@ -364,6 +376,9 @@ func (a *App) BackupApp() string {
 // drop what one of its workloads keeps only in memory (a queue without
 // persistence), which the platform cannot see.
 func (a *App) NeedsPerson(patch *apiextensionsv1.JSON) bool {
+	if a.Spec.CopyOf != nil {
+		return false // a copy is there to try changes on (E-319)
+	}
 	if a.Spec.Source.Helm != nil || pullsLatest(a.Spec) {
 		return true
 	}

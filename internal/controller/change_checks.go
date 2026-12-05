@@ -134,12 +134,13 @@ func sampled(kind, app string) string {
 	return `sum(last_over_time(` + minute(kind, app) + `))`
 }
 
-// response is the response time of app's public probes in the minute
-// before the time it is asked at, in milliseconds: the mean of the
-// minute's probes, or probeFailedMs when one of them failed (E-312).
-// covered has a value for a minute with a probe in it.
-func response(app string) (reading, covered string) {
-	sel := cell.ProbeSelector(app, cell.ProbePublic)
+// response is the response time of app's probes of kind (public, or for a
+// copy inside: its address may send people on to its original's, E-319)
+// in the minute before the time it is asked at, in milliseconds: the mean
+// of the minute's probes, or probeFailedMs when one of them failed
+// (E-312). covered has a value for a minute with a probe in it.
+func response(app, kind string) (reading, covered string) {
+	sel := cell.ProbeSelector(app, kind)
 	reading = fmt.Sprintf(`(max(min_over_time(probe_success%s[1m]) == 0) * 0 + %d) or (avg(avg_over_time(probe_duration_seconds%s[1m])) * 1000)`, sel, probeFailedMs, sel)
 	return reading, `max(last_over_time(probe_success` + sel + `[1m]))`
 }
@@ -271,7 +272,14 @@ func (r *ChangeReconciler) measure(ctx context.Context, c cellv1.Check, app stri
 		v, n, err := r.peak(ctx, sampled(checkMemory, app), sampled(checkMemory, app), at, span)
 		return v, n, "", err
 	case checkResponse:
-		reading, covered := response(app)
+		kind := cell.ProbePublic
+		var a cellv1.App
+		if err := r.Get(ctx, client.ObjectKey{Name: app}, &a); client.IgnoreNotFound(err) != nil {
+			return nil, 0, "", err
+		} else if err == nil && a.Spec.CopyOf != nil {
+			kind = cell.ProbeInside
+		}
+		reading, covered := response(app, kind)
 		v, n, err := r.peak(ctx, reading, covered, at, span)
 		return v, n, "", err
 	}
