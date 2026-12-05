@@ -208,7 +208,14 @@ func TestPersonalAppForeignNamespace(t *testing.T) {
 		t.Errorf("the namespace was taken over: %v %v", err, ns.Annotations)
 	}
 
-	// Removing the app leaves the namespace it never owned.
+	// Removing the app leaves the namespace it never owned, and its bucket.
+	block := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: bucketBlock}, Data: map[string][]byte{"adminToken": []byte("t")}}
+	if err := k8s.Create(ctx, block); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	if err := store.EnsureBucket(ctx, "t", "app-leftover-bbbbbb", "GKleft", strings.Repeat("s", 64)); err != nil {
+		t.Fatal(err)
+	}
 	if err := k8s.Delete(ctx, app); err != nil {
 		t.Fatal(err)
 	}
@@ -220,6 +227,9 @@ func TestPersonalAppForeignNamespace(t *testing.T) {
 	})
 	if err := k8s.Get(ctx, client.ObjectKey{Name: "app-leftover"}, &ns); err != nil || !ns.DeletionTimestamp.IsZero() {
 		t.Errorf("the namespace another app left was deleted: %v", err)
+	}
+	if store.key("app-leftover-bbbbbb") == "" {
+		t.Error("the bucket of the namespace another app left went")
 	}
 }
 
