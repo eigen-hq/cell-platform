@@ -479,7 +479,9 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request, c *Caller) erro
 	// A waiting task's agent reads the notes its run will read, to size
 	// its first call before it claims the task (E-280).
 	var notes []store.Note
-	if agentOf(r.Context()) != nil && (t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending) {
+	// Only for a task the agent may claim, as the claim gives them.
+	if a := agentOf(r.Context()); a != nil && (t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending) &&
+		mayTakeTask(a, t) == nil && (t.Status.Assignee == "" || t.Status.Assignee == c.Username) {
 		role, why, err := s.runsFor(r.Context(), t)
 		if err != nil {
 			return err
