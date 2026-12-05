@@ -80,3 +80,60 @@ spec:
           hostPath:
             path: /var/lib/cell
             type: DirectoryOrCreate
+---
+# Removing a machine (E-352): once the operator has moved everything off a
+# machine an admin removes, it labels the machine cell-leave. This pod then
+# stops the machine's watchdog and uninstalls k3s there, in a systemd unit
+# of its own that outlives the pod (the uninstall stops every container),
+# so the machine leaves the cell; the operator deletes its Node once it is
+# no longer ready. The cell keeps no access to the machine afterwards.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: cell-leave
+  namespace: cell-system
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cell-leave
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cell-leave
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        node-restriction.kubernetes.io/cell-leave: "true"
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}
+      tolerations:
+        - operator: Exists
+      hostPID: true
+      initContainers:
+        - name: leave
+          image: busybox:${BUSYBOX_VERSION}
+          command:
+            - sh
+            - -ec
+            - |
+              exec nsenter -t 1 -m -- systemd-run --quiet --collect --unit=cell-leave --on-active=15s \
+                sh -c 'systemctl disable --now cell-watchdog.timer; /usr/local/bin/k3s-agent-uninstall.sh'
+          securityContext:
+            privileged: true
+      containers:
+        - name: wait
+          image: busybox:${BUSYBOX_VERSION}
+          command: [sh, -c, 'trap "exit 0" TERM; sleep 2147483647 & wait']
+          resources:
+            requests: {cpu: 1m, memory: 4Mi}
+            limits: {memory: 16Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65534
+            capabilities: {drop: [ALL]}

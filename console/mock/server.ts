@@ -389,6 +389,28 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       tell({ type: "ADDED", kind: "ChangeRequest", name: ch.name, app: ch.app, phase: ch.phase });
       return ch;
     }
+    case "GET nodes/:name/removal": {
+      const n = find(c.nodes, b!, "machine");
+      if (n.role === "server") return { machine: n.name, refusal: `${n.name} is the cell's server: the cell does not run without it`, apps: [], data: 0, minutes: 0, risks: [] };
+      const others = c.nodes.filter((o) => o.name !== n.name && o.ready && !o.leaving).map((o) => o.name);
+      const data = n.diskUsed ?? 0;
+      return {
+        machine: n.name,
+        apps: n.apps.map((a) => ({ name: a, to: others })),
+        data,
+        minutes: 2 + Math.floor(data / (30 * 2 ** 20) / 60),
+        risks: n.apps.length ? ["Each app on it restarts once on another machine: about a minute without it.", `${n.apps[0]} has no backup yet.`] : [],
+      };
+    }
+    case "POST nodes/:name/removal": {
+      const n = find(c.nodes, b!, "machine");
+      n.leaving = { since: new Date().toISOString(), by: me.username, stage: "moving", data: n.diskUsed ?? 0 };
+      return { machine: n.name, apps: [], data: 0, minutes: 2, risks: [] };
+    }
+    case "DELETE nodes/:name/removal": {
+      find(c.nodes, b!, "machine").leaving = undefined;
+      return undefined;
+    }
     case "POST nodes/:name/gone": {
       const n = find(c.nodes, b!, "machine");
       if (n.role === "server" || n.ready) throw new Refused(409, `${b} is not a machine that can be declared gone`);

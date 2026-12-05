@@ -286,3 +286,79 @@ func TestPlacement(t *testing.T) {
 		t.Errorf("sensitive, stays on m2: %d %v", status, body)
 	}
 }
+
+// Removing a machine says up front what moves where, and refuses what has
+// nowhere to go (E-352).
+func TestRemoval(t *testing.T) {
+	mem := func(n *corev1.Node, size string) *corev1.Node {
+		n.Status.Allocatable = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(size)}
+		return n
+	}
+	pod := func(ns, name, node, request string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: corev1.PodSpec{NodeName: node,
+			Containers: []corev1.Container{{Name: "app", Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(request)}}}}},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	}
+	wiki := installed("wiki", "oidc")
+	wiki.Spec.Placement.Site = "fra"
+	h := newHarness(t, mem(node("server", true, true, "203.0.113.1"), "8Gi"), mem(node("m2", false, true, "203.0.113.2"), "8Gi"),
+		mem(node("m3", false, true, "203.0.113.3"), "4Gi"), mem(node("away", false, false, "203.0.113.4"), "8Gi"), wiki,
+		pod("app-wiki", "wiki-0", "m2", "2Gi"),
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-machines"}, Data: map[string]string{"m2": `{"site":"fra"}`}})
+	plan := func(name string) map[string]any {
+		t.Helper()
+		status, body := h.do("GET", "/v0/nodes/"+name+"/removal", "viewer", nil)
+		if status != 200 {
+			t.Fatalf("%s: %d %v", name, status, body)
+		}
+		return body.(map[string]any)
+	}
+	for name, want := range map[string]string{"server": "the cell's server", "away": "declared gone instead", "m2": "wiki has no other machine it may run on"} {
+		if got := fmt.Sprint(plan(name)["refusal"]); !strings.Contains(got, want) {
+			t.Errorf("%s: refusal %q, want %q", name, got, want)
+		}
+	}
+	if status, _ := h.do("POST", "/v0/nodes/m2/removal", "admin", nil); status != 409 {
+		t.Errorf("refused plan: %d", status)
+	}
+	// m3 joins site fra, but has room for 4 GiB only: 2 fit.
+	if status, body := h.do("PATCH", "/v0/nodes/m3", "admin", map[string]any{"site": "fra"}); status != 200 {
+		t.Fatalf("site: %d %v", status, body)
+	}
+	p := plan("m2")
+	if p["refusal"] != nil || fmt.Sprint(p["apps"]) != "[map[name:wiki to:[m3]]]" {
+		t.Errorf("plan: %v", p)
+	}
+	if !strings.Contains(fmt.Sprint(p["risks"]), "wiki may then run only on m3") {
+		t.Errorf("risks: %v", p["risks"])
+	}
+	if status, _ := h.do("POST", "/v0/nodes/m2/removal", "viewer", nil); status != 403 {
+		t.Errorf("viewer removes: %d", status)
+	}
+	if status, body := h.do("POST", "/v0/nodes/m2/removal", "admin", nil); status != 202 {
+		t.Fatalf("remove: %d %v", status, body)
+	}
+	_, list := h.do("GET", "/v0/nodes", "viewer", nil)
+	for _, n := range list.([]any) {
+		m := n.(map[string]any)
+		if l, _ := m["leaving"].(map[string]any); (l != nil) != (m["name"] == "m2") || l != nil && (l["stage"] != "moving" || l["by"] != "admin-user") {
+			t.Errorf("%s: leaving %v", m["name"], m["leaving"])
+		}
+	}
+	if got := fmt.Sprint(plan("m2")["refusal"]); !strings.Contains(got, "leaving the cell already") {
+		t.Errorf("twice: %q", got)
+	}
+	if status, _ := h.do("DELETE", "/v0/nodes/m2/removal", "admin", nil); status != 204 {
+		t.Errorf("keep: %d", status)
+	}
+	if status, _ := h.do("DELETE", "/v0/nodes/m2/removal", "admin", nil); status != 409 {
+		t.Errorf("keep twice: %d", status)
+	}
+	// Memory: wiki asks for more than m3 has left.
+	h2 := newHarness(t, mem(node("server", true, true, "203.0.113.1"), "8Gi"), mem(node("m2", false, true, "203.0.113.2"), "8Gi"),
+		installed("wiki", "oidc"), pod("app-wiki", "wiki-0", "m2", "9Gi"), pod("cell-system", "api-0", "server", "1Gi"))
+	status, body := h2.do("GET", "/v0/nodes/m2/removal", "viewer", nil)
+	if status != 200 || !strings.Contains(fmt.Sprint(body.(map[string]any)["refusal"]), "wiki needs 9Gi of memory; the most another machine it may run on has left is 7Gi (server)") {
+		t.Errorf("memory: %d %v", status, body)
+	}
+}

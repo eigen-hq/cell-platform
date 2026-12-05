@@ -258,7 +258,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 
 - Add a machine: join command from the console (E-44)
 - Add a machine over SSH from the console, building on the join command
-- Remove a machine (apps and volumes move beforehand)
 - Hardware load per machine and app
 - Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -76,6 +77,18 @@ type nodeView struct {
 	Trusted bool   `json:"trusted,omitempty"`
 	// Arch is the CPU architecture (amd64, arm64).
 	Arch string `json:"arch"`
+	// Leaving: an admin removes it (E-352).
+	Leaving *leaving `json:"leaving,omitempty"`
+}
+
+// leaving is how far the removal of a machine got: moving its apps and
+// data off, then stopping k3s on it.
+type leaving struct {
+	Since time.Time `json:"since"`
+	By    string    `json:"by"`
+	Stage string    `json:"stage"` // moving | stopping
+	// Data is what the copies of volumes still on it hold, in bytes.
+	Data int64 `json:"data"`
 }
 
 func viewNode(n *corev1.Node) nodeView {
@@ -139,6 +152,20 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			v.Gone = true
 		}
 	}
+	held, _, _ := s.disks(ctx)
+	for i := range nodes.Items {
+		n := &nodes.Items[i]
+		since, by, ok := strings.Cut(said[n.Name].Leaving, " ")
+		if !ok {
+			continue
+		}
+		unix, _ := strconv.ParseInt(since, 10, 64)
+		l := &leaving{Since: time.Unix(unix, 0).UTC(), By: by, Stage: "moving", Data: held[n.Name]}
+		if n.Labels[cell.LabelLeave] != "" {
+			l.Stage = "stopping"
+		}
+		byName[n.Name].Leaving = l
+	}
 	s.nodeUsage(r, byName)
 	markUnmeasured(out, time.Now())
 	for i := range out {
@@ -155,9 +182,9 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	return nil
 }
 
-// running maps each machine to the apps with a running pod on it, "" for
-// the cell's own services. The API reads no other namespace (E-70).
-func (s *Server) running(ctx context.Context) (map[string][]string, error) {
+// cellPods are the pods of the apps and of the cell's own services that
+// run or wait to; the API reads no other namespace (E-70).
+func (s *Server) cellPods(ctx context.Context) ([]corev1.Pod, error) {
 	var apps cellv1.AppList
 	if err := s.Kube.List(ctx, &apps); err != nil {
 		return nil, err
@@ -173,9 +200,21 @@ func (s *Server) running(ctx context.Context) (map[string][]string, error) {
 		}
 		pods.Items = append(pods.Items, list.Items...)
 	}
+	return slices.DeleteFunc(pods.Items, func(p corev1.Pod) bool {
+		return p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
+	}), nil
+}
+
+// running maps each machine to the apps with a running pod on it, "" for
+// the cell's own services.
+func (s *Server) running(ctx context.Context) (map[string][]string, error) {
+	pods, err := s.cellPods(ctx)
+	if err != nil {
+		return nil, err
+	}
 	on := map[string][]string{}
-	for _, p := range pods.Items {
-		if p.Spec.NodeName == "" || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+	for _, p := range pods {
+		if p.Spec.NodeName == "" {
 			continue
 		}
 		app, ok := strings.CutPrefix(p.Namespace, "app-")
