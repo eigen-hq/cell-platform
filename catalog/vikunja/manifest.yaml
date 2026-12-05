@@ -105,3 +105,10 @@ spec:
   health:
     path: /health
     timeoutSeconds: 300
+  # The official Vikunja app (github.com/go-vikunja/app, checked 2026-12-05):
+  # it signs in on the server's own page in the browser. Its iPhone app has
+  # no store link yet; the desktop app only a folder of files.
+  downloads:
+    - name: Vikunja
+      platform: android
+      url: https://play.google.com/store/apps/details?id=io.vikunja.app

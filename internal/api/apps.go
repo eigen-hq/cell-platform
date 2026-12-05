@@ -111,16 +111,19 @@ type catalogEntry struct {
 	Subdomain   string `json:"subdomain"`
 	// What the cell gives the app, for a person to read before installing:
 	// its database engine, the size of its volumes, a bucket.
-	Database string          `json:"database,omitempty"`
-	Storage  string          `json:"storage,omitempty"`
-	Bucket   bool            `json:"bucket,omitempty"`
-	Manifest json.RawMessage `json:"manifest,omitempty"`
+	Database string `json:"database,omitempty"`
+	Storage  string `json:"storage,omitempty"`
+	Bucket   bool   `json:"bucket,omitempty"`
+	// The vendor's apps for people's devices (E-358).
+	Downloads []cellv1.Download `json:"downloads"`
+	Manifest  json.RawMessage   `json:"manifest,omitempty"`
 }
 
 func viewEntry(a *cellv1.App, full bool) (catalogEntry, error) {
 	e := catalogEntry{Name: a.Name, Title: a.Spec.Title, Version: a.Spec.Version, Source: "image",
 		Description: a.Annotations[cellv1.AnnotationDescription], Category: a.Annotations[cellv1.AnnotationCategory],
-		Auth: a.Spec.Access.Auth.Mode, Subdomain: a.Spec.Access.Subdomain, Bucket: a.Spec.Needs.Bucket}
+		Auth: a.Spec.Access.Auth.Mode, Subdomain: a.Spec.Access.Subdomain, Bucket: a.Spec.Needs.Bucket,
+		Downloads: append([]cellv1.Download{}, a.Spec.Downloads...)}
 	if a.Spec.Source.Helm != nil {
 		e.Source = "helm"
 	}
@@ -203,6 +206,7 @@ type appView struct {
 	Domain         *cellv1.DomainStatus  `json:"domain,omitempty"`
 	FormerDomains  []cellv1.DomainStatus `json:"formerDomains"`
 	Clients        []cellv1.ClientStatus `json:"clients"`
+	Downloads      []cellv1.Download     `json:"downloads"`
 	Data           *cellv1.DataStatus    `json:"data,omitempty"`
 	Mail           *cellv1.MailStatus    `json:"mail,omitempty"`
 	Spec           json.RawMessage       `json:"spec"`
@@ -216,7 +220,8 @@ type lastBackup struct {
 func viewApp(a *cellv1.App) (appView, error) {
 	v := appView{Name: a.Name, UID: string(a.UID), Title: a.Spec.Title, Version: a.Spec.Version, RunningVersion: a.Status.Version,
 		Phase: string(a.Status.Phase), URL: a.Status.URL, Groups: a.Spec.Access.Groups, Conditions: []condition{},
-		Ports: []cellv1.PortStatus{}, Hosts: []cellv1.HostStatus{}, Clients: []cellv1.ClientStatus{}, FormerDomains: []cellv1.DomainStatus{}}
+		Ports: []cellv1.PortStatus{}, Hosts: []cellv1.HostStatus{}, Clients: []cellv1.ClientStatus{}, FormerDomains: []cellv1.DomainStatus{},
+		Downloads: append([]cellv1.Download{}, a.Spec.Downloads...)}
 	// Port and host states follow names: until the operator has seen this
 	// spec, a changed one would show the old one's state.
 	if a.Status.ObservedGeneration == a.Generation {

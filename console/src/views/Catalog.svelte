@@ -82,9 +82,14 @@
     if (e.database) out.push(["database", "A database of its own"]);
     if (e.storage) out.push(["disk", `${size(e.storage)} for its files`]);
     if (e.bucket) out.push(["box", "Room for uploads that grows with use"]);
+    if (e.downloads.length) out.push(["mobile", `${e.downloads.length > 1 ? "Apps" : "An app"} for ${devices(e.downloads)}`]);
     if (e.database || e.storage || e.bucket || e.source === "helm") out.push(["backups", "Backed up every night"]);
     return out;
   }
+  const devices = (ds: Entry["downloads"]) => {
+    const names = [...new Set(ds.map((d) => ({ desktop: "computers", ios: "iPhone", android: "Android" })[d.platform]))];
+    return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+  };
   const size = (q: string) => q.replace(/^(\d+)Gi$/, "$1 GB").replace(/^(\d+)Mi$/, "$1 MB");
 
   const moving = $derived(underway.size > 0 || apps.some((a) => a.phase === "Installing"));

@@ -1,19 +1,21 @@
 <script lang="ts">
   // Buttons: primary (ink), outline, plain (text only) and warn (for what
-  // removes or undoes something). A link when href is set.
+  // removes or undoes something). A link when href is set; an external one
+  // opens in a new tab and tells the other site nothing.
   import type { Snippet } from "svelte";
   import type { HTMLButtonAttributes } from "svelte/elements";
   let {
     kind = "primary",
     size = "md",
     href,
+    external = false,
     children,
     ...rest
-  }: { kind?: "primary" | "outline" | "plain" | "warn"; size?: "sm" | "md" | "lg"; href?: string; children: Snippet } & HTMLButtonAttributes = $props();
+  }: { kind?: "primary" | "outline" | "plain" | "warn"; size?: "sm" | "md" | "lg"; href?: string; external?: boolean; children: Snippet } & HTMLButtonAttributes = $props();
 </script>
 
 {#if href}
-  <a class="btn {kind} {size}" {href}>{@render children()}</a>
+  <a class="btn {kind} {size}" {href} target={external ? "_blank" : undefined} rel={external ? "noopener noreferrer" : undefined}>{@render children()}</a>
 {:else}
   <button class="btn {kind} {size}" type="button" {...rest}>{@render children()}</button>
 {/if}

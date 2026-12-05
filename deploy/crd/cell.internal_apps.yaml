@@ -429,6 +429,41 @@ spec:
                   without an entry). A version change without a new entry runs by tag.
                 maxProperties: 16
                 type: object
+              downloads:
+                description: |-
+                  Downloads are the vendor's apps people install on their computer or
+                  phone to use this app, each with where to get it (E-358). The app's
+                  page shows them with the address to type in; the server stays here.
+                items:
+                  description: Download is one app of the vendor's for people's devices.
+                  properties:
+                    name:
+                      description: Name as the store shows it.
+                      maxLength: 60
+                      minLength: 1
+                      type: string
+                    platform:
+                      description: |-
+                        Platform it runs on: desktop (Windows, macOS, Linux), ios (iPhone and
+                        iPad) or android.
+                      enum:
+                      - desktop
+                      - ios
+                      - android
+                      type: string
+                    url:
+                      description: URL of the vendor's download page or store entry;
+                        https only.
+                      maxLength: 300
+                      pattern: ^https://[^\s/]+(/\S*)?$
+                      type: string
+                  required:
+                  - name
+                  - platform
+                  - url
+                  type: object
+                maxItems: 8
+                type: array
               health:
                 properties:
                   path:

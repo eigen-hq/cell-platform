@@ -1,14 +1,20 @@
 <script lang="ts">
-  // The app's own clients on people's devices (E-331): its phone or desktop
-  // app, its CLI. The manifest declares them; the cell gives each a login
-  // client of its own. Nothing to set up: shown for whoever configures one.
+  // The app on people's devices: the vendor's apps to install, with where
+  // to get them and the address to type in (E-358), and the app's own
+  // clients' login clients (E-331), shown for whoever configures one. The
+  // server runs in the cell; the apps come from the vendor.
   import type { components } from "../lib/api/schema";
+  import Button from "../lib/ui/Button.svelte";
   import Icon from "../lib/ui/Icon.svelte";
 
   type App = components["schemas"]["App"];
   let { app }: { app: App } = $props();
 
   const title = $derived(app.title || app.name);
+  const address = $derived(app.url?.replace(/^https?:\/\//, "").replace(/\/$/, "") ?? "");
+  const platforms = { desktop: ["desktop", "Windows, macOS and Linux"], ios: ["mobile", "iPhone and iPad"], android: ["mobile", "Android"] } as const;
+  // The site a link leads to, so nobody follows one blind.
+  const site = (url: string) => new URL(url).host.replace(/^www\./, "");
   const issuer = $derived(app.clients[0]?.issuer ?? "");
   const who = $derived(app.groups.length ? `members of ${app.groups.join(", ")}` : "everyone with a cell account");
   let copied = $state("");
@@ -19,13 +25,23 @@
   }
 </script>
 
-{#if app.clients.length}
+{#if app.clients.length || app.downloads.length}
   <section class="sec" aria-labelledby="h-clients">
     <div class="sec-head">
       <h2 id="h-clients">On people's devices</h2>
-      <span>{title}'s own apps and tools sign in with the cell's accounts: {who}, as on the web</span>
+      <span>{title}'s own apps {app.downloads.length ? "for computers and phones " : "and tools "}sign in with the cell's accounts: {who}, as on the web</span>
     </div>
     <ul class="list">
+      {#each app.downloads as d (d.url)}
+        <li class="client">
+          <span class="name">
+            <Icon name={platforms[d.platform][0]} size={16} />
+            <span>{d.name}<small>{platforms[d.platform][1]}</small></span>
+          </span>
+          <span class="muted mono">{site(d.url)}</span>
+          <Button kind="outline" size="sm" href={d.url} external>Get it<Icon name="external" size={13} stroke={2} /></Button>
+        </li>
+      {/each}
       {#each app.clients as c (c.name)}
         <li class="client">
           <span class="name"><Icon name="phone" size={15} />{c.name}</span>
@@ -37,10 +53,20 @@
       {/each}
     </ul>
     <p class="foot">
-      Asked for an address, they take {app.url?.replace(/^https:\/\//, "") ?? title}. Sign-in at
-      <button class="addr" onclick={() => copy(issuer)} aria-label="Copy the sign-in address">
-        {issuer}<Icon name={copied === issuer ? "check" : "copy"} size={12} stroke={2} />
-      </button>
+      Asked for the server's address, they type
+      {#if address}
+        <button class="addr" onclick={() => copy(address)} aria-label="Copy the address {address}">
+          {address}<Icon name={copied === address ? "check" : "copy"} size={12} stroke={2} />
+        </button>
+      {:else}
+        {title}'s address once it runs
+      {/if}
+      {#if issuer}
+        Sign-in at
+        <button class="addr" onclick={() => copy(issuer)} aria-label="Copy the sign-in address">
+          {issuer}<Icon name={copied === issuer ? "check" : "copy"} size={12} stroke={2} />
+        </button>
+      {/if}
     </p>
   </section>
 {/if}
@@ -60,6 +86,16 @@
     margin-right: auto;
     font-weight: 500;
     color: var(--color-ink);
+  }
+  .name small {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--color-muted);
+  }
+  .name :global(svg) {
+    flex: none;
+    color: var(--color-muted);
   }
   .muted {
     font-size: 12.5px;
