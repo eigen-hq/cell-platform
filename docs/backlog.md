@@ -91,9 +91,7 @@ Infrastructure the cell runs for apps, agents and outside clients, so nobody ope
 | Further databases for apps (MariaDB, MySQL) | built, unit-tested (E-301); waits for the test on the cell | |
 | An app's MariaDB or MySQL: a test on the cell of the move off a machine declared gone (E-301) | open | Further databases for apps |
 | Object storage for apps (S3, a bucket of their own) | built, unit-tested (E-300); waits for the test on the cell | |
-| A bucket for personal apps: their egress reaches the object storage, and the bucket goes with the app (E-300) | open | Object storage for apps |
 | Buckets reached from outside the cell: the S3 port on a public address, so apps can hand browsers presigned links and direct uploads (E-300) | open | Outside clients for a block |
-| A bucket whose app's namespace went is removed from the object storage, not only by hand (E-300) | open | Object storage for apps |
 | The deploy start panel and the packer's detection offer the bucket (a MinIO service in a Compose file becomes `needs.bucket`), and later MariaDB or MySQL (E-300) | open | Object storage for apps |
 | Message queue for apps (AMQP, or the protocol the first app that needs one speaks) | open | |
 | Event streaming for apps (the Kafka protocol) | open | |

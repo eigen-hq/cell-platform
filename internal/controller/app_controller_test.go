@@ -148,7 +148,7 @@ func TestMain(m *testing.M) {
 	if err := (&RestoreReconciler{Client: mgr.GetClient(), ResticImage: "restic:test", BarmanImage: "barman:test", RcloneImage: "rclone:test", Now: now, Restored: r.ForgetLogin}).SetupWithManager(mgr); err != nil {
 		panic(err)
 	}
-	if err := (&ChangeReconciler{Client: mgr.GetClient(), Now: now}).SetupWithManager(mgr); err != nil {
+	if err := (&ChangeReconciler{Client: mgr.GetClient(), Now: now, Buckets: store}).SetupWithManager(mgr); err != nil {
 		panic(err)
 	}
 	if err := (&AgentReconciler{Client: mgr.GetClient(), Identity: agentIdent, Image: "agent:test"}).SetupWithManager(mgr); err != nil {

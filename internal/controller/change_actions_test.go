@@ -309,6 +309,14 @@ func TestRemoveChangeDeletesData(t *testing.T) {
 	if err := k8s.Get(ctx, client.ObjectKey{Name: "purge"}, &cellv1.App{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("reinstalled during the removal: %v", err)
 	}
+	// Its bucket goes from the object storage with the namespace.
+	block := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: bucketBlock}, Data: map[string][]byte{"adminToken": []byte("t")}}
+	if err := k8s.Create(ctx, block); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	if err := store.EnsureBucket(ctx, "t", "app-purge-aaaaaa", "GKpurge", strings.Repeat("s", 64)); err != nil {
+		t.Fatal(err)
+	}
 	// envtest has no namespace controller: finish the deletion by hand.
 	ns.Spec.Finalizers = nil
 	if err := k8s.SubResource("finalize").Update(ctx, &ns); err != nil {
@@ -317,6 +325,9 @@ func TestRemoveChangeDeletesData(t *testing.T) {
 	done := changePhase(t, "remove-purge", cellv1.RunSucceeded)
 	if !strings.Contains(done.Status.Message, "data removed") || done.Status.Backup != "remove-purge-pre" {
 		t.Errorf("removal record %q %q", done.Status.Message, done.Status.Backup)
+	}
+	if store.key("app-purge-aaaaaa") != "" {
+		t.Error("the bucket stayed")
 	}
 	var again cellv1.App
 	eventually(t, func() error { return k8s.Get(ctx, client.ObjectKey{Name: "purge"}, &again) })

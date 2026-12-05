@@ -42,6 +42,8 @@ type ChangeReconciler struct {
 	// Metrics is the metrics store the checks ask (cell.MetricsURL if
 	// empty).
 	Metrics string
+	// Buckets reaches the object storage (Garage if nil).
+	Buckets Buckets
 	// passes holds each change's last pass over the store.
 	passes sync.Map
 }
@@ -760,10 +762,18 @@ func (r *ChangeReconciler) deleteData(ctx context.Context, cr *cellv1.ChangeRequ
 	}
 	var ns corev1.Namespace
 	if err := r.Get(ctx, client.ObjectKey{Name: Namespace(cr.Spec.App)}, &ns); err != nil {
-		if apierrors.IsNotFound(err) {
-			return end(cellv1.RunSucceeded, "app and its data removed; its backups stay")
+		if !apierrors.IsNotFound(err) {
+			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, err
+		// The bucket lives in the object storage, not in the namespace.
+		done, err := dropBuckets(ctx, apiReader(r.Reader, r), orGarage(r.Buckets), Namespace(cr.Spec.App))
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !done {
+			return set(cellv1.RunRunning, "deleting the objects of the app's bucket", time.Second)
+		}
+		return end(cellv1.RunSucceeded, "app and its data removed; its backups stay")
 	}
 	if !ns.DeletionTimestamp.IsZero() {
 		return set(cellv1.RunRunning, "deleting the app's data", 5*time.Second)

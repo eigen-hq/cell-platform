@@ -13,11 +13,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // fakeBuckets plays Garage's admin API: bucket -> key id.
@@ -44,6 +46,25 @@ func (f *fakeBuckets) Snapshot(context.Context, string) error {
 	defer f.mu.Unlock()
 	f.snapshots++
 	return nil
+}
+
+func (f *fakeBuckets) Buckets(_ context.Context, _ string, prefix string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []string
+	for b := range f.buckets {
+		if strings.HasPrefix(b, prefix) {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func (f *fakeBuckets) DropBucket(_ context.Context, _ string, bucket string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.buckets, bucket)
+	return true, nil
 }
 
 func (f *fakeBuckets) key(bucket string) string {
@@ -186,11 +207,53 @@ func TestBucketNameIsTheApps(t *testing.T) {
 }
 
 // A personal app gets no bucket yet: it waits and says why.
-func TestPersonalAppGetsNoBucket(t *testing.T) {
+func TestPersonalAppBucket(t *testing.T) {
+	mine := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "mine"}, Spec: cellv1.AppSpec{Owner: "alice", Needs: cellv1.Needs{Bucket: true}}}
 	r := &AppReconciler{Client: fake.NewClientBuilder().Build(), Buckets: store}
-	_, wait, err := r.ensureBucket(context.Background(), &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "mine"}, Spec: cellv1.AppSpec{Owner: "alice", Needs: cellv1.Needs{Bucket: true}}})
-	if err != nil || !strings.Contains(wait, "personal") {
+	if _, wait, err := r.ensureBucket(context.Background(), mine); err != nil || strings.Contains(wait, "personal") {
 		t.Errorf("wait %q, err %v", wait, err)
+	}
+	// Its egress reaches the S3 port of the object storage, and only with
+	// a bucket.
+	egress := func(app *cellv1.App) string {
+		for _, o := range network(app) {
+			if o.GetName() == appEgress {
+				return fmt.Sprint(o.(*networkingv1.NetworkPolicy).Spec.Egress)
+			}
+		}
+		return ""
+	}
+	if e := egress(mine); !strings.Contains(e, bucketBlock) || !strings.Contains(e, "3900") {
+		t.Errorf("egress %s", e)
+	}
+	mine.Spec.Needs.Bucket = false
+	if e := egress(mine); strings.Contains(e, bucketBlock) {
+		t.Errorf("egress without a bucket %s", e)
+	}
+}
+
+// Only the buckets of the namespace's own form go, never the one its
+// Secret names while the namespace stands; once it is gone, all of them.
+func TestDropBuckets(t *testing.T) {
+	ctx := context.Background()
+	b := &fakeBuckets{buckets: map[string]string{"app-x-abc123": "", "app-x-def456": "", "app-x-y-123456": "", "app-xy-654321": ""}}
+	block := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: bucketBlock}, Data: map[string][]byte{"adminToken": []byte("t")}}
+	named := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-x", Name: bucketSecret}, Data: map[string][]byte{"bucket": []byte("app-x-def456")}}
+	if done, err := dropBuckets(ctx, fake.NewClientBuilder().Build(), b, "app-x"); !done || err != nil || len(b.buckets) != 4 {
+		t.Errorf("without the object storage: done %v, err %v, left %v", done, err, b.buckets)
+	}
+	c := fake.NewClientBuilder().WithObjects(block, named).Build()
+	if done, err := dropBuckets(ctx, c, b, "app-x"); !done || err != nil {
+		t.Fatal(done, err)
+	}
+	if _, ok := b.buckets["app-x-abc123"]; ok || len(b.buckets) != 3 {
+		t.Errorf("left %v", b.buckets)
+	}
+	if err := c.Delete(ctx, named); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := dropBuckets(ctx, c, b, "app-x"); !done || err != nil || len(b.buckets) != 2 {
+		t.Errorf("namespace gone: done %v, err %v, left %v", done, err, b.buckets)
 	}
 }
 
