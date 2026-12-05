@@ -61,7 +61,9 @@ type ActionFilter struct {
 	// Task and Target pick only the actions of a task, and those that
 	// acted on the target.
 	Task, Target string
-	Limit        int
+	// ID picks the one action of that id.
+	ID    int64
+	Limit int
 }
 
 // ErrNoAction is an end of an action that is not there or ended already.
@@ -165,7 +167,8 @@ func (d *DB) Actions(ctx context.Context, f ActionFilter) ([]Action, error) {
 		and ($5::text = '' or starts_with(key, $5))
 		and ($6::text = '' or task = $6)
 		and ($7::text = '' or $7 = any(targets))
-		order by started_at desc, id desc limit $4`, orNil(f.Since), orNil(f.Until), f.Before, f.Limit, f.KeyPrefix, f.Task, f.Target)
+		and ($8::bigint = 0 or id = $8)
+		order by started_at desc, id desc limit $4`, orNil(f.Since), orNil(f.Until), f.Before, f.Limit, f.KeyPrefix, f.Task, f.Target, f.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -234,7 +237,7 @@ func (m *Memory) Actions(_ context.Context, f ActionFilter) ([]Action, error) {
 			break
 		}
 		if (f.Since.IsZero() || !a.StartedAt.Before(f.Since)) && (f.Until.IsZero() || a.StartedAt.Before(f.Until)) && strings.HasPrefix(a.Key, f.KeyPrefix) &&
-			(f.Task == "" || a.Task == f.Task) && (f.Target == "" || slices.Contains(a.Targets, f.Target)) {
+			(f.Task == "" || a.Task == f.Task) && (f.Target == "" || slices.Contains(a.Targets, f.Target)) && (f.ID == 0 || a.ID == f.ID) {
 			out = append(out, a)
 		}
 	}

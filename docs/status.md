@@ -242,6 +242,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Machines | `TestConsoleLogin` (`machines.spec.ts`); `go test ./internal/api` `TestMarkUnmeasured` | passed (2026-11-27); test cell (2026-11-27, v0.3.1-42): both machines measured |
 | Usage history of machines and apps (E-87) | `go test ./internal/api` `TestUsageHistory`; `deploy/rights_test.go`; local VictoriaMetrics | passed; test cell (2026-11-27, v0.3.1-42): 1 h graphs of both machines; 24 h and 7 d fill after 12 and 84 min |
 | Availability and response times per app (E-310): two probes per app, the ingress's requests, errors and duration, on the app page | `go test ./internal/api` `TestUsageHistory`; `make test-pkg PKG=./internal/controller RUN=TestProbeTargets`; `go test ./deploy`; `make console-mock` screenshots | built, waits for the test on the cell |
+| Impact of every action (E-311): markers on app and machine charts and answer blocks, before and after over 1 h, 1 day and 1 week with the actions around | `go test ./internal/api` `TestActionMarkersAndImpact`; `make console-mock` screenshots | built, waits for the test on the cell |
 | Apps | `TestConsoleLogin` (`apps.spec.ts`) | passed (2026-11-27) |
 | Days as pictures | `npm run check` (`unit/time.test.ts`); `make console-mock` screenshots | passed (2026-11-29); not yet: against a cell |
 | Changes | `TestConsoleLogin` (`changes.spec.ts`) | passed (2026-11-27) |
