@@ -90,7 +90,13 @@
   function install() {
     const change = d?.change;
     if (!change) return;
-    act(async () => must(await api.POST("/v0/changes/{name}/approve", { params: { path: { name: change } }, body: { revision: "" } })));
+    // The approval names the app's revision the change was made for: none
+    // for an install, the running app's for an update.
+    const at = { params: { path: { name: change } } };
+    act(async () => {
+      const revision = must(await api.GET("/v0/changes/{name}", at)).revision ?? "";
+      must(await api.POST("/v0/changes/{name}/approve", { ...at, body: { revision } }));
+    });
   }
   function adjust(body: components["schemas"]["DeployStartRequest"]) {
     act(async () => {

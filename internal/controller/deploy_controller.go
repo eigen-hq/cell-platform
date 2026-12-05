@@ -774,8 +774,8 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	// (E-255).
 	if by := d.Spec.ManifestBy; rev == 0 || by == nil || by.Kind != "Human" {
 		// What the scan says for sure goes into the rules' manifest of a
-		// build first, so the person sees and changes it (E-319).
-		if rev == 0 && builds(d) {
+		// build's install first, so the person sees and changes it (E-319).
+		if rev == 0 && builds(d) && st.AppUID == "" {
 			d.Status.Detected.Scan.Setup().Apply(&spec)
 		}
 		st.Setup.Apply(&spec)

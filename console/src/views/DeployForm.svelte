@@ -54,12 +54,15 @@
         // and proposes its deploy for the person to approve.
         const wanted = link.trim();
         const hit = must(await api.GET("/v0/catalog")).find((e) => [e.name, e.title].some((x) => x?.toLowerCase() === wanted.toLowerCase()));
-        if (!hit) {
+        if (hit) d = made(must(await api.POST("/v0/deploys", { body: { kind: "catalog", catalog: hit.name } })));
+        else if (/^[a-z0-9][a-z0-9_-]*$/.test(wanted) && !must(await api.GET("/v0/models")).configured) {
+          // No agent to ask: a lowercase word is an image of Docker Hub, as before.
+          d = made(must(await api.POST("/v0/deploys", { body: { kind: "image", url: wanted } })));
+        } else {
           const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", input: `Install ${wanted}: find the app and propose its deploy.` } }));
           onnavigate(itemPath("/agents", t.name));
           return;
         }
-        d = made(must(await api.POST("/v0/deploys", { body: { kind: "catalog", catalog: hit.name } })));
       } else if (what === "link") {
         const url = link.trim();
         d = made(must(await api.POST("/v0/deploys", { body: kind === "git" ? { kind, url, ref: ref.trim() || undefined, path } : { kind: "image", url } })));
