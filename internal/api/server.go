@@ -303,6 +303,7 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v0/users/{name}/mailbox/passwords/{id}", RoleAdmin, s.removeMailPassword},
 		{"GET", "/v0/security", RoleAdmin, s.security},
 		{"GET", "/v0/actions", RoleAdmin, s.listActions},
+		{"GET", "/v0/actions/{id}/impact", RoleAdmin, s.actionImpact},
 		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},
 		{"PUT", "/v0/login-policy", RoleAdmin, s.setLoginPolicy},
 		{"GET", "/v0/mail", RoleAdmin, s.getMail},

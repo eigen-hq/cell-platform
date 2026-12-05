@@ -15,6 +15,7 @@
   import { machineName, textOf } from "../lib/text";
   import { ago, clock24, day } from "../lib/time";
   import { roof, series, spanMs, spans, type Span, type Usage } from "../lib/usage";
+  import { marksOf } from "../lib/audit";
   import ContainerCard from "../lib/ui/ContainerCard.svelte";
   import EventList from "../lib/ui/EventList.svelte";
   import Icon from "../lib/ui/Icon.svelte";
@@ -26,7 +27,7 @@
   type App = components["schemas"]["App"];
   type Block = NonNullable<components["schemas"]["TaskAnswer"]["blocks"]>[number];
   type Got =
-    | { kind: "usage"; usage: Usage; end: number; span: Span; marks: { at: number; label: string }[] }
+    | { kind: "usage"; usage: Usage; end: number; span: Span; marks: { at: number; label: string; tone?: "agent" | "warn" | "plain" }[] }
     | { kind: "app"; app: App }
     | { kind: "pods"; pods: Pod[] }
     | { kind: "log"; lines: string[] }
@@ -63,12 +64,16 @@
         ]);
         const end = at ? Date.parse(at) : Date.now();
         const from = end - spanMs(span);
-        // The changes that started in the span, where they started.
-        const marks = (cs ? must(cs) : []).flatMap((c) => {
-          const t = Date.parse(c.startedAt ?? "");
-          return t >= from && t <= end ? [{ at: t, label: `${headline(c, title(c.app))}, ${ago(c.startedAt)}` }] : [];
-        });
-        return { kind: "usage", usage: must(u), end, span, marks };
+        const usage = must(u);
+        // Every action of the span for those who read the action record
+        // (E-311); else the changes that started in the span.
+        const marks = usage.actions
+          ? marksOf(usage.actions).map((m) => ({ ...m, label: `${m.label}, ${ago(new Date(m.at).toISOString())}` }))
+          : (cs ? must(cs) : []).flatMap((c) => {
+              const t = Date.parse(c.startedAt ?? "");
+              return t >= from && t <= end ? [{ at: t, label: `${headline(c, title(c.app))}, ${ago(c.startedAt)}` }] : [];
+            });
+        return { kind: "usage", usage, end, span, marks };
       }
       case "getApp":
         return { kind: "app", app: must(await api.GET("/v0/apps/{name}", path)) };
@@ -232,7 +237,7 @@
         </div>
         {#if g.marks.length}
           <ul class="marks">
-            {#each g.marks as m, i (i)}<li><span class="flag" aria-hidden="true"></span>{m.label}</li>{/each}
+            {#each g.marks as m, i (i)}<li><span class="flag {m.tone ?? 'agent'}" aria-hidden="true"></span>{m.label}</li>{/each}
           </ul>
         {/if}
       {:else if g.kind === "app"}
@@ -478,6 +483,12 @@
     border-radius: 1.5px;
     background: var(--color-agent);
     transform: rotate(45deg);
+  }
+  .flag.plain {
+    background: var(--color-ink);
+  }
+  .flag.warn {
+    background: var(--color-warn);
   }
   .app {
     display: flex;

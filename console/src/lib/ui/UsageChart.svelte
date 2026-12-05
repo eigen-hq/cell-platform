@@ -24,7 +24,7 @@
     span: number; // ms
     max: number;
     format: (v: number) => string;
-    marks?: { at: number; label: string }[];
+    marks?: { at: number; label: string; tone?: "agent" | "warn" | "plain" }[];
     also?: { label: string; points: { at: string; v: number }[]; warn?: boolean };
     lowest?: boolean; // the head names the lowest point, not the peak (availability)
   } = $props();
@@ -126,14 +126,16 @@
     onkeydown={keys}
     onblur={() => (pick = null)}
   >
-    {#if w && base.length}
+    {#if w && (base.length || marks.length)}
       <svg width={w} height={H} aria-hidden="true">
         <line class="grid" x1="0" x2={w} y1="0.5" y2="0.5" />
         <line class="grid" x1="0" x2={w} y1={H - 0.5} y2={H - 0.5} />
         {#each marks as m, i (i)}
           {@const x = (w * (m.at - (end - span))) / span}
-          <line class="mark" x1={x} x2={x} y1="4" y2={H} />
-          <rect class="flag" x={x - 3} y="0" width="6" height="6" rx="1.5" transform="rotate(45 {x} 3)" />
+          <g class="m {m.tone ?? 'agent'}">
+            <line class="mark" x1={x} x2={x} y1="4" y2={H} />
+            <rect class="flag" x={x - 3} y="0" width="6" height="6" rx="1.5" transform="rotate(45 {x} 3)" />
+          </g>
         {/each}
         <path class="area" d={area} />
         <path class="line" d={line} />
@@ -143,6 +145,7 @@
           <circle class="dot" cx={sel.x} cy={dot.y} r="4" />
         {/if}
       </svg>
+      {#if !base.length}<span class="none over">No figures in this span yet.</span>{/if}
     {:else if w}
       <span class="none">No figures in this span yet.</span>
     {/if}
@@ -229,6 +232,18 @@
   .flag {
     fill: var(--color-agent);
   }
+  .m.plain .mark {
+    stroke: var(--color-muted);
+  }
+  .m.plain .flag {
+    fill: var(--color-ink);
+  }
+  .m.warn .mark {
+    stroke: var(--color-warn);
+  }
+  .m.warn .flag {
+    fill: var(--color-warn);
+  }
   .cross {
     stroke: var(--color-line-strong);
     stroke-width: 1;
@@ -237,6 +252,12 @@
     fill: var(--color-ok);
     stroke: var(--color-surface);
     stroke-width: 2;
+  }
+  .none.over {
+    position: absolute;
+    inset: 0;
+    background: none;
+    pointer-events: none;
   }
   .none {
     display: grid;

@@ -28,6 +28,8 @@
   import Tile from "../lib/ui/Tile.svelte";
   import UsageChart from "../lib/ui/UsageChart.svelte";
   import ReachCharts from "../lib/ui/ReachCharts.svelte";
+  import ChartActions from "./ChartActions.svelte";
+  import { marksOf } from "../lib/audit";
   import { roof, series, spanMs, type Span, type Usage } from "../lib/usage";
   import Composer from "./Composer.svelte";
   import ContainerPanel from "./ContainerPanel.svelte";
@@ -640,11 +642,13 @@
         {#if history?.usage}
           {@const cpu = series(history.usage, "cpu")}
           {@const memory = series(history.usage, "memory")}
+          {@const marks = marksOf(history.usage.actions)}
           <div class="history">
-            <UsageChart label="Processor, all containers" points={cpu} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(cpu)} format={(v) => `${cores(v)} cores`} />
-            <UsageChart label="Memory, all containers" points={memory} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(memory)} format={mb} />
-            <ReachCharts usage={history.usage} end={history.end} span={spanMs(span)} />
+            <UsageChart label="Processor, all containers" points={cpu} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(cpu)} format={(v) => `${cores(v)} cores`} {marks} />
+            <UsageChart label="Memory, all containers" points={memory} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(memory)} format={mb} {marks} />
+            <ReachCharts usage={history.usage} end={history.end} span={spanMs(span)} {marks} />
           </div>
+          <ChartActions actions={history.usage.actions ?? []} target="app/{app.name}" />
         {:else if history?.failed}
           <p class="quiet-note">No history: {history.failed}</p>
         {/if}
