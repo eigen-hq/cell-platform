@@ -796,6 +796,26 @@ func TestAdjustDeploy(t *testing.T) {
 	}
 }
 
+// An image that names no port starts without one when an agent runs: the
+// packer looks it up (E-355). Without one the person is asked plainly.
+func TestStartImageWithoutPort(t *testing.T) {
+	d := understoodDeploy("dep-noport")
+	d.Status.Detected.Port = 0
+	h := newHarness(t, d)
+	if code, body := h.do("POST", "/v0/deploys/dep-noport/start", "admin", map[string]any{"name": "noport", "mode": "company"}); code != 400 ||
+		!strings.Contains(fmt.Sprint(body), "Which port") {
+		t.Fatalf("no agent, no port: %d %v", code, body)
+	}
+	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
+		Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"model":"anthropic/m1","providers":[{"name":"anthropic","provider":"anthropic","model":"m1"}]}`}}
+	if err := h.kube.Create(context.Background(), status); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("POST", "/v0/deploys/dep-noport/start", "admin", map[string]any{"name": "noport", "mode": "company"}); code != 202 {
+		t.Fatalf("an agent looks the port up: %d %v", code, body)
+	}
+}
+
 // An agent's deploy is a proposal of an image, a repository or a catalog
 // app, nothing pasted (E-355).
 func TestProposeDeploy(t *testing.T) {

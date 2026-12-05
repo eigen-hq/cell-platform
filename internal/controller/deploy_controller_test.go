@@ -1769,6 +1769,28 @@ func TestDeployImageByPacker(t *testing.T) {
 		t.Fatalf("after a packer that added nothing: %v %s %q %s", err, d.Status.Stage, d.Status.Change, d.Status.Summary)
 	}
 
+	// An image that names no port: the packer is told to find it, and when
+	// it finds none the deploy fails in plain words, not as a broken app.
+	bare := []byte(`{"version":"1.0","digests":{"1.0":"` + testDigest + `"},"source":{"image":{"repository":"ghcr.io/o/chat"}},"access":{"auth":{"mode":"proxy"}}}`)
+	noport := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-noport"}, Spec: *d.Spec.DeepCopy(),
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployUnderstood, Detected: &cellv1.DeployDetected{Kind: "image"}, Manifest: &apiextensionsv1.JSON{Raw: bare}, Image: d.Status.Image}}
+	noport.Spec.Start.Name = "noport"
+	cl = fakeClient(k8s.Scheme(), noport, modelsSet())
+	r = &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.start(ctx, noport); err != nil || noport.Status.Task == "" {
+		t.Fatalf("an image without a port: %v %s %s", err, noport.Status.Stage, noport.Status.Summary)
+	}
+	if err := cl.Get(ctx, client.ObjectKey{Name: noport.Status.Task}, &task); err != nil || !strings.Contains(task.Spec.Input, "access.port") {
+		t.Fatalf("packer's task names no port: %v %q", err, task.Spec.Input)
+	}
+	task.Status.Phase, task.Status.Result = cellv1.RunCompleted, "Nothing to add."
+	if err := cl.Update(ctx, &task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.step(ctx, noport); err != nil || noport.Status.Stage != cellv1.DeployFailed || !strings.Contains(noport.Status.Summary, "give the port") {
+		t.Fatalf("a packer that found no port: %v %s %s", err, noport.Status.Stage, noport.Status.Summary)
+	}
+
 	// Without an agent the rules' manifest installs at once, as before.
 	plain := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-plain"}, Spec: *d.Spec.DeepCopy(),
 		Status: cellv1.DeployStatus{Stage: cellv1.DeployUnderstood, Detected: d.Status.Detected, Manifest: &apiextensionsv1.JSON{Raw: raw}}}
