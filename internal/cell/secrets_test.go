@@ -336,3 +336,18 @@ func BenchmarkWithholdSecrets(b *testing.B) {
 		})
 	}
 }
+
+// A setting's name tells a secret by the same rule as the console's
+// (console/src/lib/deploy.ts, secretName).
+func TestSecretName(t *testing.T) {
+	for _, n := range []string{"SMTP_PASSWORD", "DB_PASS", "smtpPass", "API_KEY", "GITHUB_TOKEN", "JWT_SECRET"} {
+		if !SecretName(n) {
+			t.Errorf("%s is no secret", n)
+		}
+	}
+	for _, n := range []string{"TZ", "PASSAGE", "LOG_LEVEL", "DATABASE_URL", "KEYBOARD"} {
+		if SecretName(n) {
+			t.Errorf("%s is a secret", n)
+		}
+	}
+}

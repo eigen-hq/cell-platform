@@ -55,9 +55,10 @@ const (
 	// app's namespace.
 	AppContextSecret = "cell-context"
 	AppContextKey    = "key"
-	// TurnSecret holds, in key TurnKey, the shared secret of the cell's
-	// TURN server (E-252) in the system namespace; an app that needs.turn
-	// gets a copy under the same name in its namespace.
+	// TurnSecret in the system namespace holds the secret of each app that
+	// needs.turn under the app's name, which the cell's TURN server takes
+	// (E-252, E-257); the app gets its own as a copy of the name in its
+	// namespace, in key TurnKey.
 	TurnSecret = "cell-turn"
 	TurnKey    = "secret"
 	// TurnPort is the TURN server's port on the cell's address (UDP and

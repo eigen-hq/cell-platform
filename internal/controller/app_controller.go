@@ -6,6 +6,7 @@ package controller
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -453,7 +454,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 			return false, wait, err
 		}
 		data["turn"] = turn
-	} else if err := r.dropCopy(ctx, ns, app, cell.TurnSecret); err != nil {
+	} else if err := r.dropTurn(ctx, ns, app, r); err != nil {
 		return false, "", err
 	}
 	volumes := map[string]any{}
@@ -1234,13 +1235,15 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	case !apierrors.IsNotFound(err) && !apimeta.IsNoMatchError(err):
 		return ctrl.Result{}, err
 	}
-	// The copies of what people entered and of the TURN secret go, also
-	// from a namespace kept for its data; a chart's uninstall hook may
-	// still read them.
-	for _, name := range []string{cell.AppCredentialsSecret, cell.TurnSecret} {
-		if err := r.dropCopy(ctx, ns, app, name); err != nil {
-			return ctrl.Result{}, err
-		}
+	// The copy of what people entered goes, also from a namespace kept for
+	// its data, and the app's TURN secret stops working; a chart's
+	// uninstall hook may still read them.
+	if err := r.dropCopy(ctx, ns, app, cell.AppCredentialsSecret); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Past the cache: a key added just now must not outlive the app.
+	if err := r.dropTurn(ctx, ns, app, apiReader(r.Reader, r)); err != nil {
+		return ctrl.Result{}, err
 	}
 	if app.Spec.Needs.Database != nil {
 		cluster := &unstructured.Unstructured{}
@@ -1346,26 +1349,75 @@ func (r *AppReconciler) dropCopy(ctx context.Context, ns string, app *cellv1.App
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, &copied); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if copied.Labels[cellv1.LabelApp] != app.Name || copied.Labels["app.kubernetes.io/managed-by"] != "cell-operator" {
+	if !madeFor(&copied, app) {
 		return nil
 	}
 	return client.IgnoreNotFound(r.Delete(ctx, &copied))
 }
 
-// ensureTurn copies the secret of the cell's TURN server (E-252) into the
-// app's namespace and returns what templates see as .turn; wait says why
-// the app cannot have it yet.
+// madeFor tells whether the operator made s for app.
+func madeFor(s *corev1.Secret, app *cellv1.App) bool {
+	return s.Labels[cellv1.LabelApp] == app.Name && s.Labels["app.kubernetes.io/managed-by"] == "cell-operator"
+}
+
+// dropTurn takes the app's secret out of the TURN server's set, read with
+// from, so its credentials stop working, and its copy away (E-257).
+func (r *AppReconciler) dropTurn(ctx context.Context, ns string, app *cellv1.App, from client.Reader) error {
+	if err := r.dropCopy(ctx, ns, app, cell.TurnSecret); err != nil {
+		return err
+	}
+	var set corev1.Secret
+	err := from.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.TurnSecret}, &set)
+	if apierrors.IsNotFound(err) || err == nil && set.Data[app.Name] == nil {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	gone := client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"data":{%q:null}}`, app.Name))
+	return client.IgnoreNotFound(r.Patch(ctx, &set, gone))
+}
+
+// ensureTurn gives the app a secret of its own for the cell's TURN server
+// (E-252, E-257): made once into the server's set, copied into the app's
+// namespace. It returns what templates see as .turn; wait says why the app
+// cannot have it yet.
 func (r *AppReconciler) ensureTurn(ctx context.Context, app *cellv1.App, cfg cell.Config) (turn map[string]any, wait string, err error) {
-	var s corev1.Secret
-	err = r.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.TurnSecret}, &s)
-	if apierrors.IsNotFound(err) || err == nil && len(s.Data[cell.TurnKey]) == 0 || err == nil && cfg.PublicAddress == "" {
+	var set corev1.Secret
+	err = r.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.TurnSecret}, &set)
+	if apierrors.IsNotFound(err) || err == nil && cfg.PublicAddress == "" {
 		return nil, "turn: the cell runs no TURN server (only a cell with an address of its own does)", nil
 	}
 	if err != nil {
 		return nil, "", err
 	}
+	ns := Namespace(app.Name)
+	var own corev1.Secret
+	switch err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: cell.TurnSecret}, &own); {
+	case err == nil && !madeFor(&own, app):
+		return nil, "turn: the app has a Secret " + cell.TurnSecret + " of its own; the cell's TURN secret needs the name", nil
+	case client.IgnoreNotFound(err) != nil:
+		return nil, "", err
+	}
+	secret := set.Data[app.Name]
+	if len(secret) == 0 {
+		// Past the cache, which may not hold the key made a moment ago: a
+		// second secret would leave the running app with one the server
+		// no longer takes.
+		if err := apiReader(r.Reader, r).Get(ctx, client.ObjectKeyFromObject(&set), &set); err != nil {
+			return nil, "", err
+		}
+		secret = set.Data[app.Name]
+	}
+	if len(secret) == 0 {
+		secret = []byte(token())
+		add := client.RawPatch(types.MergePatchType, fmt.Appendf(nil, `{"data":{%q:%q}}`, app.Name, base64.StdEncoding.EncodeToString(secret)))
+		if err := r.Patch(ctx, &set, add); err != nil {
+			return nil, "", err
+		}
+	}
 	if _, err := r.apply(ctx, &corev1.Secret{ObjectMeta: meta(app, cell.TurnSecret), Type: corev1.SecretTypeOpaque,
-		Data: map[string][]byte{cell.TurnKey: s.Data[cell.TurnKey]}}); err != nil {
+		Data: map[string][]byte{cell.TurnKey: secret}}); err != nil {
 		return nil, "", err
 	}
 	host, tlsHost := cfg.PublicAddress, cfg.Host("turn")

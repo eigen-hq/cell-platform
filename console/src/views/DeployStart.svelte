@@ -5,7 +5,7 @@
   // it gets, what the person adds (+) and takes away (-). Only what differs
   // from what the platform found goes to the API.
   import type { components } from "../lib/api/schema";
-  import { BLOCKS, LOGINS, draftOf, draftProblems, parseEnv, receipt, setupFrom, type Deploy, type Draft } from "../lib/deploy";
+  import { BLOCKS, LOGINS, draftOf, draftProblems, parseEnv, receipt, secretName, setupFrom, type Deploy, type Draft } from "../lib/deploy";
   import { NAME } from "../lib/package";
   import Button from "../lib/ui/Button.svelte";
   import Icon from "../lib/ui/Icon.svelte";
@@ -50,13 +50,22 @@
     onstart({ name: appName, mode, ...(port ? { port: Number(port) } : {}), ...(setup ? { setup } : {}) });
   }
 
-  // A pasted .env file in a setting's name becomes one row per line.
+  // A pasted .env file in a setting's name becomes one row per line; its
+  // secrets become secrets, without their values.
+  let moved = $state<string[]>([]);
   function paste(e: ClipboardEvent, i: number) {
     const rows = parseEnv(e.clipboardData?.getData("text") ?? "");
     if (rows.length < 1 || !(e.clipboardData?.getData("text") ?? "").includes("=")) return;
     e.preventDefault();
-    const keep = draft.settings.filter((s, j) => j !== i && !rows.some((r) => r.name === s.name));
-    draft.settings = [...keep, ...rows];
+    const plain = rows.filter((r) => !secretName(r.name));
+    const hidden = rows.filter((r) => secretName(r.name)).map((r) => r.name);
+    draft.settings = [...draft.settings.filter((s, j) => j !== i && !rows.some((r) => r.name === s.name)), ...plain];
+    draft.secrets = [...draft.secrets.filter((s) => !hidden.includes(s.name)), ...hidden.map((name) => ({ name, description: "" }))];
+    moved = hidden;
+  }
+  function makeSecret(i: number) {
+    const [s] = draft.settings.splice(i, 1);
+    if (s && !draft.secrets.some((x) => x.name === s.name)) draft.secrets.push({ name: s.name, description: "" });
   }
   const count = (n: number) => (n ? String(n) : "");
 </script>
@@ -156,10 +165,15 @@
         {#each draft.settings as s, i (i)}
           <div class="row-edit settings">
             <input class="input mono" bind:value={s.name} onpaste={(e) => paste(e, i)} placeholder="TZ" spellcheck="false" autocomplete="off" aria-label="Setting name" />
-            <input class="input mono" bind:value={s.value} placeholder="Europe/Berlin" spellcheck="false" autocomplete="off" aria-label="Value of {s.name || 'the setting'}" />
+            {#if secretName(s.name)}
+              <Button kind="outline" size="sm" onclick={() => makeSecret(i)}><Icon name="lock" size={13} stroke={2} />Make it a secret</Button>
+            {:else}
+              <input class="input mono" bind:value={s.value} placeholder="Europe/Berlin" spellcheck="false" autocomplete="off" aria-label="Value of {s.name || 'the setting'}" />
+            {/if}
             <button type="button" class="drop" aria-label="Remove setting {s.name}" onclick={() => draft.settings.splice(i, 1)}><Icon name="x" size={14} /></button>
           </div>
         {/each}
+        {#if moved.length}<p class="lead"><Icon name="lock" size={13} stroke={2} />{moved.join(", ")} went to Secrets: you enter {moved.length === 1 ? "its value" : "their values"} after the start.</p>{/if}
         <div class="adds"><Button kind="plain" size="sm" disabled={draft.settings.length >= 64} onclick={() => draft.settings.push({ name: "", value: "" })}><Icon name="plus" size={13} stroke={2} />Setting</Button></div>
       </details>
 

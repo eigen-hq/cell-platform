@@ -195,6 +195,11 @@ rules:
     resources: [secrets]
     resourceNames: [cell-models, backup-target, backup-target-request]
     verbs: [update, delete]
+  # The apps' TURN secrets: one key per app (E-257).
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [cell-turn]
+    verbs: [patch]
   - apiGroups: [""]
     resources: [pods]
     verbs: [list]

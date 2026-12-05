@@ -1,7 +1,7 @@
 // Unit checks of plain helpers, run by node (npm run check).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { again, draftOf, draftProblems, fileKind, given, linkKind, madeBy, missing, parseEnv, receipt, setupFrom, startable, takesCredentials, uploadProblem, type Deploy, type Setup } from "../src/lib/deploy.ts";
+import { again, draftOf, draftProblems, fileKind, given, linkKind, madeBy, missing, parseEnv, receipt, secretName, setupFrom, startable, takesCredentials, uploadProblem, type Deploy, type Setup } from "../src/lib/deploy.ts";
 
 const deploy = (more: Partial<Deploy>): Deploy => ({
   name: "d",
@@ -124,4 +124,12 @@ test("a pasted .env file becomes settings", () => {
     { name: "LOG_LEVEL", value: "debug" },
     { name: "URL", value: "https://a.b/?x=1" },
   ]);
+});
+
+test("a setting named like a secret goes as a secret, by the API's rule (E-257)", () => {
+  for (const n of ["SMTP_PASSWORD", "DB_PASS", "smtpPass", "API_KEY", "GITHUB_TOKEN", "JWT_SECRET"]) assert.equal(secretName(n), true, n);
+  for (const n of ["TZ", "PASSAGE", "LOG_LEVEL", "DATABASE_URL", "KEYBOARD"]) assert.equal(secretName(n), false, n);
+  const d = draftOf();
+  d.settings = [{ name: "SMTP_PASSWORD", value: "x" }];
+  assert.match(draftProblems(d, false).join(" "), /SMTP_PASSWORD looks like a secret/);
 });

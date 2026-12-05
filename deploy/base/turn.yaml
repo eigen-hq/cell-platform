@@ -5,7 +5,10 @@
 # need the machine's network (a Service forwards no port range). TURN over
 # TLS reaches it at turn.<domain> on 443: the ingress ends TLS and hands the
 # plain stream to its TCP port. Apps hand their people time-limited
-# credentials from the shared secret (Secret cell-turn, use-auth-secret).
+# credentials from a secret of their own (use-auth-secret): the operator
+# keeps one per app in Secret cell-turn, and the sidecar writes that set into
+# the server's database, which it reads at every request, so an app's secret
+# works or stops without a restart (E-257).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -31,12 +34,11 @@ spec:
         node-role.kubernetes.io/control-plane: "true"
       hostNetwork: true
       enableServiceLinks: false
+      securityContext:
+        fsGroup: 65534
       containers:
         - name: coturn
           image: coturn/coturn:${COTURN_VERSION}
-          # The secret goes into a file, not onto the command line, which
-          # every user of the machine can read.
-          command: [sh, -c, 'umask 077 && printf "static-auth-secret=%s\n" "$TURN_SECRET" >/tmp/secret.conf && unset TURN_SECRET && exec turnserver -c /tmp/secret.conf "$@"', turnserver]
           args:
             - --log-file=stdout
             - --simple-log
@@ -45,6 +47,7 @@ spec:
             - --no-tls
             - --fingerprint
             - --use-auth-secret
+            - --userdb=/var/lib/turn/turndb
             - --realm=${CELL_DOMAIN}
             - --listening-ip=${CELL_INGRESS_IP}
             - --relay-ip=${CELL_INGRESS_IP}
@@ -72,10 +75,8 @@ spec:
             - --denied-peer-ip=198.51.100.0-198.51.100.255
             - --denied-peer-ip=203.0.113.0-203.0.113.255
             - --denied-peer-ip=240.0.0.0-255.255.255.255
-          env:
-            - name: TURN_SECRET
-              valueFrom:
-                secretKeyRef: {name: cell-turn, key: secret}
+          volumeMounts:
+            - {name: db, mountPath: /var/lib/turn}
           resources:
             requests: {cpu: 20m, memory: 32Mi}
             limits: {memory: 256Mi}
@@ -86,6 +87,52 @@ spec:
             runAsGroup: 65534
             runAsNonRoot: true
             capabilities: {drop: [ALL], add: [NET_BIND_SERVICE]}
+        # Writes the apps' secrets into the server's database whenever the
+        # Secret changes (the kubelet updates the mounted files within about
+        # a minute): adds the new ones, deletes the ones of apps gone.
+        # ponytail: turnadmin takes a secret on its command line, readable on
+        # the machine for the milliseconds of a change; a writer of our own
+        # if that matters.
+        - name: secrets
+          image: coturn/coturn:${COTURN_VERSION}
+          command:
+            - sh
+            - -c
+            - |
+              db=/var/lib/turn/turndb realm=${CELL_DOMAIN} last=
+              while :; do
+                now=$(readlink /secrets/..data)
+                if [ "$now" != "$last" ]; then
+                  want=$(for f in /secrets/*; do [ -f "$f" ] && cat "$f" && echo; done)
+                  have=$(turnadmin -S -r "$realm" -b "$db" | sed -n 's/\[[^]]*\]$//p')
+                  ok=1
+                  for s in $want; do
+                    case " $(echo $have) " in *" $s "*) ;; *) turnadmin -s "$s" -r "$realm" -b "$db" >/dev/null || ok=0 ;; esac
+                  done
+                  for s in $have; do
+                    case " $(echo $want) " in *" $s "*) ;; *) turnadmin -X "$s" -r "$realm" -b "$db" >/dev/null || ok=0 ;; esac
+                  done
+                  if [ "$ok" = 1 ]; then last=$now; echo "secrets of $(echo $want | wc -w) apps in the database"; else echo "turnadmin failed, trying again" >&2; fi
+                fi
+                sleep 5
+              done
+          volumeMounts:
+            - {name: db, mountPath: /var/lib/turn}
+            - {name: secrets, mountPath: /secrets, readOnly: true}
+          resources:
+            requests: {cpu: 5m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            runAsUser: 65534
+            runAsGroup: 65534
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: db
+          emptyDir: {}
+        - name: secrets
+          secret: {secretName: cell-turn, defaultMode: 0440}
 ---
 # The TCP port for the ingress: the TURN server listens on the cell's
 # address, not the pod's.
