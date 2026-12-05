@@ -165,11 +165,24 @@ func (r *AppReconciler) ensureBucket(ctx context.Context, app *cellv1.App, cfg c
 	} else {
 		data["publicUrl"] = "https://" + cfg.Host(bucketPublicSub)
 	}
+	with := strings.Join(append([]string{string(key["accessKeyId"]), string(key["secretAccessKey"])}, origins...), "\n")
+	if v, ok := r.bucketSynced.Load(name); ok && v.(bucketSync).with == with && r.now().Sub(v.(bucketSync).at) < bucketResync {
+		return data, "", nil
+	}
 	if err := r.buckets().EnsureBucket(ctx, token, name, string(key["accessKeyId"]), string(key["secretAccessKey"]), origins); err != nil {
 		return nil, "", err
 	}
+	r.bucketSynced.Store(name, bucketSync{with: with, at: r.now()})
 	return data, "", nil
 }
+
+type bucketSync struct {
+	with string
+	at   time.Time
+}
+
+// bucketResync is how often a bucket is ensured again without changes.
+const bucketResync = 10 * time.Minute
 
 // bucketOf tells whether name has the form of app's bucket: its
 // namespace's name and six hex digits, never another app's.
