@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,7 +61,7 @@ var BucketImage string
 // Buckets gives each app a bucket and a key that reaches only it;
 // implemented by *garage.Client.
 type Buckets interface {
-	EnsureBucket(ctx context.Context, token, bucket, keyID, secret string) error
+	EnsureBucket(ctx context.Context, token, bucket, keyID, secret string, origins []string) error
 	Snapshot(ctx context.Context, token string) error
 	Buckets(ctx context.Context, token, prefix string) ([]string, error)
 	DropBucket(ctx context.Context, token, bucket string) (bool, error)
@@ -137,7 +139,9 @@ func bucketApps(c client.Client) handler.EventHandler {
 // ensureBucket runs the cell's object storage and gives the app its bucket
 // and key; it returns what templates see as .bucket. Dropping needs.bucket
 // keeps the bucket, its objects and the key, so a rollback finds them.
-func (r *AppReconciler) ensureBucket(ctx context.Context, app *cellv1.App) (map[string]any, string, error) {
+// origins are the app's addresses, which browsers may reach a public
+// bucket from (E-305).
+func (r *AppReconciler) ensureBucket(ctx context.Context, app *cellv1.App, cfg cell.Config, origins []string) (map[string]any, string, error) {
 	token, wait, err := r.ensureBucketBlock(ctx)
 	if err != nil || wait != "" {
 		return nil, wait, err
@@ -151,14 +155,102 @@ func (r *AppReconciler) ensureBucket(ctx context.Context, app *cellv1.App) (map[
 	// The namespace is the app's, a chart's too: its Secret names only a
 	// bucket of the app's own form, never another app's.
 	name := string(key["bucket"])
-	if suffix, ok := strings.CutPrefix(name, Namespace(app.Name)+"-"); !ok || len(suffix) != 6 || strings.Trim(suffix, "0123456789abcdef") != "" {
+	if !bucketOf(app, name) {
 		return nil, "", fmt.Errorf("secret %s names bucket %q, not one of app %s", bucketSecret, name, app.Name)
 	}
-	if err := r.buckets().EnsureBucket(ctx, token, name, string(key["accessKeyId"]), string(key["secretAccessKey"])); err != nil {
+	data := map[string]any{"url": bucketURL, "host": bucketHost, "port": fmt.Sprint(bucketS3Port), "name": name,
+		"region": gatewayRegion, "secretName": bucketSecret}
+	if !app.Spec.Needs.BucketPublic {
+		origins = nil
+	} else {
+		data["publicUrl"] = "https://" + cfg.Host(bucketPublicSub)
+	}
+	if err := r.buckets().EnsureBucket(ctx, token, name, string(key["accessKeyId"]), string(key["secretAccessKey"]), origins); err != nil {
 		return nil, "", err
 	}
-	return map[string]any{"url": bucketURL, "host": bucketHost, "port": fmt.Sprint(bucketS3Port), "name": name,
-		"region": gatewayRegion, "secretName": bucketSecret}, "", nil
+	return data, "", nil
+}
+
+// bucketOf tells whether name has the form of app's bucket: its
+// namespace's name and six hex digits, never another app's.
+func bucketOf(app *cellv1.App, name string) bool {
+	suffix, ok := strings.CutPrefix(name, Namespace(app.Name)+"-")
+	return ok && len(suffix) == 6 && strings.Trim(suffix, "0123456789abcdef") == ""
+}
+
+// bucketPublicSub is the cell's name for the object storage from outside.
+const bucketPublicSub = "s3"
+
+// publicBucketHost opens https://s3.<domain> to the object storage's S3
+// port while a company app asks for a public bucket, and closes it when
+// none does (E-305). It routes only those apps' buckets (path-style
+// /<bucket>), never another's. Without cfg (an app's removal) it only
+// closes or narrows.
+func (r *AppReconciler) publicBucketHost(ctx context.Context, cfg *cell.Config) error {
+	var apps cellv1.AppList
+	if err := r.List(ctx, &apps); err != nil {
+		return err
+	}
+	var buckets []string
+	for _, a := range apps.Items {
+		if a.Spec.Owner != "" || !a.Spec.Needs.Bucket || !a.Spec.Needs.BucketPublic || !a.DeletionTimestamp.IsZero() {
+			continue
+		}
+		// Past the cache: the app's pass may have made its Secret just now.
+		var key corev1.Secret
+		err := apiReader(r.Reader, r).Get(ctx, client.ObjectKey{Namespace: Namespace(a.Name), Name: bucketSecret}, &key)
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+		if name := string(key.Data["bucket"]); bucketOf(&a, name) {
+			buckets = append(buckets, name)
+		}
+	}
+	slices.Sort(buckets)
+	ing := &networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: bucketBlock}}
+	if len(buckets) == 0 {
+		return r.deleteOwn(ctx, ing)
+	}
+	host := ""
+	var cur networkingv1.Ingress
+	if err := r.Get(ctx, client.ObjectKeyFromObject(ing), &cur); err == nil && len(cur.Spec.Rules) == 1 {
+		host = cur.Spec.Rules[0].Host
+		var have []string
+		for _, p := range cur.Spec.Rules[0].HTTP.Paths {
+			have = append(have, strings.TrimPrefix(p.Path, "/"))
+		}
+		if (cfg == nil || host == cfg.Host(bucketPublicSub)) && slices.Equal(have, buckets) {
+			return nil // as it should be: no write on every app's pass
+		}
+	} else if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if cfg != nil {
+		host = cfg.Host(bucketPublicSub)
+	}
+	if host == "" {
+		return nil // a removal opens nothing; the next app's pass does
+	}
+	if cfg != nil {
+		if err := ensureACMEAccount(ctx, r.Client, *cfg, host); err != nil {
+			return err
+		}
+	}
+	prefix := networkingv1.PathTypePrefix
+	var paths []networkingv1.HTTPIngressPath
+	for _, b := range buckets {
+		paths = append(paths, networkingv1.HTTPIngressPath{Path: "/" + b, PathType: &prefix, Backend: networkingv1.IngressBackend{
+			Service: &networkingv1.IngressServiceBackend{Name: bucketBlock, Port: networkingv1.ServiceBackendPort{Name: "s3"}}}})
+	}
+	ing.Labels = map[string]string{"app.kubernetes.io/managed-by": "cell-operator"}
+	ing.Annotations = map[string]string{"cert-manager.io/cluster-issuer": "cell"}
+	ing.Spec = networkingv1.IngressSpec{
+		IngressClassName: ptr("traefik"),
+		TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: bucketPublicSub + "-tls"}},
+		Rules:            []networkingv1.IngressRule{{Host: host, IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{Paths: paths}}}},
+	}
+	_, err := r.apply(ctx, ing)
+	return err
 }
 
 // bucketName is unique to the app's namespace: a fresh namespace gets a

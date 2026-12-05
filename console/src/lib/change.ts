@@ -267,6 +267,7 @@ export function grants(c: Change): { icon: "lock" | "users" | "globe" | "disk" |
   if (secrets.length) out.push({ icon: "key", text: `Gets generated passwords of its own: ${secrets.join(", ")}` });
   if (needs.cache) out.push({ icon: "disk", text: "Keeps a cache of its own" });
   if (needs.bucket) out.push({ icon: "disk", text: "Keeps files in a bucket of its own (S3), backed up with the app" });
+  if (needs.bucketPublic) out.push({ icon: "globe", text: "Opens its bucket to browsers at the cell's s3 address, through signed links only" });
   if (m.mcp) out.push({ icon: "spark", text: "Offers its tools to the agents of people who may use it" });
   if (whole) out.push(m.owner ? { icon: "globe", text: "Reaches the internet on ports 80 and 443 only" } : { icon: "globe", text: "Reaches the internet and the rest of the cell's network" });
   return out;

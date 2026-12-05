@@ -494,11 +494,21 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		data["cache"] = map[string]any{"host": cacheName + "." + ns + ".svc.cluster.local", "port": fmt.Sprint(cachePort), "secretName": cacheName}
 	}
 	if app.Spec.Needs.Bucket {
-		bucket, wait, err := r.ensureBucket(ctx, app)
+		origins := []string{"https://" + host}
+		for _, h := range extra {
+			if h.Kind != "tcp" {
+				origins = append(origins, "https://"+h.FQDN)
+			}
+		}
+		bucket, wait, err := r.ensureBucket(ctx, app, cfg, origins)
 		if err != nil || wait != "" {
 			return false, "bucket: " + wait, err
 		}
 		data["bucket"] = bucket
+	}
+	// After the bucket: the route names it.
+	if err := r.publicBucketHost(ctx, &cfg); err != nil {
+		return false, "", err
 	}
 
 	if err := r.ensureLogin(ctx, app, cfg, host, data); err != nil {
@@ -1219,6 +1229,9 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 				return ctrl.Result{}, err
 			}
 		}
+		if err := r.publicBucketHost(ctx, nil); err != nil {
+			return ctrl.Result{}, err
+		}
 		controllerutil.RemoveFinalizer(app, finalizer)
 		return ctrl.Result{}, r.Update(ctx, app)
 	}
@@ -1301,6 +1314,9 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		if err := r.release(ctx, label, app.Name); err != nil {
 			return ctrl.Result{}, err
 		}
+	}
+	if err := r.publicBucketHost(ctx, nil); err != nil {
+		return ctrl.Result{}, err
 	}
 	controllerutil.RemoveFinalizer(app, finalizer)
 	return ctrl.Result{}, r.Update(ctx, app)
