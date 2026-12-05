@@ -93,6 +93,8 @@ type AppReconciler struct {
 	SystemCAs []byte
 	// BridgeImage runs the loopback bridge in local (*.localhost) cells.
 	BridgeImage string
+	// RcloneImage deletes retired database archives (E-269).
+	RcloneImage string
 	// Probe checks an app's health endpoint; nil means HTTP GET.
 	Probe func(ctx context.Context, url, host string) error
 	Now   func() time.Time

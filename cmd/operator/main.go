@@ -118,6 +118,7 @@ func run() error {
 	if rclone == "" {
 		return fmt.Errorf("RCLONE_IMAGE is not set")
 	}
+	r.RcloneImage = rclone
 	restic := os.Getenv("RESTIC_IMAGE")
 	if restic == "" {
 		return fmt.Errorf("RESTIC_IMAGE is not set")

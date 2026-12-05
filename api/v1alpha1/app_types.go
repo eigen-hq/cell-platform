@@ -132,6 +132,12 @@ type ContextCheck struct {
 	Port int32 `json:"port,omitempty"`
 }
 
+// Archive is a WAL archive of an app's database in the backup target.
+type Archive struct {
+	Name  string      `json:"name"`
+	Since metav1.Time `json:"since"`
+}
+
 // BackupPolicy says how often the platform backs the app up outside the
 // cell. Apps without database and volumes are skipped. Backups are kept
 // as long as the cell's retention says (30 days and the 3 newest unless
@@ -503,6 +509,10 @@ type AppStatus struct {
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	// LastBackup is the newest completed backup.
 	LastBackup *LastBackup `json:"lastBackup,omitempty"`
+	// Archives are the WAL archives the app's database wrote to, oldest
+	// first, each with when it became the one written to; the last is in
+	// use. An earlier one goes once no backup needs it (E-269).
+	Archives []Archive `json:"archives,omitempty"`
 	// PausedBy names the Restore the operator stopped managing the app for.
 	PausedBy string `json:"pausedBy,omitempty"`
 	// WorkloadGeneration is the spec generation the operator configured the
