@@ -70,6 +70,9 @@ type BackupStatus struct {
 	// ClaimsRecorded is true when Claims is the complete list (also when
 	// empty); older backups did not record their volumes.
 	ClaimsRecorded bool `json:"claimsRecorded,omitempty"`
+	// Bucket is true when the snapshot holds the objects of the app's
+	// bucket (E-300).
+	Bucket bool `json:"bucket,omitempty"`
 }
 
 // NewestCompleted is the app's backup that completed last, if any.
@@ -170,6 +173,8 @@ type ResolvedBackup struct {
 	// Claims in the snapshot, complete if ClaimsRecorded.
 	Claims         []string `json:"claims,omitempty"`
 	ClaimsRecorded bool     `json:"claimsRecorded,omitempty"`
+	// Bucket: the snapshot holds the objects of the app's bucket.
+	Bucket bool `json:"bucket,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -293,9 +298,9 @@ func (s ChangeRequestSpec) AppliesItself() bool {
 }
 
 // HasData tells whether the app keeps data of its own: a database,
-// volumes, or a chart (whose volumes show only once it runs).
+// volumes, a bucket, or a chart (whose volumes show only once it runs).
 func (a *App) HasData() bool {
-	return a.Spec.Needs.Database != nil || len(a.Spec.Needs.Volumes) > 0 || a.Spec.Source.Helm != nil
+	return a.Spec.Needs.Database != nil || len(a.Spec.Needs.Volumes) > 0 || a.Spec.Needs.Bucket || a.Spec.Source.Helm != nil
 }
 
 // NeedsPerson reports whether a person decides on a change that applies

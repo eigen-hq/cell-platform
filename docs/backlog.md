@@ -81,7 +81,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 
 ### Building blocks (E-230)
 
-Infrastructure the cell runs for apps, agents and outside clients, so nobody operates it themselves: one contract per block (credentials per client, health, update with rollback, backup when it holds data, change log); a new block is installed when its first client needs it. The platform limits nothing: a block serves one app or many and runs once or several times; it shows what a block needs and how full the machines are. Postgres per app and the cache are built; models are under Models. New blocks come in the order apps need them.
+Infrastructure the cell runs for apps, agents and outside clients, so nobody operates it themselves: one contract per block (credentials per client, health, update with rollback, backup when it holds data, change log); a new block is installed when its first client needs it. The platform limits nothing: a block serves one app or many and runs once or several times; it shows what a block needs and how full the machines are. Postgres per app, the cache and a bucket per app are built; models are under Models. New blocks come in the order apps need them.
 
 | Feature | Status | Depends on |
 |---|---|---|
@@ -89,7 +89,11 @@ Infrastructure the cell runs for apps, agents and outside clients, so nobody ope
 | Shared services from outside in one place: one console view lists every service of the cell a client outside can use (models, mail, login, databases, queues), each closed until an admin opens it, with its credentials per client, its address and its use; order: models (built, E-231) and login first, then mail clients, databases last and read only by default | open | Outside clients for a block |
 | Blocks of the cell on their own: a database (later a queue) without an app, with its own backups, updates and change log; any number of apps bind it by name in `needs` (two apps share one database), outside clients by their credentials | open | Outside clients for a block |
 | Further databases for apps (MariaDB, MySQL) | open | |
-| Object storage for apps (S3, a bucket of their own) | open | |
+| Object storage for apps (S3, a bucket of their own) | built, unit-tested (E-300); waits for the test on the cell | |
+| A bucket for personal apps: their egress reaches the object storage, and the bucket goes with the app (E-300) | open | Object storage for apps |
+| Buckets reached from outside the cell: the S3 port on a public address, so apps can hand browsers presigned links and direct uploads (E-300) | open | Outside clients for a block |
+| A bucket whose app's namespace went is removed from the object storage, not only by hand (E-300) | open | Object storage for apps |
+| The deploy start panel and the packer's detection offer the bucket (a MinIO service in a Compose file becomes `needs.bucket`), and later MariaDB or MySQL (E-300) | open | Object storage for apps |
 | Message queue for apps (AMQP, or the protocol the first app that needs one speaks) | open | |
 | Event streaming for apps (the Kafka protocol) | open | |
 | Mail for apps: an SMTP login of the app's own with the sender bound to the app, never the cell's credential or an open relay | decided (E-113), open | System mail |

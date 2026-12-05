@@ -389,6 +389,10 @@ spec:
                 properties:
                   backup:
                     type: string
+                  bucket:
+                    description: 'Bucket: the snapshot holds the objects of the app''s
+                      bucket.'
+                    type: boolean
                   claims:
                     description: Claims in the snapshot, complete if ClaimsRecorded.
                     items:
