@@ -51,6 +51,7 @@ const (
 	checkCPU      = "cpuBelow"
 	checkResponse = "responseTimeBelow"
 	checkRestarts = "noRestarts"
+	checkLogLine  = "logLineGone"
 )
 
 // probeFailedMs is the reading of a minute in which a public probe failed:
@@ -91,6 +92,8 @@ func describe(c cellv1.Check) string {
 		return "processor below " + checkValue(c.Kind, c.Max) + " for " + span
 	case checkResponse:
 		return "response time below " + checkValue(c.Kind, c.Max) + " for " + span
+	case checkLogLine:
+		return "no log line with " + strconv.Quote(c.Text) + " for " + span
 	}
 	return "no restarts for " + span
 }
@@ -280,6 +283,50 @@ func (r *ChangeReconciler) measure(ctx context.Context, c cellv1.Check, app stri
 	return v, n, who, err
 }
 
+// logLines counts the log lines of app in the span before at that hold
+// the check's text, and all its lines there: the store got the app's logs
+// only if it has any (E-317).
+func (r *ChangeReconciler) logLines(ctx context.Context, c cellv1.Check, app string, at time.Time, span time.Duration) (matched, all int64, err error) {
+	ns := Namespace(app)
+	if matched, err = cell.CountLogs(ctx, r.Logs, ns, c.Text, at.Add(-span), at); err != nil {
+		return 0, 0, err
+	}
+	all, err = cell.CountLogs(ctx, r.Logs, ns, "", at.Add(-span), at)
+	return matched, all, err
+}
+
+// evaluateLogLine decides a logLineGone check: one line with the text
+// fails it at once; it passes once its span is over with no such line
+// among lines of the app that reached the store. No line of the app at
+// all is no evidence: the logs may not have arrived.
+func (r *ChangeReconciler) evaluateLogLine(ctx context.Context, cr *cellv1.ChangeRequest, c cellv1.Check, at time.Time, span time.Duration, over, giveUp bool, decide func(state, msg string) cellv1.CheckResult) cellv1.CheckResult {
+	matched, all, err := r.logLines(ctx, c, cr.Spec.App, at, span)
+	var res cellv1.CheckResult
+	switch {
+	case err == nil && matched > 0:
+		res = decide(checkFailed, fmt.Sprintf("%d log lines with %s", matched, strconv.Quote(c.Text)))
+	case err == nil && over && all > 0:
+		res = decide(checkPassed, fmt.Sprintf("none of %d log lines held %s", all, strconv.Quote(c.Text)))
+	case giveUp && err != nil:
+		return decide(checkInconclusive, "the log store does not answer: "+err.Error())
+	case giveUp:
+		return decide(checkInconclusive, "no log line of the app reached the log store in the span")
+	default:
+		return cellv1.CheckResult{}
+	}
+	res.Observed = &matched
+	// For comparison: the same span before the change, at most a day.
+	if started := cr.Status.StartedAt; started != nil {
+		before, _, err := r.logLines(ctx, c, cr.Spec.App, started.Time, min(checkSpan(c), 24*time.Hour))
+		if err != nil {
+			logf.FromContext(ctx).Info("no comparison for a check", "change", cr.Name, "check", c.Kind, "error", err.Error())
+		} else {
+			res.Before = &before
+		}
+	}
+	return res
+}
+
 // evaluate decides check i as far as the evidence goes. A result with an
 // empty state runs on. A cutoff before the end of the check's span (the
 // end of the verify window) limits the evidence to what came before it:
@@ -307,6 +354,9 @@ func (r *ChangeReconciler) evaluate(ctx context.Context, cr *cellv1.ChangeReques
 	giveUp := !partial && !now.Before(until.Add(checkGiveUp))
 	if at.Sub(from) < time.Minute {
 		return res
+	}
+	if c.Kind == checkLogLine {
+		return r.evaluateLogLine(ctx, cr, c, at, at.Sub(from), over, giveUp, decide)
 	}
 	v, n, who, err := r.measure(ctx, c, cr.Spec.App, at, at.Sub(from))
 	res.Observed = v

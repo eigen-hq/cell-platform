@@ -1239,6 +1239,7 @@ func rollbackOf(cr *cellv1.ChangeRequest, app *cellv1.App) *rollbackView {
 type checkView struct {
 	Kind     string     `json:"kind"`
 	Max      int64      `json:"max,omitempty"`
+	Text     string     `json:"text,omitempty"`
 	For      int64      `json:"for"`
 	State    string     `json:"state,omitempty"`
 	Observed *int64     `json:"observed"`
@@ -1280,7 +1281,7 @@ func viewChange(cr *cellv1.ChangeRequest) changeView {
 		Checks: []checkView{}, CheckedFrom: timePtr(cr.Status.CheckedFrom),
 	}
 	for i, c := range cr.Spec.Checks {
-		cv := checkView{Kind: c.Kind, Max: c.Max, For: c.For}
+		cv := checkView{Kind: c.Kind, Max: c.Max, Text: c.Text, For: c.For}
 		if i < len(cr.Status.Checks) {
 			res := cr.Status.Checks[i]
 			cv.State, cv.Observed, cv.Before, cv.Message, cv.At = res.State, res.Observed, res.Before, res.Message, timePtr(res.At)
