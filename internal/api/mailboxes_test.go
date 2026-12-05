@@ -25,6 +25,8 @@ import (
 type fakeMailboxes struct {
 	boxes     map[string]*stalwart.Mailbox
 	adminMail []string
+	// removeErr: the server does not answer Remove.
+	removeErr error
 	n         int
 	revokeErr error
 	// failFor: RevokePasswords fails for this name only.
@@ -55,6 +57,9 @@ func (f *fakeMailboxes) Create(_ context.Context, name, description string) (sta
 }
 
 func (f *fakeMailboxes) Remove(_ context.Context, name string) error {
+	if f.removeErr != nil {
+		return f.removeErr
+	}
 	if _, ok := f.boxes[name]; !ok {
 		return stalwart.ErrNotFound
 	}
