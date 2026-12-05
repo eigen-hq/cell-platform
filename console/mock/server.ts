@@ -458,7 +458,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const deploy = find(c.deploys, b!, "deploy");
       if (deploy.stage !== "Understood" || deploy.start) throw new Refused(409, `${b} is not waiting for its start.`);
       const mode = body.mode === "personal" ? "personal" : "company";
-      deploy.start = { by: me.username, at: now, name: String(body.name), mode, ...(mode === "personal" ? { owner: me.username } : {}) };
+      deploy.start = { by: me.username, at: now, name: String(body.name), mode, ...(mode === "personal" ? { owner: me.username } : {}), ...(body.setup ? { setup: body.setup as S["DeploySetup"] } : {}) };
       deploy.stage = mode === "company" ? "WaitingForApproval" : "Build";
       deploy.history.push({ stage: deploy.stage, at: now });
       return deploy;

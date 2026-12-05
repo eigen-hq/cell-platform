@@ -93,6 +93,7 @@ Infrastructure the cell runs for apps, agents and outside clients, so nobody ope
 | Message queue for apps (AMQP, or the protocol the first app that needs one speaks) | open | |
 | Event streaming for apps (the Kafka protocol) | open | |
 | Mail for apps: an SMTP login of the app's own with the sender bound to the app, never the cell's credential or an open relay | decided (E-113), open | System mail |
+| TURN secret per app: coturn takes several secrets (from its database), one per app, so a leak or a rotation touches one app instead of every app's calls (E-252) | open | |
 
 ### Adapted apps, technical side
 
@@ -109,6 +110,8 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Credentials the person enters for a deploy, write-only (E-103, E-199) | built, unit-tested (E-199); waits for the test on the cell | Deploys |
 | The packer for every input: reads the source, writes the manifest of the deploy, tries it as a personal app within 5 attempts (E-187) | built, unit-tested (E-187); waits for the test on the cell | Deploys, build pipeline |
 | Placement and preflight: an image's platforms decide where it runs; capacity checked before a start | open | Deploys |
+| The setup's switches on a running app: the same panel as a deploy's start (E-255) on the app's page, a change goes through the app's approval | open | Deploys |
+| Deploys for outside agents: `createDeploy` and `startDeploy` as MCP tools, so an agent like Claude Code installs an app end to end with the person's rights | open | Deploys |
 | Updates from source: a new commit rebuilds; a personal app updates itself, a company app gets an update change for an admin (E-195) | built, unit-tested (E-195): run again for every kind, commits followed every 5 minutes; waits for the test on the cell | Build pipeline |
 | Personal apps, gate 2: every member, behind a sandbox runtime, second domain, quotas (egress limits run for every personal app already); opens after an adversarial run on the test cell (E-191, A-23) | open | Personal apps, gate 1 |
 | Reapply adaptations on every update | open | |

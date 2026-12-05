@@ -1632,3 +1632,55 @@ func TestDeployRunAgainKeepsPortMappings(t *testing.T) {
 		}
 	}
 }
+
+// The setup a person chose at the start goes into the manifest the change
+// installs: blocks with their variables, sign-in, ports and settings
+// (secrets wait for their values, TestDeployWaitsForCredentials); a personal app keeps the cell's login and gets no ports or
+// models (E-255).
+func TestDeploySetup(t *testing.T) {
+	ctx := context.Background()
+	newDeploy(t, "dep-setup", "ghcr.io/o/setup:1.0")
+	stage(t, "dep-setup", cellv1.DeployUnderstood)
+	setup := &cellv1.DeploySetup{
+		Database: &cellv1.SetupBlock{Use: true},
+		Models:   &cellv1.SetupBlock{Use: true},
+		Login:    "none",
+		Ports:    []cellv1.SetupPort{{Port: 7000, Protocol: corev1.ProtocolUDP, Description: "media"}},
+		Settings: []cellv1.SetupSetting{{Name: "TZ", Value: "UTC"}},
+	}
+	startDeploy(t, "dep-setup", cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "setup", Mode: "company", Setup: setup})
+	var cr cellv1.ChangeRequest
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, client.ObjectKey{Name: "dep-setup-r0"}, &cr); err != nil {
+			var d cellv1.Deploy
+			_ = k8s.Get(ctx, client.ObjectKey{Name: "dep-setup"}, &d)
+			return fmt.Errorf("%w (deploy %s: %s)", err, d.Status.Stage, d.Status.Summary)
+		}
+		return nil
+	})
+	var spec cellv1.AppSpec
+	if err := json.Unmarshal(cr.Spec.Patch.Raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	var env []string
+	for _, e := range spec.Source.Image.Env {
+		env = append(env, e.Name)
+	}
+	if spec.Needs.Database == nil || spec.Needs.Models != "default" || spec.Access.Auth.Mode != "none" ||
+		len(spec.Access.Ports) != 1 || spec.Access.Ports[0].Port != 7000 ||
+		!reflect.DeepEqual(env, []string{"CELL_DATABASE_PASSWORD", "DATABASE_URL", "OPENAI_BASE_URL", "OPENAI_API_KEY", "TZ"}) {
+		t.Errorf("spec needs %+v access %+v env %v", spec.Needs, spec.Access, env)
+	}
+
+	newDeploy(t, "dep-setup-own", "ghcr.io/o/setup:1.0")
+	stage(t, "dep-setup-own", cellv1.DeployUnderstood)
+	startDeploy(t, "dep-setup-own", cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "setup-own", Mode: "personal", Owner: "ada", Setup: setup})
+	eventually(t, func() error { return k8s.Get(ctx, client.ObjectKey{Name: "dep-setup-own-r0"}, &cr) })
+	spec = cellv1.AppSpec{}
+	if err := json.Unmarshal(cr.Spec.Patch.Raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.Needs.Database == nil || spec.Needs.Models != "" || spec.Access.Auth.Mode != "proxy" || spec.Access.Ports != nil {
+		t.Errorf("personal needs %+v access %+v", spec.Needs, spec.Access)
+	}
+}

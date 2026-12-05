@@ -8,14 +8,13 @@
   import type { components } from "../lib/api/schema";
   import { again, deployState, ended, given, missing, stageLabel, startable, takesCredentials, uploadProblem, type Deploy } from "../lib/deploy";
   import { newest, STALE } from "../lib/newest";
-  import { NAME } from "../lib/package";
-  import { tagTone } from "../lib/phase";
+    import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
   import Button from "../lib/ui/Button.svelte";
+  import DeployStart from "./DeployStart.svelte";
   import Icon from "../lib/ui/Icon.svelte";
-  import Segmented from "../lib/ui/Segmented.svelte";
-  import Tag from "../lib/ui/Tag.svelte";
+    import Tag from "../lib/ui/Tag.svelte";
 
   type Files = components["schemas"]["DeployFiles"];
 
@@ -34,7 +33,6 @@
       const answer = await guard(api.GET("/v0/deploys/{name}", path()));
       if (answer === STALE) return;
       d = must(answer);
-      if (!touched && d.proposedName) appName = d.proposedName;
       failed = "";
     } catch (e) {
       failed = why(e);
@@ -62,18 +60,6 @@
     } finally {
       busy = false;
     }
-  }
-
-  // The start: the app's name (also its address), and who it is for.
-  let appName = $state("");
-  let touched = false;
-  let mode = $state<"company" | "personal">("company");
-  let port = $state("");
-  const nameProblem = $derived(appName && !NAME.test(appName) ? "Starts with a letter; lowercase letters, digits and dashes, up to 40." : "");
-  function start(e: SubmitEvent) {
-    e.preventDefault();
-    if (!appName || nameProblem) return;
-    act(async () => must(await api.POST("/v0/deploys/{name}/start", { ...path(), body: { name: appName, mode, ...(port ? { port: Number(port) } : {}) } })));
   }
 
   // Credentials: only the filled fields go, and the fields empty after.
@@ -196,21 +182,7 @@
   {#if note}<p class={note.bad ? "fail" : "note"} role={note.bad ? "alert" : "status"}>{note.text}</p>{/if}
 
   {#if startable(d)}
-    <section class="sec" aria-labelledby="h-start">
-      <div class="sec-head"><h2 id="h-start">Start it</h2></div>
-      <form class="card" onsubmit={start}>
-        <label class="field">Name of the app, also its address
-          <input class="mono" bind:value={appName} oninput={() => (touched = true)} autocomplete="off" spellcheck="false" aria-invalid={!!nameProblem} /></label>
-        {#if nameProblem}<p class="problem">{nameProblem}</p>{/if}
-        <div class="who">
-          <Segmented bind:value={mode} label="Who it is for" options={[["company", "For the company"], ["personal", "Just for me"]]} />
-          <small>{mode === "company" ? "Everyone you let in can open it. An admin approves the install." : "Only you open it, nobody approves it, and it goes away when you stop opening it."}</small>
-        </div>
-        <label class="field port">Port it listens on
-          <input class="mono" type="number" min="1" max="65535" bind:value={port} placeholder={d.detected?.port ? String(d.detected.port) : "found by the platform"} /></label>
-        <div><Button type="submit" disabled={busy || !appName || !!nameProblem}>{mode === "company" ? "Ask for approval" : "Start it"}</Button></div>
-      </form>
-    </section>
+    <DeployStart {d} {busy} onstart={(body) => act(async () => must(await api.POST("/v0/deploys/{name}/start", { ...path(), body })))} />
   {/if}
 
   {#if takesCredentials(d)}
@@ -373,18 +345,9 @@
     border-radius: var(--radius-panel);
     border: 1px solid var(--color-line);
   }
-  .who {
-    display: grid;
-    gap: 6px;
-    justify-items: start;
-  }
-  .who small,
   .field small {
     font-size: 12.5px;
     color: var(--color-muted);
-  }
-  .port {
-    max-width: 220px;
   }
   /* ponytail: masked by -webkit-text-security (Chromium, Safari, current Firefox); a textarea keeps a PEM key's line breaks. */
   .cred-value {
@@ -409,9 +372,6 @@
     margin: 0;
     font-size: 13px;
     color: var(--color-warn-ink);
-  }
-  input[aria-invalid="true"] {
-    border-color: var(--color-warn);
   }
   .buttons {
     display: flex;

@@ -55,13 +55,16 @@ type deployView struct {
 	Job       string                 `json:"job,omitempty"`
 	Image     string                 `json:"image,omitempty"`
 	Manifest  json.RawMessage        `json:"manifest"`
-	Task      string                 `json:"task,omitempty"`
-	Change    string                 `json:"change,omitempty"`
-	App       string                 `json:"app,omitempty"`
-	AppUID    string                 `json:"appUID,omitempty"`
-	URL       string                 `json:"url,omitempty"`
-	History   []cellv1.DeployEvent   `json:"history"`
-	CreatedAt time.Time              `json:"createdAt"`
+	// Found is the manifest in the setup's words, where a person starts
+	// from (E-255).
+	Found     *cellv1.DeploySetup  `json:"found,omitempty"`
+	Task      string               `json:"task,omitempty"`
+	Change    string               `json:"change,omitempty"`
+	App       string               `json:"app,omitempty"`
+	AppUID    string               `json:"appUID,omitempty"`
+	URL       string               `json:"url,omitempty"`
+	History   []cellv1.DeployEvent `json:"history"`
+	CreatedAt time.Time            `json:"createdAt"`
 	// Credentials are names, descriptions and whether each is set: never
 	// a value.
 	Credentials []cellv1.DeployCredential `json:"credentials"`
@@ -111,7 +114,17 @@ func viewDeploy(d *cellv1.Deploy) deployView {
 	if d.Status.Manifest != nil {
 		v.Manifest = d.Status.Manifest.Raw
 	}
+	v.Found = foundSetup(v.Manifest)
 	return v
+}
+
+// foundSetup is the setup a manifest makes, or nil without one.
+func foundSetup(raw json.RawMessage) *cellv1.DeploySetup {
+	var spec cellv1.AppSpec
+	if len(raw) == 0 || string(raw) == "null" || json.Unmarshal(raw, &spec) != nil {
+		return nil
+	}
+	return cellv1.SetupOf(&spec)
 }
 
 type deployRequest struct {
@@ -394,7 +407,7 @@ func (s *Server) followUp(ctx context.Context, old *cellv1.Deploy, by, byID stri
 	if other != "" {
 		return nil, errorf(http.StatusConflict, "deploy %s installs app %q already", other, st.Name)
 	}
-	next := &cellv1.DeployStart{By: by, ByID: byID, At: metav1.NewTime(s.now()), Name: st.Name, Mode: st.Mode, Owner: st.Owner, Port: st.Port, Follows: old.Name}
+	next := &cellv1.DeployStart{By: by, ByID: byID, At: metav1.NewTime(s.now()), Name: st.Name, Mode: st.Mode, Owner: st.Owner, Port: st.Port, Follows: old.Name, Setup: st.Setup}
 	var app cellv1.App
 	switch err := s.Kube.Get(ctx, client.ObjectKey{Name: st.Name}, &app); {
 	case apierrors.IsNotFound(err):
@@ -475,6 +488,7 @@ func viewDeployFor(c *Caller, d *cellv1.Deploy) deployView {
 	if c.Role == RoleAgent {
 		v.Input.Text = cell.WithholdText(v.Input.Text)
 		v.Manifest = cell.WithholdJSON(v.Manifest)
+		v.Found = foundSetup(v.Manifest)
 	}
 	return v
 }
@@ -847,9 +861,10 @@ func (s *Server) listDeployFiles(w http.ResponseWriter, r *http.Request, _ *Call
 }
 
 type startRequest struct {
-	Name string `json:"name"`
-	Mode string `json:"mode"`
-	Port int32  `json:"port"`
+	Name  string              `json:"name"`
+	Mode  string              `json:"mode"`
+	Port  int32               `json:"port"`
+	Setup *cellv1.DeploySetup `json:"setup"`
 }
 
 // startDeploy is the person's go: the name, and "Just me" (personal, E-189)
@@ -909,7 +924,7 @@ func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 		if err := s.subdomainFree(r.Context(), req.Name, req.Name); err != nil {
 			return err
 		}
-		d.Spec.Start = &cellv1.DeployStart{By: c.Username, ByID: c.ID, At: metav1.NewTime(s.now()), Name: req.Name, Mode: req.Mode, Port: req.Port}
+		d.Spec.Start = &cellv1.DeployStart{By: c.Username, ByID: c.ID, At: metav1.NewTime(s.now()), Name: req.Name, Mode: req.Mode, Port: req.Port, Setup: req.Setup}
 		if req.Mode == "personal" {
 			d.Spec.Start.Owner = c.Username
 		}

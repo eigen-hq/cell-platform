@@ -3,6 +3,7 @@
 // cancel it or run it again.
 import type { components } from "./api/schema";
 import type { Tone } from "./phase";
+import type { IconName } from "./ui/icons";
 
 export type Deploy = components["schemas"]["Deploy"];
 
@@ -113,3 +114,227 @@ export const fileKind = (text: string): "manifest" | "compose" => {
   }
   return "manifest";
 };
+
+// The setup a person chooses before the start (E-255): building blocks as
+// switches, sign-in, ways in, storage, settings and secrets. The page edits
+// a draft; only what differs from what the platform found goes to the API.
+export type Setup = components["schemas"]["DeploySetup"];
+export type BlockKey = "database" | "cache" | "turn" | "models";
+export type Login = NonNullable<Setup["login"]>;
+
+/** The building blocks in a person's words, with the variables the app reads them from by default. */
+export const BLOCKS: { key: BlockKey; title: string; text: string; env: string; keyEnv?: string; icon: IconName }[] = [
+  { key: "database", title: "Database", text: "A PostgreSQL database of its own.", env: "DATABASE_URL", icon: "database" },
+  { key: "cache", title: "Cache", text: "A Redis-compatible cache of its own.", env: "REDIS_URL", icon: "bolt" },
+  { key: "turn", title: "Calls", text: "The cell's TURN server, so audio and video get through firewalls.", env: "TURN_ICE_SERVERS", keyEnv: "TURN_SECRET", icon: "phone" },
+  { key: "models", title: "AI models", text: "The cell's models through an OpenAI-compatible API, with a key of its own.", env: "OPENAI_BASE_URL", keyEnv: "OPENAI_API_KEY", icon: "spark" },
+];
+
+export const LOGINS: readonly (readonly [Login, string])[] = [
+  ["proxy", "The cell's login in front"],
+  ["oidc", "The app signs in with cell accounts"],
+  ["none", "Open"],
+];
+
+export type Draft = {
+  blocks: Record<BlockKey, { use: boolean; env: string; keyEnv: string }>;
+  login: Login;
+  ports: { port: string; protocol: "TCP" | "UDP"; description: string }[];
+  hosts: { subdomain: string; kind: "http" | "tcp"; port: string }[];
+  storage: { path: string; size: string }[];
+  settings: { name: string; value: string }[];
+  secrets: { name: string; description: string }[];
+};
+
+/** A size in GiB, as people type it, from a Kubernetes quantity. */
+const gib = (q?: string) => {
+  const m = /^(\d+(?:\.\d+)?)(Gi|Mi|Ti)?$/.exec(q ?? "");
+  if (!m) return q ?? "";
+  const n = Number(m[1]) * (m[2] === "Mi" ? 1 / 1024 : m[2] === "Ti" ? 1024 : m[2] ? 1 : 1 / 1024 ** 3);
+  return String(Math.round(n * 100) / 100);
+};
+
+/** The draft a person starts from: what the platform found, or nothing switched on. */
+export function draftOf(found?: Setup): Draft {
+  const block = (b: (typeof BLOCKS)[number]) => ({ use: !!found?.[b.key]?.use, env: b.env, keyEnv: b.keyEnv ?? "" });
+  return {
+    blocks: Object.fromEntries(BLOCKS.map((b) => [b.key, block(b)])) as Draft["blocks"],
+    login: found?.login || "proxy",
+    ports: (found?.ports ?? []).map((p) => ({ port: String(p.port), protocol: p.protocol ?? "TCP", description: p.description ?? "" })),
+    hosts: (found?.hosts ?? []).map((h) => ({ subdomain: h.subdomain, kind: h.kind ?? "http", port: h.port ? String(h.port) : "" })),
+    storage: (found?.storage ?? []).map((s) => ({ path: s.path, size: gib(s.size) })),
+    settings: (found?.settings ?? []).map((s) => ({ name: s.name, value: s.value ?? "" })),
+    secrets: (found?.secrets ?? []).map((s) => ({ name: s.name, description: s.description ?? "" })),
+  };
+}
+
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+export const SUBDOMAIN = /^[a-z]([a-z0-9-]*[a-z0-9])?$/;
+const portOK = (s: string) => /^\d+$/.test(s) && +s >= 1 && +s <= 65535;
+
+/** What is wrong with the draft, in a person's words; empty when it can go. */
+export function draftProblems(d: Draft, personal: boolean): string[] {
+  const out: string[] = [];
+  const dup = (keys: string[]) => keys.find((k, i) => k && keys.indexOf(k) !== i);
+  for (const b of BLOCKS) {
+    const x = d.blocks[b.key];
+    if (x.use && (!ENV_NAME.test(x.env) || (b.keyEnv && !ENV_NAME.test(x.keyEnv)))) out.push(`${b.title}: a variable name has letters, digits and _ only.`);
+  }
+  if (!personal) {
+    if (d.ports.some((p) => !portOK(p.port))) out.push("A port is a number from 1 to 65535.");
+    if (dup(d.ports.map((p) => `${p.port}/${p.protocol}`))) out.push("A port is listed twice.");
+    if (d.hosts.some((h) => !SUBDOMAIN.test(h.subdomain) || (h.port && !portOK(h.port)))) out.push("A name starts with a letter and has lowercase letters, digits and dashes; its port is a number.");
+    if (d.hosts.some((h) => h.kind === "tcp" && !h.port)) out.push("A TLS stream needs the port it goes to.");
+    if (dup(d.hosts.map((h) => h.subdomain))) out.push("A name is listed twice.");
+  }
+  if (d.storage.some((s) => !s.path.startsWith("/") || !(Number(s.size) > 0))) out.push("A folder starts with / and has a size above 0 GiB.");
+  if (dup(d.storage.map((s) => s.path))) out.push("A folder is listed twice.");
+  if (d.settings.some((s) => !ENV_NAME.test(s.name))) out.push("A setting's name has letters, digits and _ only, not first a digit.");
+  if (dup(d.settings.map((s) => s.name))) out.push("A setting is listed twice.");
+  if (d.secrets.some((s) => !ENV_NAME.test(s.name))) out.push("A secret's name has letters, digits and _ only, not first a digit.");
+  if (dup(d.secrets.map((s) => s.name))) out.push("A secret is listed twice.");
+  return out;
+}
+
+/**
+ * The setup to send: what the person changed against what the platform
+ * found, or nothing. Without a found manifest a block switched off is not
+ * chosen, so the rules or the packer may still add it.
+ */
+export function setupFrom(found: Setup | undefined, d: Draft, personal: boolean): Setup | undefined {
+  const out: Setup = {};
+  for (const b of BLOCKS) {
+    if (personal && b.key === "models") continue;
+    const x = d.blocks[b.key];
+    const was = !!found?.[b.key]?.use;
+    const named = x.use && (x.env !== b.env || (b.keyEnv ?? "") !== x.keyEnv);
+    if (x.use !== was || named) {
+      out[b.key] = { use: x.use, ...(x.use && x.env !== b.env ? { env: x.env } : {}), ...(x.use && b.keyEnv && x.keyEnv !== b.keyEnv ? { keyEnv: x.keyEnv } : {}) };
+    }
+  }
+  if (!personal && d.login !== (found?.login || "proxy")) out.login = d.login;
+  // Each list: new or changed entries, and the found ones the person took away.
+  const diff = <F, T>(was: F[] | undefined, now: T[], key: (x: F | T) => string, entry: (x: T) => Record<string, unknown>, same: (f: F, t: T) => boolean, gone: (f: F) => Record<string, unknown>) => {
+    const res: Record<string, unknown>[] = [];
+    for (const t of now) {
+      const f = was?.find((x) => key(x) === key(t));
+      if (!f || !same(f, t)) res.push(entry(t));
+    }
+    for (const f of was ?? []) if (!now.some((t) => key(t) === key(f))) res.push({ ...gone(f), remove: true });
+    return res;
+  };
+  type P = NonNullable<Setup["ports"]>[number];
+  type H = NonNullable<Setup["hosts"]>[number];
+  type V = NonNullable<Setup["storage"]>[number];
+  type E = NonNullable<Setup["settings"]>[number];
+  type C = NonNullable<Setup["secrets"]>[number];
+  if (!personal) {
+    const ports = diff<P, Draft["ports"][number]>(
+      found?.ports,
+      d.ports,
+      (x) => `${x.port}/${x.protocol ?? "TCP"}`,
+      (t) => ({ port: +t.port, protocol: t.protocol, ...(t.description ? { description: t.description } : {}) }),
+      (f, t) => (f.description ?? "") === t.description,
+      (f) => ({ port: f.port, protocol: f.protocol ?? "TCP" }),
+    );
+    if (ports.length) out.ports = ports as P[];
+    const hosts = diff<H, Draft["hosts"][number]>(
+      found?.hosts,
+      d.hosts,
+      (x) => x.subdomain,
+      (t) => ({ subdomain: t.subdomain, kind: t.kind, ...(t.port ? { port: +t.port } : {}) }),
+      (f, t) => (f.kind ?? "http") === t.kind && String(f.port || "") === t.port,
+      (f) => ({ subdomain: f.subdomain }),
+    );
+    if (hosts.length) out.hosts = hosts as H[];
+  }
+  const storage = diff<V, Draft["storage"][number]>(
+    found?.storage,
+    d.storage,
+    (x) => x.path,
+    (t) => ({ path: t.path, size: `${Number(t.size)}Gi` }),
+    (f, t) => gib(f.size) === String(Number(t.size)),
+    (f) => ({ path: f.path }),
+  );
+  if (storage.length) out.storage = storage as V[];
+  const settings = diff<E, Draft["settings"][number]>(
+    found?.settings,
+    d.settings,
+    (x) => x.name,
+    (t) => ({ name: t.name, value: t.value }),
+    (f, t) => (f.value ?? "") === t.value,
+    (f) => ({ name: f.name }),
+  );
+  if (settings.length) out.settings = settings as E[];
+  const secrets = diff<C, Draft["secrets"][number]>(
+    found?.secrets,
+    d.secrets,
+    (x) => x.name,
+    (t) => ({ name: t.name, ...(t.description ? { description: t.description } : {}) }),
+    (f, t) => (f.description ?? "") === t.description,
+    (f) => ({ name: f.name }),
+  );
+  if (secrets.length) out.secrets = secrets as C[];
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Settings from pasted KEY=value lines (an .env file); comments, blanks and export go. */
+export function parseEnv(text: string): { name: string; value: string }[] {
+  const out: { name: string; value: string }[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (!m) continue;
+    let value = m[2]!;
+    if (/^(["']).*\1$/.test(value)) value = value.slice(1, -1);
+    out.push({ name: m[1]!, value });
+  }
+  return out;
+}
+
+export type ReceiptLine = { icon: IconName; text: string; detail?: string; mark: "" | "+" | "-" };
+
+/** What the app gets, line by line: what was found, + what the person adds, - what they take away. */
+export function receipt(found: Setup | undefined, d: Draft, personal: boolean): ReceiptLine[] {
+  const out: ReceiptLine[] = [];
+  const login = personal ? "proxy" : d.login;
+  out.push({ icon: "lock", text: { proxy: "Behind the cell's login", oidc: "Signs people in with cell accounts", none: "Open to anyone with the address" }[login], mark: login !== (found?.login || "proxy") ? "+" : "" });
+  for (const b of BLOCKS) {
+    const x = d.blocks[b.key];
+    const was = !!found?.[b.key]?.use;
+    if (personal && b.key === "models") continue;
+    if (x.use) out.push({ icon: b.icon, text: b.title, detail: [x.env, b.keyEnv && x.keyEnv].filter(Boolean).join(", "), mark: was ? "" : "+" });
+    else if (was) out.push({ icon: b.icon, text: b.title, mark: "-" });
+  }
+  const list = <F, T>(was: F[] | undefined, now: T[], key: (x: F | T) => string, line: (x: F | T) => Omit<ReceiptLine, "mark">) => {
+    for (const t of now) if (key(t)) out.push({ ...line(t), mark: was?.some((f) => key(f) === key(t)) ? "" : "+" });
+    for (const f of was ?? []) if (!now.some((t) => key(t) === key(f))) out.push({ ...line(f), mark: "-" });
+  };
+  if (!personal) {
+    list(
+      found?.ports,
+      d.ports,
+      (x) => (x.port ? `${x.port}/${x.protocol ?? "TCP"}` : ""),
+      (x) => ({ icon: "globe", text: `Port ${x.port}/${x.protocol ?? "TCP"}`, detail: x.description || "an admin opens it" }),
+    );
+    list(
+      found?.hosts,
+      d.hosts,
+      (x) => x.subdomain,
+      (x) => ({ icon: "globe", text: `Name ${x.subdomain}`, detail: x.kind === "tcp" ? "a TLS stream" : "a web address" }),
+    );
+  }
+  list(
+    found?.storage,
+    d.storage,
+    (x) => x.path,
+    // A found size has a unit (1Gi), a typed one is in GiB.
+    (x) => ({ icon: "disk", text: x.path, detail: `${/[A-Za-z]/.test(x.size ?? "") ? gib(x.size) : x.size} GiB kept` }),
+  );
+  const names = (xs: { name: string }[]) => xs.map((x) => x.name).filter(Boolean);
+  const sent = setupFrom(found, d, personal);
+  const set = names(d.settings);
+  if (set.length) out.push({ icon: "wrench", text: set.length === 1 ? "1 setting" : `${set.length} settings`, detail: set.join(", "), mark: sent?.settings ? "+" : "" });
+  const sec = names(d.secrets);
+  if (sec.length) out.push({ icon: "key", text: sec.length === 1 ? "1 secret you enter after the start" : `${sec.length} secrets you enter after the start`, detail: sec.join(", "), mark: sent?.secrets ? "+" : "" });
+  return out;
+}

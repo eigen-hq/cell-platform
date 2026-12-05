@@ -656,6 +656,22 @@ export function cell(now: number, domain: string): Cell {
       detected: { kind: "dockerfile", path: "Dockerfile", port: 3000, platforms: ["linux/amd64", "linux/arm64"] },
       source: "sources/crm-p4d9@sha256:5e1a",
     }),
+    deploy("huddle-c3n8", { kind: "image", url: "ghcr.io/example/huddle:3.1" }, "Understood", 6 * MIN, [["Reading", 6 * MIN], ["Understood", 5 * MIN]], {
+      summary: "An image for video calls that listens on port 8080 and on UDP 3478 for its media.",
+      proposedName: "huddle",
+      detected: { kind: "image", port: 8080, platforms: ["linux/amd64", "linux/arm64"] },
+      image: "ghcr.io/example/huddle@sha256:3c1e",
+      found: {
+        database: { use: true },
+        cache: { use: false },
+        turn: { use: true },
+        models: { use: false },
+        login: "proxy",
+        ports: [{ port: 7882, protocol: "UDP", description: "Media of the calls" }],
+        storage: [{ path: "/data", size: "5Gi" }],
+        settings: [{ name: "TZ", value: "Europe/Berlin" }],
+      },
+    }),
     deploy("wiki-x7k2", { kind: "git", url: "https://codeberg.org/team/wiki", ref: "main" }, "WaitingForYou", 25 * MIN, [["Reading", 25 * MIN], ["Understood", 24 * MIN], ["Build", 22 * MIN], ["WaitingForYou", 14 * MIN, "The manifest asks for 2 credentials."]], {
       summary: "A Go wiki with a manifest in the repository; it sends mail and reads an issue tracker.",
       question: "Enter the credentials app wiki needs: MAIL_PASSWORD, TRACKER_TOKEN.",
@@ -670,6 +686,11 @@ export function cell(now: number, domain: string): Cell {
         { name: "TRACKER_TOKEN", description: "API token of the issue tracker, read only.", set: false },
         { name: "SIGNING_KEY", set: true },
       ],
+    }),
+    deploy("shop-k1w5", { kind: "compose", text: "services:\n  shop:\n    image: ghcr.io/example/shop:1.9\n  db:\n    image: postgres:17\n  worker:\n    image: ghcr.io/example/shop:1.9\n" }, "Understood", 9 * MIN, [["Reading", 9 * MIN], ["Understood", 8 * MIN]], {
+      summary: "A Compose file with a web service, a worker and its own Postgres; Packer turns it into a manifest.",
+      proposedName: "shop",
+      detected: { kind: "compose", path: "compose.yaml", services: ["shop", "db", "worker"] },
     }),
     deploy("board-q8r1", { kind: "compose", text: "services:\n  board:\n    image: ghcr.io/example/board:2.4\n    ports: [\"8080:8080\"]\n" }, "Build", 40 * MIN, [["Reading", 40 * MIN], ["Understood", 39 * MIN], ["Build", 35 * MIN]], {
       summary: "A Compose file with one service; Packer turns it into a manifest.",

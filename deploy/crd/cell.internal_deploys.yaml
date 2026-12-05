@@ -227,6 +227,212 @@ spec:
                     maximum: 65535
                     minimum: 1
                     type: integer
+                  setup:
+                    description: Setup is what the person chose for the app (E-253).
+                    properties:
+                      cache:
+                        description: |-
+                          Cache is a Valkey (Redis protocol) of the app's own; Env names the
+                          variable that gets its URL (default REDIS_URL).
+                        properties:
+                          env:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          keyEnv:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          use:
+                            type: boolean
+                        required:
+                        - use
+                        type: object
+                      database:
+                        description: |-
+                          Database is the cell's PostgreSQL for the app; Env names the variable
+                          that gets its URL (default DATABASE_URL).
+                        properties:
+                          env:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          keyEnv:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          use:
+                            type: boolean
+                        required:
+                        - use
+                        type: object
+                      hosts:
+                        items:
+                          description: SetupHost is one more name of the cell's domain
+                            for the app (E-228).
+                          properties:
+                            kind:
+                              default: http
+                              enum:
+                              - http
+                              - tcp
+                              type: string
+                            port:
+                              format: int32
+                              maximum: 65535
+                              minimum: 0
+                              type: integer
+                            remove:
+                              type: boolean
+                            subdomain:
+                              maxLength: 63
+                              pattern: ^[a-z]([a-z0-9-]*[a-z0-9])?$
+                              type: string
+                          required:
+                          - subdomain
+                          type: object
+                        maxItems: 4
+                        type: array
+                      login:
+                        description: |-
+                          Login is how people sign in: proxy (the cell's login in front of the
+                          app), oidc (the app signs people in with the cell's accounts) or none
+                          (open; the app has a login of its own or none).
+                        enum:
+                        - proxy
+                        - oidc
+                        - none
+                        type: string
+                      models:
+                        description: |-
+                          Models is the cell's model gateway with a key of the app's own: Env
+                          gets its OpenAI-compatible URL (default OPENAI_BASE_URL), KeyEnv the
+                          key (default OPENAI_API_KEY).
+                        properties:
+                          env:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          keyEnv:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          use:
+                            type: boolean
+                        required:
+                        - use
+                        type: object
+                      ports:
+                        items:
+                          description: SetupPort is a port of the cell's address for
+                            the app (E-214).
+                          properties:
+                            description:
+                              maxLength: 200
+                              type: string
+                            port:
+                              format: int32
+                              maximum: 65535
+                              minimum: 1
+                              type: integer
+                            protocol:
+                              default: TCP
+                              description: Protocol defines network protocols supported
+                                for things like container ports.
+                              enum:
+                              - TCP
+                              - UDP
+                              type: string
+                            remove:
+                              type: boolean
+                          required:
+                          - port
+                          type: object
+                        maxItems: 16
+                        type: array
+                      secrets:
+                        items:
+                          description: |-
+                            SetupSecret is a value only a person knows, entered write-only once the
+                            deploy started (E-199).
+                          properties:
+                            description:
+                              maxLength: 200
+                              type: string
+                            name:
+                              maxLength: 63
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                              type: string
+                            remove:
+                              type: boolean
+                          required:
+                          - name
+                          type: object
+                        maxItems: 16
+                        type: array
+                      settings:
+                        items:
+                          description: SetupSetting is a setting the app reads from
+                            its environment.
+                          properties:
+                            name:
+                              maxLength: 63
+                              pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                              type: string
+                            remove:
+                              type: boolean
+                            value:
+                              maxLength: 4096
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        maxItems: 64
+                        type: array
+                      storage:
+                        items:
+                          description: SetupStorage is a folder of the app kept across
+                            restarts and backed up.
+                          properties:
+                            path:
+                              maxLength: 200
+                              pattern: ^/[^\x00]*$
+                              type: string
+                            remove:
+                              type: boolean
+                            size:
+                              anyOf:
+                              - type: integer
+                              - type: string
+                              description: Size, default 1Gi.
+                              pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                              x-kubernetes-int-or-string: true
+                          required:
+                          - path
+                          type: object
+                        maxItems: 16
+                        type: array
+                      turn:
+                        description: |-
+                          Turn is the cell's TURN server for calls (E-252): Env gets the STUN
+                          and TURN servers as a JSON list of RTCIceServer (default
+                          TURN_ICE_SERVERS), KeyEnv the shared secret for time-limited
+                          credentials (default TURN_SECRET).
+                        properties:
+                          env:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          keyEnv:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          use:
+                            type: boolean
+                        required:
+                        - use
+                        type: object
+                    type: object
                 required:
                 - at
                 - by

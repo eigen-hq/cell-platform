@@ -121,6 +121,9 @@ type DeployStart struct {
 	// the start; empty: the app was gone, and the deploy installs it.
 	// +kubebuilder:validation:MaxLength=36
 	AppUID string `json:"appUID,omitempty"`
+	// Setup is what the person chose for the app (E-255).
+	// +optional
+	Setup *DeploySetup `json:"setup,omitempty"`
 }
 
 // Deciders by rule (E-190, E-192, E-205): a change recorded already
@@ -246,11 +249,10 @@ type DeployList struct {
 func (s *DeployStart) Settle(spec *AppSpec) {
 	spec.Owner, spec.Access.Subdomain = s.Owner, s.Name
 	if s.Owner != "" {
-		// Only its owner reaches it, through the cell login: no ports.
-		spec.Access.Groups, spec.Access.Ports = nil, nil
-		if spec.Access.Auth.Mode == "none" {
-			spec.Access.Auth.Mode = "proxy"
-		}
+		// Only its owner reaches it, through the cell login: no ports, no
+		// other names, no models of its own (E-189).
+		spec.Access.Groups, spec.Access.Ports, spec.Access.Hosts, spec.Needs.Models = nil, nil, nil, ""
+		spec.Access.Auth.Mode = "proxy"
 	}
 }
 
