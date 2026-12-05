@@ -6,7 +6,7 @@
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { deciders, ended, headline, obj, open, withChange, type Change } from "../lib/change";
-  import { again, given, type Deploy } from "../lib/deploy";
+  import { again, given, made, type Deploy } from "../lib/deploy";
   import { appState, isDown, isUp } from "../lib/home";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
@@ -753,7 +753,7 @@
         </p>
         {#if app.owner}
           <p class="hint">Personal app of {app.owner}{app.expiresAt ? `; it goes away after ${new Date(app.expiresAt).toLocaleDateString()} unless opened` : ""}.</p>
-          {#if admin}<button class="go" onclick={() => toDeploy(async () => must(await api.POST("/v0/deploys", { body: { kind: "app", app: app.name } })))}>Make it a company app<Icon name="right" size={13} stroke={2} /></button>{/if}
+          {#if admin}<button class="go" onclick={() => toDeploy(async () => made(must(await api.POST("/v0/deploys", { body: { kind: "app", app: app.name } }))))}>Make it a company app<Icon name="right" size={13} stroke={2} /></button>{/if}
         {/if}
         {#if authMode(app) === "none"}<p class="hint">This app has no sign-in of the cell, so it cannot be limited to groups.</p>{/if}
         {#if admin && authMode(app) !== "none"}<button class="go" onclick={editAccess}>Change who can open it<Icon name="arrow" size={13} stroke={2.2} /></button>{/if}

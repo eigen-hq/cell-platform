@@ -483,6 +483,7 @@ spec:
                     - setModels
                     - setCellModel
                     - callMCPTool
+                    - createDeploy
                     type: string
                   outcome:
                     description: |-

@@ -405,18 +405,25 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
     post:
       operationId: createDeploy
+      x-agent: true
       description: |
         Records what a person dropped in the box: a Git repository, an image,
         a Compose file, a manifest, a catalog entry, or a personal app to
         share with the company. Nothing runs yet: the platform reads it and
-        says what it found (stage Understood); building and installing wait
-        for a start.
+        says what it found (stage Understood); its page then prepares the
+        app, and the person installs it with one look (E-355).
+        An agent's call proposes it in its task instead (E-355): only kind
+        image (url: the published image with its tag), git (url: the
+        repository's https link) or catalog (catalog: the entry's name). A
+        person approves it in the task; the deploy is theirs then. Propose
+        the app's official image when it publishes one.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/DeployRequest"}}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "202": {description: An agent's proposal., content: {application/json: {schema: {$ref: "#/components/schemas/TaskProposal"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -482,7 +489,7 @@ paths:
       description: |
         Starts an understood deploy with the app's name and who it is for:
         personal (just the caller, decided by policy, E-189) or company
-        (an admin approves the install), and the setup the person chose
+        (the person installs what it prepared with one look, E-355), and the setup the person chose
         (E-255): building blocks, sign-in, ports, addresses, storage,
         settings and secrets to enter. 409 once started, cancelled, failed,
         still being read, or when the name is taken.
@@ -492,6 +499,28 @@ paths:
       responses:
         default: {$ref: "#/components/responses/Error"}
         "202": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}/adjust:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: adjustDeploy
+      description: |
+        Starts what a started install prepared again with another name,
+        mode or setup (E-355), once the person looked at what it would
+        install: a new deploy of the same input runs with the new start,
+        and this one ends with its waiting change. 409 for an update, a
+        deploy not started, or one past its install; the name checks are
+        those of startDeploy.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DeployStartRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: The new deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -3921,7 +3950,7 @@ components:
       description: "A setting an agent proposed in its task instead of setting it (E-202), or a call of an outside tool (E-203); never a credential."
       required: [operation, values, credentials, step, at]
       properties:
-        operation: {type: string, enum: [setBackupTarget, setMail, setModels, setCellModel, callMCPTool]}
+        operation: {type: string, enum: [setBackupTarget, setMail, setModels, setCellModel, callMCPTool, createDeploy]}
         values: {type: object, additionalProperties: true, description: "The request's fields as the agent gave them."}
         credentials: {type: array, items: {type: string}, description: "The fields a person enters as they approve; empty ones keep what the setting keeps."}
         step: {type: integer, description: "The agent's call that proposed it; an approval names it."}

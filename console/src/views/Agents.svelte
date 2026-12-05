@@ -186,6 +186,7 @@ import ModelRoom from "../lib/ui/ModelRoom.svelte";
     setModels: "Set the model provider",
     setCellModel: "Run a model in the cell",
     callMCPTool: "Call a tool outside the cell",
+    createDeploy: "Prepare an app to install",
   };
   const credentialLabel: Record<string, string> = { accessKey: "Access key ID", secretKey: "Secret key", password: "Password", privateKey: "Private key", apiKey: "API key" };
   // A call's endpoint only pins the server's save for the API.

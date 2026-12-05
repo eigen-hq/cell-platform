@@ -205,7 +205,7 @@
     {:else if section === "/apps"}
       <Apps open={rest} {admin} onnavigate={navigate} />
     {:else if section === "/deploys" && admin && rest}
-      {#key rest}<DeployPage name={rest} onnavigate={navigate} />{/key}
+      {#key rest}<DeployPage name={rest} me={me.username} onnavigate={navigate} />{/key}
     {:else if section === "/changes"}
       <Changes open={rest} {admin} />
     {:else if section === "/organization" && (admin || role === "auditor")}

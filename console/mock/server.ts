@@ -600,7 +600,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const kind = (b ? "upload" : body.kind) as Cell["deploys"][number]["input"]["kind"];
       const text = (k: string) => (typeof body[k] === "string" ? (body[k] as string) : undefined);
       const input = b ? { kind, file: query.get("file") ?? "upload.zip" } : { kind, url: text("url"), ref: text("ref"), path: text("path"), text: text("text"), catalog: text("catalog"), app: text("app") };
-      const name = String(input.file ?? input.url ?? input.catalog ?? input.app ?? kind).split(/[/:@.]/).filter(Boolean).at(kind === "upload" ? 0 : -1) ?? kind;
+      const given = kind === "image" ? String(input.url).split(/[:@]/)[0] : String(input.file ?? input.url ?? input.catalog ?? input.app ?? kind);
+      const name = given.split(/[/:@.]/).filter(Boolean).at(kind === "upload" ? 0 : -1) ?? kind;
       const proposed = name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "app";
       const deploy: Cell["deploys"][number] = {
         name: `${proposed}-${Math.random().toString(36).slice(2, 6)}`,
@@ -621,12 +622,33 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       c.deploys.unshift(deploy);
       return deploy;
     }
-    case "POST deploys/:name/start": {
-      const deploy = find(c.deploys, b!, "deploy");
-      if (deploy.stage !== "Understood" || deploy.start) throw new Refused(409, `${b} is not waiting for its start.`);
+    case "POST deploys/:name/start":
+    case "POST deploys/:name/adjust": {
+      const old = find(c.deploys, b!, "deploy");
+      if (d === "start" && (old.stage !== "Understood" || old.start)) throw new Refused(409, `${b} is not waiting for its start.`);
+      if (d === "adjust" && old.stage !== "WaitingForApproval") throw new Refused(409, `${b} is past its install.`);
       const mode = body.mode === "personal" ? "personal" : "company";
-      deploy.start = { by: me.username, at: now, name: String(body.name), mode, ...(mode === "personal" ? { owner: me.username } : {}), ...(body.setup ? { setup: body.setup as S["DeploySetup"] } : {}) };
-      deploy.stage = mode === "company" ? "WaitingForApproval" : "Build";
+      const appName = String(body.name);
+      if (c.apps.some((a) => a.name === appName)) throw new Refused(409, `app "${appName}" is already installed`);
+      const setup = body.setup as S["DeploySetup"] | undefined;
+      const deploy = d === "start" ? old : { ...old, name: `${appName}-${Math.random().toString(36).slice(2, 6)}`, createdAt: now, history: [{ stage: "Reading", at: now }] };
+      if (d === "adjust") {
+        old.cancelled = true;
+        old.stage = "Cancelled";
+        old.history.push({ stage: "Cancelled", at: now, note: "adjusted" });
+        c.deploys.unshift(deploy);
+      }
+      deploy.start = { by: me.username, at: now, name: appName, mode, ...(mode === "personal" ? { owner: me.username } : {}), ...(setup ? { setup } : {}) };
+      // The mock prepares at once: what the platform found, the person's
+      // setup on top, and the install waiting for their one look (E-355).
+      deploy.found = { login: setup?.login ?? "proxy", database: setup?.database ?? { use: true, engine: "postgres" }, storage: setup?.storage ?? [{ path: "/data", size: "5Gi" }] };
+      if (mode === "company") {
+        const change = { ...c.changes[0], name: `${deploy.name}-r0`, app: appName, action: "install", phase: "WaitingForApproval", revision: "", reason: `Deploy ${deploy.name}`, requester: { kind: "Human" as const, name: me.username }, approval: { required: true }, task: undefined, createdAt: now, startedAt: null, finishedAt: null } as S["ChangeRequest"];
+        c.changes.unshift(change);
+        deploy.change = change.name;
+        deploy.stage = "WaitingForApproval";
+        deploy.summary = `App ${appName} is ready to install: look at what it gets, then install it.`;
+      } else deploy.stage = "Build";
       deploy.history.push({ stage: deploy.stage, at: now });
       return deploy;
     }
@@ -776,6 +798,14 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       change.phase = approved ? "Succeeded" : "Rejected";
       change.startedAt = approved ? now : null;
       change.finishedAt = now;
+      const made = c.deploys.find((x) => x.change === change.name);
+      if (made && approved) {
+        made.stage = "Ready";
+        made.app = change.app;
+        made.url = `https://${change.app}.example.org`;
+        made.summary = `App ${change.app} runs.`;
+        made.history.push({ stage: "Ready", at: now });
+      }
       tell({ type: "MODIFIED", kind: "ChangeRequest", name: change.name, app: change.app, phase: change.phase });
       return change;
     }
