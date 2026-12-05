@@ -9,16 +9,19 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"strings"
 	"testing"
 	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
 )
 
@@ -240,5 +243,117 @@ func TestBuildJobLanguage(t *testing.T) {
 	if len(spec.InitContainers) != 3 || spec.InitContainers[1].Name != "plan" ||
 		!strings.Contains(strings.Join(spec.InitContainers[2].Args, " "), "--frontend gateway.v0 --opt source=railpack") {
 		t.Fatalf("language build %+v", spec.InitContainers)
+	}
+}
+
+// With a model provider the packer writes the manifest of a built app
+// from the build and the scan (E-316): the image is built once, the
+// packer's manifest is recorded with the built image pinned, whatever
+// the packer wrote of its tag and digest.
+func TestDeployBuildThenPacker(t *testing.T) {
+	ctx := context.Background()
+	reg, artifact := sourceRegistry(t, "sources/deploy-p", map[string]string{
+		"Dockerfile": "FROM node\nEXPOSE 3000\n", ".env.example": "OFFICE_SECRET=\nPORT=3000\n",
+		"deploy/docker-compose.yml": "services:\n  office:\n    build: ..\n  postgres:\n    image: postgres:17\n"})
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-p"}, Spec: cellv1.DeploySpec{
+		Input: cellv1.DeployInput{Kind: "git", URL: "https://example.com/o/office.git"}}}
+	c := fakeClient(k8s.Scheme(), d, modelsSet())
+	r := &DeployReconciler{Client: c, Reader: c, Now: time.Now,
+		Builder: &Builder{BuildKit: "buildkit", Railpack: "railpack", Source: "platform", Registry: reg}}
+	if _, err := r.read(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	finish(t, c, "deploy-p-fetch", `{"commit":"`+strings.Repeat("cd", 20)+`","artifact":"`+artifact+`"}`)
+	if _, err := r.read(ctx, d); err != nil || d.Status.Detected.Kind != "dockerfile" || d.Status.Detected.Scan == nil ||
+		len(d.Status.Detected.Scan.Services) != 2 {
+		t.Fatalf("read: %v %s %+v", err, d.Status.Summary, d.Status.Detected)
+	}
+	d.Spec.Start = &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "office", Mode: "personal", Owner: "ada"}
+	if _, err := r.start(ctx, d); err != nil || d.Status.Stage != cellv1.DeployBuild {
+		t.Fatalf("build: %v %s", err, d.Status.Summary)
+	}
+	finish(t, c, "deploy-p-build", `{"digest":"`+testDigest+`","platforms":["linux/amd64","linux/arm64"],"ports":[3000]}`)
+	if _, err := r.follow(ctx, d); err != nil || d.Status.Task != "deploy-p-package" || d.Status.Change != "" || d.Status.Stage != cellv1.DeployBuild {
+		t.Fatalf("packer: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+	var task cellv1.Task
+	if err := c.Get(ctx, client.ObjectKey{Name: d.Status.Task}, &task); err != nil ||
+		!strings.Contains(task.Spec.Input, "OFFICE_SECRET") || !strings.Contains(task.Spec.Input, "apps.cell.internal/apps/office:deploy-p@"+testDigest) {
+		t.Fatalf("packer task: %v %q", err, task.Spec.Input)
+	}
+	// Built once: a Job gone after its hour builds nothing again.
+	var job batchv1.Job
+	if err := c.Get(ctx, client.ObjectKey{Namespace: buildNamespace, Name: "deploy-p-build"}, &job); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Delete(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.follow(ctx, d); err != nil || d.Status.Stage != cellv1.DeployBuild {
+		t.Fatalf("waiting for the packer: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Namespace: buildNamespace, Name: "deploy-p-build"}, &job); err == nil {
+		t.Fatal("built again")
+	}
+
+	task.Status.Assignee = cell.AgentAccount("packer", "uid-p")
+	task.Status.Phase = cellv1.RunRunning
+	if err := c.Update(ctx, &task); err != nil {
+		t.Fatal(err)
+	}
+	spec := cellv1.AppSpec{Version: "2.1", Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "apps.cell.internal/apps/office", Tag: "latest",
+		Env: []corev1.EnvVar{{Name: "PORT", Value: "3000"}}}}, Access: cellv1.Access{Port: 3000},
+		Needs: cellv1.Needs{Database: &cellv1.Database{Engine: "postgres"}, Secrets: []string{"office-secret"}}}
+	raw, _ := json.Marshal(spec)
+	d.Spec.Manifest, d.Spec.Revision = &apiextensionsv1.JSON{Raw: raw}, 1
+	d.Spec.ManifestBy = &cellv1.Requester{Kind: "Agent", Name: "packer"}
+	if _, err := r.follow(ctx, d); err != nil || d.Status.Change != "deploy-p-r1" {
+		t.Fatalf("record: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+	var cr cellv1.ChangeRequest
+	if err := c.Get(ctx, client.ObjectKey{Name: "deploy-p-r1"}, &cr); err != nil {
+		t.Fatal(err)
+	}
+	var app cellv1.AppSpec
+	if err := json.Unmarshal(cr.Spec.Patch.Raw, &app); err != nil {
+		t.Fatal(err)
+	}
+	if img := app.Source.Image; img.Tag != "deploy-p" || app.Version != "2.1" || app.Digests["2.1"] != testDigest ||
+		app.Needs.Database == nil || len(app.Needs.Secrets) != 1 || cr.Spec.Requester.Kind != "Agent" {
+		t.Fatalf("recorded %+v %+v", app, img)
+	}
+}
+
+// Detection looks below the folder when it holds nothing it knows, and
+// builds the folder's Dockerfile when its Compose file builds it (E-316).
+func TestDetectDeep(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		files      map[string]string
+		kind, path string
+	}{
+		{map[string]string{"README.md": "x", "ops/docker/stack/compose.yaml": "services:\n  web:\n    image: nginx\n", "ops/Dockerfile": "FROM x\n"}, "compose", "ops/docker/stack/compose.yaml"},
+		{map[string]string{"README.md": "x", "server/Dockerfile": "FROM x\nEXPOSE 8080\n"}, "dockerfile", "server/Dockerfile"},
+		{map[string]string{"compose.yaml": "services:\n  web:\n    build: .\n  db:\n    image: postgres\n", "Dockerfile": "FROM x\nEXPOSE 80\n"}, "dockerfile", "Dockerfile"},
+		{map[string]string{"compose.yaml": "services:\n  web:\n    image: nginx\n", "Dockerfile": "FROM x\n"}, "compose", "compose.yaml"},
+	} {
+		reg, artifact := sourceRegistry(t, "sources/deploy-d", tc.files)
+		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-d"}, Spec: cellv1.DeploySpec{
+			Input: cellv1.DeployInput{Kind: "git", URL: "https://example.com/o/x.git"}},
+			Status: cellv1.DeployStatus{Source: &cellv1.DeploySource{Artifact: artifact}}}
+		c := fakeClient(k8s.Scheme(), d)
+		r := &DeployReconciler{Client: c, Reader: c, Now: time.Now,
+			Builder: &Builder{BuildKit: "buildkit", Railpack: "railpack", Source: "platform", Registry: reg}}
+		if _, err := r.read(ctx, d); err != nil || d.Status.Detected == nil || d.Status.Detected.Kind != tc.kind || d.Status.Detected.Path != tc.path {
+			t.Errorf("%v: %v %s %+v", tc.files, err, d.Status.Summary, d.Status.Detected)
+			continue
+		}
+		if tc.kind == "dockerfile" {
+			d.Spec.Start = &cellv1.DeployStart{Name: "x"}
+			args := strings.Join(r.Builder.buildJob(d).Spec.Template.Spec.InitContainers[1].Args, " ")
+			if want := "context=" + path.Join("/work/src", path.Dir(tc.path)); !strings.Contains(args, want) {
+				t.Errorf("build %s, want %s", args, want)
+			}
+		}
 	}
 }

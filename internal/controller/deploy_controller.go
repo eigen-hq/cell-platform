@@ -636,25 +636,24 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		}
 		return r.record(ctx, d, 0, raw)
 	}
+	if ok, err := r.agentRuns(ctx); err != nil || !ok {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		return r.fail(d, "The agent packages a Compose file, and this cell has no model provider: an admin sets one in Models, then deploy again.")
+	}
 	text, err := r.detectedText(ctx, d)
 	if err != nil {
 		r.to(d, d.Status.Stage, "Reading the Compose file again: "+err.Error())
 		return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
 	}
-	brief := fmt.Sprintf("Deploy %s: package this Compose file as app %s (%s). Write the manifest with setDeployManifest; the platform installs it and tells you how it went. Read the deploy with getDeploy.\n\n",
-		d.Name, d.Spec.Start.Name, mode(d))
-	if d.Spec.Start.AppUID != "" {
-		brief += "The app runs already, from an earlier version of these files: read it with getApp, keep what it sets and change what the files change.\n\n"
+	found := "the Compose file below"
+	if d.Status.Source != nil {
+		found = "the Compose file " + d.Status.Detected.Path + " below; images it builds need the platform's builder, so prefer published images"
 	}
-	if src := d.Status.Source; src != nil {
-		brief += fmt.Sprintf("It is %s in source %s: images it builds there need the platform's builder, so prefer published images. Read the files it mounts or names with listDeployFiles.\n\n", d.Status.Detected.Path, src.Artifact)
-	}
-	if set := d.Spec.Start.Setup; set != nil {
-		chosen, err := json.Marshal(set)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		brief += "The person chose this setup when they started it (E-255). The platform applies it to the manifest you write: a block switched on gets its need and its variable unless your manifest sets that variable, a block switched off loses both, and the ports, names, storage, settings and secrets are added or removed. Wire everything else the app reads as usual: " + cell.WithholdText(string(chosen)) + "\n\n"
+	brief, err := packerBrief(d, found)
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	// The packer's model reads no secret's value in the file (E-103): it
 	// declares one as a credential the person enters.
@@ -664,6 +663,34 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	}
 	r.to(d, cellv1.DeployBuild, "The packer turns the Compose file into an app.")
 	return ctrl.Result{RequeueAfter: packerWait}, nil
+}
+
+// packerBrief tells the packer what it packages for d: what was found,
+// the scan of the source (E-316) and the setup the person chose (E-255).
+func packerBrief(d *cellv1.Deploy, found string) (string, error) {
+	brief := fmt.Sprintf("Deploy %s: package app %s (%s) from %s. Write the manifest with setDeployManifest; the platform installs it and tells you how it went. Read the deploy with getDeploy.\n\n",
+		d.Name, d.Spec.Start.Name, mode(d), found)
+	if d.Spec.Start.AppUID != "" {
+		brief += "The app runs already, from an earlier version of these files: read it with getApp, keep what it sets and change what the files change.\n\n"
+	}
+	if src := d.Status.Source; src != nil {
+		brief += fmt.Sprintf("Read the files of source %s with listDeployFiles: its README, example settings and Compose files first.\n\n", src.Artifact)
+	}
+	if scan := d.Status.Detected.Scan; scan != nil {
+		js, err := json.Marshal(scan)
+		if err != nil {
+			return "", err
+		}
+		brief += "The platform's scan of the source: files that say how the app runs, Compose services, the variables the source names with a class each, and what it needs. The classes are guesses by name: confirm them in the files. " + cell.WithholdText(string(js)) + "\n\n"
+	}
+	if set := d.Spec.Start.Setup; set != nil {
+		chosen, err := json.Marshal(set)
+		if err != nil {
+			return "", err
+		}
+		brief += "The person chose this setup when they started it (E-255). The platform applies it to the manifest you write: a block switched on gets its need and its variable unless your manifest sets that variable, a block switched off loses both, and the ports, names, storage, settings and secrets are added or removed. Wire everything else the app reads as usual: " + cell.WithholdText(string(chosen)) + "\n\n"
+	}
+	return brief, nil
 }
 
 func mode(d *cellv1.Deploy) string {
@@ -679,7 +706,7 @@ func mode(d *cellv1.Deploy) string {
 // longer fetched Compose file.
 func (r *DeployReconciler) openPacker(ctx context.Context, d *cellv1.Deploy, brief, input string) error {
 	if len(brief)+len(input) > maxPackerInput {
-		input = "(Too long to quote here: read it with getDeploy.)"
+		input = "(Too long to quote here: read it with listDeployFiles, or with getDeploy for a pasted file.)"
 	}
 	t := &cellv1.Task{
 		ObjectMeta: metav1.ObjectMeta{Name: packerTask(d), Labels: map[string]string{cellv1.LabelDeploy: d.Name}},
@@ -712,7 +739,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	st.Settle(&spec)
 	// The port the start names goes into the first manifest: the found
 	// one, or for a Compose file the packer's first.
-	if st.Port != 0 && (rev == 0 || rev == 1 && compose(d)) {
+	if st.Port != 0 && (rev == 0 || rev == 1 && (compose(d) || builds(d))) {
 		spec.Access.Port = st.Port
 	}
 	if spec.Access.Port == 0 && st.AppUID != "" {
@@ -1531,7 +1558,8 @@ func (r *DeployReconciler) changes(ctx context.Context, d *cellv1.Deploy) ([]cel
 // follow follows the deploy's latest change, records a new manifest once
 // that change ended, and hands a failure to the packer.
 func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
-	if d.Status.Change == "" && builds(d) {
+	// Built once: the packer's task holds the deploy after the build.
+	if d.Status.Change == "" && builds(d) && d.Status.Task == "" {
 		return r.build(ctx, d)
 	}
 	var cr *cellv1.ChangeRequest
@@ -1557,6 +1585,12 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 		// fails the deploy, one that does not answer is asked again.
 		// ponytail: asked forever while it does not answer; the person can
 		// cancel the deploy.
+		if why, err := r.builtImage(ctx, d, &spec); err != nil || why != "" {
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.fail(d, why)
+		}
 		if err := r.digest(ctx, d.Spec.Start.Name, &spec); err != nil {
 			if errors.Is(err, oci.ErrPermanent) {
 				return r.fail(d, fmt.Sprintf("An image of manifest %d does not resolve: %v", d.Spec.Revision, err))

@@ -3146,6 +3146,48 @@ components:
           type: object
           description: Credential name to value.
           additionalProperties: {type: string, minLength: 1, maxLength: 8192}
+    DeployScan:
+      type: object
+      additionalProperties: false
+      description: "What rules read in the whole source folder (E-316): names and classes, never a secret's value."
+      properties:
+        files:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [path, kind]
+            properties:
+              path: {type: string}
+              kind: {type: string, description: "manifest, compose, dockerfile, env, appjson, blueprint, procfile, chart, config, infra, kubernetes, build, proxy, script, docs or language."}
+        services:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [file, name]
+            properties:
+              file: {type: string, description: The Compose file that declares it.}
+              name: {type: string}
+              image: {type: string}
+              build: {type: string, description: The folder it builds from.}
+              ports: {type: array, items: {type: string}}
+              volumes: {type: array, items: {type: string}}
+              dependsOn: {type: array, items: {type: string}}
+        variables:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, class]
+            properties:
+              name: {type: string}
+              class: {type: string, enum: [secret, credential, database, cache, bucket, mail, login, url, port, setting]}
+              example: {type: string, description: "The example value, only when neither name nor value is a secret's."}
+              required: {type: boolean}
+              from: {type: array, items: {type: string}, description: "The files that name it, at most three."}
+        needs: {type: array, items: {type: string, enum: [postgres, mysql, mariadb, mongodb, redis, s3, mail, oidc]}}
+        partial: {type: boolean, description: The scan stopped at a limit.}
     Deploy:
       type: object
       additionalProperties: false
@@ -3191,6 +3233,7 @@ components:
             port: {type: integer, format: int32}
             platforms: {type: array, items: {type: string}}
             services: {type: array, items: {type: string}}
+            scan: {$ref: "#/components/schemas/DeployScan"}
         commit: {type: string}
         source: {type: string, description: "The fetched files in the cell's registry: sources/<deploy>@<digest>."}
         job: {type: string, description: "The fetch or build Job that runs or ran last."}

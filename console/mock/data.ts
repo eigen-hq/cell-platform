@@ -676,7 +676,40 @@ export function cell(now: number, domain: string): Cell {
     deploy("crm-p4d9", { kind: "upload", file: "crm.zip" }, "Understood", 3 * MIN, [["Reading", 3 * MIN], ["Understood", 2 * MIN]], {
       summary: "A Node.js app with a Dockerfile that listens on port 3000.",
       proposedName: "crm",
-      detected: { kind: "dockerfile", path: "Dockerfile", port: 3000, platforms: ["linux/amd64", "linux/arm64"] },
+      detected: {
+        kind: "dockerfile",
+        path: "Dockerfile",
+        port: 3000,
+        platforms: ["linux/amd64", "linux/arm64"],
+        scan: {
+          files: [
+            { path: ".env.example", kind: "env" },
+            { path: "AGENTS.md", kind: "docs" },
+            { path: "Dockerfile", kind: "dockerfile" },
+            { path: "README.md", kind: "docs" },
+            { path: "apps/api/package.json", kind: "language" },
+            { path: "deploy/docker-compose.yml", kind: "compose" },
+          ],
+          services: [
+            { file: "deploy/docker-compose.yml", name: "crm", build: ".", ports: ["3000"], volumes: ["crm-data:/data"], dependsOn: ["postgres"] },
+            { file: "deploy/docker-compose.yml", name: "livekit", image: "livekit/livekit-server:v1.13.11", ports: ["7881", "7882/udp"] },
+            { file: "deploy/docker-compose.yml", name: "postgres", image: "postgres:17-bookworm", volumes: ["postgres-data:/var/lib/postgresql/data"] },
+          ],
+          variables: [
+            { name: "CRM_SECRET", class: "secret", from: [".env.example"] },
+            { name: "CRM_URL", class: "url", example: "http://localhost:3000", from: [".env.example"] },
+            { name: "DATA_DIR", class: "setting", example: "/data", from: [".env.example"] },
+            { name: "GOOGLE_CLIENT_ID", class: "credential", from: [".env.example"] },
+            { name: "GOOGLE_CLIENT_SECRET", class: "credential", from: [".env.example"] },
+            { name: "OIDC_ISSUER", class: "login", from: [".env.example"] },
+            { name: "PORT", class: "port", example: "3000", from: [".env.example"] },
+            { name: "DATABASE_URL", class: "database", from: ["deploy/docker-compose.yml"] },
+            { name: "LIVEKIT_API_KEY", class: "secret", from: ["deploy/docker-compose.yml"] },
+            { name: "POSTGRES_PASSWORD", class: "database", required: true, from: ["deploy/docker-compose.yml"] },
+          ],
+          needs: ["oidc", "postgres"],
+        },
+      },
       source: "sources/crm-p4d9@sha256:5e1a",
     }),
     deploy("huddle-c3n8", { kind: "image", url: "ghcr.io/example/huddle:3.1" }, "Understood", 6 * MIN, [["Reading", 6 * MIN], ["Understood", 5 * MIN]], {
