@@ -55,6 +55,8 @@ var proposable = map[string]settingProposal{
 		done: func(context.Context, *Server, []byte) (string, error) {
 			return "the model provider is saved; the model gateway takes it up shortly; a new one comes last in the order and serves only while the ones before fail, until an admin moves it", nil
 		}},
+	// A model the cell runs (E-282): setLocalModel keeps it, checked.
+	"PUT /v0/models/cell/{name}": {op: "setCellModel", request: cellModelApproval, done: cellModelDone},
 	// A call of an outside tool not marked read-only (E-203).
 	"POST /v0/mcp-servers/{name}/tools/{tool}": {op: "callMCPTool", request: mcpApproval, done: mcpDone},
 }

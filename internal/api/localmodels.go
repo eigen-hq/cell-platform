@@ -1,9 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 
@@ -89,7 +91,7 @@ func viewLocalModel(m *cellv1.Model) localModelView {
 
 // setLocalModel adds a model the cell runs or changes it. Its storage
 // stays as it was made.
-func (s *Server) setLocalModel(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+func (s *Server) setLocalModel(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	var req struct {
 		File     string `json:"file"`
 		Replicas *int32 `json:"replicas"`
@@ -126,11 +128,19 @@ func (s *Server) setLocalModel(w http.ResponseWriter, r *http.Request, _ *Caller
 		m.Spec.Resources.Requests = corev1.ResourceList{}
 	}
 	m.Spec.Resources.Requests[corev1.ResourceMemory] = mem
+	// An agent's call is a proposal in its task (E-282): checked as the
+	// model would be saved, and kept for an admin to approve.
+	dry := c.Role == RoleAgent
+	var update []client.UpdateOption
+	var create []client.CreateOption
+	if dry {
+		update, create = append(update, client.DryRunAll), append(create, client.DryRunAll)
+	}
+	m.Name = name
 	if exists {
-		err = s.Kube.Update(ctx, &m)
+		err = s.Kube.Update(ctx, &m, update...)
 	} else {
-		m.Name = name
-		err = s.Kube.Create(ctx, &m)
+		err = s.Kube.Create(ctx, &m, create...)
 	}
 	switch {
 	case apierrors.IsInvalid(err):
@@ -139,6 +149,13 @@ func (s *Server) setLocalModel(w http.ResponseWriter, r *http.Request, _ *Caller
 		return errorf(http.StatusConflict, "model %s changed meanwhile; try again", name)
 	case err != nil:
 		return err
+	}
+	if dry {
+		raw, err := json.Marshal(cellModelProposal{Name: name, File: req.File, Replicas: req.Replicas, Memory: req.Memory, Storage: req.Storage})
+		if err != nil {
+			return err
+		}
+		return s.keepProposal(w, r, "setCellModel", raw, nil)
 	}
 	affects(ctx, "model/"+name)
 	writeJSON(w, http.StatusOK, viewLocalModel(&m))
@@ -262,4 +279,58 @@ func roomFor(machines []cell.MachineRoom, need int64) string {
 // gib writes bytes in GiB, to a tenth.
 func gib(n int64) string {
 	return strconv.FormatFloat(float64(n)/(1<<30), 'f', 1, 64) + " GiB"
+}
+
+// cellModelProposal is a model the cell runs that an agent proposes
+// (E-282): setCellModel's body and the model's name.
+type cellModelProposal struct {
+	Name     string `json:"name"`
+	File     string `json:"file"`
+	Replicas *int32 `json:"replicas,omitempty"`
+	Memory   string `json:"memory"`
+	Storage  string `json:"storage,omitempty"`
+}
+
+// cellModelApproval makes the approved proposal setCellModel's request.
+func cellModelApproval(_ *Server, r *http.Request, values []byte) (*http.Request, error) {
+	var q cellModelProposal
+	if err := json.Unmarshal(values, &q); err != nil {
+		return nil, fmt.Errorf("proposed model: %w", err)
+	}
+	r.SetPathValue("name", q.Name)
+	q.Name = ""
+	body, err := json.Marshal(struct {
+		File     string `json:"file"`
+		Replicas *int32 `json:"replicas,omitempty"`
+		Memory   string `json:"memory"`
+		Storage  string `json:"storage,omitempty"`
+	}{q.File, q.Replicas, q.Memory, q.Storage})
+	if err != nil {
+		return nil, err
+	}
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	return r, nil
+}
+
+// cellModelDone tells the agent the model is saved and how many of its
+// copies fit now (E-281).
+func cellModelDone(ctx context.Context, s *Server, answer []byte) (string, error) {
+	var v localModelView
+	if err := json.Unmarshal(answer, &v); err != nil {
+		return "", fmt.Errorf("saved model: %w", err)
+	}
+	text := "the model " + v.Model + " is saved; apps and agents reach it by that name once a copy answers, after its file is downloaded"
+	mem, err := resource.ParseQuantity(v.Memory)
+	if err != nil || v.Replicas == 0 {
+		return text, nil
+	}
+	machines, err := s.modelRoom(ctx)
+	if err != nil || len(machines) == 0 {
+		return text, nil
+	}
+	fit := room(machines, mem.Value(), v.Model).Copies
+	if fit != nil && *fit < int64(v.Replicas) {
+		text += fmt.Sprintf("; %d of its %d copies fit on the machines now, the others wait until one has %s free", min(*fit, int64(v.Replicas)), v.Replicas, gib(mem.Value()))
+	}
+	return text, nil
 }

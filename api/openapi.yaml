@@ -1061,12 +1061,18 @@ paths:
       - {$ref: "#/components/parameters/name"}
     put:
       operationId: setCellModel
+      x-agent: true
       description: |
         Adds a model the cell runs or changes it (E-230): the operator
         downloads its GGUF file and serves it with llama.cpp in as many
         copies as asked. Nothing is refused for lack of hardware: a copy no
-        machine can take waits and says why. The storage stays as the model
-        was made.
+        machine can take waits and says why (getModelRoom tells where a copy
+        of a size fits). The storage stays as the model was made. An agent's
+        call proposes it in its task instead (E-282): the API checks it as
+        it would save it and keeps the proposal (202), and an admin approves
+        it in the task. Pin the file to a commit, give the memory a copy
+        needs for the file and its context, and end the turn with ask,
+        saying which app or task needs it and why.
       requestBody:
         required: true
         content:
@@ -1083,6 +1089,7 @@ paths:
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The model., content: {application/json: {schema: {$ref: "#/components/schemas/CellModel"}}}}
+        "202": {description: An agent's proposal., content: {application/json: {schema: {$ref: "#/components/schemas/TaskProposal"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -3625,7 +3632,7 @@ components:
       description: "A setting an agent proposed in its task instead of setting it (E-202), or a call of an outside tool (E-203); never a credential."
       required: [operation, values, credentials, step, at]
       properties:
-        operation: {type: string, enum: [setBackupTarget, setMail, setModels, callMCPTool]}
+        operation: {type: string, enum: [setBackupTarget, setMail, setModels, setCellModel, callMCPTool]}
         values: {type: object, additionalProperties: true, description: "The request's fields as the agent gave them."}
         credentials: {type: array, items: {type: string}, description: "The fields a person enters as they approve; empty ones keep what the setting keeps."}
         step: {type: integer, description: "The agent's call that proposed it; an approval names it."}

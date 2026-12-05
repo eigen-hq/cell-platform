@@ -50,6 +50,7 @@
   import Segmented from "../lib/ui/Segmented.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
+import ModelRoom from "../lib/ui/ModelRoom.svelte";
   import AgentDrawer from "./AgentDrawer.svelte";
   import AnswerBlocks from "./AnswerBlocks.svelte";
   import Composer from "./Composer.svelte";
@@ -183,6 +184,7 @@
     setBackupTarget: "Set the backup target",
     setMail: "Set the mail server",
     setModels: "Set the model provider",
+    setCellModel: "Run a model in the cell",
     callMCPTool: "Call a tool outside the cell",
   };
   const credentialLabel: Record<string, string> = { accessKey: "Access key ID", secretKey: "Secret key", password: "Password", privateKey: "Private key", apiKey: "API key" };
@@ -194,6 +196,25 @@
   // proposal: a decision that ends while another task is open leaves it be.
   const proposalKey = (name: string, p: Proposal) => `${name}/${p.step}`;
   const credKey = (name: string, p: Proposal, f: string) => `${proposalKey(name, p)}/${f}`;
+  // A model the agent proposes to run: where its copies fit now (E-281).
+  let proposedRoom = $state<{ key: string; room: components["schemas"]["ModelRoom"] } | null>(null);
+  const roomGuard = newest();
+  $effect(() => {
+    const p = t?.proposal;
+    const name = t?.name;
+    if (!name || p?.operation !== "setCellModel" || typeof p.values.memory !== "string") return;
+    const key = proposalKey(name, p);
+    const query = { memory: p.values.memory, model: `cell-${p.values.name}` };
+    untrack(async () => {
+      try {
+        const answer = await roomGuard(api.GET("/v0/models/room", { params: { query } }));
+        if (answer !== STALE) proposedRoom = { key, room: must(answer) };
+      } catch {
+        // The room is a help to decide; the approval checks the model.
+        proposedRoom = null;
+      }
+    });
+  });
   let creds = $state<Record<string, string>>({});
   let deciding = $state(new Set<string>());
   let decideFailed = $state<{ key: string; text: string } | null>(null);
@@ -630,7 +651,7 @@
             {@const kept = call && t.private}
             <section class="proposal" aria-label={call ? "Proposed call" : "Proposed setting"}>
               <div class="pt">
-                <Icon name={call ? "external" : "key"} size={16} />
+                <Icon name={call ? "external" : p.operation === "setCellModel" ? "spark" : "key"} size={16} />
                 <strong>{proposalTitle[p.operation]}</strong>
                 <Tag tone="agent">Proposed in step {p.step}</Tag>
               </div>
@@ -639,6 +660,12 @@
                   <div><dt>{k}</dt><dd class="mono">{valueText(k, v)}</dd></div>
                 {/each}
               </dl>
+              {#if p.operation === "setCellModel" && proposedRoom?.key === proposalKey(t.name, p) && !p.sent}
+                <div class="pr">
+                  <span class="hint">Where a copy fits now</span>
+                  <ModelRoom room={proposedRoom.room} asked={typeof p.values.replicas === "number" ? p.values.replicas : 1} />
+                </div>
+              {/if}
               {#if p.credentials.length && !t.replyClosed && !kept}
                 <div class="pc">
                   {#each p.credentials as f (f)}
@@ -1266,6 +1293,10 @@
     display: flex;
     flex-wrap: wrap;
     align-items: center;
+    gap: 8px;
+  }
+  .proposal .pr {
+    display: grid;
     gap: 8px;
   }
   .proposal .hint {

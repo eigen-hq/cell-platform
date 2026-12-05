@@ -55,7 +55,7 @@ var granted = map[string]map[string]bool{
 	RoleAuditor: {"GET /v0/users": true, "GET /v0/groups": true, "GET /v0/security": true, "GET /v0/login-policy": true, "GET /v0/actions": true, "GET /v0/sso-clients": true},
 	RoleManager: {"POST /v0/changes/{name}/approve": true, "POST /v0/changes/{name}/reject": true},
 	// An agent's call to a setting is only a proposal (E-202).
-	RoleAgent: {"PUT /v0/backup-target": true, "PUT /v0/mail": true, "PUT /v0/models": true},
+	RoleAgent: {"PUT /v0/backup-target": true, "PUT /v0/mail": true, "PUT /v0/models": true, "PUT /v0/models/cell/{name}": true},
 }
 
 // Caller is the authenticated user of a request.

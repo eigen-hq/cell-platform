@@ -1,15 +1,21 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // An admin adds, changes and removes a model the cell runs; the list says
@@ -21,7 +27,8 @@ func TestCellModels(t *testing.T) {
 		&cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "local"}, Spec: cellv1.AgentSpec{Model: "cell-qwen"}},
 	)
 	body := map[string]any{"file": "https://huggingface.co/o/r/resolve/abc/q.gguf", "memory": "6Gi"}
-	if code, _ := h.do("PUT", "/v0/models/cell/qwen", "agent", body); code != 403 {
+	// An agent's call is only a proposal (E-282).
+	if code, _ := h.do("PUT", "/v0/models/cell/qwen", "agent", body); code != 202 {
 		t.Errorf("agent adds a model: %d", code)
 	}
 	for _, bad := range []map[string]any{{"file": body["file"]}, {"file": body["file"], "memory": "0"}, {"file": body["file"], "memory": "6Gi", "storage": "lots"}} {
@@ -90,5 +97,53 @@ func TestModelRoom(t *testing.T) {
 	list, _ := got.([]any)
 	if code != 200 || len(list) != 1 || field(list[0], "room") != "a copy needs 10.0 GiB; the most a machine has free is 6.0 GiB (b)" {
 		t.Errorf("why it waits: %d %v", code, got)
+	}
+}
+
+// An agent proposes a model the cell runs in its task, checked as it would
+// be saved; an admin approves it there and the agent hears how many of its
+// copies fit (E-282).
+func TestModelProposal(t *testing.T) {
+	ctx := context.Background()
+	work := pendingTask("work")
+	work.UID = "u-work"
+	work.Status = cellv1.TaskStatus{Phase: cellv1.RunRunning, Assignee: opsAccount}
+	room, err := json.Marshal([]cell.MachineRoom{{Name: "a", Memory: 16 << 30, Requested: 9 << 30, Open: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t, work, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.ModelsRoom}, Data: map[string]string{cell.ModelsRoomKey: string(room)}})
+	h.agentTask = "work"
+	mem := &store.Memory{}
+	h.server.Transcripts, h.server.Actions = mem, mem
+	if err := mem.Append(ctx, "u-work", 0, []json.RawMessage{json.RawMessage(`{"type":"message","role":"user","parts":[{"mediaType":"text/plain","text":"brief"}]}`)}); err != nil {
+		t.Fatal(err)
+	}
+	body := map[string]any{"file": "https://huggingface.co/o/r/resolve/abc/q.gguf", "memory": "6Gi", "replicas": 2}
+	if code, _ := h.do("PUT", "/v0/models/cell/qwen", "agent", map[string]any{"file": body["file"], "memory": "lots"}); code != 400 {
+		t.Errorf("bad memory: %d", code)
+	}
+	code, got := h.do("PUT", "/v0/models/cell/qwen", "agent", body)
+	if code != 202 || field(got, "operation") != "setCellModel" || field(got, "values", "name") != "qwen" || field(got, "values", "memory") != "6Gi" {
+		t.Fatalf("proposal: %d %v", code, got)
+	}
+	var m cellv1.Model
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "qwen"}, &m); !apierrors.IsNotFound(err) {
+		t.Fatalf("a proposal ran a model: %v", err)
+	}
+	var tk cellv1.Task
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "work"}, &tk); err != nil {
+		t.Fatal(err)
+	}
+	tk.Status.Phase = cellv1.RunWaitingForInput
+	if err := h.kube.Status().Update(ctx, &tk); err != nil {
+		t.Fatal(err)
+	}
+	code, got = h.do("POST", "/v0/tasks/work/proposal/approve", "admin", map[string]any{"step": field(got, "step")})
+	if code != 200 || !strings.Contains(fmt.Sprint(field(got, "reply", "text")), "cell-qwen is saved") || !strings.Contains(fmt.Sprint(field(got, "reply", "text")), "1 of its 2 copies fit on the machines now") {
+		t.Errorf("approve: %d %v", code, got)
+	}
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "qwen"}, &m); err != nil || *m.Spec.Replicas != 2 || m.Spec.Resources.Requests.Memory().String() != "6Gi" {
+		t.Errorf("approved model: %v %+v", err, m.Spec)
 	}
 }
