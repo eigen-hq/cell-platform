@@ -28,7 +28,8 @@ func TestURL(t *testing.T) {
 			t.Errorf("%s: %s, %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"", "http://hooks.example.com/x", "hooks.example.com/x"} {
+	for _, in := range []string{"", "http://hooks.example.com/x", "hooks.example.com/x", "generic+http://api.cell-system.svc:8080/x",
+		"generic+https://hooks.example.com/x", "smtp://user:pw@10.0.0.1:25/?to=a@b.c", "mqtt://10.0.0.1:1883/t"} {
 		if _, err := URL(in); err == nil {
 			t.Errorf("%q taken", in)
 		}
@@ -73,6 +74,9 @@ func TestSend(t *testing.T) {
 		_ = json.NewDecoder(r.Body).Decode(&got)
 	}))
 	defer srv.Close()
+	// The cell's client reaches no server on this machine (TestSendPublic).
+	defer func(c types.HTTPClient) { HTTPClient = c }(HTTPClient)
+	HTTPClient = srv.Client()
 	base := "generic+" + srv.URL
 	sent, err := All(context.Background(), map[string]string{
 		"ok":   base + "/ok?skiptlsverify=yes&template=json",
@@ -85,5 +89,29 @@ func TestSend(t *testing.T) {
 	}
 	if got["title"] != "Disk fills" || got["message"] != "m1 passes 75 % in 40 hours" {
 		t.Errorf("%v", got)
+	}
+}
+
+// A channel reaches no address inside the cell: not a host there, not a
+// name that resolves there, not after a redirect.
+func TestSendPublic(t *testing.T) {
+	hit := false
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hit = true }))
+	defer srv.Close()
+	port := srv.URL[strings.LastIndex(srv.URL, ":"):]
+	for _, u := range []string{"generic+" + srv.URL + "/in?template=json", "generic+https://localhost" + port + "/in?template=json",
+		"ntfy://127.0.0.1" + port + "/alerts", "gotify://[::1]" + port + "/Abcdefghijklmno"} {
+		if err := Send(context.Background(), u, "t", "m"); err == nil || !strings.Contains(err.Error(), "no public address") {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	if hit {
+		t.Error("a request reached the server")
+	}
+	for addr, ok := range map[string]bool{"1.1.1.1:443": true, "[2606:4700::1111]:443": true, "10.43.0.1:443": false,
+		"169.254.169.254:80": false, "100.64.0.1:443": false, "[fd00::1]:443": false, "[::ffff:127.0.0.1]:443": false, "0.0.0.0:443": false} {
+		if err := public("tcp", addr, nil); (err == nil) != ok {
+			t.Errorf("%s: %v", addr, err)
+		}
 	}
 }
