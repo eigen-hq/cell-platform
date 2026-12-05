@@ -179,7 +179,8 @@ func TestBucketApp(t *testing.T) {
 		}
 		return nil
 	})
-	if r := ing.Spec.Rules; len(r) != 1 || r[0].Host != "s3.cell.localhost" || r[0].HTTP.Paths[0].Backend.Service.Name != bucketBlock {
+	if r := ing.Spec.Rules; len(r) != 1 || r[0].Host != "s3.cell.localhost" || len(r[0].HTTP.Paths) != 1 ||
+		r[0].HTTP.Paths[0].Path != "/"+bucket || r[0].HTTP.Paths[0].Backend.Service.Name != bucketBlock {
 		t.Errorf("ingress rules %+v", r)
 	}
 	eventually(t, func() error {
