@@ -89,7 +89,6 @@ Infrastructure the cell runs for apps, agents and outside clients, so nobody ope
 | Object storage for apps (S3, a bucket of their own) | built, unit-tested (E-300); waits for the test on the cell | |
 | Message queue for apps (AMQP, or the protocol the first app that needs one speaks) | open | |
 | Event streaming for apps (the Kafka protocol) | open | |
-| Mail for apps: an SMTP login of the app's own with the sender bound to the app, never the cell's credential or an open relay | decided (E-113), open | System mail |
 
 ### Adapted apps, technical side
 

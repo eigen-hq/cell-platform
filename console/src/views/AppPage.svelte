@@ -239,6 +239,11 @@
   // with Longhorn storage only (the API reports data there). Off by default:
   // it costs the disk again on a second machine, and every write goes to both.
   const data = $derived(app.data);
+  // Mail the app sends with a login of its own (E-341).
+  const mail = $derived(app.mail);
+  const wantsMail = $derived(obj(obj(app.spec).needs).mail === true);
+  // Why it has none yet, as the operator says it ("mail: ...").
+  const mailWait = $derived(app.conditions.find((c) => c.status === "False" && c.message?.startsWith("mail: "))?.message?.slice(6) ?? "");
   const copyOn = $derived(obj(app.spec).secondCopy === true);
   const copyAsked = $derived(changes.some((c) => open(c) && c.action === "update" && typeof obj(c.patch).secondCopy === "boolean"));
   const size = $derived(data ? data.size.replace(/^([\d.]+)([KMGTP])i$/, "$1 $2B") : "");
@@ -551,6 +556,51 @@
           </span>
         </li>
       {/each}
+    </ul>
+  </section>
+{/if}
+
+{#if wantsMail}
+  <section class="sec" aria-labelledby="h-mail">
+    <div class="sec-head">
+      <h2 id="h-mail">Mail</h2>
+      <span>{title} sends mail with a login of its own, never the cell's</span>
+    </div>
+    <ul class="list ports">
+      <li class="port" class:ok={mail?.sends} class:warn={!mail}>
+        <span class="plug"><Icon name="mail" size={16} stroke={2} /></span>
+        {#if !mail}
+          <span class="txt">{mailWait ? "No mail login yet" : "Getting its mail login"}<small>{mailWait || `${title} starts once the cell's mail server gives it one.`}</small></span>
+          <span class="where"><Tag tone="warn">Waiting</Tag></span>
+        {:else if mail.sends}
+          <span class="txt">
+            Sends as {mail.address}
+            <small>{mail.relay ? `Relayed through ${mail.relay}, the mail server the cell sends through.` : "Delivered by the cell's mail server."} It can send from this address only.</small>
+          </span>
+          <span class="where">
+            <button class="addr" onclick={() => copy(mail.address)} aria-label="Copy {mail.address}">
+              {mail.address}<Icon name={copied === mail.address ? "check" : "copy"} size={12} stroke={2} />
+            </button>
+            <Tag tone="ok">{mail.relay ? "Relayed" : "Sends"}</Tag>
+          </span>
+        {:else}
+          <span class="txt">
+            Sends no mail
+            <small>{app.owner ? "A personal app sends nothing as the company. Make it a company app to send mail." : "A copy sends nothing, so people never get its mail twice."}</small>
+          </span>
+          <span class="where"><Tag>Off</Tag></span>
+        {/if}
+        {#if mail}
+          <details class="raw">
+            <summary>Login</summary>
+            <dl>
+              <dt>Server</dt><dd>mail.cell-system.svc.cluster.local:2525, inside the cell</dd>
+              <dt>User</dt><dd>{mail.address}</dd>
+              <dt>Password</dt><dd>Secret cell-smtp in app-{app.name}</dd>
+            </dl>
+          </details>
+        {/if}
+      </li>
     </ul>
   </section>
 {/if}
@@ -1354,6 +1404,27 @@
   }
   .warn .why {
     color: var(--color-warn-text);
+  }
+  .raw {
+    grid-column: 2 / -1;
+    font-size: 12.5px;
+    color: var(--color-muted);
+  }
+  .raw summary {
+    cursor: pointer;
+    width: max-content;
+  }
+  .raw dl {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 2px 12px;
+    margin: 6px 0 0;
+  }
+  .raw dd {
+    margin: 0;
+    font-family: var(--font-mono);
+    color: var(--color-text);
+    overflow-wrap: anywhere;
   }
   .muted {
     color: var(--color-muted);

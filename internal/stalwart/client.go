@@ -38,7 +38,8 @@ type Client struct {
 	Host string
 	HTTP *http.Client
 
-	mu sync.Mutex // guards Domain
+	mu    sync.Mutex // guards Domain and relay
+	relay *Relay
 	// setup runs one Setup at a time and guards settled: the server
 	// reloaded its settings after this client's last change to them. Until
 	// then every Setup reloads, also after a reload that failed or a

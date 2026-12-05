@@ -136,7 +136,9 @@ export function cell(now: number, domain: string): Cell {
     // On the company's own domain (E-330): live, issuing, waiting for DNS.
     app("nextcloud", "Nextcloud", "33.0.2", nextcloudSource, [], {
       url: "https://files.example.com",
-      spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com", formerDomains: ["cloud.example.com"] } },
+      spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, needs: { mail: true }, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com", formerDomains: ["cloud.example.com"] } },
+      // Sends mail with a login of its own (E-341).
+      mail: { address: "nextcloud@example.com", sends: true },
       // Its copies in two sites (E-350).
       data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On", machines: ["m2", "m3"] },
       domain: { name: "files.example.com", state: "Live", record: { type: "A", name: "files.example.com", value: "203.0.113.7" } },
@@ -160,6 +162,8 @@ export function cell(now: number, domain: string): Cell {
     }),
     app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {
       phase: "NeedsAttention",
+      // Waits for its mail login (E-341).
+      spec: { title: "Vaultwarden", version: "1.36.0", source: { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, needs: { mail: true }, access: { subdomain: "vaultwarden", auth: { mode: "oidc" } } },
       conditions: [{ type: "Ready", status: "False", reason: "Unhealthy", message: "The health check fails: GET /alive answers 500 since the container restarted." }],
     }),
     app("outline", "Outline", "1.4.0", { image: { repository: "docker.io/outlinewiki/outline" } }, [], {

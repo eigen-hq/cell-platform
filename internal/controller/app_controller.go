@@ -90,6 +90,9 @@ type AppReconciler struct {
 	Identity     Identity
 	// Buckets gives apps their buckets; nil means the cell's Garage.
 	Buckets Buckets
+	// Mail gives apps their own mail logins (E-341); nil on a cell without
+	// its own mail server.
+	Mail AppMail
 	// SystemCAs are the public roots of the operator image (PEM).
 	SystemCAs []byte
 	// BridgeImage runs the loopback bridge in local (*.localhost) cells.
@@ -148,6 +151,10 @@ func (r *AppReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&cellv1.App{}).
 		Watches(&corev1.Secret{}, allApps, backupTarget).
+		// A new mail domain moves the apps' mail logins (E-340, E-341).
+		Watches(&corev1.ConfigMap{}, allApps, builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+			return o.GetNamespace() == cell.SystemNamespace && o.GetName() == cell.OwnMail
+		}))).
 		Watches(&cellv1.Backup{}, byApp).
 		Watches(&cellv1.Restore{}, byApp).
 		Watches(&cellv1.ChangeRequest{}, byApp).
@@ -490,6 +497,15 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		}
 		data["turn"] = turn
 	} else if err := r.dropTurn(ctx, ns, app, r); err != nil {
+		return false, "", err
+	}
+	if app.Spec.Needs.Mail {
+		mail, wait, err := r.ensureMail(ctx, app)
+		if err != nil || wait != "" {
+			return false, "mail: " + wait, err
+		}
+		data["mail"] = mail
+	} else if err := r.dropMail(ctx, app); err != nil {
 		return false, "", err
 	}
 	volumes := map[string]any{}
@@ -1297,6 +1313,12 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	}
 	if err := r.Identity.Delete(ctx, app.Name); err != nil {
 		return ctrl.Result{}, err
+	}
+	// The app's mail login goes with it (E-341).
+	if mailSends(app) {
+		if err := r.removeMail(ctx, app); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	for _, c := range app.Status.Clients {
 		if err := r.Identity.Delete(ctx, c.ClientID); err != nil {

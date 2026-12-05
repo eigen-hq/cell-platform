@@ -204,6 +204,7 @@ type appView struct {
 	FormerDomains  []cellv1.DomainStatus `json:"formerDomains"`
 	Clients        []cellv1.ClientStatus `json:"clients"`
 	Data           *cellv1.DataStatus    `json:"data,omitempty"`
+	Mail           *cellv1.MailStatus    `json:"mail,omitempty"`
 	Spec           json.RawMessage       `json:"spec"`
 }
 
@@ -238,6 +239,7 @@ func viewApp(a *cellv1.App) (appView, error) {
 	v.Owner = a.Spec.Owner
 	v.CopyOf = a.Spec.CopyOf
 	v.Data = a.Status.Data
+	v.Mail = a.Status.Mail
 	if e := a.Status.ExpiresAt; e != nil {
 		v.ExpiresAt = &e.Time
 	}

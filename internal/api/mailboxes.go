@@ -43,6 +43,9 @@ type Mailboxes interface {
 	// SetDomain changes the mail domain, which Setup moves the server to
 	// (E-340).
 	SetDomain(domain string)
+	// SetRelay sends apps' mail through the admin's outside server, nil
+	// for none (E-341).
+	SetRelay(r *stalwart.Relay)
 	Setup(ctx context.Context) error
 }
 
@@ -51,14 +54,6 @@ const (
 	imapPort = 993
 	smtpPort = 465
 )
-
-// reservedMailboxes are addresses the server or the cell needs for itself:
-// cell@ sends the cell's mail, postmaster@ and abuse@ are for other mail
-// servers (RFC 5321, RFC 2142) and reach the admins (E-273). admin@,
-// administrator@, hostmaster@, postmaster@ and webmaster@ are kept so no
-// person but the admins receives CA domain-validation mail for the cell
-// domain (CA/Browser Forum BR 3.2.2.4.4).
-var reservedMailboxes = []string{"abuse", "admin", "administrator", "cell", "hostmaster", "mailer-daemon", "noreply", "postmaster", "root", "webmaster"}
 
 // mailboxName is a name that is a plain address: lowercase letters, digits
 // and . _ - inside.
@@ -389,7 +384,7 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request, _ *Caller
 	if !mailboxName.MatchString(name) || len(name) > 64 {
 		return errorf(http.StatusBadRequest, "%q is no plain mail address; a mailbox needs a username of lowercase letters, digits and . _ -", name)
 	}
-	if slices.Contains(reservedMailboxes, name) {
+	if slices.Contains(stalwart.Reserved, name) {
 		return errorf(http.StatusConflict, "%s@ is kept for the mail server itself", name)
 	}
 	u, err := s.person(r.Context(), name)
