@@ -351,6 +351,15 @@ spec:
               needs:
                 description: Needs are shared services the platform provides.
                 properties:
+                  bucket:
+                    description: |-
+                      Bucket gives the app an S3 bucket of its own in the cell's object
+                      storage (E-300), with a key that reaches only that bucket; templates
+                      see {{ .bucket.url }} (the S3 endpoint, path-style), {{ .bucket.host }},
+                      {{ .bucket.port }}, {{ .bucket.name }}, {{ .bucket.region }} and
+                      {{ .bucket.secretName }} (keys "accessKeyId" and "secretAccessKey").
+                      Its objects are part of the app's backups. Not for personal apps yet.
+                    type: boolean
                   cache:
                     description: |-
                       Cache gives the app a Valkey (Redis protocol) of its own; templates

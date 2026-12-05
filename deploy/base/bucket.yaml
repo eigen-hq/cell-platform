@@ -1,0 +1,77 @@
+# The cell's object storage (E-300): Garage, one for the whole cell. The
+# operator runs Deployment cell-s3 once the first app declares needs.bucket
+# and makes Secret cell-s3 (RPC secret, admin token); until then only these
+# objects exist, and the volume takes space only once it ran. Each app gets
+# a bucket and a key of its own that reaches only that bucket.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cell-s3
+  namespace: cell-system
+data:
+  garage.toml: |
+    metadata_dir = "/var/lib/garage/meta"
+    data_dir = "/var/lib/garage/data"
+    # sqlite survives a killed process; lmdb may not (Garage's docs).
+    db_engine = "sqlite"
+    metadata_auto_snapshot_interval = "6h"
+    replication_factor = 1
+    rpc_bind_addr = "[::]:3901"
+
+    [s3_api]
+    # The region most S3 clients assume when none is set; the backup
+    # gateway uses it too.
+    s3_region = "us-east-1"
+    api_bind_addr = "[::]:3900"
+
+    [admin]
+    api_bind_addr = "[::]:3903"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cell-s3
+  namespace: cell-system
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cell-s3
+  namespace: cell-system
+spec:
+  selector:
+    app.kubernetes.io/name: cell-s3
+  ports:
+    - name: s3
+      port: 3900
+      targetPort: s3
+    - name: admin
+      port: 3903
+      targetPort: admin
+---
+# Every pod of the cell reaches the S3 API, which checks each key; only the
+# operator reaches the admin API.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cell-s3
+  namespace: cell-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cell-s3
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 3900
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-operator
+      ports:
+        - port: 3903

@@ -116,6 +116,7 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	LoginProxyImage = "oauth2-proxy:test"
+	BucketImage = "garage:test"
 	mgr, err := ctrl.NewManager(as(operatorAccount), ManagerOptions(scheme))
 	if err != nil {
 		panic(err)
@@ -123,6 +124,7 @@ func TestMain(m *testing.M) {
 	r := &AppReconciler{
 		Client:      mgr.GetClient(),
 		Identity:    ident,
+		Buckets:     store,
 		SystemCAs:   []byte("SYSTEM ROOTS"),
 		BridgeImage: "bridge:test",
 		Probe: func(_ context.Context, url, host string) error {
@@ -139,10 +141,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	now := func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
-	if err := (&BackupReconciler{Client: mgr.GetClient(), ResticImage: "restic:test", Now: now}).SetupWithManager(mgr); err != nil {
+	if err := (&BackupReconciler{Client: mgr.GetClient(), ResticImage: "restic:test", RcloneImage: "rclone:test", Now: now}).SetupWithManager(mgr); err != nil {
 		panic(err)
 	}
-	if err := (&RestoreReconciler{Client: mgr.GetClient(), ResticImage: "restic:test", BarmanImage: "barman:test", Now: now, Restored: r.ForgetLogin}).SetupWithManager(mgr); err != nil {
+	if err := (&RestoreReconciler{Client: mgr.GetClient(), ResticImage: "restic:test", BarmanImage: "barman:test", RcloneImage: "rclone:test", Now: now, Restored: r.ForgetLogin}).SetupWithManager(mgr); err != nil {
 		panic(err)
 	}
 	if err := (&ChangeReconciler{Client: mgr.GetClient(), Now: now}).SetupWithManager(mgr); err != nil {

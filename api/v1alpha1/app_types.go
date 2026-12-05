@@ -252,6 +252,13 @@ type Needs struct {
 	// server's shared secret for time-limited credentials, coturn's
 	// use-auth-secret).
 	Turn bool `json:"turn,omitempty"`
+	// Bucket gives the app an S3 bucket of its own in the cell's object
+	// storage (E-300), with a key that reaches only that bucket; templates
+	// see {{ .bucket.url }} (the S3 endpoint, path-style), {{ .bucket.host }},
+	// {{ .bucket.port }}, {{ .bucket.name }}, {{ .bucket.region }} and
+	// {{ .bucket.secretName }} (keys "accessKeyId" and "secretAccessKey").
+	// Its objects are part of the app's backups. Not for personal apps yet.
+	Bucket bool `json:"bucket,omitempty"`
 }
 
 type Credential struct {

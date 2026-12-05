@@ -28,6 +28,8 @@ type BackupReconciler struct {
 	// Reader reads the backup gateway's lock past the cache.
 	Reader      client.Reader
 	ResticImage string
+	// RcloneImage copies an app's bucket into its backup (E-300).
+	RcloneImage string
 	Now         func() time.Time
 }
 
@@ -219,6 +221,9 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		corev1.EnvVar{Name: "CLAIMS", Value: strings.Join(claims, " ")},
 		corev1.EnvVar{Name: "KEEP_DAYS", Value: strconv.Itoa(target.KeepDays)},
 		corev1.EnvVar{Name: "KEEP_BACKUPS", Value: strings.Join(keep, " ")})
+	if app.Spec.Needs.Bucket && app.Spec.Owner == "" {
+		withBucket(job, r.RcloneImage, false)
+	}
 	onNode(&job.Spec.Template.Spec, node)
 	job.Labels = runLabels(job.Labels, labelBackup, b.Name)
 	if ok, err := ensureChild(ctx, r, job, string(b.UID)); err != nil || !ok {
@@ -252,7 +257,11 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// What the snapshot holds, not what the app has now.
 	b.Status.VolumesSnapshot, b.Status.Claims = snap.ID, snap.tags("claim")
 	b.Status.ClaimsRecorded = snap.tag("claims") == "recorded"
+	b.Status.Bucket = snap.tag("bucket") == "recorded"
 	msg := fmt.Sprintf("%d volumes", len(b.Status.Claims))
+	if b.Status.Bucket {
+		msg += " and the bucket"
+	}
 	switch {
 	case pruneErr != "":
 		msg += "; prune failed: " + pruneErr

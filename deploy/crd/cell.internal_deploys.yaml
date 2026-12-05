@@ -228,7 +228,7 @@ spec:
                     minimum: 1
                     type: integer
                   setup:
-                    description: Setup is what the person chose for the app (E-253).
+                    description: Setup is what the person chose for the app (E-255).
                     properties:
                       cache:
                         description: |-
