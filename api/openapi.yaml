@@ -3379,7 +3379,14 @@ components:
         imapPort: {type: integer, description: "IMAP with TLS."}
         smtpPort: {type: integer, description: "SMTP with TLS, for sending."}
         mailboxes: {type: array, items: {$ref: "#/components/schemas/Mailbox"}}
-        adminMail: {type: array, items: {type: string}, description: "Who gets the mail to postmaster@ and abuse@ (RFC 2142): every active admin, at their mailbox here, else at their mail address outside the cell's domain. The API keeps it so within a minute. Empty: nobody, and the server refuses mail to both."}
+        adminMail:
+          type: object
+          additionalProperties: false
+          required: [postmaster, abuse]
+          description: "Who gets the mail other mail servers send about the cell (RFC 2142), kept so by the API within a minute. Empty: nobody, and the server refuses that mail."
+          properties:
+            postmaster: {type: array, items: {type: string}, description: "The active admins' mailboxes here only: certificate authorities mail postmaster@ to check who owns the domain, so it never leaves the cell."}
+            abuse: {type: array, items: {type: string}, description: "Every active admin: at their mailbox here, else at their mail address outside the cell's domain."}
     Mailbox:
       type: object
       additionalProperties: false
