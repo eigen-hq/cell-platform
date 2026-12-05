@@ -93,6 +93,9 @@ type BackupTarget struct {
 	Prefix    string       `json:"prefix,omitempty"`
 	AccessKey string       `json:"accessKey,omitempty"`
 	Check     *BackupCheck `json:"check,omitempty"`
+	// Recheck is the last check of the target in use, every hour and after
+	// a new one passed (E-262); while one runs, the one before.
+	Recheck *BackupCheck `json:"recheck,omitempty"`
 }
 
 // BackupCheck is the last check of a target an admin asked for.

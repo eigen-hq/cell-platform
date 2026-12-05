@@ -288,7 +288,9 @@ func (h *HealthChecker) warn(ctx context.Context, st *health.Status, cfg cell.Co
 		if !f.Notify || f.Warned != "" || now.Sub(f.Since) < f.Grace || now.Sub(f.Since) > f.Grace+warnFor {
 			continue
 		}
-		if kind, _, _ := strings.Cut(f.ID, "/"); f.Layer == health.App && kind != "cert" {
+		// What the app's containers show goes to its diagnose task; the
+		// rest is mailed as it is.
+		if kind, _, _ := strings.Cut(f.ID, "/"); f.Layer == health.App && (kind == "oom" || kind == "restarts" || kind == "memory") {
 			if err := list(); err != nil {
 				return marked, errors.Join(append(errs, err)...)
 			}
@@ -391,6 +393,10 @@ func headline(r health.Result) string {
 		return "Certificate " + name + " is not renewed"
 	case "disk":
 		return "The disk of machine " + rest + " fills up"
+	case "backup":
+		return who + " has no working backup"
+	case "backup-target":
+		return "The backup target failed its check"
 	}
 	return r.ID
 }

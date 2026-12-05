@@ -262,8 +262,8 @@ export function cell(now: number, domain: string): Cell {
       name: `${a.name}-nightly-${d}`,
       app: a.name,
       reason: "nightly",
-      phase: a.name === "paperless" && d === 2 ? "Failed" : "Completed",
-      message: a.name === "paperless" && d === 2 ? "The target did not answer in time." : undefined,
+      phase: (a.name === "paperless" && d === 2) || (a.name === "memos" && d === 0) ? "Failed" : "Completed",
+      message: a.name === "paperless" && d === 2 ? "The target did not answer in time." : a.name === "memos" && d === 0 ? "volumes: restic: unable to create lock in backend: context deadline exceeded" : undefined,
       createdAt: at(5 * HOUR + d * DAY + 4 * MIN),
       completedAt: at(5 * HOUR + d * DAY),
     })),
@@ -903,6 +903,7 @@ export function cell(now: number, domain: string): Cell {
         { id: "disk/m2", layer: "machine", component: "m2", severity: "warn", detail: "66% of 480 GiB used, Longhorn places no volume past 75%; volumes 214 GiB, images 21.4 GiB packed, the rest 81.6 GiB (unpacked images, logs, the system, files outside the cell)", since: at(52 * MIN), confirmed: false, warned: at(37 * MIN) },
         { id: "memory/app-nextcloud", layer: "app", component: "nextcloud", severity: "warn", detail: "nextcloud-6f7c9d-x2k4p/nextcloud at 470 MiB of 512 MiB", since: at(25 * MIN), confirmed: false, warned: "with the diagnose task nextcloud-diagnose-5e1f0c2a: " + at(20 * MIN) },
         { id: "restarts/app-vaultwarden", layer: "app", component: "vaultwarden", severity: "warn", detail: "vaultwarden-5c8b9d7f4-q7wzn/vaultwarden, 31 restarts", since: at(9 * MIN), confirmed: false, warned: "with the diagnose task vaultwarden-diagnose-9b33d1e0" },
+        { id: "backup/app-memos", layer: "app", component: "memos", severity: "warn", detail: "the last backup failed: volumes: restic: unable to create lock in backend: context deadline exceeded", since: at(5 * HOUR), confirmed: false, warned: at(5 * HOUR) },
         { id: "cert/app-outline/outline-tls", layer: "app", component: "outline", severity: "warn", detail: "outline-tls expires 19 Dec 2026 08:12 UTC, in 13 days; cert-manager has not renewed it", since: at(3 * DAY), confirmed: false, warned: at(3 * DAY) },
       ],
     },
@@ -916,6 +917,7 @@ export function cell(now: number, domain: string): Cell {
       prefix: domain,
       accessKey: "MOCKACCESSKEY",
       check: { state: "passed", target: "bucket cell-backups at fsn1.your-objectstorage.com", at: at(30 * DAY), by: "anna" },
+      recheck: { state: "passed", target: "bucket cell-backups at fsn1.your-objectstorage.com", at: at(14 * MIN), by: "the cell" },
     },
   };
 }

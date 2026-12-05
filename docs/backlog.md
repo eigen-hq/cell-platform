@@ -147,8 +147,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Backup retention by count and per app; the cell's retention in days runs (E-174). Learned from: Cloudron, Velero, Coolify | open | |
 | Keep a single backup beyond retention (Cloudron). To solve first: a keep confirmed on the old target after a target switch (E-60), and keeps a replacement cell inherits from the bucket but cannot list or release | open | |
 | Retention for database archives a restore retired: barman prunes only the archive the database writes to now, so base backups and WAL of earlier archives stay in the bucket (E-174) | open | |
-| Backup health: the target is checked again on a schedule, not only when it is set, and IT is warned when an app's scheduled backup did not arrive in time. Learned from: Velero (location check every minute), Coolify | open | Warnings and notifications |
-| Apps without a working backup in one view: no backup yet, the last one failed, or older than its schedule | open | Backup health |
+| Apps without a working backup in one view: no backup yet, the last one failed, or older than its schedule | open | |
 | Backup of the whole cell or selected apps at once | open | |
 | Include app-own backups (hooks in the manifest: app export, maintenance mode): before and after, fail or continue on error, a timeout, the result kept on the backup. Learned from: Velero (backup hooks) | open | E-52 |
 | Restore test: the latest backup restored on a schedule as a copy, checked and removed again. Learned from: Cloudron | open | Restore as a copy |

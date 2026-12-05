@@ -7,8 +7,11 @@ import (
 	"os"
 	"os/signal"
 
+	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 )
 
 const usage = `usage: cellctl <command>
@@ -42,6 +45,10 @@ func kubeClient() (client.Client, error) {
 	cfg, err := ctrl.GetConfig()
 	if err != nil {
 		return nil, fmt.Errorf("kubeconfig: %w", err)
+	}
+	// The health checks read apps and backups too.
+	if err := cellv1.AddToScheme(scheme.Scheme); err != nil {
+		return nil, err
 	}
 	return client.New(cfg, client.Options{})
 }

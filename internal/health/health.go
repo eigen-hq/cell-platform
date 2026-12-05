@@ -5,8 +5,10 @@
 package health
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -16,11 +18,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
@@ -145,7 +149,8 @@ func Run(ctx context.Context, rd client.Reader, cfg cell.Config, now time.Time, 
 	if cfg.Storage == "longhorn" {
 		out = append(out, checkVolumes(ctx, rd))
 	}
-	return append(out, CheckBackupTarget(ctx, rd))
+	out = append(out, CheckBackupTarget(ctx, rd))
+	return append(out, checkBackups(ctx, rd, now)...)
 }
 
 func failed(id string, l Layer, component string, err error) Result {
@@ -490,7 +495,69 @@ func CheckBackupTarget(ctx context.Context, rd client.Reader) Result {
 		return r
 	}
 	r.Severity, r.Detail = OK, t.Where
+	// The operator checks the target in use every hour (E-262). A failed
+	// check is checked again within minutes: one failure alone mails nobody.
+	var cm corev1.ConfigMap
+	if err := rd.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.BackupTargetStatus}, &cm); client.IgnoreNotFound(err) != nil {
+		r.Severity, r.Detail = Fail, err.Error()
+		return r
+	}
+	var st cell.BackupTarget
+	if raw := cm.Data[cell.BackupTargetStatusKey]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &st); err != nil {
+			r.Severity, r.Detail = Fail, "backup target status: "+err.Error()
+			return r
+		}
+	}
+	if c := st.Recheck; c != nil && c.State == cell.CheckFailed && c.Target == t.Where {
+		r.Severity, r.Detail, r.Notify, r.Grace = Warn, "the hourly check failed: "+c.Message, true, 15*time.Minute
+	}
 	return r
+}
+
+// checkBackups warns of each app whose scheduled backup did not come in
+// time or whose last backup failed (E-262). Without a target the
+// backup-target check warns; personal apps have no backups (E-189).
+func checkBackups(ctx context.Context, rd client.Reader, now time.Time) []Result {
+	var s corev1.Secret
+	var apps cellv1.AppList
+	var backups cellv1.BackupList
+	err := rd.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.BackupTargetSecret}, &s)
+	if apierrors.IsNotFound(err) || err == nil && !cell.DescribeBackupTarget(s.Data).Configured {
+		return nil
+	}
+	if err == nil {
+		err = errors.Join(rd.List(ctx, &apps), rd.List(ctx, &backups))
+	}
+	if err != nil {
+		return []Result{{ID: "backups", Layer: Platform, Component: "backups", Severity: Warn, Detail: "reading the backups: " + err.Error(),
+			Keep: []string{"backup/"}}}
+	}
+	var out []Result
+	for i := range apps.Items {
+		a := &apps.Items[i]
+		interval := cellv1.BackupInterval(a.Spec.Backup.Schedule)
+		if interval == 0 || !a.HasData() || a.Spec.Owner != "" || !a.DeletionTimestamp.IsZero() {
+			continue
+		}
+		h := cellv1.BackupHealthOf(a, backups.Items, now)
+		var detail string
+		switch h.State {
+		case cellv1.BackupFailed:
+			detail = "the last backup failed: " + cmp.Or(h.Ended.Status.Message, "no reason given")
+		case cellv1.BackupNone:
+			detail = "no backup yet, installed " + a.CreationTimestamp.UTC().Format(time.RFC3339)
+		case cellv1.BackupLate:
+			detail = fmt.Sprintf("the last backup is from %s; the schedule is %s", h.Last.Status.CompletedAt.UTC().Format(time.RFC3339), cmp.Or(a.Spec.Backup.Schedule, "daily"))
+		default:
+			continue
+		}
+		// A backup that runs or waits may still come, unless it takes
+		// longer than the schedule allows.
+		hold := h.Running != nil && now.Sub(h.Running.CreationTimestamp.Time) < interval+cellv1.BackupSlack
+		out = append(out, Result{ID: "backup/app-" + a.Name, Layer: App, Component: a.Name, Severity: Warn, Detail: detail, Hold: hold, Notify: true})
+	}
+	return out
 }
 
 // Status is what the operator keeps of its last check.

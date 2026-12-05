@@ -261,11 +261,73 @@ func TestBackupTargetCheck(t *testing.T) {
 	}
 }
 
+// The target in use is checked again every hour, and within minutes
+// after a failed check; the result tells why, without a secret (E-262).
+func TestBackupTargetRecheck(t *testing.T) {
+	ctx := context.Background()
+	target := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetSecret},
+		Data: map[string][]byte{"rclone.conf": []byte("[target]\ntype = s3\naccess_key_id = AKID\nsecret_access_key = s3cr3t"), "root": []byte("bkt/cell.test")}}
+	c := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(target).Build()
+	now := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	r := &BackupTargetReconciler{Client: c, Reader: c, RcloneImage: "rclone:test", Now: func() time.Time { return now }}
+	step := func() (*cell.BackupCheck, time.Duration) {
+		t.Helper()
+		res, err := r.Reconcile(ctx, ctrl.Request{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cm corev1.ConfigMap
+		if err := c.Get(ctx, system(cell.BackupTargetStatus), &cm); err != nil {
+			t.Fatal(err)
+		}
+		var s cell.BackupTarget
+		if err := json.Unmarshal([]byte(cm.Data[cell.BackupTargetStatusKey]), &s); err != nil {
+			t.Fatal(err)
+		}
+		return s.Recheck, res.RequeueAfter
+	}
+	jobs := func() int {
+		var list batchv1.JobList
+		if err := c.List(ctx, &list); err != nil {
+			t.Fatal(err)
+		}
+		return len(list.Items)
+	}
+
+	if rc, after := step(); rc != nil || after != 5*time.Second || jobs() != 1 {
+		t.Fatalf("first recheck: %+v %v %d jobs", rc, after, jobs())
+	}
+	var job batchv1.Job
+	if err := c.Get(ctx, system(recheckJobName), &job); err != nil || job.Spec.Template.Spec.Volumes[0].Secret.SecretName != cell.BackupTargetSecret {
+		t.Fatalf("recheck job: %v %+v", err, job.Spec.Template.Spec.Volumes)
+	}
+	finishJob(t, c, recheckJobName, false, "2026/12/05 10:00:05 CRITICAL: Failed to rcat: AccessDenied for AKID\n")
+	rc, after := step()
+	if rc == nil || rc.State != cell.CheckFailed || rc.Message != "Failed to rcat: AccessDenied for ***" || rc.Target != cell.DescribeBackupTarget(target.Data).Where ||
+		rc.By != "the cell" || after != recheckAgain || jobs() != 0 {
+		t.Fatalf("failed recheck: %+v %v %d jobs", rc, after, jobs())
+	}
+	// Not due yet: nothing runs, the failure stays.
+	now = now.Add(5 * time.Minute)
+	if rc, after = step(); rc.State != cell.CheckFailed || after != 5*time.Minute || jobs() != 0 {
+		t.Fatalf("waiting: %+v %v", rc, after)
+	}
+	// Due again: while it runs, the failure stays.
+	now = now.Add(6 * time.Minute)
+	if rc, _ = step(); rc.State != cell.CheckFailed || jobs() != 1 {
+		t.Fatalf("again: %+v %d jobs", rc, jobs())
+	}
+	finishJob(t, c, recheckJobName, true, "")
+	if rc, after = step(); rc.State != cell.CheckPassed || !rc.At.Equal(now) || after != recheckEvery || jobs() != 0 {
+		t.Fatalf("passed: %+v %v", rc, after)
+	}
+}
+
 // The check Job reads the target's conf and SSH files from the request
 // secret, holds no secret itself, and leaves its failure where the
 // operator can read it.
 func TestCheckJob(t *testing.T) {
-	job := checkJob("rclone:test", `bkt/cell.test`)
+	job := checkJob(checkJobName, cell.BackupTargetRequest, "rclone:test", `bkt/cell.test`)
 	spec := job.Spec.Template.Spec
 	ctr := spec.Containers[0]
 	if *job.Spec.BackoffLimit != 0 || job.Spec.ActiveDeadlineSeconds == nil || ctr.TerminationMessagePolicy != corev1.TerminationMessageFallbackToLogsOnError ||
@@ -616,9 +678,14 @@ func passJob(t *testing.T, c client.Client) {
 // finishCheck ends the check Job as the Job controller and kubelet would.
 func finishCheck(t *testing.T, c client.Client, ok bool, message string) {
 	t.Helper()
+	finishJob(t, c, checkJobName, ok, message)
+}
+
+func finishJob(t *testing.T, c client.Client, name string, ok bool, message string) {
+	t.Helper()
 	ctx := context.Background()
 	var job batchv1.Job
-	if err := c.Get(ctx, system(checkJobName), &job); err != nil {
+	if err := c.Get(ctx, system(name), &job); err != nil {
 		t.Fatal(err)
 	}
 	cond, code := batchv1.JobComplete, int32(0)

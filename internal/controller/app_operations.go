@@ -273,18 +273,6 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 // e.g. after a restore brought credentials from a backup.
 func (r *AppReconciler) ForgetLogin(app string) { r.loginSynced.Delete(app) }
 
-func backupInterval(schedule string) time.Duration {
-	switch schedule {
-	case "hourly":
-		return time.Hour
-	case "weekly":
-		return 7 * 24 * time.Hour
-	case "none":
-		return 0
-	}
-	return 24 * time.Hour // daily, the default
-}
-
 // scheduleBackup records the newest completed backup, removes backups past
 // the app's retention (E-174), and starts a backup when the app is healthy
 // and the schedule says one is due (the first one right after installation).
@@ -351,7 +339,7 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 	if lastDone != nil {
 		app.Status.LastBackup = &cellv1.LastBackup{Name: lastDone.Name, At: *lastDone.Status.CompletedAt}
 	}
-	interval := backupInterval(app.Spec.Backup.Schedule)
+	interval := cellv1.BackupInterval(app.Spec.Backup.Schedule)
 	if !healthy || target == nil || !app.HasData() || interval == 0 {
 		return nil
 	}

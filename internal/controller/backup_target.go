@@ -39,10 +39,15 @@ import (
 )
 
 const (
-	checkJobName  = "backup-target-check"
-	backupGateway = "backup-gateway"
+	checkJobName   = "backup-target-check"
+	recheckJobName = "backup-target-recheck"
+	backupGateway  = "backup-gateway"
 	// checkSeconds bounds the check: a target that does not answer fails it.
 	checkSeconds = 120
+	// The target in use is checked again every recheckEvery, and
+	// recheckAgain after a failed check: one failure alone warns nobody.
+	recheckEvery = time.Hour
+	recheckAgain = 10 * time.Minute
 )
 
 // annotationTarget on the gateway's pod template restarts it with a new
@@ -89,7 +94,7 @@ func (r *BackupTargetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("backup-target").
 		Watches(&corev1.Secret{}, one, named(cell.BackupTargetSecret, cell.BackupTargetRequest)).
-		Watches(&batchv1.Job{}, one, named(checkJobName)).
+		Watches(&batchv1.Job{}, one, named(checkJobName, recheckJobName)).
 		Complete(r)
 }
 
@@ -112,7 +117,7 @@ func (r *BackupTargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) 
 	} else if !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
-	check, done := before.Check, false
+	check, done, recheck, after := before.Check, false, before.Recheck, time.Duration(0)
 	var req corev1.Secret
 	err := r.Reader.Get(ctx, system(cell.BackupTargetRequest), &req)
 	switch {
@@ -126,9 +131,12 @@ func (r *BackupTargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) 
 			ended := *check
 			ended.State, ended.Message, ended.At = cell.CheckFailed, "the request went away before the check ended; ask again", r.now().UTC().Truncate(time.Millisecond)
 			check = &ended
-			if err := r.deleteJob(ctx); err != nil {
+			if err := r.deleteJob(ctx, checkJobName); err != nil {
 				return ctrl.Result{}, err
 			}
+		}
+		if recheck, after, err = r.recheck(ctx, &target, recheck); err != nil {
+			return ctrl.Result{}, err
 		}
 	case err != nil:
 		return ctrl.Result{}, err
@@ -137,9 +145,13 @@ func (r *BackupTargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) 
 			return ctrl.Result{}, err
 		}
 		answered = string(req.UID)
+		// A target that just passed needs no recheck for an hour.
+		if done && check.State == cell.CheckPassed {
+			recheck = check
+		}
 	}
 	status := cell.DescribeBackupTarget(target.Data)
-	status.Check = check
+	status.Check, status.Recheck = check, recheck
 	raw, err := json.Marshal(status)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -156,11 +168,11 @@ func (r *BackupTargetReconciler) Reconcile(ctx context.Context, _ ctrl.Request) 
 		if check != nil && check.State == cell.CheckRunning {
 			return ctrl.Result{RequeueAfter: 5 * time.Second}, nil
 		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{RequeueAfter: after}, nil
 	}
 	// The request goes last: until it is gone, a retry repeats the steps
 	// above, each of which may run twice.
-	if err := r.deleteJob(ctx); err != nil {
+	if err := r.deleteJob(ctx, checkJobName); err != nil {
 		return ctrl.Result{}, err
 	}
 	uid := req.UID
@@ -176,8 +188,8 @@ func (r *BackupTargetReconciler) clearSwitching(ctx context.Context) error {
 	return l.write(ctx, r)
 }
 
-func (r *BackupTargetReconciler) deleteJob(ctx context.Context) error {
-	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: checkJobName}}
+func (r *BackupTargetReconciler) deleteJob(ctx context.Context, name string) error {
+	job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: name}}
 	return client.IgnoreNotFound(r.Delete(ctx, job, client.PropagationPolicy(metav1.DeletePropagationBackground)))
 }
 
@@ -243,7 +255,7 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 		}
 	}
 
-	job := checkJob(r.RcloneImage, root)
+	job := checkJob(checkJobName, cell.BackupTargetRequest, r.RcloneImage, root)
 	if ok, err := ensureChild(ctx, r, job, string(req.UID)); err != nil || !ok {
 		return running, false, err
 	}
@@ -342,6 +354,53 @@ func (r *BackupTargetReconciler) check(ctx context.Context, target, req *corev1.
 	return ended(cell.CheckPassed, "")
 }
 
+// recheck checks the target in use as a new one is checked (E-262), so a
+// target that stopped taking copies shows before a backup fails. last is
+// the check before; it stays while the next runs. after: when to look again.
+func (r *BackupTargetReconciler) recheck(ctx context.Context, target *corev1.Secret, last *cell.BackupCheck) (*cell.BackupCheck, time.Duration, error) {
+	t := cell.DescribeBackupTarget(target.Data)
+	if !t.Configured {
+		return nil, 0, r.deleteJob(ctx, recheckJobName)
+	}
+	now := r.now().UTC().Truncate(time.Millisecond)
+	every, run := recheckEvery, "first"
+	if last != nil && last.Target == t.Where {
+		if last.State == cell.CheckFailed {
+			every = recheckAgain
+		}
+		if wait := every - now.Sub(last.At); wait > 0 {
+			return last, wait, nil
+		}
+		// One run per check before: a retry finds its Job.
+		run = strconv.FormatInt(last.At.UnixMilli(), 10)
+	}
+	job := checkJob(recheckJobName, cell.BackupTargetSecret, r.RcloneImage, string(target.Data["root"]))
+	if ok, err := ensureChild(ctx, r, job, run); err != nil || !ok {
+		return last, 5 * time.Second, err
+	}
+	finished, out, err := jobResult(ctx, r, job)
+	if !finished {
+		return last, 5 * time.Second, err
+	}
+	c, every := &cell.BackupCheck{State: cell.CheckPassed, Target: t.Where, At: now, By: "the cell"}, recheckEvery
+	if err != nil {
+		c.State, c.Message, every = cell.CheckFailed, checkMessage(job, out, confSecrets(string(target.Data["rclone.conf"]))...), recheckAgain
+	}
+	return c, every, r.deleteJob(ctx, recheckJobName)
+}
+
+// confSecrets are the keys in an rclone.conf the target holds.
+func confSecrets(conf string) []string {
+	var out []string
+	for _, l := range strings.Split(conf, "\n") {
+		k, v, ok := strings.Cut(l, " = ")
+		if ok && slices.Contains([]string{"access_key_id", "secret_access_key", "pass"}, strings.TrimSpace(k)) {
+			out = append(out, strings.TrimSpace(v))
+		}
+	}
+	return out
+}
+
 // backUpAll starts a backup of every app with data at once: the database
 // archive of the new target starts with a base backup, and until one is
 // there the new target restores nothing. They wait for the gateway's
@@ -411,27 +470,29 @@ func (r *BackupTargetReconciler) gatewayRolledOut(ctx context.Context, sum strin
 // checkScript writes a small object under the target's root, reads it
 // back, finds it in a listing and deletes it, as backups and restores do:
 // that fails on a wrong key, a missing bucket and a key that may only read
-// or may not list. ROOT is an env value, never part of the script.
+// or may not list. ROOT and OBJECT are env values, never part of the script.
 const checkScript = `set -eu
 want="written by the cell to check its backup target; safe to delete"
-echo "$want" | rclone rcat "target:$ROOT/.cell-check"
-got=$(rclone cat "target:$ROOT/.cell-check") || exit 1
+echo "$want" | rclone rcat "target:$ROOT/$OBJECT"
+got=$(rclone cat "target:$ROOT/$OBJECT") || exit 1
 [ "$got" = "$want" ] || { echo "reading the test object back gave other content" >&2; exit 1; }
 list=$(rclone lsf "target:$ROOT") || exit 1
-printf '%s\n' "$list" | grep -qxF .cell-check || { echo "the test object is missing from the listing: the key may not list the bucket" >&2; exit 1; }
-rclone deletefile "target:$ROOT/.cell-check"`
+printf '%s\n' "$list" | grep -qxF "$OBJECT" || { echo "the test object is missing from the listing: the key may not list the bucket" >&2; exit 1; }
+rclone deletefile "target:$ROOT/$OBJECT"`
 
-// checkJob checks the target of the request with rclone. It mounts the
-// rclone.conf the operator wrote into the request, and the SSH files as
-// the gateway does, so the Job itself holds no secret.
-func checkJob(image, root string) *batchv1.Job {
-	fromRequest := func(name string, optional bool, items ...corev1.KeyToPath) corev1.Volume {
-		return corev1.Volume{Name: name, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: cell.BackupTargetRequest, DefaultMode: ptr(int32(0o400)), Optional: ptr(optional), Items: items}}}
+// checkJob checks a target with rclone: the request's (with the
+// rclone.conf the operator wrote into it) or the one in use. It mounts the
+// SSH files as the gateway does, so the Job itself holds no secret. Each
+// Job writes a test object of its own name: a check and a recheck may run
+// at once.
+func checkJob(name, secret, image, root string) *batchv1.Job {
+	fromRequest := func(volume string, optional bool, items ...corev1.KeyToPath) corev1.Volume {
+		return corev1.Volume{Name: volume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: secret, DefaultMode: ptr(int32(0o400)), Optional: ptr(optional), Items: items}}}
 	}
-	l := map[string]string{"app.kubernetes.io/name": checkJobName}
+	l := map[string]string{"app.kubernetes.io/name": name}
 	return &batchv1.Job{
-		ObjectMeta: metav1.ObjectMeta{Name: checkJobName, Namespace: cell.SystemNamespace, Labels: l},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: cell.SystemNamespace, Labels: l},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:          ptr(int32(0)),
 			ActiveDeadlineSeconds: ptr(int64(checkSeconds)),
@@ -447,6 +508,7 @@ func checkJob(image, root string) *batchv1.Job {
 					Command: []string{"sh", "-c", checkScript},
 					Env: []corev1.EnvVar{
 						{Name: "ROOT", Value: root},
+						{Name: "OBJECT", Value: "." + name},
 						{Name: "RCLONE_CONFIG", Value: "/target/rclone.conf"},
 						// S3: a key that may not create buckets must pass; a missing
 						// bucket then fails the write. Other backends ignore it.
