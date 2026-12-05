@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nicholas-fedor/shoutrrr/pkg/types"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -75,6 +76,8 @@ func TestChannels(t *testing.T) {
 		got = append(got, m)
 	}))
 	defer srv.Close()
+	defer func(c types.HTTPClient) { notify.HTTPClient = c }(notify.HTTPClient)
+	notify.HTTPClient = srv.Client()
 	ctx := context.Background()
 	if err := h.server.setSecretKey(ctx, notify.Secret, "hook", []byte("generic+"+srv.URL+"/in?skiptlsverify=yes&template=json")); err != nil {
 		t.Fatal(err)
