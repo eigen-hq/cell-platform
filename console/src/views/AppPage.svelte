@@ -27,6 +27,7 @@
   import Spans from "../lib/ui/Spans.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import UsageChart from "../lib/ui/UsageChart.svelte";
+  import Reserved from "../lib/ui/Reserved.svelte";
   import ReachCharts from "../lib/ui/ReachCharts.svelte";
   import ChartActions from "./ChartActions.svelte";
   import { marksOf } from "../lib/audit";
@@ -649,7 +650,8 @@
           {@const marks = marksOf(history.usage.actions)}
           <div class="history">
             <UsageChart label="Processor, all containers" points={cpu} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(cpu)} format={(v) => `${cores(v)} cores`} {marks} />
-            <UsageChart label="Memory, all containers" points={memory} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(memory)} format={mb} {marks} />
+            <UsageChart label="Memory, all containers" points={memory} step={history.usage.step} end={history.end} span={spanMs(span)} max={history.usage.memoryLimit ? Math.max(history.usage.memoryLimit, roof(memory) / 1.15) : roof(memory)} format={mb} {marks} />
+            <Reserved usage={history.usage} memory={memory.at(-1)?.v} cpu={cpu.at(-1)?.v} />
             <ReachCharts usage={history.usage} end={history.end} span={spanMs(span)} {marks} />
           </div>
           <ChartActions actions={history.usage.actions ?? []} target="app/{app.name}" />
