@@ -31,6 +31,7 @@ type App struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.source.image) || !has(self.source.image.containers) || self.source.image.containers.all(c, !has(c.mounts) || c.mounts.all(m, has(self.needs) && has(self.needs.volumes) && self.needs.volumes.exists(v, v.name == m.volume)))",message="a container mounts a volume that needs.volumes does not declare"
 // +kubebuilder:validation:XValidation:rule="has(self.owner) == has(oldSelf.owner) && (!has(self.owner) || self.owner == oldSelf.owner)",message="owner is set once, at install, and never changes"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups, model access or writing to the context index"
+// +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic",message="a personal app's bucket stays inside the cell: opening it to the internet needs an admin's approval"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
 // +kubebuilder:validation:XValidation:rule="!has(self.contextCheck) || (has(self.needs) && has(self.needs.context) && self.needs.context && self.access.auth.mode != 'none')",message="contextCheck needs needs.context and a login with the cell's accounts (auth oidc or proxy)"
 type AppSpec struct {
@@ -208,6 +209,7 @@ type File struct {
 }
 
 // Needs are shared services the platform provides.
+// +kubebuilder:validation:XValidation:rule="!has(self.bucketPublic) || !self.bucketPublic || (has(self.bucket) && self.bucket)",message="bucketPublic needs bucket"
 type Needs struct {
 	Database *Database `json:"database,omitempty"`
 	// +listType=map
@@ -257,8 +259,15 @@ type Needs struct {
 	// see {{ .bucket.url }} (the S3 endpoint, path-style), {{ .bucket.host }},
 	// {{ .bucket.port }}, {{ .bucket.name }}, {{ .bucket.region }} and
 	// {{ .bucket.secretName }} (keys "accessKeyId" and "secretAccessKey").
-	// Its objects are part of the app's backups. Not for personal apps yet.
+	// Its objects are part of the app's backups and go with its data
+	// (E-303).
 	Bucket bool `json:"bucket,omitempty"`
+	// BucketPublic also opens the bucket to browsers at
+	// https://s3.<cell domain> (E-305): signed links only, for presigned
+	// downloads and direct uploads from the app's own pages (CORS allows
+	// its hosts). Templates see {{ .bucket.publicUrl }}. Company apps only:
+	// an admin approves what opens to the internet.
+	BucketPublic bool `json:"bucketPublic,omitempty"`
 }
 
 type Credential struct {
@@ -306,7 +315,7 @@ type Volume struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="!has(self.groups) || size(self.groups) == 0 || self.auth.mode != 'none'",message="groups need a login (auth mode oidc or proxy)"
-// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console', 'turn'])",message="subdomains auth, api, mcp, models, console and turn belong to the cell (identity, platform API, MCP gateway, model gateway, console and TURN server)"
+// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console', 'turn', 's3'])",message="subdomains auth, api, mcp, models, console, turn and s3 belong to the cell (identity, platform API, MCP gateway, model gateway, console, TURN server and object storage)"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain && self.hosts.exists_one(g, g.subdomain == h.subdomain))",message="each host has a subdomain of its own, not the app's"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || size(self.hosts) == 0 || self.auth.mode != 'proxy'",message="an app behind the cell login (auth proxy) serves only its subdomain: another host would skip the login"
 type Access struct {
@@ -345,7 +354,7 @@ type Access struct {
 // the app's certificate. An http host is a web address like the app's
 // subdomain; on a tcp host the TLS ends at the cell's ingress (port 443)
 // and the app gets the plain TCP stream, for any protocol over TLS.
-// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console', 'turn'])",message="subdomains auth, api, mcp, models, console and turn belong to the cell (identity, platform API, MCP gateway, model gateway, console and TURN server)"
+// +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console', 'turn', 's3'])",message="subdomains auth, api, mcp, models, console, turn and s3 belong to the cell (identity, platform API, MCP gateway, model gateway, console, TURN server and object storage)"
 type Host struct {
 	// Name of the host in templates: letters and digits only.
 	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9]{0,14}$`

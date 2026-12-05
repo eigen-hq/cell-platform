@@ -314,7 +314,7 @@ func TestRemoveChangeDeletesData(t *testing.T) {
 	if err := k8s.Create(ctx, block); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
-	if err := store.EnsureBucket(ctx, "t", "app-purge-aaaaaa", "GKpurge", strings.Repeat("s", 64)); err != nil {
+	if err := store.EnsureBucket(ctx, "t", "app-purge-aaaaaa", "GKpurge", strings.Repeat("s", 64), nil); err != nil {
 		t.Fatal(err)
 	}
 	// envtest has no namespace controller: finish the deletion by hand.

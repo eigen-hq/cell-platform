@@ -14,6 +14,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -26,19 +27,30 @@ import (
 type fakeBuckets struct {
 	mu        sync.Mutex
 	buckets   map[string]string
+	origins   map[string][]string
 	snapshots int
 }
 
 var store = &fakeBuckets{buckets: map[string]string{}}
 
-func (f *fakeBuckets) EnsureBucket(_ context.Context, token, bucket, keyID, secret string) error {
+func (f *fakeBuckets) EnsureBucket(_ context.Context, token, bucket, keyID, secret string, origins []string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if token == "" || !strings.HasPrefix(keyID, "GK") || len(secret) != 64 {
 		return fmt.Errorf("bad call: token %q, key %q", token, keyID)
 	}
 	f.buckets[bucket] = keyID
+	if f.origins == nil {
+		f.origins = map[string][]string{}
+	}
+	f.origins[bucket] = origins
 	return nil
+}
+
+func (f *fakeBuckets) cors(bucket string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.origins[bucket]
 }
 
 func (f *fakeBuckets) Snapshot(context.Context, string) error {
@@ -139,6 +151,54 @@ func TestBucketApp(t *testing.T) {
 	issued(t, "pail", "pail.cell.localhost")
 	phase(t, "pail", cellv1.PhaseReady)
 
+	// A public bucket opens s3.<domain> and lets the app's pages reach it;
+	// closed again once no app asks for it (E-305).
+	public := func(on bool) {
+		t.Helper()
+		eventually(t, func() error {
+			var a cellv1.App
+			if err := k8s.Get(ctx, client.ObjectKey{Name: "pail"}, &a); err != nil {
+				return err
+			}
+			a.Spec.Needs.BucketPublic = on
+			a.Spec.Source.Image.Env = append(a.Spec.Source.Image.Env[:2], corev1.EnvVar{Name: "S3_PUBLIC", Value: "{{ .bucket.publicUrl }}"})
+			if !on {
+				a.Spec.Source.Image.Env = a.Spec.Source.Image.Env[:2]
+			}
+			return k8s.Update(ctx, &a)
+		})
+	}
+	public(true)
+	var ing networkingv1.Ingress
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, system(bucketBlock), &ing); err != nil {
+			return err
+		}
+		if c := store.cors(bucket); !slices.Equal(c, []string{"https://pail.cell.localhost"}) {
+			return fmt.Errorf("cors %v", c)
+		}
+		return nil
+	})
+	if r := ing.Spec.Rules; len(r) != 1 || r[0].Host != "s3.cell.localhost" || r[0].HTTP.Paths[0].Backend.Service.Name != bucketBlock {
+		t.Errorf("ingress rules %+v", r)
+	}
+	eventually(t, func() error {
+		if env := kubelet(t, ns, "pail").Spec.Template.Spec.Containers[0].Env; !slices.Contains(env, corev1.EnvVar{Name: "S3_PUBLIC", Value: "https://s3.cell.localhost"}) {
+			return fmt.Errorf("app env %v", env)
+		}
+		return nil
+	})
+	public(false)
+	eventually(t, func() error {
+		if err := k8s.Get(ctx, system(bucketBlock), &ing); !apierrors.IsNotFound(err) {
+			return fmt.Errorf("ingress still there: %v", err)
+		}
+		if c := store.cors(bucket); len(c) != 0 {
+			return fmt.Errorf("cors %v", c)
+		}
+		return nil
+	})
+
 	// Backup: rclone copies the bucket into the snapshot first.
 	if err := k8s.Create(ctx, &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "pail-b1"}, Spec: cellv1.BackupSpec{App: "pail"}}); err != nil {
 		t.Fatal(err)
@@ -197,7 +257,7 @@ func TestBucketNameIsTheApps(t *testing.T) {
 		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-foo", Name: bucketSecret},
 			Data: map[string][]byte{"bucket": []byte(name), "accessKeyId": []byte("GK" + strings.Repeat("0", 24)), "secretAccessKey": []byte(strings.Repeat("0", 64))}}
 		r := &AppReconciler{Client: fakeClient(k8s.Scheme(), block.DeepCopy(), sec), Buckets: f}
-		if _, _, err := r.ensureBucket(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "foo"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Bucket: true}}}); err == nil {
+		if _, _, err := r.ensureBucket(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "foo"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Bucket: true}}}, cell.Config{}, nil); err == nil {
 			t.Errorf("bucket %q was taken for app foo", name)
 		}
 	}
@@ -210,7 +270,7 @@ func TestBucketNameIsTheApps(t *testing.T) {
 func TestPersonalAppBucket(t *testing.T) {
 	mine := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "mine"}, Spec: cellv1.AppSpec{Owner: "alice", Needs: cellv1.Needs{Bucket: true}}}
 	r := &AppReconciler{Client: fake.NewClientBuilder().Build(), Buckets: store}
-	if _, wait, err := r.ensureBucket(context.Background(), mine); err != nil || strings.Contains(wait, "personal") {
+	if _, wait, err := r.ensureBucket(context.Background(), mine, cell.Config{Domain: "cell.test"}, nil); err != nil || strings.Contains(wait, "personal") {
 		t.Errorf("wait %q, err %v", wait, err)
 	}
 	// Its egress reaches the S3 port of the object storage, and only with
@@ -321,5 +381,26 @@ func TestPersonalRemovalDropsBucket(t *testing.T) {
 	}
 	if len(b.buckets) != 0 {
 		t.Errorf("left %v", b.buckets)
+	}
+}
+
+// A public bucket needs a bucket and an admin's approval (no personal
+// app), and s3 is the cell's subdomain.
+func TestPublicBucketRules(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		spec cellv1.AppSpec
+		want string
+	}{
+		{cellv1.AppSpec{Needs: cellv1.Needs{BucketPublic: true}, Access: cellv1.Access{Subdomain: "x1", Port: 80, Auth: cellv1.Auth{Mode: "none"}}}, "bucketPublic needs bucket"},
+		{cellv1.AppSpec{Owner: "ada", Needs: cellv1.Needs{Bucket: true, BucketPublic: true}, Access: cellv1.Access{Subdomain: "x2", Port: 80, Auth: cellv1.Auth{Mode: "proxy"}}}, "stays inside the cell"},
+		{cellv1.AppSpec{Access: cellv1.Access{Subdomain: "s3", Port: 80, Auth: cellv1.Auth{Mode: "none"}}}, "belong to the cell"},
+	} {
+		c.spec.Version = "1"
+		c.spec.Source = cellv1.Source{Image: &cellv1.ImageSource{Repository: "example/x"}}
+		err := k8s.Create(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "rules-" + c.spec.Access.Subdomain}, Spec: c.spec})
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.want, err)
+		}
 	}
 }

@@ -19,7 +19,7 @@ import (
 )
 
 // The few S3 calls the platform makes itself: emptying a bucket before it
-// is deleted. Requests are signed with AWS Signature Version 4.
+// is deleted, and its CORS rule. Requests are signed with AWS Signature Version 4.
 
 // emptyPage deletes up to 1000 objects of bucket and tells whether any
 // were left to delete.
@@ -93,6 +93,9 @@ func (c *Client) s3(ctx context.Context, method, bucket string, query url.Values
 	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("object storage: %s %s: %s: %s", method, bucket, resp.Status, bytes.TrimSpace(raw))
+	}
+	if out == nil {
+		return nil
 	}
 	return xml.Unmarshal(raw, out)
 }
