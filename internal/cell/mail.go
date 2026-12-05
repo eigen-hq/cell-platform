@@ -94,6 +94,39 @@ func MailClosed(sec *corev1.Secret, err error) (bool, error) {
 	return err != nil || len(names) > 0, err
 }
 
+// MailBackupStatus is the ConfigMap in SystemNamespace where the operator
+// keeps how the upload of the mail server's copies goes (E-276).
+const MailBackupStatus = "cell-mail-backup"
+
+// MailBackup is how the upload of the mail server's copies goes: when
+// the last one that worked started (At) and which copy it took, when the
+// last one started and ended, and its error.
+type MailBackup struct {
+	At, Tried, Done time.Time
+	Copy, Error     string
+}
+
+// ReadMailBackup reads MailBackupStatus's data; a missing or garbled
+// time reads as none.
+func ReadMailBackup(data map[string]string) MailBackup {
+	at := func(k string) time.Time {
+		t, _ := time.Parse(time.RFC3339, data[k])
+		return t
+	}
+	return MailBackup{At: at("at"), Tried: at("tried"), Done: at("done"), Copy: data["copy"], Error: data["error"]}
+}
+
+// Data is the MailBackup as MailBackupStatus's data.
+func (b MailBackup) Data() map[string]string {
+	out := map[string]string{"copy": b.Copy, "error": b.Error}
+	for k, t := range map[string]time.Time{"at": b.At, "tried": b.Tried, "done": b.Done} {
+		if !t.IsZero() {
+			out[k] = t.UTC().Format(time.RFC3339)
+		}
+	}
+	return out
+}
+
 // Mail is the SMTP server the cell sends through. TLS means implicit TLS
 // (usually port 465); otherwise the connection must offer STARTTLS.
 type Mail struct {

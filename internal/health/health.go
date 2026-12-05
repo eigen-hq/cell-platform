@@ -591,7 +591,41 @@ func checkBackups(ctx context.Context, rd client.Reader, now time.Time) []Result
 				Detail: "the restore test of backup " + a.Status.RestoreTest.Backup + " failed: " + a.Status.RestoreTest.Message})
 		}
 	}
-	return out
+	return append(out, checkMailBackup(ctx, rd, now)...)
+}
+
+// checkMailBackup warns when the mailboxes went into no backup for more
+// than a day (E-276): the upload failed or the server wrote no copy.
+func checkMailBackup(ctx context.Context, rd client.Reader, now time.Time) []Result {
+	var server appsv1.Deployment
+	var cm corev1.ConfigMap
+	err := rd.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.OwnMailApp}, &server)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err == nil {
+		err = rd.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MailBackupStatus}, &cm)
+	}
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return []Result{{ID: "backup/mail", Layer: Platform, Component: "mail", Severity: Warn, Detail: "reading the mail backup: " + err.Error()}}
+	}
+	st := cell.ReadMailBackup(cm.Data)
+	// Since the first upload, the upload that worked last.
+	since := st.At
+	if since.IsZero() {
+		since = cm.CreationTimestamp.Time
+	}
+	if now.Sub(since) < 26*time.Hour {
+		return nil
+	}
+	detail := "the mailboxes went into no backup since " + since.UTC().Format(time.RFC3339)
+	if st.Error != "" {
+		detail += ": " + st.Error
+	}
+	return []Result{{ID: "backup/mail", Layer: Platform, Component: "mail", Severity: Warn, Detail: detail, Notify: true}}
 }
 
 // Status is what the operator keeps of its last check.

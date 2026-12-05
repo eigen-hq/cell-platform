@@ -12,7 +12,10 @@ metadata:
   name: mail-config
   namespace: cell-system
 data:
-  config.json: '{"@type":"RocksDb","path":"/var/lib/stalwart/"}'
+  # The store sits in db/ of the volume: the server's nightly copy writes a
+  # checkpoint next to the store's directory, so its parent must be
+  # writable, and the copies go to backup/ beside it (E-276).
+  config.json: '{"@type":"RocksDb","path":"/var/lib/stalwart/db/"}'
 ---
 # Our build cannot open a store the official image made (E-208): a cell that
 # had one keeps it as mail-data, untouched, until an admin deletes it.
