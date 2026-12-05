@@ -493,9 +493,6 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if app.Spec.Needs.Cache != nil {
 		data["cache"] = map[string]any{"host": cacheName + "." + ns + ".svc.cluster.local", "port": fmt.Sprint(cachePort), "secretName": cacheName}
 	}
-	if err := r.publicBucketHost(ctx, &cfg); err != nil {
-		return false, "", err
-	}
 	if app.Spec.Needs.Bucket {
 		origins := []string{"https://" + host}
 		for _, h := range extra {
@@ -508,6 +505,10 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 			return false, "bucket: " + wait, err
 		}
 		data["bucket"] = bucket
+	}
+	// After the bucket: the route names it.
+	if err := r.publicBucketHost(ctx, &cfg); err != nil {
+		return false, "", err
 	}
 
 	if err := r.ensureLogin(ctx, app, cfg, host, data); err != nil {
