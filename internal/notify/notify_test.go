@@ -7,6 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/nicholas-fedor/shoutrrr"
+	"github.com/nicholas-fedor/shoutrrr/pkg/types"
 )
 
 // The webhook URLs services give become their service URLs (E-267).
@@ -32,6 +35,29 @@ func TestURL(t *testing.T) {
 	}
 	if s := Service("generic+https://x"); s != "generic" {
 		t.Error(s)
+	}
+}
+
+// shoutrrr takes the URLs real webhooks become, the port Teams' workflow
+// URLs name included.
+func TestURLsLocate(t *testing.T) {
+	for in, service := range map[string]string{
+		// Put together, so no scanner takes it for a real webhook.
+		"https://hooks.slack.com/services/" + "T00000000/B00000000/" + strings.Repeat("X", 24):                                                                                                                "slack",
+		"https://discord.com/api/webhooks/123456789012345678/abcDEF-ghi_jkl":                                                                                                                                  "discord",
+		"https://chat.googleapis.com/v1/spaces/AAAA/messages?key=k&token=t":                                                                                                                                   "googlechat",
+		"https://prod-00.westus.logic.azure.com:443/workflows/abc/triggers/manual/paths/invoke?api-version=2016-06-01&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=xyz":                                           "teams",
+		"https://default1234.56.environment.api.powerplatform.com:443/powerautomate/automations/direct/workflows/abc/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sv=1.0&sig=xyz": "teams",
+		"https://ntfy.sh/alerts":           "ntfy",
+		"https://hooks.example.com/in?k=v": "generic",
+	} {
+		u, err := URL(in)
+		if err == nil {
+			_, err = shoutrrr.CreateSenderWithOptions(types.SenderOptions{}, u)
+		}
+		if err != nil || Service(u) != service {
+			t.Errorf("%s: %s %v", in, Service(u), err)
+		}
 	}
 }
 
