@@ -304,8 +304,8 @@ func (s ChangeRequestSpec) AppliesItself() bool {
 
 // AppliesItselfOn is AppliesItself for a change of app (nil while it is not
 // installed). A copy is the agent's to try a change on (E-319): it holds no
-// one's work, reaches nothing outside its namespace and keeps no backups,
-// so its removal applies itself, and so does an update of the fields any
+// one's work, reaches no other app but through its sign-in (E-318) and
+// keeps no backups, so its removal applies itself, and so does an update of the fields any
 // update may patch on its own, with checks too. Its access and source stay
 // a person's to change: it holds its original's data. Making a copy waits
 // for a person.
