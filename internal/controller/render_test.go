@@ -490,4 +490,11 @@ func TestCopyResources(t *testing.T) {
 	if len(egress.Spec.Egress) != 1 || len(egress.Spec.Egress[0].To) != 2 || egress.Spec.Egress[0].Ports != nil {
 		t.Errorf("copy reaches more than its namespace and DNS: %+v", egress.Spec.Egress)
 	}
+	// One that signs in by OIDC reaches the identity through the ingress.
+	app.Spec.Access.Auth.Mode = "oidc"
+	egress = network(app)[2].(*networkingv1.NetworkPolicy)
+	if len(egress.Spec.Egress) != 2 || egress.Spec.Egress[1].To[0].PodSelector.MatchLabels["app.kubernetes.io/name"] != "traefik" ||
+		egress.Spec.Egress[1].Ports[0].Port.IntVal != traefikHTTPS {
+		t.Errorf("an OIDC copy's way to the identity: %+v", egress.Spec.Egress)
+	}
 }

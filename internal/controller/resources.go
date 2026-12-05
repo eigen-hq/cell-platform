@@ -56,6 +56,9 @@ const (
 	cacheName      = "cell-cache"
 	hostRoutes     = "cell-hosts"
 	cachePort      = 6379
+	// traefikHTTPS is the ingress pods' HTTPS port (k3s's Traefik,
+	// websecure) behind the Service's 443.
+	traefikHTTPS = 8443
 )
 
 // Namespace of an app.
@@ -110,7 +113,9 @@ func namespaceObj(app *cellv1.App, retained bool) *corev1.Namespace {
 // DNS, the ingress (the cell's hosts resolve to it), public addresses on
 // 80 and 443 and, with a bucket, the object storage's S3 port: nothing
 // else of the cell (E-191, A-24, E-303). A copy's pods reach less (E-318):
-// only its namespace, DNS and its bucket; its backup jobs the gateway.
+// only its namespace, DNS and its bucket, and if it signs in by OIDC the
+// ingress's HTTPS port, the way to the identity; its backup jobs the
+// gateway.
 func network(app *cellv1.App) []client.Object {
 	objs := []client.Object{ingressPolicy(app)}
 	copied := app.Spec.CopyOf != nil
@@ -148,6 +153,18 @@ func network(app *cellv1.App) []client.Object {
 	}
 	if copied {
 		egress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}, kube("k8s-app", "kube-dns")}}}
+		// The identity's address is the ingress's, so the copy reaches every
+		// app's address with it, behind its sign-in as from outside: an app
+		// that cannot reach the identity may not even start (Forgejo checks
+		// its sign-in source at start).
+		// ponytail: the whole ingress; a route of the identity's own if a
+		// copy calling other apps turns up.
+		if app.Spec.Access.Auth.Mode == "oidc" {
+			egress = append(egress, networkingv1.NetworkPolicyEgressRule{
+				To:    []networkingv1.NetworkPolicyPeer{kube("app.kubernetes.io/name", "traefik")},
+				Ports: []networkingv1.NetworkPolicyPort{{Port: ptr(intstr.FromInt32(traefikHTTPS))}},
+			})
+		}
 		objs = append(objs, &networkingv1.NetworkPolicy{
 			ObjectMeta: meta(app, backupClient),
 			Spec: networkingv1.NetworkPolicySpec{
