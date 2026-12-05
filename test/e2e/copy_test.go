@@ -57,7 +57,8 @@ func TestRestoreAsCopy(t *testing.T) {
 		}
 		return fmt.Errorf("no restore of the copy yet")
 	})
-	admin.installed(t, "forgejo-copy", 15*time.Minute)
+	// A copy has no reference manifest: it is there, so nothing installs it.
+	admin.installedAs(t, "forgejo-copy", nil, 15*time.Minute)
 
 	marker{t: t, app: "forgejo-copy", database: "forgejo"}.expect("in-the-copy")
 	m.expect("after-the-copy")
