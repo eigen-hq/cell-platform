@@ -139,7 +139,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Sign-in to a copy of an app that signs in by OIDC: its server reaches the identity only through the ingress, which a copy may not reach (it would reach every app, E-318) | open | |
 | Set and change the backup target (console, API) | running | |
 | Keep a single backup beyond retention (Cloudron). To solve first: a keep confirmed on the old target after a target switch (E-60), and keeps a replacement cell inherits from the bucket but cannot list or release | open | |
-| Retention for database archives a restore retired: barman prunes only the archive the database writes to now, so base backups and WAL of earlier archives stay in the bucket (E-174) | open | |
 | Backup of the whole cell or selected apps at once | open | |
 | Include app-own backups (hooks in the manifest: app export, maintenance mode): before and after, fail or continue on error, a timeout, the result kept on the backup. Learned from: Velero (backup hooks) | open | E-52 |
 | Restore test: the latest backup restored on a schedule as a copy, checked and removed again. Learned from: Cloudron | open | |

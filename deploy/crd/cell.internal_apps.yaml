@@ -1210,6 +1210,25 @@ spec:
                 && self.needs.context && self.access.auth.mode != ''none'')'
           status:
             properties:
+              archives:
+                description: |-
+                  Archives are the WAL archives the app's database wrote to, oldest
+                  first, each with when it became the one written to; the last is in
+                  use. An earlier one goes once no backup needs it (E-269).
+                items:
+                  description: Archive is a WAL archive of an app's database in the
+                    backup target.
+                  properties:
+                    name:
+                      type: string
+                    since:
+                      format: date-time
+                      type: string
+                  required:
+                  - name
+                  - since
+                  type: object
+                type: array
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
