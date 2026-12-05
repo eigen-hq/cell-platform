@@ -239,6 +239,7 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 		platform.Registry = &oci.Registry{Password: pw}
 	}
 	go platform.RecordRuns(ctx, 30*time.Second)
+	go platform.WarnSecurity(ctx, 30*time.Second)
 	go platform.MeterKeys(ctx, time.Minute)
 	go platform.WatchCommits(ctx, 5*time.Minute)
 	go platform.WatchPush(ctx)

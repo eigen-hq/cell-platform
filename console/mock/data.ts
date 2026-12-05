@@ -770,6 +770,9 @@ export function cell(now: number, domain: string): Cell {
     security: { dormantAfterDays: 30, admins: ["anna", "jonas"], noSecondFactor: ["lea", "paul"], dormant: ["tom"] },
     loginPolicy: { secondFactorRequired: true, passwordMinLength: 12 },
     actions: [
+      // A security event and the mail that told the admins (E-261).
+      { id: "9", actorKind: "operator", actor: "cell-operator", action: "warnAdmins", targets: ["user/jonas", "group/cell-admins"], detail: "mailed 2 admins: Admin role changed by an agent (added jonas)", outcome: "succeeded", startedAt: at(40 * MIN), endedAt: at(40 * MIN) },
+      { id: "8", actorKind: "agent", actor: "ops", action: "changeGroupMembers", targets: ["group/cell-admins", "user/jonas"], task: "people-onboard-r2k8", detail: "added jonas", outcome: "succeeded", startedAt: at(41 * MIN), endedAt: at(41 * MIN), security: "Admin role changed by an agent (added jonas)" },
       { id: "6", actorKind: "agent", actor: "ops", action: "restartApp", targets: ["app/nextcloud"], task: "diagnose-nextcloud-x4mq", outcome: "succeeded", startedAt: at(40 * MIN), endedAt: at(39 * MIN) },
       { id: "5", actorKind: "operator", actor: "cell-operator", action: "update", targets: ["app/nextcloud", "change/nextcloud-update-3f8a"], outcome: "succeeded", startedAt: at(3 * HOUR - 2 * MIN), endedAt: at(3 * HOUR - 6 * MIN) },
       { id: "7", actorKind: "machine", actor: "m3", action: "join", targets: ["node/m3"], outcome: "succeeded", startedAt: at(5 * HOUR), endedAt: at(5 * HOUR) },

@@ -6,10 +6,16 @@ import { csv } from "./csv.ts";
 
 type Action = components["schemas"]["Action"];
 type Page = components["schemas"]["ActionPage"];
-export type Filter = "all" | "person" | "agent" | "operator" | "machine" | "failed";
+export type Filter = "all" | "person" | "agent" | "operator" | "machine" | "failed" | "security";
 
 export const fits = (a: Action, f: Filter) =>
-  f === "all" ? true : f === "failed" ? a.outcome === "failed" || a.outcome === "rolledBack" : a.actorKind === f;
+  f === "all"
+    ? true
+    : f === "failed"
+      ? a.outcome === "failed" || a.outcome === "rolledBack"
+      : f === "security"
+        ? !!a.security || a.action === "warnAdmins"
+        : a.actorKind === f;
 
 /** The CSV of every action since a time that fits the filter, and its file name. */
 export async function auditCsv(read: (since: string, before?: string) => Promise<Page>, since: string, filter: Filter, now = new Date()) {

@@ -312,6 +312,9 @@ func (s *Server) listActions(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	if err != nil {
 		return errorf(http.StatusServiceUnavailable, "action record: %v", err)
 	}
+	for i := range list {
+		list[i].Security = securityEvent(list[i])
+	}
 	page := actionPage{Actions: list}
 	if len(list) == f.Limit {
 		page.Actions = list[:len(list)-1]

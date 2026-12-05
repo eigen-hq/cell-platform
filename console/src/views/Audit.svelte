@@ -37,6 +37,7 @@
     ["operator", "Operator"],
     ["machine", "Machines"],
     ["failed", "Not done"],
+    ["security", "Security"],
   ] as const;
 
   const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -142,7 +143,8 @@
         <li>
           <time class="mono" datetime={a.startedAt} title={full(a.startedAt)}>{clock(a.startedAt)}</time>
           <span class="by {a.actorKind}" title={a.actor}><span aria-hidden="true"></span>{who(a)}</span>
-          <span class="what" title={a.detail}><strong>{said(a.action)}</strong>{#if a.detail}<span>{a.detail}</span>{/if}</span>
+          <span class="what" title={a.security ?? a.detail}><strong>{said(a.action)}</strong>{#if a.detail}<span>{a.detail}</span>{/if}</span>
+          {#if a.security}<Tag tone="warn">Security</Tag>{/if}
           <span class="on mono" title={a.targets.join(", ")}>{a.targets.join(", ")}</span>
           <Tag {tone}>{end}</Tag>
           {#if a.task}
