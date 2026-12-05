@@ -32,7 +32,7 @@ func identityError(err error) error {
 	if errors.Is(err, keycloak.ErrInvalidName) || errors.Is(err, keycloak.ErrNotPerson) || errors.Is(err, keycloak.ErrPerson) || errors.Is(err, keycloak.ErrWeakPassword) {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
-	if errors.Is(err, keycloak.ErrReserved) || errors.Is(err, keycloak.ErrLocked) || errors.Is(err, keycloak.ErrStructure) {
+	if errors.Is(err, keycloak.ErrReserved) || errors.Is(err, keycloak.ErrExists) || errors.Is(err, keycloak.ErrLocked) || errors.Is(err, keycloak.ErrStructure) {
 		return errorf(http.StatusConflict, "%v", err)
 	}
 	return err

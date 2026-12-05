@@ -277,6 +277,12 @@ func (c *Client) SetGroupStructure(ctx context.Context, name, kind, parent strin
 		if err := c.do(ctx, http.MethodPost, to, map[string]any{"id": g.ID, "name": g.Name}, nil); err != nil {
 			return Group{}, err
 		}
+		// Its members may have lost a service of the department they left (E-270).
+		if g.ParentID != "" {
+			if err := c.endSSOTokens(ctx); err != nil {
+				return Group{}, err
+			}
+		}
 	}
 	if err := c.do(ctx, http.MethodPut, "groups/"+g.ID, map[string]any{"name": g.Name, "attributes": attrs}, nil); err != nil {
 		return Group{}, err
@@ -298,7 +304,7 @@ func (c *Client) setMember(ctx context.Context, g kgroup, username string, in bo
 }
 
 // ChangeGroupMembers adds and removes single users and returns the group as
-// it is afterwards.
+// it is afterwards. A removal ends the tokens outside services hold.
 func (c *Client) ChangeGroupMembers(ctx context.Context, group string, add, remove []string) (Group, error) {
 	g, err := c.memberGroup(ctx, group)
 	if err != nil {
@@ -309,8 +315,19 @@ func (c *Client) ChangeGroupMembers(ctx context.Context, group string, add, remo
 			return Group{}, err
 		}
 	}
-	for _, u := range remove {
+	// Someone who left a group may have left an outside service's groups
+	// with it: its tokens from before stop refreshing (E-270), also when a
+	// later removal fails.
+	for i, u := range remove {
 		if err := c.setMember(ctx, g, u, false); err != nil {
+			if i > 0 {
+				err = errors.Join(err, c.endSSOTokens(ctx))
+			}
+			return Group{}, err
+		}
+	}
+	if len(remove) > 0 {
+		if err := c.endSSOTokens(ctx); err != nil {
 			return Group{}, err
 		}
 	}

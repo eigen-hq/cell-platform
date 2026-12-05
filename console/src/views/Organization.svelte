@@ -263,6 +263,7 @@
 
   $effect(() => {
     load();
+    loadSSO();
     if (admin) {
       loadMail();
       loadWaiting();
@@ -807,9 +808,11 @@
   );
   // The credential on screen, copied on request.
   let copied = $state("");
+  let copiedValue = $state("");
   async function copy(value: string) {
     try {
       await navigator.clipboard.writeText(value);
+      copiedValue = value;
       copied = "Copied";
     } catch {
       copied = "Copy failed";
@@ -832,6 +835,71 @@
         ]
       : [],
   );
+
+  // Single sign-on for outside services (E-270), read by admins and
+  // auditors: who may sign in where. A new service's secret shows once;
+  // an edit keeps it.
+  type SSOClient = components["schemas"]["SSOClient"];
+  let sso = $state<SSOClient[] | null>(null);
+  let ssoFailed = $state("");
+  let ssoNote = $state<{ text: string; bad?: boolean } | null>(null);
+  let ssoMade = $state<SSOClient | null>(null);
+  // The drawer's form; editing names the service it changes, "" a new one.
+  let ssoForm = $state<{ editing: string; name: string; title: string; uris: string; groups: string[]; everyone: boolean } | null>(null);
+  let ssoBusy = $state(false);
+  let confirmSSO = $state("");
+  async function loadSSO() {
+    try {
+      sso = must(await api.GET("/v0/sso-clients"));
+      ssoFailed = "";
+    } catch (e) {
+      ssoFailed = msg(e);
+    }
+  }
+  function editSSO(c?: SSOClient) {
+    ssoNote = null;
+    ssoForm = c
+      ? { editing: c.name, name: c.name, title: c.title, uris: c.redirectUris.join("\n"), groups: [...c.groups], everyone: c.everyone }
+      : { editing: "", name: "", title: "", uris: "", groups: [], everyone: false };
+  }
+  async function saveSSO(e: SubmitEvent) {
+    e.preventDefault();
+    if (!ssoForm || ssoBusy) return;
+    const f = ssoForm;
+    ssoBusy = true;
+    ssoNote = null;
+    const body = { title: f.title.trim() || undefined, redirectUris: f.uris.split(/\s+/).filter(Boolean), groups: f.everyone ? [] : f.groups, everyone: f.everyone };
+    try {
+      if (f.editing) {
+        const c = must(await api.PUT("/v0/sso-clients/{name}", { params: { path: { name: f.editing } }, body }));
+        ssoNote = { text: `${c.title} is saved; its client ID and secret stay.` };
+      } else {
+        ssoMade = must(await api.POST("/v0/sso-clients", { body: { ...body, name: f.name.trim() } }));
+      }
+      ssoForm = null;
+      await loadSSO();
+    } catch (err) {
+      ssoNote = { text: msg(err), bad: true };
+    } finally {
+      ssoBusy = false;
+    }
+  }
+  async function removeSSO(c: SSOClient) {
+    if (ssoBusy) return;
+    ssoBusy = true;
+    ssoNote = null;
+    try {
+      must(await api.DELETE("/v0/sso-clients/{name}", { params: { path: { name: c.name } } }));
+      ssoNote = { text: `${c.title} is removed: nobody signs in there with the cell any more.` };
+      if (ssoMade?.name === c.name) ssoMade = null;
+      await loadSSO();
+    } catch (err) {
+      ssoNote = { text: msg(err), bad: true };
+    } finally {
+      ssoBusy = false;
+      confirmSSO = "";
+    }
+  }
 
   // People's mailboxes on the cell's own mail server (E-120), for admins.
   // One opens in a drawer: its mail passwords, a new one shown only once,
@@ -1074,6 +1142,57 @@
         </li>
       {/each}
     </ul>
+  </section>
+
+  <section class="sec" aria-labelledby="h-sso">
+    <div class="sec-head">
+      <h2 id="h-sso">Single sign-on</h2>
+      <span>outside services people sign in to with their cell account</span>
+      {#if admin}<span class="end"><Button kind="outline" size="sm" onclick={() => editSSO()}>Add a service</Button></span>{/if}
+    </div>
+    {#if ssoNote && !ssoForm}<p class="note" class:fail={ssoNote.bad} role="status">{ssoNote.text}</p>{/if}
+    {#if ssoMade}
+      {@const m = ssoMade}
+      <div class="token" role="status">
+        <p><strong>{m.title} can sign people in with the cell.</strong> Enter these in its single sign-on settings (OIDC). The secret is shown only now; to get a new one, remove the service and add it again.</p>
+        {#each [{ label: "Issuer", value: m.issuer ?? "" }, { label: "Client ID", value: m.clientId }, { label: "Client secret", value: m.secret ?? "" }] as cr (cr.label)}
+          <div class="copy">
+            <span class="cred">{cr.label}</span>
+            <code class="mono">{cr.value}</code>
+            <Button kind="outline" size="sm" onclick={() => copy(cr.value)}>{copied && copiedValue === cr.value ? copied : "Copy"}</Button>
+          </div>
+        {/each}
+        <div class="copy"><Button kind="plain" size="sm" onclick={() => (ssoMade = null)}>Done</Button></div>
+      </div>
+    {/if}
+    {#if ssoFailed}<p class="fail" role="alert">{ssoFailed}</p>{/if}
+    {#if sso}
+      <ul class="list">
+        {#each sso as c (c.name)}
+          <li>
+            <div class="person row">
+              <Tile icon="external" size={30} />
+              <span class="who"><strong>{c.title}</strong><small class="mono">{c.clientId}</small></span>
+              <span class="in">
+                {#if c.everyone}<Tag>Everyone</Tag>{:else}{#each c.groups as g (g)}<Tag>{g}</Tag>{:else}<Tag tone="warn">Nobody: its groups are gone</Tag>{/each}{/if}
+              </span>
+              <span class="acts">
+                {#if admin && confirmSSO === c.name}
+                  <small>Remove {c.title}? Nobody signs in there with the cell after.</small>
+                  <Button kind="warn" size="sm" disabled={ssoBusy} onclick={() => removeSSO(c)}>Remove</Button>
+                  <Button kind="plain" size="sm" disabled={ssoBusy} onclick={() => (confirmSSO = "")}>Keep</Button>
+                {:else if admin}
+                  <Button kind="plain" size="sm" onclick={() => editSSO(c)}>Edit</Button>
+                  <Button kind="plain" size="sm" onclick={() => (confirmSSO = c.name)}>Remove</Button>
+                {/if}
+              </span>
+            </div>
+          </li>
+        {:else}
+          <li class="empty">No outside service yet. Add one, such as a CRM or a chat, so people sign in there with their cell account and lose access when they are locked or removed.</li>
+        {/each}
+      </ul>
+    {/if}
   </section>
 
   {#if agentAccounts.length}
@@ -1411,6 +1530,28 @@
     </Drawer>
   {/if}
 
+  {#if ssoForm}
+    {@const editing = ssoForm.editing}
+    <Drawer title={editing ? `Edit ${ssoForm.title || editing}` : "Add a service"} subtitle={editing ? "Its client ID and secret stay." : "People sign in there with their cell account; the secret shows once, after you add it."} onclose={() => (ssoForm = null)}>
+      <form class="form" onsubmit={saveSSO}>
+        {#if ssoNote?.bad}<p class="fail" role="alert">{ssoNote.text}</p>{/if}
+        {#if !editing}
+          <label class="field">Name<input bind:value={ssoForm.name} placeholder="e.g. crm" pattern="[a-z]([a-z0-9\-]{'{0,38}'}[a-z0-9])?" required autocomplete="off" /><small>lowercase, digits, -; the client ID becomes cell-sso-{ssoForm.name || "name"}</small></label>
+        {/if}
+        <label class="field">Title<input bind:value={ssoForm.title} placeholder="e.g. CRM" autocomplete="off" /></label>
+        <label class="field">Redirect addresses<textarea bind:value={ssoForm.uris} rows="3" required placeholder="https://crm.example.com/oidc/callback"></textarea><small>the callback the service names in its single sign-on settings, https, one per line</small></label>
+        <fieldset>
+          <legend>Who may sign in</legend>
+          <label class="pick"><input type="checkbox" bind:checked={ssoForm.everyone} />Everyone with a cell account</label>
+          {#if !ssoForm.everyone}
+            {#each teams as g (g.name)}<label class="pick"><input type="checkbox" bind:group={ssoForm.groups} value={g.name} />{g.name}</label>{/each}
+          {/if}
+        </fieldset>
+        <div class="buttons"><Button type="submit" disabled={ssoBusy || (!ssoForm.everyone && !ssoForm.groups.length)}>{editing ? "Save" : "Add"}</Button><Button kind="plain" onclick={() => (ssoForm = null)}>Cancel</Button></div>
+      </form>
+    </Drawer>
+  {/if}
+
   {#if editingPolicy}
     <Drawer title="Sign-in rules" subtitle="For people. Agents and apps sign in with tokens of their own." onclose={() => { editingPolicy = false; policyNote = null; }}>
       <form class="form" onsubmit={savePolicy}>
@@ -1716,6 +1857,11 @@
     align-items: center;
     gap: 8px;
     margin-top: 10px;
+  }
+  .copy .cred {
+    flex: 0 0 96px;
+    font-size: 12.5px;
+    color: var(--color-muted);
   }
   .copy code {
     flex: 1 1 260px;

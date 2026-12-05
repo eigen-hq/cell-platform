@@ -370,6 +370,27 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       c.cellModels = c.cellModels.filter((m) => m.name !== d);
       return undefined;
     }
+    case "GET sso-clients":
+      return c.ssoClients;
+    case "POST sso-clients":
+    case "PUT sso-clients/:name": {
+      const r = body as S["SSOClientRequest"];
+      const name = b ?? r.name ?? "";
+      if (!/^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/.test(name)) throw new Refused(400, `name "${name}": lowercase letters, digits and dashes, starting with a letter, at most 40`);
+      if (!r.everyone === !(r.groups ?? []).length) throw new Refused(400, "name the groups who may sign in, or everyone");
+      if (r.redirectUris.some((u) => !u.startsWith("https://") || u.includes("*"))) throw new Refused(400, "redirect addresses: https without wildcards");
+      const was = c.ssoClients.find((x) => x.name === name);
+      if (!b && was) throw new Refused(409, `single sign-on "${name}": the name is taken`);
+      if (b && !was) throw new Refused(404, `single sign-on "${name}": not found`);
+      const v: S["SSOClient"] = { name, title: r.title || name, clientId: `cell-sso-${name}`, issuer: `https://auth.${c.mailboxes.domain}/realms/cell`, redirectUris: r.redirectUris, groups: r.everyone ? [] : (r.groups ?? []), everyone: !!r.everyone };
+      c.ssoClients = [...c.ssoClients.filter((x) => x.name !== name), v].sort((x, y) => x.name.localeCompare(y.name));
+      return b ? v : { ...v, secret: crypto.randomUUID().replaceAll("-", "") };
+    }
+    case "DELETE sso-clients/:name": {
+      if (!c.ssoClients.some((x) => x.name === b)) throw new Refused(404, `single sign-on "${b}": not found`);
+      c.ssoClients = c.ssoClients.filter((x) => x.name !== b);
+      return undefined;
+    }
     case "GET models/keys":
       return c.modelKeys;
     case "POST models/keys": {

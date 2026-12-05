@@ -56,6 +56,8 @@ type fakeIdentity struct {
 	access map[[2]string]bool
 	// made counts the accounts made, for their fixed ids.
 	made int
+	// ssoClients are the outside services that sign in with the cell.
+	ssoClients map[string]keycloak.SSOClient
 	// inviting and release, if set, hold InviteUser before it reads the
 	// person.
 	inviting, release chan struct{}
