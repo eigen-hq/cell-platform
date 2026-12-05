@@ -293,8 +293,8 @@ export function cell(now: number, domain: string): Cell {
     ...more,
   });
   const nodes = [
-    node("m1", { role: "server", system: true, address: "10.0.0.11", apps: ["forgejo", "memos"], cpuUsed: 2.1, memoryUsed: 17 * GB, diskUsed: 202 * GB }),
-    node("m2", { address: "10.0.0.12", apps: ["nextcloud", "outline"], cpuUsed: 3.3, memoryUsed: 23 * GB, diskUsed: 317 * GB }),
+    node("m1", { role: "server", system: true, address: "10.0.0.11", apps: ["forgejo", "memos"], cpuUsed: 2.1, memoryUsed: 17 * GB, diskUsed: 202 * GB, diskGrowth: 180 * 1024 ** 2 }),
+    node("m2", { address: "10.0.0.12", apps: ["nextcloud", "outline"], cpuUsed: 3.3, memoryUsed: 23 * GB, diskUsed: 317 * GB, diskGrowth: 1.4 * GB }),
     node("m3", { address: "10.0.0.13", apps: ["paperless", "vaultwarden"], cpu: 4, memory: 16 * GB, disk: 240 * GB, cpuUsed: 0.6, memoryUsed: 6 * GB, diskUsed: 209 * GB, joined: at(12 * DAY), since: at(12 * DAY) }),
     // Away for two hours: an admin may declare it gone (E-229).
     node("m4", { address: "10.0.0.14", ready: false, apps: [], cpuUsed: undefined, memoryUsed: undefined, diskUsed: undefined, cpu: 4, memory: 16 * GB, disk: 240 * GB, joined: at(20 * DAY), since: at(2 * 3600_000) }),
@@ -983,6 +983,13 @@ export function usage(now: number, range: string, cores: number, bytes: number):
     return { at: new Date(t).toISOString(), cpu: +(cores * wave).toFixed(3), memory: Math.round(bytes * (0.8 + 0.15 * wave)) };
   });
   return { step, points };
+}
+
+/** A machine's disk over the span (E-266): it grows by growth a day, a
+ * little more by day, and ends at used. */
+export function disk(u: S["Usage"], used: number, size: number, growth: number): S["Usage"] {
+  const last = Date.parse(u.points[u.points.length - 1]!.at);
+  return { ...u, points: u.points.map((p) => ({ ...p, disk: Math.round(used - (growth * (last - Date.parse(p.at))) / DAY), diskSize: size })) };
 }
 
 /** What the probes and the ingress saw of an app (E-310): reached all the

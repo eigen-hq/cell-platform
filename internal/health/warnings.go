@@ -58,6 +58,9 @@ const (
 	// diskGrace: an image pull overshoots the cleanup line for a few
 	// minutes, the cleanup runs every 5.
 	diskGrace = 15 * time.Minute
+	// diskSoon: a disk that reaches Longhorn's line within this at the
+	// rate it grows warns now, whatever it holds (E-266).
+	diskSoon = 48 * time.Hour
 )
 
 // layerOf is the layer of what runs in namespace ns, and its component:
@@ -270,7 +273,7 @@ func days(d time.Duration) string {
 // Longhorn stops placing volumes (E-260), from Longhorn's own view of its
 // disks, and says what takes the space. Images are the kubelet's packed
 // sizes, so the rest holds their unpacked layers too.
-func checkDisks(ctx context.Context, rd client.Reader, nodes []corev1.Node) []Result {
+func checkDisks(ctx context.Context, rd client.Reader, nodes []corev1.Node, growth map[string]float64) []Result {
 	list := &unstructured.UnstructuredList{}
 	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "longhorn.io", Version: "v1beta2", Kind: "NodeList"})
 	if err := rd.List(ctx, list, client.InNamespace("longhorn-system")); err != nil {
@@ -290,7 +293,18 @@ func checkDisks(ctx context.Context, rd client.Reader, nodes []corev1.Node) []Re
 			continue
 		}
 		detail := fmt.Sprintf("%d%% of %s used, Longhorn places no volume past 75%%", used*100/size, Bytes(size))
-		if float64(used) < diskHold*float64(size) {
+		soon := false
+		if g := growth[n.GetName()]; g > 0 {
+			detail += "; grows " + Bytes(int64(g)) + " a day"
+			if left := 0.75*float64(size) - float64(used); left > 0 {
+				in := time.Duration(left / g * float64(24*time.Hour))
+				soon = in < diskSoon
+				if in < 30*24*time.Hour {
+					detail += ", past 75% in about " + span(in)
+				}
+			}
+		}
+		if float64(used) < diskHold*float64(size) && !soon {
 			// It replaces the kubelet's report of the disk too.
 			out = append(out, Result{ID: "disk/" + n.GetName(), Layer: Machine, Component: n.GetName(), Severity: OK, Detail: detail})
 			continue
@@ -299,9 +313,31 @@ func checkDisks(ctx context.Context, rd client.Reader, nodes []corev1.Node) []Re
 			detail += "; " + parts
 		}
 		out = append(out, Result{ID: "disk/" + n.GetName(), Layer: Machine, Component: n.GetName(), Severity: Warn,
-			Detail: detail, Hold: float64(used) < diskRaise*float64(size), Notify: true, Grace: diskGrace})
+			Detail: detail, Hold: float64(used) < diskRaise*float64(size) && !soon, Notify: true, Grace: diskGrace})
 	}
 	return out
+}
+
+// diskGrowth is how many bytes a day each machine's disk grows. Without
+// the metrics store there is none: the metrics warning tells of a store
+// that does not answer.
+func diskGrowth(ctx context.Context, metrics Query) map[string]float64 {
+	if metrics == nil {
+		return nil
+	}
+	g, err := cell.DiskGrowth(ctx, metrics)
+	if err != nil {
+		return nil
+	}
+	return g
+}
+
+// span says a duration in hours or days.
+func span(d time.Duration) string {
+	if d < 48*time.Hour {
+		return fmt.Sprintf("%d hours", max(1, int(d.Hours())))
+	}
+	return fmt.Sprintf("%d days", int(d.Hours()/24))
 }
 
 // diskParts says what takes a machine's space: the volumes' replicas on

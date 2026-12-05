@@ -59,6 +59,26 @@ data:
             source_labels: [__name__]
             # container_start_time_seconds changes with every restart: noRestarts.
             regex: (node|container)_(cpu_usage_seconds_total|memory_working_set_bytes)|container_start_time_seconds
+      # Each machine's filesystems, as the kubelet's cAdvisor sees them from
+      # its root container (E-266): the disk's history and how fast it fills.
+      - job_name: kubelet-disk
+        scrape_interval: 60s
+        scheme: https
+        metrics_path: /metrics/cadvisor
+        honor_timestamps: true
+        bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+        tls_config:
+          ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+        static_configs:
+          - targets: ["%{NODE_IP}:10250"]
+            labels:
+              node: "%{NODE_NAME}"
+        metric_relabel_configs:
+          - action: keep
+            source_labels: [__name__, id, device]
+            regex: container_fs_(usage|limit)_bytes;/;/dev/.+
+          - action: labeldrop
+            regex: container|image|name|namespace|pod
       # The probes of every app and the ingress (E-310). The operator keeps
       # the targets in step with the apps and names the machine each runs
       # on, so only that machine's collector reads it: a probe is asked

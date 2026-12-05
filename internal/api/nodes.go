@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"math/big"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
@@ -53,6 +55,8 @@ type nodeView struct {
 	CPUUsed    *float64 `json:"cpuUsed,omitempty"`    // cores
 	MemoryUsed *int64   `json:"memoryUsed,omitempty"` // bytes
 	DiskUsed   *int64   `json:"diskUsed,omitempty"`   // bytes, of Disk
+	// DiskGrowth is how many bytes a day the disk grows (E-266).
+	DiskGrowth *int64 `json:"diskGrowth,omitempty"`
 	// Unmeasured: ready for a while, yet without the usage the other
 	// machines report: the machine's collector sends nothing (E-87).
 	Unmeasured bool `json:"unmeasured,omitempty"`
@@ -170,12 +174,22 @@ func (s *Server) nodeUsage(r *http.Request, nodes map[string]*nodeView) {
 	if err != nil {
 		s.log().Warn("no machine usage from the metrics store", "error", err)
 	}
+	growth, err := cell.DiskGrowth(ctx, func(ctx context.Context, q string) ([]cell.Series, error) {
+		return s.query(ctx, "/api/v1/query", url.Values{"query": {q}})
+	})
+	if err != nil {
+		s.log().Warn("no disk growth from the metrics store", "error", err)
+	}
 	for name, v := range nodes {
 		c, okC := cpu[name]
 		m, okM := mem[name]
 		if okC && okM {
 			b := int64(m)
 			v.CPUUsed, v.MemoryUsed = &c, &b
+		}
+		if g, ok := growth[name]; ok {
+			day := int64(g)
+			v.DiskGrowth = &day
 		}
 	}
 	disks := &unstructured.UnstructuredList{}

@@ -66,6 +66,8 @@ func TestUsageHistory(t *testing.T) {
 		want := []string{
 			`avg_over_time(max(rate(node_cpu_usage_seconds_total{node="z-server"}[1m]))[60s:30s])`,
 			`avg_over_time(max(node_memory_working_set_bytes{node="z-server"})[60s:30s])`,
+			`max(last_over_time(container_fs_usage_bytes{id="/",device=~"/dev/.+",node="z-server"}[120s]))`,
+			`max(last_over_time(container_fs_limit_bytes{id="/",device=~"/dev/.+",node="z-server"}[120s]))`,
 		}
 		if !slices.Contains(want, q.Get("query")) || q.Get("step") != "30" {
 			t.Errorf("node query %d: %v", i, q)
@@ -110,7 +112,7 @@ func TestUsageHistory(t *testing.T) {
 	// agent saw it (E-126).
 	store.asks = nil
 	h.server.Now = func() time.Time { return time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC) }
-	if code, body := h.do("GET", "/v0/nodes/z-server/usage?range=1h&end=2026-11-30T10:00:00Z", "viewer", nil); code != 200 || len(store.asks) != 2 {
+	if code, body := h.do("GET", "/v0/nodes/z-server/usage?range=1h&end=2026-11-30T10:00:00Z", "viewer", nil); code != 200 || len(store.asks) != 4 {
 		t.Fatalf("pinned history: %d %v", code, body)
 	}
 	if q := store.asks[0]; q.Get("end") != "1796032800" || q.Get("start") != "1796029200" {

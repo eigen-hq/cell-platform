@@ -126,7 +126,7 @@ func Run(ctx context.Context, rd client.Reader, cfg cell.Config, now time.Time, 
 		// Longhorn's view of a disk replaces the kubelet's report of it.
 		var nodes corev1.NodeList
 		if err := rd.List(ctx, &nodes); err == nil {
-			for _, d := range checkDisks(ctx, rd, nodes.Items) {
+			for _, d := range checkDisks(ctx, rd, nodes.Items, diskGrowth(ctx, metrics)) {
 				out = slices.DeleteFunc(out, func(r Result) bool { return r.ID == d.ID })
 				out = append(out, d)
 			}

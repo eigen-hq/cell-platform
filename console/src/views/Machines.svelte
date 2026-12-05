@@ -159,6 +159,17 @@
   // The same rule as the overview: not ready, or a disk at 85% or more.
   const look = (m: Node) => !m.ready || (pct(m.diskUsed, m.disk) ?? 0) >= 85 || onMachine(health, m.name).some((f) => f.confirmed);
 
+  // How fast the disk fills, and when it passes Longhorn's line at 75% (E-266).
+  function filling(m: Node): string {
+    const g = m.diskGrowth;
+    if (g === undefined || Math.abs(g) < 1024 ** 2) return g === undefined ? "" : "Disk use steady over the last day.";
+    if (g < 0) return `Disk use shrinks by ${gb(-g)} a day.`;
+    const left = m.diskUsed === undefined ? undefined : 0.75 * m.disk - m.diskUsed;
+    const days = left === undefined || left <= 0 ? undefined : left / g;
+    return `Disk grows ${gb(g)} a day` + (days === undefined ? "." : days < 2 ? `, past 75% in about ${Math.max(1, Math.round(days * 24))} hours.` : days < 60 ? `, past 75% in about ${Math.round(days)} days.` : ".");
+  }
+  const soon = (m: Node) => m.diskGrowth !== undefined && m.diskUsed !== undefined && m.diskGrowth > 0 && (0.75 * m.disk - m.diskUsed) / m.diskGrowth < 7;
+
   type Meter = { label: string; icon: IconName; p?: number; used: string; all: string };
   const meters = (m: Node): Meter[] => [
     { label: "Processor", icon: "cpu", p: pct(m.cpuUsed, m.cpu), used: m.cpuUsed === undefined ? "" : num(m.cpuUsed), all: `${m.cpu} cores` },
@@ -251,6 +262,7 @@
                 </div>
               {/each}
             </div>
+            {#if filling(m)}<p class="filling" class:soon={soon(m)}><Icon name="disk" size={12} stroke={2} />{filling(m)}</p>{/if}
 
             {#if history.get(m.name)}
               {@const h = history.get(m.name)!}
@@ -258,6 +270,9 @@
                 <div class="history">
                   <UsageChart label="Processor" points={series(h.usage, "cpu")} step={h.usage.step} end={h.end} span={spanMs(span)} max={m.cpu} format={(v) => `${num(v)} cores`} marks={marksOf(h.usage.actions)} />
                   <UsageChart label="Memory" points={series(h.usage, "memory")} step={h.usage.step} end={h.end} span={spanMs(span)} max={m.memory} format={gb} marks={marksOf(h.usage.actions)} />
+                  {#if series(h.usage, "disk").length}
+                    <UsageChart label="Disk" points={series(h.usage, "disk")} step={h.usage.step} end={h.end} span={spanMs(span)} max={series(h.usage, "diskSize").at(-1)?.v ?? m.disk} format={gb} marks={marksOf(h.usage.actions)} />
+                  {/if}
                 </div>
                 <ChartActions actions={h.usage.actions ?? []} target="node/{m.name}" opens={admin} />
               {:else}
@@ -505,6 +520,17 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     gap: 14px 18px;
+  }
+  .filling {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--color-muted);
+  }
+  .filling.soon {
+    color: var(--color-warn-text);
   }
   .quiet-note {
     margin: 0;

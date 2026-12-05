@@ -97,3 +97,49 @@ func IngressMatchers(routers []string) string {
 	}
 	return fmt.Sprintf(`router=~%q`, strings.Join(quoted, "|"))
 }
+
+// Each machine's filesystems, as the kubelet's cAdvisor sees them from its
+// root container (E-266), a series per device.
+const (
+	FilesystemUsed = `container_fs_usage_bytes{id="/",device=~"/dev/.+"}`
+	FilesystemSize = `container_fs_limit_bytes{id="/",device=~"/dev/.+"}`
+)
+
+// diskGrowth is how many bytes a second each machine's fullest filesystem
+// grew over window (such as 6h or 24h), for machines measured for 12 hours
+// at least: a shorter history says nothing of a day's rhythm.
+func diskGrowth(window string) string {
+	return "deriv((max by (node) (" + FilesystemUsed + "))[" + window + ":5m]) and on (node) (time() - min by (node) (tfirst_over_time(" +
+		FilesystemUsed + "[24h])) > 43200)"
+}
+
+// DiskGrowth is how many bytes a day each machine's disk grows, by machine
+// (E-266): the lower of the last 6 and 24 hours, so neither one large write
+// a day ago nor a burst of the last hours reads as a trend.
+func DiskGrowth(ctx context.Context, query func(ctx context.Context, promql string) ([]Series, error)) (map[string]float64, error) {
+	rate := func(window string) (map[string]float64, error) {
+		list, err := query(ctx, diskGrowth(window))
+		out := map[string]float64{}
+		for _, s := range list {
+			if _, v, ok := Sample(s.Value); ok {
+				out[s.Metric["node"]] = v * 86400
+			}
+		}
+		return out, err
+	}
+	long, err := rate("24h")
+	if err != nil {
+		return nil, err
+	}
+	short, err := rate("6h")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]float64{}
+	for node, v := range long {
+		if w, ok := short[node]; ok {
+			out[node] = min(v, w)
+		}
+	}
+	return out, nil
+}
