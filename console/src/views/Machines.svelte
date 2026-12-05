@@ -26,6 +26,7 @@
   type App = components["schemas"]["App"];
   type Node = components["schemas"]["Node"];
   type Join = components["schemas"]["Join"];
+  type Plan = components["schemas"]["RemovalPlan"];
 
   let { cell, admin }: { cell: string; admin: boolean } = $props();
   let nodes = $state<Node[] | null>(null);
@@ -104,6 +105,39 @@
       await load();
     } catch (e) {
       describeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  // Removing a machine that still runs (E-352): the plan first, in plain
+  // words, then the cell moves everything off it and lets it go.
+  let plan = $state<Plan | null>(null);
+  let removeError = $state("");
+  const canRemove = (m: Node) => admin && m.role !== "server" && m.ready && !m.gone && !m.leaving;
+  async function planRemoval(name: string) {
+    removeError = "";
+    try {
+      plan = must(await api.GET("/v0/nodes/{name}/removal", { params: { path: { name } } }));
+    } catch (e) {
+      removeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  async function remove(name: string) {
+    removeError = "";
+    try {
+      must(await api.POST("/v0/nodes/{name}/removal", { params: { path: { name } } }));
+      plan = null;
+      await load();
+    } catch (e) {
+      removeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+  async function keep(name: string) {
+    removeError = "";
+    try {
+      must(await api.DELETE("/v0/nodes/{name}/removal", { params: { path: { name } } }));
+      await load();
+    } catch (e) {
+      removeError = e instanceof Error ? e.message : String(e);
     }
   }
 
@@ -248,6 +282,7 @@
 {#if failed}<p class="fail" role="alert">{failed}</p>{/if}
 {#if joinError}<p class="fail" role="alert">{joinError}</p>{/if}
 {#if goneError}<p class="fail" role="alert">{goneError}</p>{/if}
+{#if removeError}<p class="fail" role="alert">{removeError}</p>{/if}
 
 {#if nodes && figures}
   <section class="sec" aria-labelledby="h-where">
@@ -267,7 +302,7 @@
                 <strong id="m-{m.name}">{short(m.name)}</strong>
                 <small>{m.role === "server" ? "runs the cell" : "runs apps"}, {plural(m.apps.length, "app")}</small>
               </span>
-              {#if m.gone}<Tag tone="warn">gone</Tag>{:else if !m.ready}<Tag tone="warn">not ready</Tag>{:else if hot}<Tag tone="warn">needs a look</Tag>{:else}<span class="okdot pulse-ok" role="img" aria-label="ready"></span>{/if}
+              {#if m.leaving}<Tag>leaving</Tag>{:else if m.gone}<Tag tone="warn">gone</Tag>{:else if !m.ready}<Tag tone="warn">not ready</Tag>{:else if hot}<Tag tone="warn">needs a look</Tag>{:else}<span class="okdot pulse-ok" role="img" aria-label="ready"></span>{/if}
             </header>
 
             <div class="said">
@@ -292,9 +327,53 @@
                 {#if m.trusted}<span class="said-chip"><Icon name="shield" size={12} stroke={2} />Trusted</span>{/if}
                 <span class="said-chip quiet mono">{m.arch}</span>
                 {#if admin}<button class="said-edit" onclick={() => describe(m)}>Edit</button>{/if}
+                {#if canRemove(m) && plan?.machine !== m.name}<button class="said-edit remove" onclick={() => planRemoval(m.name)}>Remove</button>{/if}
               {/if}
             </div>
 
+            {#if m.leaving}
+              <div class="leave">
+                {#if m.leaving.stage === "stopping"}
+                  <p>Everything moved off. k3s stops on it now, and it leaves the cell in a minute or two. Then you can cancel it at your hoster.</p>
+                {:else}
+                  <p>
+                    Leaving, since <time datetime={m.leaving.since}>{ago(m.leaving.since)}</time>: {m.apps.length
+                      ? `${plural(m.apps.length, "app")} still here`
+                      : "no app left here"}{m.leaving.data ? `, ${gb(m.leaving.data)} of data still to copy` : ""}.
+                  </p>
+                  {#if admin}<Button kind="plain" size="sm" onclick={() => keep(m.name)}>Keep this machine</Button>{/if}
+                {/if}
+              </div>
+            {/if}
+            {#if plan && plan.machine === m.name}
+              <div class="leave plan">
+                {#if plan.refusal}
+                  <p><strong>It cannot leave yet.</strong> {plan.refusal}.</p>
+                  <span class="sure"><Button kind="plain" size="sm" onclick={() => (plan = null)}>Close</Button></span>
+                {:else}
+                  <p>
+                    <strong>Removing {short(m.name)}</strong> takes about {plan.minutes < 90 ? plural(plan.minutes, "minute") : plural(Math.round(plan.minutes / 60), "hour")}{plan.data ? `; ${gb(plan.data)} of data is copied to the other machines` : ""}.
+                    Afterwards it holds nothing of the cell.
+                  </p>
+                  {#if plan.apps.length}
+                    <ul class="moves">
+                      {#each plan.apps as a (a.name)}
+                        <li><strong>{title(a.name)}</strong> moves to {a.to.map(short).join(" or ")}</li>
+                      {/each}
+                    </ul>
+                  {/if}
+                  {#if plan.risks.length}
+                    <ul class="risks">
+                      {#each plan.risks as r (r)}<li>{r}</li>{/each}
+                    </ul>
+                  {/if}
+                  <span class="sure">
+                    <Button kind="warn" size="sm" onclick={() => remove(m.name)}>Yes, remove {short(m.name)}</Button>
+                    <Button kind="plain" size="sm" onclick={() => (plan = null)}>Cancel</Button>
+                  </span>
+                {/if}
+              </div>
+            {/if}
             <div class="meters">
               {#each meters(m) as x (x.label)}
                 {@const full = x.p !== undefined && x.p >= 85}
@@ -551,6 +630,37 @@
   .said-edit:hover {
     color: var(--color-ink);
     text-decoration: underline;
+  }
+  .said-edit.remove {
+    margin-left: 12px;
+  }
+  .leave {
+    display: grid;
+    gap: 10px;
+    justify-items: start;
+    padding: 12px 14px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-line);
+    border-left: 3px solid var(--color-ink);
+    background: var(--color-surface-2);
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .leave.plan {
+    border-left-color: var(--color-warn);
+  }
+  .leave p {
+    margin: 0;
+  }
+  .moves,
+  .risks {
+    margin: 0;
+    padding-left: 18px;
+    display: grid;
+    gap: 4px;
+  }
+  .risks {
+    color: var(--color-warn-text);
   }
   .said-form {
     display: grid;

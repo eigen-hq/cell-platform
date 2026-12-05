@@ -2152,6 +2152,52 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/nodes/{name}/removal:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    get:
+      operationId: removalPlan
+      x-agent: true
+      description: |
+        What removing the machine would do (E-352), said up front: the apps
+        that move and the machines that may take each, the data copied off
+        it, about how many minutes it takes, and what is at risk. `refusal`
+        says why the cell cannot let it go: its server, a machine that is
+        not ready (declare it gone instead), an app whose placement allows
+        no other machine, apps whose memory fits on no other machine, or
+        volumes larger than the room on the others.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The plan., content: {application/json: {schema: {$ref: "#/components/schemas/RemovalPlan"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    post:
+      operationId: removeMachine
+      description: |
+        Removes a machine that is still running: for replacing an old
+        server, downsizing, or a machine the hoster retires (E-352). The
+        cell stops putting work on it, moves its apps and the copies of
+        their volumes to the other machines, then stops k3s on it and lets
+        it go; the machine's `leaving` says how far it got. Afterwards the
+        machine holds nothing of the cell and can be cancelled at the
+        hoster. 409 with the plan's refusal.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {description: The plan it follows., content: {application/json: {schema: {$ref: "#/components/schemas/RemovalPlan"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: keepMachine
+      description: Stops removing a machine; it takes work again, and what moved stays where it went. 409 once k3s is stopping on it.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: It stays.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/nodes/{name}/usage:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -4382,6 +4428,36 @@ components:
         site: {type: string, description: "The site an admin put the machine in (E-350); absent: none."}
         trusted: {type: boolean, description: "An admin trusts the machine with sensitive apps; personal apps never run on it (E-350)."}
         arch: {type: string, description: "CPU architecture: amd64 or arm64."}
+        leaving:
+          type: object
+          additionalProperties: false
+          description: "An admin removes the machine (E-352): moving its apps and data off it, then stopping k3s on it."
+          required: [since, by, stage, data]
+          properties:
+            since: {type: string, format: date-time}
+            by: {type: string}
+            stage: {type: string, enum: [moving, stopping]}
+            data: {type: integer, format: int64, description: Bytes the copies of volumes still on it hold.}
+    RemovalPlan:
+      type: object
+      additionalProperties: false
+      required: [machine, apps, data, minutes, risks]
+      properties:
+        machine: {type: string}
+        refusal: {type: string, description: Why the cell cannot let the machine go; absent when it can.}
+        apps:
+          type: array
+          description: The apps that move, largest first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, to]
+            properties:
+              name: {type: string}
+              to: {type: array, items: {type: string}, description: The machines that may take it.}
+        data: {type: integer, format: int64, description: Bytes the copies of volumes on the machine hold; they are copied to the others.}
+        minutes: {type: integer, description: About how long it takes.}
+        risks: {type: array, items: {type: string}, description: "What is at risk, in plain words."}
     Usage:
       type: object
       additionalProperties: false

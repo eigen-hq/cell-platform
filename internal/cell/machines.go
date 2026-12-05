@@ -45,7 +45,17 @@ type Machine struct {
 	Site string `json:"site,omitempty"`
 	// Trusted: sensitive apps may run on it, personal apps never do.
 	Trusted bool `json:"trusted,omitempty"`
+	// Leaving: an admin removes it (E-352), "<unix seconds> <admin>".
+	Leaving string `json:"leaving,omitempty"`
 }
+
+// Labels of a machine an admin removes (E-352): the operator sets leaving
+// while it moves everything off, leave once nothing is left, which starts
+// the cell-leave pod there that stops k3s.
+const (
+	LabelLeaving = "node-restriction.kubernetes.io/cell-leaving"
+	LabelLeave   = "node-restriction.kubernetes.io/cell-leave"
+)
 
 // ReadMachines reads what admins said about the machines, by Node name.
 func ReadMachines(ctx context.Context, rd client.Reader) (map[string]Machine, error) {
@@ -87,7 +97,7 @@ func Machines(ctx context.Context, rd client.Reader, spec *cellv1.AppSpec) (int,
 	}
 	n := 0
 	for _, node := range nodes.Items {
-		if NodeReady(&node) && !node.Spec.Unschedulable && Allows(spec, &node, said[node.Name]) {
+		if m := said[node.Name]; NodeReady(&node) && !node.Spec.Unschedulable && m.Leaving == "" && Allows(spec, &node, m) {
 			n++
 		}
 	}

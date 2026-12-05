@@ -216,9 +216,10 @@ rules:
     resources: [secrets]
     resourceNames: [cell-mail-revoke]
     verbs: [patch]
+  # delete: the platform's pods leave a machine an admin removes (E-352).
   - apiGroups: [""]
     resources: [pods]
-    verbs: [list]
+    verbs: [list, delete]
   - apiGroups: [networking.k8s.io]
     resources: [ingresses]
     verbs: [get, create, update, patch, delete]
@@ -388,9 +389,10 @@ kind: ClusterRole
 metadata:
   name: cell-operator-nodes
 rules:
+  # delete: a machine an admin removed leaves once it stopped k3s (E-352).
   - apiGroups: [""]
     resources: [nodes]
-    verbs: [get, list, watch, patch]
+    verbs: [get, list, watch, patch, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
