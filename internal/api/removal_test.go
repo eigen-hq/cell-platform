@@ -6,6 +6,10 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
+	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -74,5 +78,47 @@ func TestRemoveLater(t *testing.T) {
 	}
 	if code, body = h.do("POST", "/v0/users", "admin", map[string]any{"username": "alice", "name": "Alice 2"}); code != 201 {
 		t.Errorf("a new alice after the deletion: %d %v", code, body)
+	}
+}
+
+// Removing a person can take their mailbox along: at once with now=true,
+// else when they are deleted, so a restore keeps the mail (E-272).
+func TestRemoveWithMailbox(t *testing.T) {
+	h := newHarness(t)
+	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
+	h.server.Now = func() time.Time { return now }
+	for _, u := range []string{"alice", "bob"} {
+		h.do("POST", "/v0/users", "admin", map[string]any{"username": u, "name": u})
+	}
+	if code, _ := h.do("DELETE", "/v0/users/alice?mailbox=true", "admin", nil); code != 409 {
+		t.Errorf("the mailbox without an own mail server: %d", code)
+	}
+	if _, ok := h.server.Identity.(*fakeIdentity).users["alice"]; !ok || !h.server.Identity.(*fakeIdentity).users["alice"].Active {
+		t.Fatal("a refused removal changed the person")
+	}
+	cm := &corev1.ConfigMap{}
+	cm.Namespace, cm.Name = "cell-system", cell.OwnMail
+	cm.Data = map[string]string{"domain": "example.org", "address": "192.0.2.1", "selector": "mail", "dkim": "KEY"}
+	if err := h.server.Kube.Create(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	mail := &fakeMailboxes{boxes: map[string]*stalwart.Mailbox{"alice": {Name: "alice"}, "bob": {Name: "bob"}}}
+	h.server.Mailboxes = mail
+
+	if code, _ := h.do("DELETE", "/v0/users/bob?now=true&mailbox=true", "admin", nil); code != 204 || mail.boxes["bob"] != nil {
+		t.Errorf("deleted at once with the mailbox: %d %v", code, mail.boxes)
+	}
+	if code, _ := h.do("DELETE", "/v0/users/alice?mailbox=true", "admin", nil); code != 200 || mail.boxes["alice"] == nil {
+		t.Fatalf("removed: %d, mailbox kept until the deletion: %v", code, mail.boxes)
+	}
+	now = now.Add(removeAfter)
+	if err := h.server.deleteRemoved(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if mail.boxes["alice"] != nil {
+		t.Error("the mailbox outlived its person")
+	}
+	if _, ok := h.server.Identity.(*fakeIdentity).users["alice"]; ok {
+		t.Error("not deleted")
 	}
 }

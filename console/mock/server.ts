@@ -625,12 +625,15 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const u = c.users.find((x) => x.username === b);
       if (!u) throw new Refused(404, `no person "${b}"`);
       if (u.username === me.username) throw new Refused(400, "you cannot remove yourself; another admin can");
+      const box = query.get("mailbox") === "true";
       if (query.get("now") === "true") {
         c.users = c.users.filter((x) => x !== u);
+        if (box || u.mailboxGoes) c.mailboxes.mailboxes = c.mailboxes.mailboxes.filter((m) => m.name !== b);
         return undefined;
       }
       u.active = false;
       u.deleteAt ??= new Date(Date.now() + 20 * 24 * 3600_000).toISOString();
+      if (box) u.mailboxGoes = true;
       return u;
     }
     case "POST users/:name/lock":
@@ -638,7 +641,10 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const u = c.users.find((x) => x.username === b);
       if (!u) throw new Refused(404, `no person "${b}"`);
       u.active = d === "unlock";
-      if (u.active) delete u.deleteAt;
+      if (u.active) {
+        delete u.deleteAt;
+        delete u.mailboxGoes;
+      }
       return u;
     }
     case "POST users/:name/mailbox": {

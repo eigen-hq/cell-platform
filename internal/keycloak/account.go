@@ -31,6 +31,7 @@ func (c *Client) LockUser(ctx context.Context, username string) (User, error) {
 		// stale: this lock is no removal (E-271).
 		if attrs, _ := rep["attributes"].(map[string]any); attrs != nil && rep["enabled"] != false {
 			delete(attrs, removedAttr)
+			delete(attrs, dropMailboxAttr)
 		}
 		rep["enabled"] = false
 	}); err != nil {
@@ -44,8 +45,9 @@ func (c *Client) LockUser(ctx context.Context, username string) (User, error) {
 
 // RemoveLater locks a person as LockUser does and marks them removed at at,
 // in one write, so no account is marked and active. A person removed
-// already keeps the first time (E-271).
-func (c *Client) RemoveLater(ctx context.Context, username string, at time.Time) (User, error) {
+// already keeps the first time (E-271). dropMailbox marks their mailbox to
+// go with them; a later removal can add the mark, not take it (E-272).
+func (c *Client) RemoveLater(ctx context.Context, username string, at time.Time, dropMailbox bool) (User, error) {
 	u, err := c.person(ctx, username)
 	if err != nil {
 		return User{}, err
@@ -57,6 +59,10 @@ func (c *Client) RemoveLater(ctx context.Context, username string, at time.Time)
 		}
 		if _, marked := attrs[removedAttr]; !marked || rep["enabled"] != false {
 			attrs[removedAttr] = []string{at.UTC().Format(time.RFC3339)}
+			delete(attrs, dropMailboxAttr)
+		}
+		if dropMailbox {
+			attrs[dropMailboxAttr] = []string{"true"}
 		}
 		rep["attributes"], rep["enabled"] = attrs, false
 	}); err != nil {
@@ -86,6 +92,7 @@ func (c *Client) UnlockUser(ctx context.Context, username string) (User, error) 
 	if err := c.update(ctx, u.ID, func(rep map[string]any) {
 		if attrs, _ := rep["attributes"].(map[string]any); attrs != nil {
 			delete(attrs, removedAttr)
+			delete(attrs, dropMailboxAttr)
 		}
 		rep["enabled"] = true
 	}); err != nil {
