@@ -226,20 +226,21 @@ func mysqlWorkload(app *cellv1.App) []client.Object {
 }
 
 // The dump and its load reach the server as root, with the password in an
-// option file, never on the command line. The load waits for the server:
-// after a move it starts on a fresh volume.
+// option file, never on the command line. Both wait for the server: after
+// a move it starts on a fresh volume, and a new pod's first connections are
+// refused until the network policy admits it.
 const (
-	dumpScript = `printf '[client]\npassword=%s\n' "$ROOT_PASSWORD" > /tmp/my.cnf
-"$DUMPER" --defaults-extra-file=/tmp/my.cnf -h "$HOST" -u root --single-transaction --routines --triggers --events \
-  --add-drop-database --databases "$DATABASE" > "$STAGE/dump.sql.part"
-mv "$STAGE/dump.sql.part" "$STAGE/dump.sql"`
-	loadScript = `printf '[client]\npassword=%s\n' "$ROOT_PASSWORD" > /tmp/my.cnf
+	waitScript = `printf '[client]\npassword=%s\n' "$ROOT_PASSWORD" > /tmp/my.cnf
 i=0
-until "$CLIENT" --defaults-extra-file=/tmp/my.cnf -h "$HOST" -u root -e 'SELECT 1' >/dev/null 2>&1; do
-  i=$((i + 1)); [ "$i" -lt 120 ] || { echo "the database does not answer"; exit 1; }
+until "$CLIENT" --defaults-extra-file=/tmp/my.cnf -h "$HOST" -u root -e 'SELECT 1' >/dev/null 2>/tmp/err; do
+  i=$((i + 1)); [ "$i" -lt 120 ] || { cat /tmp/err; echo "the database does not answer"; exit 1; }
   sleep 5
 done
-"$CLIENT" --defaults-extra-file=/tmp/my.cnf -h "$HOST" -u root < "$STAGE/dump.sql"`
+`
+	dumpScript = waitScript + `"$DUMPER" --defaults-extra-file=/tmp/my.cnf -h "$HOST" -u root --single-transaction --routines --triggers --events \
+  --add-drop-database --databases "$DATABASE" > "$STAGE/dump.sql.part"
+mv "$STAGE/dump.sql.part" "$STAGE/dump.sql"`
+	loadScript = waitScript + `"$CLIENT" --defaults-extra-file=/tmp/my.cnf -h "$HOST" -u root < "$STAGE/dump.sql"`
 )
 
 // withDump stages the app's MariaDB or MySQL in a backup or restore job: a
