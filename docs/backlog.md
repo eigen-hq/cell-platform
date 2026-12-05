@@ -300,7 +300,7 @@ The platform's own development and releases run on a cell, as the first real use
 
 | Feature | Status | Depends on |
 |---|---|---|
-| Git hosting and CI as apps of the cell (Forgejo with Forgejo Actions) | built (E-302, E-306): Forgejo in the catalog with a runner; waits for the test on the cell. Open: Docker-based jobs (a sandbox, A-23) | |
+| Docker-based CI jobs (`container:`, `services:`) and a sandbox for critical jobs, in the catalog's Forgejo (E-306) | open | Sandbox runtime (A-23) |
 | Image registry in the cell (Forgejo's container registry; Zot or Harbor if it falls short) | open | |
 | Releases, install address and platform images served from the cell | open | Git hosting, image registry |
 | Test runs keep their caches bounded on the cell's disk: the end-to-end runs on the test cell leave npm, Playwright and Go build caches under `/root` (3.5 GB on 2026-11-29, 2 GB of it from recent runs) | open | |
