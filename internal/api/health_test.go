@@ -17,7 +17,9 @@ import (
 func healthMap(t *testing.T, checked time.Time) *corev1.ConfigMap {
 	raw, err := json.Marshal(health.Status{State: health.StateDegraded, Checked: checked, Findings: []health.Finding{{
 		Result: health.Result{ID: "runtime/slider-1", Layer: health.Machine, Component: "slider-1", Severity: health.Fail, Detail: "probe errored: hunter2"},
-		Since:  checked.Add(-time.Hour), Confirmed: true}}})
+		Since:  checked.Add(-time.Hour), Confirmed: true},
+		{Result: health.Result{ID: "oom/app-notes", Layer: health.App, Component: "notes", Severity: health.Warn}, Since: checked, Warned: "with the diagnose task notes-diagnose-1"},
+		{Result: health.Result{ID: "oom/app-other", Layer: health.App, Component: "other", Severity: health.Warn}, Since: checked}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +39,8 @@ func TestCellHealth(t *testing.T) {
 		t.Errorf("viewer: %d %v", code, body)
 	}
 	if code, body := h.do("GET", "/v0/health", "agent", nil); code != 200 || strings.Contains(fmt.Sprint(body), "hunter2") ||
-		!strings.Contains(fmt.Sprint(body), "runtime/slider-1") {
+		!strings.Contains(fmt.Sprint(body), "runtime/slider-1") || !strings.Contains(fmt.Sprint(body), "oom/app-notes") ||
+		strings.Contains(fmt.Sprint(body), "app-other") || strings.Contains(fmt.Sprint(body), "notes-diagnose-1") {
 		t.Errorf("agent on app notes: %d %v", code, body)
 	}
 	if code, body := h.do("GET", "/v0/health/public", "", nil); code != 200 || body != "degraded\n" {

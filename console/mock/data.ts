@@ -288,7 +288,7 @@ export function cell(now: number, domain: string): Cell {
   });
   const nodes = [
     node("m1", { role: "server", system: true, address: "10.0.0.11", apps: ["forgejo", "memos"], cpuUsed: 2.1, memoryUsed: 17 * GB, diskUsed: 202 * GB }),
-    node("m2", { address: "10.0.0.12", apps: ["nextcloud", "outline"], cpuUsed: 3.3, memoryUsed: 23 * GB, diskUsed: 263 * GB }),
+    node("m2", { address: "10.0.0.12", apps: ["nextcloud", "outline"], cpuUsed: 3.3, memoryUsed: 23 * GB, diskUsed: 317 * GB }),
     node("m3", { address: "10.0.0.13", apps: ["paperless", "vaultwarden"], cpu: 4, memory: 16 * GB, disk: 240 * GB, cpuUsed: 0.6, memoryUsed: 6 * GB, diskUsed: 209 * GB, joined: at(12 * DAY), since: at(12 * DAY) }),
     // Away for two hours: an admin may declare it gone (E-229).
     node("m4", { address: "10.0.0.14", ready: false, apps: [], cpuUsed: undefined, memoryUsed: undefined, diskUsed: undefined, cpu: 4, memory: 16 * GB, disk: 240 * GB, joined: at(20 * DAY), since: at(2 * 3600_000) }),
@@ -860,6 +860,11 @@ export function cell(now: number, domain: string): Cell {
           confirmed: true,
         },
         { id: "workloads/longhorn-system/longhorn-manager", layer: "platform", component: "longhorn-system", severity: "fail", detail: "longhorn-manager 2/3 available", since: at(3 * MIN), confirmed: false },
+        // The default warnings (E-260).
+        { id: "disk/m2", layer: "machine", component: "m2", severity: "warn", detail: "66% of 480 GiB used, Longhorn places no volume past 75%; volumes 214 GiB, images 21.4 GiB packed, the rest 81.6 GiB (unpacked images, logs, the system, files outside the cell)", since: at(52 * MIN), confirmed: false, warned: at(37 * MIN) },
+        { id: "memory/app-nextcloud", layer: "app", component: "nextcloud", severity: "warn", detail: "nextcloud-6f7c9d-x2k4p/nextcloud at 470 MiB of 512 MiB", since: at(25 * MIN), confirmed: false, warned: "with the diagnose task nextcloud-diagnose-5e1f0c2a: " + at(20 * MIN) },
+        { id: "restarts/app-vaultwarden", layer: "app", component: "vaultwarden", severity: "warn", detail: "vaultwarden-5c8b9d7f4-q7wzn/vaultwarden, 31 restarts", since: at(9 * MIN), confirmed: false, warned: "with the diagnose task vaultwarden-diagnose-9b33d1e0" },
+        { id: "cert/app-outline/outline-tls", layer: "app", component: "outline", severity: "warn", detail: "outline-tls expires 19 Dec 2026 08:12 UTC, in 13 days; cert-manager has not renewed it", since: at(3 * DAY), confirmed: false, warned: at(3 * DAY) },
       ],
     },
     backupTarget: {

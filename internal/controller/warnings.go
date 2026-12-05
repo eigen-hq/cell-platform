@@ -261,7 +261,11 @@ func mark(ctx context.Context, c client.Client, obj client.Object, warned string
 }
 
 func annotate(ctx context.Context, c client.Client, obj client.Object, key, value string) error {
-	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": map[string]string{key: value}}})
+	return annotateAll(ctx, c, obj, map[string]string{key: value})
+}
+
+func annotateAll(ctx context.Context, c client.Client, obj client.Object, annotations map[string]string) error {
+	patch, err := json.Marshal(map[string]any{"metadata": map[string]any{"annotations": annotations}})
 	if err != nil {
 		return err
 	}

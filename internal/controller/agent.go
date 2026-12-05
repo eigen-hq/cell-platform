@@ -338,6 +338,21 @@ func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activ
 		}
 	}
 	if since, long := r.unhealthyTooLong(app); long {
+		// The ops agent took this outage up already from a warning of the
+		// app's containers (a loop, a kill) that joined its task during it
+		// or in the 2 minutes before it showed (the health checker looks
+		// once a minute, the app's own check may see the failure later):
+		// that task covers it (E-260).
+		var tasks cellv1.TaskList
+		if err := r.List(ctx, &tasks); err != nil {
+			return err
+		}
+		for _, t := range tasks.Items {
+			at, err := time.Parse(time.RFC3339, t.Annotations[WarningAtAnnotation])
+			if t.Spec.Kind == "diagnose" && t.Spec.App == app.Name && err == nil && !at.Before(since.Add(-2*time.Minute)) {
+				return nil
+			}
+		}
 		// Health that failed already when a task's change failed is that
 		// change's (E-109); one that failed only later is a new incident.
 		warned := ""
@@ -347,23 +362,38 @@ func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activ
 			}
 			warned = warnedFor(cr)
 		}
-		return open("health checks fail since "+since.UTC().Format(time.RFC3339), warned)
+		return open(healthCause(since), warned)
 	}
 	return nil
+}
+
+// healthCause is the cause of an app whose health fails since then; it
+// names the outage's diagnose task, also when a warning opens it (E-260).
+func healthCause(since time.Time) string {
+	return "health checks fail since " + since.UTC().Format(time.RFC3339)
 }
 
 // openDiagnose opens one diagnose task per app and cause; detail follows
 // the cause in the task's input. warned marks a task IT was already warned
 // of, so it mails nobody.
 func openDiagnose(ctx context.Context, c client.Client, app, cause, detail, warned string) error {
+	return createTask(ctx, c, diagnoseTask(app, cause, detail, warned))
+}
+
+// diagnoseTask is the diagnose task of app and cause, named after both.
+func diagnoseTask(app, cause, detail, warned string) *cellv1.Task {
 	id := fnv.New32a()
 	_, _ = id.Write([]byte(cause))
-	return createDiagnose(ctx, c, fmt.Sprintf("%s-diagnose-%08x", app, id.Sum32()), app, cause, detail, warned)
+	return newDiagnose(fmt.Sprintf("%s-diagnose-%08x", app, id.Sum32()), app, cause, detail, warned)
 }
 
 // createDiagnose creates the diagnose task name unless it exists; without
 // an app it is about the cell.
 func createDiagnose(ctx context.Context, c client.Client, name, app, cause, detail, warned string) error {
+	return createTask(ctx, c, newDiagnose(name, app, cause, detail, warned))
+}
+
+func newDiagnose(name, app, cause, detail, warned string) *cellv1.Task {
 	task := &cellv1.Task{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: cellv1.TaskSpec{Kind: "diagnose", App: app, Input: "Cause: " + cause + "\n\n" + detail,
@@ -373,6 +403,11 @@ func createDiagnose(ctx context.Context, c client.Client, name, app, cause, deta
 	if warned != "" {
 		task.Annotations[WarnedAnnotation] = warned
 	}
+	return task
+}
+
+// createTask creates task unless one of its name exists.
+func createTask(ctx context.Context, c client.Client, task *cellv1.Task) error {
 	if err := c.Get(ctx, client.ObjectKeyFromObject(task), &cellv1.Task{}); !apierrors.IsNotFound(err) {
 		return err
 	}

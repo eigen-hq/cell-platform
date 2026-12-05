@@ -4,7 +4,7 @@
   // the API delivers.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { healthOf, known, onMachine, what, type Health } from "../lib/health";
+  import { healthOf, known, onMachine, told, what, type Health } from "../lib/health";
   import { follow } from "../lib/live";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
@@ -296,7 +296,7 @@
             {#each onMachine(health, m.name) as f (f.id)}
               <p class="hint">
                 <strong>{what(f)}</strong>{f.detail ? `: ${f.detail}` : ""}.
-                {#if known(f)}Found <time datetime={f.since}>{ago(f.since)}</time>{f.confirmed ? "" : ", the platform waits whether it passes"}.{/if}
+                {#if known(f)}Found <time datetime={f.since}>{ago(f.since)}</time>{f.confirmed ? "" : f.severity === "warn" ? (told(f) ? `, ${told(f)}` : "") : ", the platform waits whether it passes"}.{/if}
               </p>
             {/each}
 

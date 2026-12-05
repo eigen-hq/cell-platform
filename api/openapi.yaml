@@ -3819,13 +3819,14 @@ components:
             additionalProperties: false
             required: [id, layer, component, severity, detail, since, confirmed]
             properties:
-              id: {type: string, description: "What was checked, for example machine/<name>, runtime/<name>, workloads/<namespace> or workloads/<namespace>/<name>, volumes; stable while the detail changes."}
-              layer: {type: string, enum: [machine, kubernetes, platform]}
+              id: {type: string, description: "What was checked, for example machine/<name>, runtime/<name>, disk/<machine>, workloads/<namespace> or workloads/<namespace>/<name>, volumes; the default warnings (E-260) oom/<namespace>, restarts/<namespace>, memory/<namespace> and cert/<namespace>/<name>. Stable while the detail changes."}
+              layer: {type: string, enum: [machine, kubernetes, platform, app], description: "app: what an app runs; its component is the app."}
               component: {type: string}
               severity: {type: string, enum: [warn, fail], description: "warn: worth knowing, never degrades the cell."}
               detail: {type: string}
               since: {type: string, format: date-time, description: Found since.}
               confirmed: {type: boolean, description: A failure that outlasted its grace.}
+              warned: {type: string, description: "A warning IT is mailed of (E-260): when the mail went out, or why none did; absent until then."}
     Node:
       type: object
       additionalProperties: false
