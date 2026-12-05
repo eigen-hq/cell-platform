@@ -319,6 +319,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/models/budget", RoleAdmin, s.getBudget},
 		{"PUT", "/v0/models/budget", RoleAdmin, s.setBudget},
 		{"GET", "/v0/models/cell", RoleAgent, s.listLocalModels},
+		{"GET", "/v0/models/room", RoleAgent, s.getModelRoom},
 		{"PUT", "/v0/models/cell/{name}", RoleAdmin, s.setLocalModel},
 		{"DELETE", "/v0/models/cell/{name}", RoleAdmin, s.removeLocalModel},
 		{"GET", "/v0/models/keys", RoleAdmin, s.listModelKeys},

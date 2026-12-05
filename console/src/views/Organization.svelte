@@ -24,6 +24,7 @@
   import { resultRow } from "../lib/row";
   import { prefill } from "../lib/prices";
   import Segmented from "../lib/ui/Segmented.svelte";
+  import ModelRoom from "../lib/ui/ModelRoom.svelte";
   import GroupDrawer, { KINDS, kindHint } from "./GroupDrawer.svelte";
 
   type User = components["schemas"]["User"];
@@ -32,6 +33,7 @@
   type Mail = components["schemas"]["Mail"];
   type Models = components["schemas"]["Models"];
   type CellModel = components["schemas"]["CellModel"];
+  type Room = components["schemas"]["ModelRoom"];
   type ModelKey = components["schemas"]["ModelKey"];
   type ModelKeyMade = components["schemas"]["ModelKeyMade"];
   type Usage = components["schemas"]["ModelsUsage"]["accounts"];
@@ -141,11 +143,14 @@
   let cellModels = $state<CellModel[] | null>(null);
   let cellModelsFailed = $state("");
   const cellModelsGuard = newest();
+  // What memory each machine has for their copies (E-281).
+  let room = $state<Room | null>(null);
   async function loadCellModels() {
     try {
-      const answer = await cellModelsGuard(api.GET("/v0/models/cell"));
+      const answer = await cellModelsGuard(Promise.all([api.GET("/v0/models/cell"), api.GET("/v0/models/room")]));
       if (answer === STALE) return;
-      cellModels = must(answer);
+      cellModels = must(answer[0]);
+      room = must(answer[1]);
       cellModelsFailed = "";
     } catch (e) {
       cellModelsFailed = e instanceof Error ? e.message : String(e);
@@ -745,6 +750,30 @@
       removingCell = false;
     }
   }
+  // Before a start: how many copies of the memory asked for fit where,
+  // a changed model's own copies counted as free (E-281).
+  let formRoom = $state<Room | null>(null);
+  const formRoomGuard = newest();
+  $effect(() => {
+    const f = cellForm;
+    const memory = f?.memory.trim();
+    if (!f || !memory) {
+      formRoom = null;
+      return;
+    }
+    const model = f.known ? `cell-${f.name}` : undefined;
+    const t = setTimeout(async () => {
+      try {
+        const answer = await formRoomGuard(api.GET("/v0/models/room", { params: { query: { memory, model } } }));
+        if (answer === STALE) return;
+        formRoom = must(answer);
+      } catch {
+        // A size the API does not read yet shows no room; saving says why.
+        formRoom = null;
+      }
+    }, 250);
+    return () => clearTimeout(t);
+  });
   let cellFormUsers = $derived.by(() => {
     const m = cellForm?.known && cellModels?.find((x) => x.name === cellForm?.name);
     return m ? usedBy(m) : [];
@@ -1442,7 +1471,7 @@
           <li>
             <div class="person row">
               <Tile icon="spark" tone={m.waiting ? "warn" : m.ready ? "ok" : "neutral"} size={30} />
-              <span class="who"><strong class="mono">{m.model}</strong><small>{m.waiting ?? (m.replicas === 0 ? "stopped" : `${m.ready} of ${plural(m.replicas, "copy", "copies")} answering`)}</small></span>
+              <span class="who"><strong class="mono">{m.model}</strong><small>{m.room ?? m.waiting ?? (m.replicas === 0 ? "stopped" : `${m.ready} of ${plural(m.replicas, "copy", "copies")} answering`)}</small></span>
               <span class="in">
                 <Tag mono>{m.memory} each</Tag>
                 <Tag>{usedBy(m).length ? `used by ${usedBy(m).join(", ")}` : "unused"}</Tag>
@@ -1454,6 +1483,12 @@
           <li class="empty">No model runs in the cell. Add one by its GGUF file; apps ask for it in needs.models as cell- and its name.</li>
         {/each}
       </ul>
+      {#if room?.machines.length}
+        <div class="room-box">
+          <h3>Memory for copies</h3>
+          <ModelRoom {room} />
+        </div>
+      {/if}
     {/if}
   </section>
 
@@ -1735,6 +1770,12 @@
         <label class="field">GGUF file<input type="url" bind:value={f.file} required autocomplete="off" placeholder="https://huggingface.co/<repo>/resolve/<commit>/<file>.gguf" /><small>pinned to a commit</small></label>
         <label class="field">Memory per copy<input bind:value={f.memory} required autocomplete="off" placeholder="8Gi" /><small>for the file and its context</small></label>
         <label class="field">Copies<input type="number" min="0" step="1" bind:value={f.replicas} placeholder="1" /><small>each answers one request at a time; 0 stops it</small></label>
+        {#if formRoom && (f.replicas ?? 1) > 0}
+          <div class="field room-field">
+            <span>Where a copy fits now</span>
+            <ModelRoom room={formRoom} asked={f.replicas ?? 1} />
+          </div>
+        {/if}
         {#if !f.known}<label class="field">Storage<input bind:value={f.storage} autocomplete="off" placeholder="8Gi" /><small>room for the file; stays as made</small></label>{/if}
         <div class="buttons">
           <Button type="submit" disabled={savingCell}>{savingCell ? "Saving" : f.known ? "Save" : "Add"}</Button>
@@ -1883,6 +1924,26 @@
 <style>
   .empty.plain {
     padding: 0;
+  }
+  .room-box {
+    margin-top: 14px;
+    padding: 14px 16px;
+    border: 1px solid var(--color-hairline);
+    border-radius: var(--radius-control);
+  }
+  .room-box h3 {
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--color-muted);
+  }
+  .room-field {
+    display: grid;
+    gap: 8px;
+  }
+  .room-field > span {
+    font-size: 12.5px;
+    color: var(--color-text);
   }
   .note {
     margin: 0 0 12px;

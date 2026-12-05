@@ -29,6 +29,8 @@ export type Cell = {
   mailboxes: S["Mailboxes"];
   models: S["Models"];
   cellModels: S["CellModel"][];
+  // What each machine offers pods, what they ask for, and the copies of each cell model there, in bytes (E-281).
+  machineRoom: { name: string; memory: number; requested: number; open: boolean; models: Record<string, number> }[];
   modelKeys: S["ModelKey"][];
   ssoClients: S["SSOClient"][];
   modelsUsage: S["ModelsUsage"];
@@ -820,7 +822,12 @@ export function cell(now: number, domain: string): Cell {
     },
     cellModels: [
       { name: "qwen", model: "cell-qwen", file: "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", replicas: 1, memory: "6Gi", storage: "8Gi", ready: 1, apps: ["wiki"], agents: [] },
-      { name: "coder", model: "cell-coder", file: "https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", replicas: 1, memory: "24Gi", storage: "24Gi", ready: 0, waiting: "No machine has 24Gi of memory free.", apps: [], agents: [] },
+      { name: "coder", model: "cell-coder", file: "https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", replicas: 1, memory: "24Gi", storage: "24Gi", ready: 0, waiting: "0/3 nodes are available: 3 Insufficient memory.", room: "a copy needs 24.0 GiB; the most a machine has free is 9.4 GiB (worker-1)", apps: [], agents: [] },
+    ],
+    machineRoom: [
+      { name: "cell-1", memory: 15.6 * 2 ** 30, requested: 11.2 * 2 ** 30, open: true, models: { "cell-qwen": 6 * 2 ** 30 } },
+      { name: "worker-1", memory: 31.2 * 2 ** 30, requested: 21.8 * 2 ** 30, open: true, models: {} },
+      { name: "worker-2", memory: 7.6 * 2 ** 30, requested: 1.4 * 2 ** 30, open: false, models: {} },
     ],
     ssoClients: [
       { name: "crm", title: "CRM", clientId: "cell-sso-crm", issuer: `https://auth.${domain}/realms/cell`, redirectUris: ["https://acme.crm.example.com/oidc/callback"], groups: ["engineering"], everyone: false },
