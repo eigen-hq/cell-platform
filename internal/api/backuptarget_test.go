@@ -163,13 +163,16 @@ func TestBackupRetention(t *testing.T) {
 			t.Errorf("%d days: %d", days, code)
 		}
 	}
-	if code, _ := h.do("PUT", "/v0/backup-settings", "agent", map[string]any{"retentionDays": 14}); code != 403 {
+	if code, _ := h.do("PUT", "/v0/backup-settings", "agent", map[string]any{"retentionDays": 14, "keepCopies": 3}); code != 403 {
 		t.Errorf("agent sets retention: %d", code)
 	}
-	if code, body := h.do("PUT", "/v0/backup-settings", "admin", map[string]any{"retentionDays": 14}); code != 200 || field(body, "retentionDays") != 14.0 {
+	if code, _ := h.do("PUT", "/v0/backup-settings", "admin", map[string]any{"retentionDays": 14, "keepCopies": 0}); code != 400 {
+		t.Errorf("no copy kept: %d", code)
+	}
+	if code, body := h.do("PUT", "/v0/backup-settings", "admin", map[string]any{"retentionDays": 14, "keepCopies": 5}); code != 200 || field(body, "retentionDays") != 14.0 || field(body, "keepCopies") != 5.0 {
 		t.Errorf("set: %d %v", code, body)
 	}
-	if code, body := h.do("GET", "/v0/backup-settings", "viewer", nil); code != 200 || field(body, "retentionDays") != 14.0 {
+	if code, body := h.do("GET", "/v0/backup-settings", "viewer", nil); code != 200 || field(body, "retentionDays") != 14.0 || field(body, "keepCopies") != 5.0 {
 		t.Errorf("after set: %d %v", code, body)
 	}
 }

@@ -3457,9 +3457,10 @@ components:
     BackupSettings:
       type: object
       additionalProperties: false
-      required: [retentionDays]
+      required: [retentionDays, keepCopies]
       properties:
         retentionDays: {type: integer, minimum: 7, maximum: 365, description: Days a backup is kept.}
+        keepCopies: {type: integer, minimum: 1, maximum: 100, description: "How many of each app's newest completed backups stay however old (E-268). An app may set its own days and copies in its backup policy."}
     User:
       type: object
       additionalProperties: false

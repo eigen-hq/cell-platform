@@ -103,9 +103,12 @@ func (s *Server) setBackupTarget(w http.ResponseWriter, r *http.Request, c *Call
 	return nil
 }
 
-// BackupSettings is how long the cell keeps backups (E-174).
+// BackupSettings is how long the cell keeps backups (E-174) and how many
+// of each app's newest copies it keeps however old (E-268); an app may set
+// its own in its backup policy.
 type BackupSettings struct {
 	RetentionDays int `json:"retentionDays"`
+	KeepCopies    int `json:"keepCopies"`
 }
 
 func (s *Server) getBackupSettings(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -113,7 +116,11 @@ func (s *Server) getBackupSettings(w http.ResponseWriter, r *http.Request, _ *Ca
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, BackupSettings{RetentionDays: days})
+	copies, err := cell.KeepCopies(r.Context(), s.Kube)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, BackupSettings{RetentionDays: days, KeepCopies: copies})
 	return nil
 }
 
@@ -127,7 +134,10 @@ func (s *Server) setBackupSettings(w http.ResponseWriter, r *http.Request, _ *Ca
 	if b.RetentionDays < cell.RetentionMin || b.RetentionDays > cell.RetentionMax {
 		return errorf(http.StatusBadRequest, "retentionDays: from %d to %d", cell.RetentionMin, cell.RetentionMax)
 	}
-	patch, err := json.Marshal(map[string]any{"data": map[string]string{cell.RetentionKey: strconv.Itoa(b.RetentionDays)}})
+	if b.KeepCopies < cell.KeepCopiesMin || b.KeepCopies > cell.KeepCopiesMax {
+		return errorf(http.StatusBadRequest, "keepCopies: from %d to %d", cell.KeepCopiesMin, cell.KeepCopiesMax)
+	}
+	patch, err := json.Marshal(map[string]any{"data": map[string]string{cell.RetentionKey: strconv.Itoa(b.RetentionDays), cell.KeepCopiesKey: strconv.Itoa(b.KeepCopies)}})
 	if err != nil {
 		return err
 	}

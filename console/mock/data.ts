@@ -936,7 +936,7 @@ export function cell(now: number, domain: string): Cell {
         departmentsNearly: [],
       },
     },
-    backupSettings: { retentionDays: 30 },
+    backupSettings: { retentionDays: 30, keepCopies: 3 },
     health: {
       state: "degraded",
       checked: at(20_000),

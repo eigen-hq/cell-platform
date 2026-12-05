@@ -83,12 +83,14 @@
     }
   }
   let days = $state(30);
+  let copies = $state(3);
   let editingDays = $state(false);
   let savingDays = $state(false);
   let daysError = $state("");
   function editDays() {
     if (!settings) return;
     days = settings.retentionDays;
+    copies = settings.keepCopies;
     daysError = "";
     editingDays = true;
   }
@@ -98,7 +100,7 @@
     savingDays = true;
     daysError = "";
     try {
-      settings = must(await api.PUT("/v0/backup-settings", { body: { retentionDays: days } }));
+      settings = must(await api.PUT("/v0/backup-settings", { body: { retentionDays: days, keepCopies: copies } }));
       editingDays = false;
     } catch (err) {
       daysError = err instanceof Error ? err.message : String(err);
@@ -274,7 +276,7 @@
     {#if settings}
       <div class="keep">
         <Icon name="clock" size={16} />
-        <span>Each copy stays <strong>{settings.retentionDays} days</strong>. The newest copy of each app stays until a newer one is done.</span>
+        <span>Each copy stays <strong>{settings.retentionDays} days</strong>, and the <strong>{settings.keepCopies === 1 ? "newest copy" : `${settings.keepCopies} newest copies`}</strong> of each app however old. An app may keep its own.</span>
         {#if admin}<Button kind="outline" size="sm" onclick={editDays}>Change</Button>{/if}
       </div>
     {/if}
@@ -510,9 +512,10 @@
 {/if}
 
 {#if editingDays}
-  <Drawer title="How long copies stay" subtitle="For every app. Older copies are deleted for good: an app's files with its next backups, its database within 30 minutes." onclose={() => (editingDays = false)}>
+  <Drawer title="How long copies stay" subtitle="For every app that keeps none of its own. Older copies are deleted for good: an app's files with its next backups, its database within 30 minutes." onclose={() => (editingDays = false)}>
     <form onsubmit={saveDays}>
-      <label class="field">Days<input type="number" min="7" max="365" step="1" required bind:value={days} /><small>7 to 365. The newest copy of each app stays until a newer one is done. Database copies from before a restore stay.</small></label>
+      <label class="field">Days<input type="number" min="7" max="365" step="1" required bind:value={days} /><small>7 to 365. Database copies from before a restore stay.</small></label>
+      <label class="field">Newest copies kept however old<input type="number" min="1" max="100" step="1" required bind:value={copies} /><small>1 to 100. An app backed up weekly, or whose backups fail, still has these.</small></label>
       {#if daysError}<p class="fail" role="alert">{daysError}</p>{/if}
       <div><Button type="submit" size="lg" disabled={savingDays}>Save</Button></div>
     </form>

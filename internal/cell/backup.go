@@ -53,22 +53,42 @@ const (
 	RetentionMax     = 365
 )
 
+// How many of an app's newest completed backups stay however old (E-268):
+// key KeepCopiesKey of ConfigMap BackupSettings. One at least: the newest
+// completed backup may be all an app has while newer ones fail.
+const (
+	KeepCopiesKey     = "keepCopies"
+	KeepCopiesDefault = 3
+	KeepCopiesMin     = 1
+	KeepCopiesMax     = 100
+)
+
 // RetentionDays is the cell's retention in days: RetentionDefault when
 // none is set. A value out of bounds fails: pruning must not guess.
 func RetentionDays(ctx context.Context, c client.Reader) (int, error) {
+	return backupSetting(ctx, c, RetentionKey, RetentionDefault, RetentionMin, RetentionMax)
+}
+
+// KeepCopies is how many of each app's newest completed backups the cell
+// keeps however old: KeepCopiesDefault when none is set.
+func KeepCopies(ctx context.Context, c client.Reader) (int, error) {
+	return backupSetting(ctx, c, KeepCopiesKey, KeepCopiesDefault, KeepCopiesMin, KeepCopiesMax)
+}
+
+func backupSetting(ctx context.Context, c client.Reader, key string, def, lo, hi int) (int, error) {
 	var cm corev1.ConfigMap
 	err := c.Get(ctx, client.ObjectKey{Namespace: SystemNamespace, Name: BackupSettings}, &cm)
-	if apierrors.IsNotFound(err) || err == nil && cm.Data[RetentionKey] == "" {
-		return RetentionDefault, nil
+	if apierrors.IsNotFound(err) || err == nil && cm.Data[key] == "" {
+		return def, nil
 	}
 	if err != nil {
 		return 0, err
 	}
-	days, err := strconv.Atoi(cm.Data[RetentionKey])
-	if err != nil || days < RetentionMin || days > RetentionMax {
-		return 0, fmt.Errorf("ConfigMap %s: %s is %q, not a number of days from %d to %d", BackupSettings, RetentionKey, cm.Data[RetentionKey], RetentionMin, RetentionMax)
+	n, err := strconv.Atoi(cm.Data[key])
+	if err != nil || n < lo || n > hi {
+		return 0, fmt.Errorf("ConfigMap %s: %s is %q, not a number from %d to %d", BackupSettings, key, cm.Data[key], lo, hi)
 	}
-	return days, nil
+	return n, nil
 }
 
 // BackupTarget is what the cell tells about its backup target.

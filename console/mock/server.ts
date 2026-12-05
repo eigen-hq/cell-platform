@@ -540,9 +540,10 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET backup-settings":
       return c.backupSettings;
     case "PUT backup-settings": {
-      const { retentionDays } = body as S["BackupSettings"];
+      const { retentionDays, keepCopies } = body as S["BackupSettings"];
       if (!Number.isInteger(retentionDays) || retentionDays < 7 || retentionDays > 365) throw new Refused(400, "retentionDays must be 7 to 365");
-      c.backupSettings = { retentionDays };
+      if (!Number.isInteger(keepCopies) || keepCopies < 1 || keepCopies > 100) throw new Refused(400, "keepCopies: from 1 to 100");
+      c.backupSettings = { retentionDays, keepCopies };
       return c.backupSettings;
     }
     case "GET security":
