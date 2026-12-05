@@ -104,6 +104,13 @@ func run() error {
 	if controller.CacheImage = os.Getenv("VALKEY_IMAGE"); controller.CacheImage == "" {
 		return fmt.Errorf("VALKEY_IMAGE is not set")
 	}
+	if controller.BucketImage = os.Getenv("GARAGE_IMAGE"); controller.BucketImage == "" {
+		return fmt.Errorf("GARAGE_IMAGE is not set")
+	}
+	rclone := os.Getenv("RCLONE_IMAGE")
+	if rclone == "" {
+		return fmt.Errorf("RCLONE_IMAGE is not set")
+	}
 	restic := os.Getenv("RESTIC_IMAGE")
 	if restic == "" {
 		return fmt.Errorf("RESTIC_IMAGE is not set")
@@ -112,10 +119,10 @@ func run() error {
 	if barman == "" {
 		return fmt.Errorf("BARMAN_IMAGE is not set")
 	}
-	if err := (&controller.BackupReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), ResticImage: restic}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.BackupReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), ResticImage: restic, RcloneImage: rclone}).SetupWithManager(mgr); err != nil {
 		return err
 	}
-	if err := (&controller.RestoreReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), ResticImage: restic, BarmanImage: barman, Restored: r.ForgetLogin}).SetupWithManager(mgr); err != nil {
+	if err := (&controller.RestoreReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), ResticImage: restic, BarmanImage: barman, RcloneImage: rclone, Restored: r.ForgetLogin}).SetupWithManager(mgr); err != nil {
 		return err
 	}
 	if err := (&controller.ChangeReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}).SetupWithManager(mgr); err != nil {
@@ -171,10 +178,6 @@ func run() error {
 	}
 	if err := (&controller.MeshReconciler{Client: mgr.GetClient()}).SetupWithManager(mgr); err != nil {
 		return err
-	}
-	rclone := os.Getenv("RCLONE_IMAGE")
-	if rclone == "" {
-		return fmt.Errorf("RCLONE_IMAGE is not set")
 	}
 	if err := (&controller.BackupTargetReconciler{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), RcloneImage: rclone}).SetupWithManager(mgr); err != nil {
 		return err

@@ -68,6 +68,8 @@ type RestoreReconciler struct {
 	// BarmanImage lists a database archive (the barman-cloud plugin's
 	// sidecar image).
 	BarmanImage string
+	// RcloneImage puts an app's bucket back (E-300).
+	RcloneImage string
 	Now         func() time.Time
 	// Restored is called when an app's data was replaced (its login client
 	// must be written again, its credentials may come from another cell).
@@ -416,10 +418,17 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		} else if c := missingClaim(rs.Status.Resolved, present); c != "" {
 			return fail("volume " + c + " of the backup does not exist in the app")
 		}
-		if len(claims) > 0 {
+		// The bucket comes back with the volumes, when the backup has it
+		// and the app still uses one; a move leaves it, as the bucket is
+		// not on the lost machine.
+		bucket := rs.Status.Resolved.Bucket && app.Spec.Needs.Bucket && app.Spec.Owner == "" && !move
+		if len(claims) > 0 || bucket {
 			job := resticJob(&app, r.ResticImage, jobName("restore", rs.Name), restoreScript, claims, false,
 				corev1.EnvVar{Name: "SNAPSHOT", Value: rs.Status.Resolved.VolumesSnapshot},
 				corev1.EnvVar{Name: "CLAIMS", Value: strings.Join(claims, " ")})
+			if bucket {
+				withBucket(job, r.RcloneImage, true)
+			}
 			job.Labels = runLabels(job.Labels, labelRestore, rs.Name)
 			if ok, err := ensureChild(ctx, r, job, string(rs.UID)); err != nil || !ok {
 				return wait, err
@@ -590,13 +599,13 @@ func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app 
 		return nil, true, fmt.Errorf("volume snapshot of backup %q of %s: %w", name, app.Name, err)
 	}
 	resolved := &cellv1.ResolvedBackup{Backup: snap.tag("backup"), VolumesSnapshot: snap.ID,
-		Claims: snap.tags("claim"), ClaimsRecorded: snap.tag("claims") == "recorded"}
+		Claims: snap.tags("claim"), ClaimsRecorded: snap.tag("claims") == "recorded", Bucket: snap.tag("bucket") == "recorded"}
 	if sn := snap.tag("db-server"); sn != "" {
 		resolved.Database = &cellv1.DatabaseBackup{ServerName: sn, BackupID: snap.tag("db-backup")}
 	}
 	if record != nil {
 		resolved = &cellv1.ResolvedBackup{Backup: record.Name, VolumesSnapshot: record.Status.VolumesSnapshot, Database: record.Status.Database,
-			Claims: record.Status.Claims, ClaimsRecorded: record.Status.ClaimsRecorded}
+			Claims: record.Status.Claims, ClaimsRecorded: record.Status.ClaimsRecorded, Bucket: record.Status.Bucket}
 	}
 	return resolved, true, nil
 }

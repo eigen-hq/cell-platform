@@ -83,6 +83,8 @@ type AppReconciler struct {
 	// reconcile but still heals drift and operator restarts.
 	loginSynced sync.Map
 	Identity    Identity
+	// Buckets gives apps their buckets; nil means the cell's Garage.
+	Buckets Buckets
 	// SystemCAs are the public roots of the operator image (PEM).
 	SystemCAs []byte
 	// BridgeImage runs the loopback bridge in local (*.localhost) cells.
@@ -140,6 +142,9 @@ func (r *AppReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&cellv1.Restore{}, byApp).
 		Watches(&cellv1.ChangeRequest{}, byApp).
 		Watches(&appsv1.Deployment{}, byLabel).
+		Watches(&appsv1.Deployment{}, bucketApps(mgr.GetClient()), builder.WithPredicates(predicate.NewPredicateFuncs(func(o client.Object) bool {
+			return o.GetNamespace() == cell.SystemNamespace && o.GetName() == bucketBlock
+		}))).
 		Watches(watch(gvkCluster), byLabel).
 		Watches(watch(gvkHelmRelease), byLabel).
 		Complete(r)
@@ -480,6 +485,13 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	}
 	if app.Spec.Needs.Cache != nil {
 		data["cache"] = map[string]any{"host": cacheName + "." + ns + ".svc.cluster.local", "port": fmt.Sprint(cachePort), "secretName": cacheName}
+	}
+	if app.Spec.Needs.Bucket {
+		bucket, wait, err := r.ensureBucket(ctx, app)
+		if err != nil || wait != "" {
+			return false, "bucket: " + wait, err
+		}
+		data["bucket"] = bucket
 	}
 
 	if err := r.ensureLogin(ctx, app, cfg, host, data); err != nil {

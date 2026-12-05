@@ -333,6 +333,7 @@ printf 'removed %s: %s\n' $# "$*" > /dev/termination-log
 claims=""
 for c in $CLAIMS; do claims="$claims --tag claim=$c"; done
 copy=0
+[ -z "${BUCKET:-}" ] || claims="$claims --tag bucket=recorded"
 restic backup --host "$APP" --tag "backup=$BACKUP" --tag "db-server=$DB_SERVER" --tag "db-backup=$DB_BACKUP" --tag claims=recorded $claims /data 2> /tmp/backup.err || copy=$?
 if [ "$copy" -ne 0 ]; then
   printf 'backup failed: exit %s: %s\n' "$copy" "$(tail -c 500 /tmp/backup.err)" >> /dev/termination-log
@@ -353,6 +354,7 @@ fi`
 	restoreScript = `for claim in $CLAIMS; do
   restic restore "$SNAPSHOT:/data/$claim" --target "/data/$claim" --delete
 done
+[ -z "${BUCKET:-}" ] || restic restore "$SNAPSHOT:/data/.bucket" --target /data/.bucket
 echo '[]' > /dev/termination-log`
 )
 

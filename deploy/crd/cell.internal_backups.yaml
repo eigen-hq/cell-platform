@@ -64,6 +64,11 @@ spec:
             type: object
           status:
             properties:
+              bucket:
+                description: |-
+                  Bucket is true when the snapshot holds the objects of the app's
+                  bucket (E-300).
+                type: boolean
               claims:
                 description: Claims are the volumes in the snapshot.
                 items:
