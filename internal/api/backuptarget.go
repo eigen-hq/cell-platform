@@ -33,8 +33,10 @@ func (s *Server) getBackupTarget(w http.ResponseWriter, r *http.Request, c *Call
 	}
 	if forViewer(c) {
 		t.User = ""
-		if t.Check != nil {
-			t.Check.Message = ""
+		for _, c := range []*cell.BackupCheck{t.Check, t.Recheck} {
+			if c != nil {
+				c.Message = ""
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, t)

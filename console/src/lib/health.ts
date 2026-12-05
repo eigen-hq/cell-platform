@@ -33,11 +33,13 @@ export function what(f: Finding, title: (app: string) => string = (a) => a): str
   if (kind === "restarts") return `${who} restarts again and again`;
   if (kind === "memory") return `${who} near its memory limit`;
   if (kind === "cert") return `Certificate ${f.id.split("/")[2] ?? ""} not renewed`;
+  if (kind === "backup") return `${who} has no working backup`;
+  if (kind === "backup-target" && f.severity === "warn" && f.detail?.startsWith("the hourly check")) return "Backup target failed its check";
   return names[f.id] ?? f.id;
 }
 
-/** The default warnings IT hears of by mail (E-260). */
-const defaults = ["oom", "restarts", "memory", "cert", "disk"];
+/** The default warnings IT hears of by mail (E-260, E-262). */
+const defaults = ["oom", "restarts", "memory", "cert", "disk", "backup", "backup-target"];
 export const isDefaultWarning = (f: Finding) => f.severity === "warn" && defaults.includes(f.id.split("/", 1)[0] ?? "");
 
 /** Whether IT was mailed of a warning, in words, or "". */

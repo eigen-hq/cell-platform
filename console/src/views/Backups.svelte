@@ -167,6 +167,9 @@
   const tone = (b: Backup) => (b.phase === "Completed" ? "ok" : b.phase === "Failed" ? "warn" : "neutral");
   const at = (b: Backup) => b.completedAt ?? b.createdAt;
   let check = $derived(target?.check);
+  // The cell's own hourly check of the target in use (E-262).
+  let recheck = $derived(target?.configured && target.recheck?.target === target.where ? target.recheck : undefined);
+  let failing = $derived(recheck?.state === "failed");
   let last = $derived(lastBackup(backups));
   let titles = $derived(new Map((apps ?? []).map((a) => [a.name, a.title || a.name])));
   let byName = $derived(new Map((apps ?? []).map((a) => [a.name, a])));
@@ -216,17 +219,22 @@
     </div>
     <div class="target">
       <div class="where">
-        <Tile icon="backups" tone={target.configured ? "ok" : "warn"} size={40} />
+        <Tile icon="backups" tone={target.configured && !failing ? "ok" : "warn"} size={40} />
         <span class="wn">
           <strong>{target.configured ? kindTitle(target) : "No target yet"}</strong>
           <small>{target.configured ? target.where : "Backups have nowhere to go, so no app is backed up."}</small>
           {#each target.hostKeys ?? [] as k (k)}<small class="key">Trusts host key <code class="mono">{k}</code></small>{/each}
+          {#if recheck}
+            <small class="hourly" class:why={failing}>
+              {failing ? `The hourly check failed ${ago(recheck.at)}${recheck.message ? `: ${recheck.message}` : ""}. The cell tries again within 10 minutes.` : `The hourly check passed ${ago(recheck.at)}: it wrote, read and deleted a test file.`}
+            </small>
+          {/if}
         </span>
-        {#if target.configured}<Tag tone="ok">in use</Tag>{:else}<Tag tone="warn">not set</Tag>{/if}
+        {#if !target.configured}<Tag tone="warn">not set</Tag>{:else if failing}<Tag tone="warn">check failed</Tag>{:else}<Tag tone="ok">in use</Tag>{/if}
       </div>
 
       <div class="check">
-        <span class="cl">Last check</span>
+        <span class="cl">Last target asked for</span>
         {#if !check}
           <p>{target.configured ? "This target was set at the install; nobody checked another one here yet." : "Set one, and the cell checks it before it uses it."}</p>
         {:else}
@@ -519,6 +527,17 @@
     font-size: 13px;
     color: var(--color-text);
     overflow-wrap: anywhere;
+  }
+  .wn small.hourly {
+    margin-top: 6px;
+    color: var(--color-muted);
+  }
+  .wn small.why {
+    width: fit-content;
+    padding: 6px 10px;
+    border-radius: var(--radius-control);
+    background: var(--color-warn-bg);
+    color: var(--color-warn-text);
   }
   .check {
     display: grid;

@@ -4305,6 +4305,9 @@ components:
         prefix: {type: string, description: "Path in the target, also without one: the default for the next."}
         accessKey: {type: string, description: "s3 only: the access key id; its secret stays in the cell."}
         check: {$ref: "#/components/schemas/BackupCheck"}
+        recheck:
+          allOf: [{$ref: "#/components/schemas/BackupCheck"}]
+          description: "The last check of the target in use: the cell checks it every hour (after a failed check, within 10 minutes) and after a new target passed. By is \"the cell\" for its own checks. Its target may differ from where after a move: then it is the old one's. Absent before the first."
     BackupCheck:
       type: object
       additionalProperties: false
