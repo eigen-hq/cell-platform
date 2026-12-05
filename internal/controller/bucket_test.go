@@ -305,3 +305,21 @@ func TestBucketBlockRollsBack(t *testing.T) {
 		t.Errorf("snapshots %d: a rollback from a pod that never ran cannot snapshot", f.snapshots)
 	}
 }
+
+// A personal app's bucket goes once its own namespace is gone: on the pass
+// after, the grants found no namespace (a real API server refuses objects
+// in one that is gone; envtest does not, so the call is direct).
+func TestPersonalRemovalDropsBucket(t *testing.T) {
+	ctx := context.Background()
+	now := metav1.Now()
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "trial", Finalizers: []string{finalizer}, DeletionTimestamp: &now}, Spec: cellv1.AppSpec{Owner: "ada"}}
+	block := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: bucketBlock}, Data: map[string][]byte{"adminToken": []byte("t")}}
+	b := &fakeBuckets{buckets: map[string]string{"app-trial-cccccc": "GKtrial"}}
+	r := &AppReconciler{Client: fakeClient(k8s.Scheme(), app, block), Identity: ident, Buckets: b}
+	if _, err := r.remove(ctx, app, false); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.buckets) != 0 {
+		t.Errorf("left %v", b.buckets)
+	}
+}
