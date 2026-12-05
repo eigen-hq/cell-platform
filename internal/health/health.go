@@ -102,7 +102,9 @@ var runtimeReasons = []string{"FailedKillPod", "FailedCreatePodSandBox", "Failed
 // cleanup line (E-104) and no unused image is left: the runtime works, the
 // disk is filling (E-251). The group is its use, "66% of 74.8 GiB used",
 // and only numbers in that shape: any pod may write an event's message.
-var diskFull = regexp.MustCompile(`^Insufficient free disk space on the node's image filesystem \((\d{1,3}% of [0-9.]+ [KMGTP]i?B used)\)`)
+// The kubelet merges an event it repeats often into one whose message
+// starts "(combined from similar events): " (client-go).
+var diskFull = regexp.MustCompile(`^(?:\(combined from similar events\): )?Insufficient free disk space on the node's image filesystem \((\d{1,3}% of [0-9.]+ [KMGTP]i?B used)\)`)
 
 // Run checks the cell from inside: everything but what only a person's
 // way in shows (the login through the public address). metrics, nil

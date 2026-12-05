@@ -251,6 +251,17 @@ func TestRuntimeOfAMachine(t *testing.T) {
 	if r := byID(full, "disk/server"); r.Severity != Warn || !strings.HasPrefix(r.Detail, "66% of 74.8 GiB used") {
 		t.Errorf("disk past the image line: %+v", r)
 	}
+	// The same, once the kubelet merged the repeated event.
+	merged := checkMachines(context.Background(), fake.NewClientBuilder().WithObjects(node("server", corev1.ConditionTrue),
+		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "e"}, Type: corev1.EventTypeWarning, Reason: "ImageGCFailed",
+			Message: "(combined from similar events): Insufficient free disk space on the node's image filesystem (70% of 74.8 GiB used). Failed to free sufficient space by deleting unused images (freed 320805 bytes).",
+			Source:  corev1.EventSource{Host: "server"}, InvolvedObject: corev1.ObjectReference{Name: "server"}, LastTimestamp: ago(time.Minute)}).Build(), now)
+	if r := byID(merged, "runtime/server"); r.Severity != OK {
+		t.Errorf("merged event, runtime: %+v", r)
+	}
+	if r := byID(merged, "disk/server"); r.Severity != Warn || !strings.HasPrefix(r.Detail, "70% of 74.8 GiB used") {
+		t.Errorf("merged event, disk: %+v", r)
+	}
 	// Any pod may write an event: only the numbers' shape is quoted.
 	forged := checkMachines(context.Background(), fake.NewClientBuilder().WithObjects(node("server", corev1.ConditionTrue),
 		&corev1.Event{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "e"}, Type: corev1.EventTypeWarning, Reason: "ImageGCFailed",
