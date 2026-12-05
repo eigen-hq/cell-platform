@@ -6,7 +6,7 @@ import type { components } from "../src/lib/api/schema";
 type S = components["schemas"];
 
 // The x-agent operations of api/openapi.yaml, as GET /v0/agents spells out "*".
-const agentTools = "appEvents appLogs appUsage askAgent callAppTool callMCPTool cellHealth createNote deleteNote getAgentTask getApp getBackupTarget getCatalogEntry getChange getContextEntry getDeploy getModels getRemoteTask installApp listApps listAppTools listBackups listCatalog listChanges listDeployFiles listMCPServers listMCPTools listNodes listPods listRemoteAgents nodeUsage removeApp restartApp restoreApp searchContext sendRemoteMessage setBackupTarget setDeployManifest setMail setModels updateApp updateNote".split(" ");
+const agentTools = "appEvents appLogs appUsage askAgent callAppTool callMCPTool cellHealth copyApp createNote deleteNote getAgentTask getApp getBackupTarget getCatalogEntry getChange getContextEntry getDeploy getModels getRemoteTask installApp listApps listAppTools listBackups listCatalog listChanges listDeployFiles listMCPServers listMCPTools listNodes listPods listRemoteAgents nodeUsage removeApp restartApp restoreApp searchContext sendRemoteMessage setBackupTarget setDeployManifest setMail setModels updateApp updateNote".split(" ");
 
 // A task keeps all its steps; the server shows them as the API does (E-245).
 type MockTask = Omit<S["Task"], "stepCount" | "lastStep" | "steps"> & { steps: S["TaskStep"][] };
@@ -190,6 +190,14 @@ export function cell(now: number, domain: string): Cell {
       approval: { required: true, at: null },
       task: "diagnose-nextcloud-x4mq",
       rollback: { kind: "restore", loses: ["database", "chart"] },
+      tried: {
+        change: "nextcloud-copy-update-r2d4",
+        phase: "Succeeded",
+        checks: [
+          { kind: "noRestarts", for: 3600, state: "Passed", observed: 0, before: 4, at: at(25 * MIN) },
+          { kind: "memoryBelow", max: 900 * 1024 * 1024, for: 3600, state: "Passed", observed: 702 * 1024 * 1024, before: 512 * 1024 * 1024, at: at(25 * MIN) },
+        ],
+      },
     }),
     change("meet-ports-4hd2", "meet", "update", "WaitingForApproval", 9 * MIN, {
       reason: "Opens UDP 5060 (sip), from the console",
