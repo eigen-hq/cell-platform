@@ -169,6 +169,10 @@ export function draftOf(found?: Setup): Draft {
 }
 
 export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// The API's rule for a name that holds a secret (internal/cell/secrets.go, secretWords).
+const SECRET_WORDS = /(secret|credential|creds|passw|passphrase|pwd|token|salt|authorization|header[-_]?value|(api|access|auth|priv(ate)?|client|service|account|db|database|app|master|encryption|signing|session|jwt|hmac)[-_]?key|(\b|[_.-])pass\b)/i;
+/** A setting of this name holds a secret: the API takes it only as a secret, entered after the start (E-257). */
+export const secretName = (name: string) => SECRET_WORDS.test(name) || /[a-z]Pass\b/.test(name);
 export const SUBDOMAIN = /^[a-z]([a-z0-9-]*[a-z0-9])?$/;
 const portOK = (s: string) => /^\d+$/.test(s) && +s >= 1 && +s <= 65535;
 
@@ -190,6 +194,7 @@ export function draftProblems(d: Draft, personal: boolean): string[] {
   if (d.storage.some((s) => !s.path.startsWith("/") || !(Number(s.size) > 0))) out.push("A folder starts with / and has a size above 0 GiB.");
   if (dup(d.storage.map((s) => s.path))) out.push("A folder is listed twice.");
   if (d.settings.some((s) => !ENV_NAME.test(s.name))) out.push("A setting's name has letters, digits and _ only, not first a digit.");
+  for (const s of d.settings) if (s.value && secretName(s.name)) out.push(`${s.name} looks like a secret: make it one, so nobody reads it back.`);
   if (dup(d.settings.map((s) => s.name))) out.push("A setting is listed twice.");
   if (d.secrets.some((s) => !ENV_NAME.test(s.name))) out.push("A secret's name has letters, digits and _ only, not first a digit.");
   if (dup(d.secrets.map((s) => s.name))) out.push("A secret is listed twice.");

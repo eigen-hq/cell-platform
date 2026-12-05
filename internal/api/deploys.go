@@ -894,6 +894,15 @@ func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if req.Port < 0 || req.Port > 65535 {
 		return errorf(http.StatusBadRequest, "port: 1 to 65535")
 	}
+	// A secret typed as a setting would stand in the manifest, the change
+	// and the app for everyone who reads them (E-257).
+	if req.Setup != nil {
+		for _, e := range req.Setup.Settings {
+			if !e.Remove && e.Value != "" && cell.SecretName(e.Name) {
+				return errorf(http.StatusBadRequest, "setting %s looks like a secret: add it under secrets, and enter its value once the deploy started", e.Name)
+			}
+		}
+	}
 	if err := s.mayStartPersonal(c, req.Mode); err != nil {
 		return err
 	}

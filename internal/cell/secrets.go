@@ -423,6 +423,10 @@ func withheldValue(key, name, s string) string {
 	return s
 }
 
+// SecretName tells whether name, of a setting or a variable, names a
+// secret: its value belongs in a credential, not in a manifest (E-257).
+func SecretName(name string) bool { return secretName.MatchString(name) }
+
 // namesSecret is whether key, in a mapping whose name is name, holds a
 // secret's value.
 func namesSecret(key, name string) bool {

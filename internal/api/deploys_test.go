@@ -81,6 +81,12 @@ func TestDeploys(t *testing.T) {
 		t.Fatalf("drop: %d %v", code, body)
 	}
 
+	// A secret typed as a setting is refused (E-257).
+	secret := map[string]any{"settings": []map[string]string{{"name": "SMTP_PASSWORD", "value": "hunter2"}}}
+	if code, body := h.do("POST", "/v0/deploys/dep-a/start", "admin", map[string]any{"name": "board", "mode": "personal", "setup": secret}); code != 400 ||
+		!strings.Contains(field(body, "error").(string), "SMTP_PASSWORD looks like a secret") {
+		t.Errorf("a secret as a setting: %d %v", code, body)
+	}
 	code, body = h.do("POST", "/v0/deploys/dep-a/start", "admin", map[string]any{"name": "board", "mode": "personal"})
 	if code != 202 || field(body, "start", "owner") != "admin-user" {
 		t.Fatalf("start: %d %v", code, body)
