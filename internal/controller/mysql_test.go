@@ -250,4 +250,22 @@ func TestMySQLEngine(t *testing.T) {
 	if err := k8s.Update(ctx, a); err == nil || !strings.Contains(err.Error(), "engine") {
 		t.Errorf("the engine changed: %v", err)
 	}
+	// The dump runs beside the server unless volumes pin the job.
+	restic := func() *batchv1.Job {
+		j := &batchv1.Job{}
+		j.Spec.Template.Spec.Containers = []corev1.Container{{Name: "restic"}}
+		return j
+	}
+	dumpJob := restic()
+	withDump(dumpJob, app, false)
+	if a := dumpJob.Spec.Template.Spec.Affinity; a == nil || a.PodAffinity == nil ||
+		a.PodAffinity.RequiredDuringSchedulingIgnoredDuringExecution[0].LabelSelector.MatchLabels[labelDatabase] != app.Name {
+		t.Errorf("affinity %+v", a)
+	}
+	pinned := restic()
+	onNode(&pinned.Spec.Template.Spec, "m1")
+	withDump(pinned, app, false)
+	if pinnedNode(&pinned.Spec.Template.Spec) != "m1" || pinned.Spec.Template.Spec.Affinity.PodAffinity != nil {
+		t.Errorf("pinned affinity %+v", pinned.Spec.Template.Spec.Affinity)
+	}
 }

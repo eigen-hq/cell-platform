@@ -247,6 +247,14 @@ done
 // a restore lets restic fill it and loads the dump (it drops and makes the
 // database again).
 func withDump(job *batchv1.Job, app *cellv1.App, restore bool) {
+	// Beside the database server, unless the app's volumes hold the job on
+	// a machine (onNode wins): the dump then needs no traffic between
+	// machines.
+	if spec := &job.Spec.Template.Spec; pinnedNode(spec) == "" {
+		spec.Affinity = &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+			LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{labelDatabase: app.Name}}, TopologyKey: corev1.LabelHostname,
+		}}}}
+	}
 	e := engineOf(app)
 	script := dumpScript
 	if restore {
