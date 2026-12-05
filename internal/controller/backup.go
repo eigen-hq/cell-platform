@@ -133,8 +133,9 @@ func appTarget(ctx context.Context, c client.Reader, app *cellv1.App, now time.T
 }
 
 // retention is how many days the app's backups stay and how many of its
-// newest completed ones stay however old (E-174, E-268): the app's own,
-// else the cell's.
+// newest completed ones stay however old (E-174, E-268): the cell's, or
+// the app's own where it keeps more. Only an admin sets the cell's; an app
+// whose changes a manager approves may not shorten it.
 func retention(ctx context.Context, c client.Reader, app *cellv1.App) (days, copies int, err error) {
 	if days, err = cell.RetentionDays(ctx, c); err != nil {
 		return 0, 0, err
@@ -142,7 +143,7 @@ func retention(ctx context.Context, c client.Reader, app *cellv1.App) (days, cop
 	if copies, err = cell.KeepCopies(ctx, c); err != nil {
 		return 0, 0, err
 	}
-	return cmp.Or(int(app.Spec.Backup.KeepDays), days), cmp.Or(int(app.Spec.Backup.KeepCopies), copies), nil
+	return max(int(app.Spec.Backup.KeepDays), days), max(int(app.Spec.Backup.KeepCopies), copies), nil
 }
 
 // keptCopies are the app's newest completed backups, at most n, newest

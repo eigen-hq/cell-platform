@@ -135,18 +135,18 @@ type ContextCheck struct {
 // BackupPolicy says how often the platform backs the app up outside the
 // cell. Apps without database and volumes are skipped. Backups are kept
 // as long as the cell's retention says (30 days and the 3 newest unless
-// set, E-174, E-268), or the app's own.
+// set, E-174, E-268), or longer if the app says so.
 type BackupPolicy struct {
 	// +kubebuilder:validation:Enum=none;hourly;daily;weekly
 	// +kubebuilder:default=daily
 	Schedule string `json:"schedule,omitempty"`
-	// KeepDays keeps the app's backups this many days instead of the
-	// cell's retention.
+	// KeepDays keeps the app's backups this many days where that is longer
+	// than the cell's retention.
 	// +kubebuilder:validation:Minimum=7
 	// +kubebuilder:validation:Maximum=365
 	KeepDays int32 `json:"keepDays,omitempty"`
 	// KeepCopies keeps this many of the app's newest completed backups
-	// however old, instead of the cell's number.
+	// however old, where that is more than the cell's number.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=100
 	KeepCopies int32 `json:"keepCopies,omitempty"`

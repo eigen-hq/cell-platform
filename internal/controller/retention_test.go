@@ -188,8 +188,8 @@ func TestBackupRetention(t *testing.T) {
 }
 
 // An app keeps its newest completed copies however old, as many as the
-// cell says or the app itself, and its own days when it sets them: barman
-// keeps their base backups and their records stay (E-268).
+// cell says or more if the app says so, and longer when it sets more days:
+// barman keeps their base backups and their records stay (E-268).
 func TestRetentionByCount(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
@@ -199,8 +199,7 @@ func TestRetentionByCount(t *testing.T) {
 		return &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: at}, Spec: cellv1.BackupSpec{App: "crm"},
 			Status: cellv1.BackupStatus{Phase: phase, CompletedAt: &at, Database: &cellv1.DatabaseBackup{ServerName: "s", BackupID: name}}}
 	}
-	weekly := []client.Object{targetSecret(),
-		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupSettings}, Data: map[string]string{cell.RetentionKey: "7"}},
+	weekly := []client.Object{targetSecret(), settings("7"),
 		backup("crm-1", cellv1.RunCompleted, 2*day), backup("crm-2", cellv1.RunFailed, 9*day), backup("crm-3", cellv1.RunCompleted, 16*day),
 		backup("crm-4", cellv1.RunCompleted, 23*day), backup("crm-5", cellv1.RunCompleted, 30*day)}
 	r := &AppReconciler{Now: func() time.Time { return now }}
@@ -209,12 +208,12 @@ func TestRetentionByCount(t *testing.T) {
 		days   int
 		left   []string
 	}{
-		// The cell's 3 copies: the third newest completed is 23 days old.
-		// Past each window, the newest stays too: its base backup starts
-		// barman's.
-		{cellv1.BackupPolicy{}, 24, []string{"crm-1", "crm-2", "crm-3", "crm-4", "crm-5"}},
-		{cellv1.BackupPolicy{KeepCopies: 1}, 7, []string{"crm-1", "crm-2"}},
-		{cellv1.BackupPolicy{KeepDays: 10, KeepCopies: 1}, 10, []string{"crm-1", "crm-2", "crm-3"}},
+		// The cell's 7 days and one copy. Past each window, the newest
+		// stays too: its base backup starts barman's.
+		{cellv1.BackupPolicy{}, 7, []string{"crm-1", "crm-2"}},
+		// 3 copies: the third newest completed is 23 days old.
+		{cellv1.BackupPolicy{KeepCopies: 3}, 24, []string{"crm-1", "crm-2", "crm-3", "crm-4", "crm-5"}},
+		{cellv1.BackupPolicy{KeepDays: 10}, 10, []string{"crm-1", "crm-2", "crm-3"}},
 	} {
 		c := fakeClient(k8s.Scheme(), weekly...)
 		r.Client = c
@@ -232,6 +231,12 @@ func TestRetentionByCount(t *testing.T) {
 		if left := backupNames(t, c); !slices.Equal(left, tc.left) {
 			t.Errorf("%+v: left %v, want %v", tc.policy, left, tc.left)
 		}
+	}
+	// An app keeps more than the cell, never less: the cell's retention is
+	// an admin's, an app's changes a manager may approve.
+	short := &cellv1.App{Spec: cellv1.AppSpec{Backup: cellv1.BackupPolicy{KeepDays: 7, KeepCopies: 1}}}
+	if days, copies, err := retention(ctx, fakeClient(k8s.Scheme()), short); err != nil || days != 30 || copies != 3 {
+		t.Errorf("shortened: %d days, %d copies, %v", days, copies, err)
 	}
 }
 
