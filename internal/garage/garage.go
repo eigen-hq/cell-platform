@@ -11,13 +11,16 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
-// Client reaches the admin API.
+// Client reaches the admin API, and the S3 API to empty a bucket.
 type Client struct {
 	// URL is the admin API's base, http://<host>:3903.
-	URL  string
-	HTTP *http.Client
+	URL string
+	// S3URL is the S3 API's base, http://<host>:3900, in Region.
+	S3URL, Region string
+	HTTP          *http.Client
 }
 
 // call posts body (GET when nil) to /v2/<op>?<query> and decodes the answer
@@ -108,4 +111,83 @@ func (c *Client) EnsureBucket(ctx context.Context, token, bucket, keyID, secret 
 func (c *Client) Snapshot(ctx context.Context, token string) error {
 	_, err := c.call(ctx, token, "CreateMetadataSnapshot", url.Values{"node": {"*"}}, map[string]any{}, nil)
 	return err
+}
+
+// Buckets lists the names (global aliases) of the buckets that start with
+// prefix.
+func (c *Client) Buckets(ctx context.Context, token, prefix string) ([]string, error) {
+	var all []struct {
+		GlobalAliases []string `json:"globalAliases"`
+	}
+	if _, err := c.call(ctx, token, "ListBuckets", nil, nil, &all); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, b := range all {
+		for _, a := range b.GlobalAliases {
+			if strings.HasPrefix(a, prefix) {
+				out = append(out, a)
+			}
+		}
+	}
+	return out, nil
+}
+
+// DropBucket deletes bucket with its objects and the keys named after it
+// (EnsureBucket's). It empties a page of objects per call and reports
+// done only once the bucket is gone; a bucket that is not there is done.
+func (c *Client) DropBucket(ctx context.Context, token, bucket string) (bool, error) {
+	var info struct {
+		ID   string `json:"id"`
+		Keys []struct {
+			AccessKeyID string `json:"accessKeyId"`
+			Name        string `json:"name"`
+		} `json:"keys"`
+	}
+	code, err := c.call(ctx, token, "GetBucketInfo", url.Values{"globalAlias": {bucket}}, nil, &info)
+	if code == http.StatusNotFound {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var ids []string
+	for _, k := range info.Keys {
+		if k.Name == bucket {
+			ids = append(ids, k.AccessKeyID)
+		}
+	}
+	// A key that reaches the bucket: the app's, or a new one when an
+	// earlier pass deleted it before the bucket.
+	var key struct {
+		AccessKeyID     string `json:"accessKeyId"`
+		SecretAccessKey string `json:"secretAccessKey"`
+	}
+	if len(ids) > 0 {
+		_, err = c.call(ctx, token, "GetKeyInfo", url.Values{"id": {ids[0]}, "showSecretKey": {"true"}}, nil, &key)
+	} else if _, err = c.call(ctx, token, "CreateKey", nil, map[string]any{"name": bucket}, &key); err == nil {
+		ids = append(ids, key.AccessKeyID)
+		_, err = c.call(ctx, token, "AllowBucketKey", nil, map[string]any{
+			"bucketId": info.ID, "accessKeyId": key.AccessKeyID,
+			"permissions": map[string]bool{"read": true, "write": true, "owner": false},
+		}, nil)
+	}
+	if err != nil {
+		return false, err
+	}
+	if more, err := c.emptyPage(ctx, bucket, key.AccessKeyID, key.SecretAccessKey); err != nil || more {
+		return false, err
+	}
+	if _, err := c.call(ctx, token, "CleanupIncompleteUploads", nil, map[string]any{"bucketId": info.ID, "olderThanSecs": 0}, nil); err != nil {
+		return false, err
+	}
+	for _, id := range ids {
+		if code, err := c.call(ctx, token, "DeleteKey", url.Values{"id": {id}}, map[string]any{}, nil); err != nil && code != http.StatusNotFound {
+			return false, err
+		}
+	}
+	if _, err := c.call(ctx, token, "DeleteBucket", url.Values{"id": {info.ID}}, map[string]any{}, nil); err != nil {
+		return false, err
+	}
+	return true, nil
 }

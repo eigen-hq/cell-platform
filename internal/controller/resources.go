@@ -105,8 +105,9 @@ func namespaceObj(app *cellv1.App, retained bool) *corev1.Namespace {
 // database operator. Other apps cannot reach it, so the login proxy's
 // headers only ever come through the ingress or the gateway. A personal
 // app's pods (all but its database's) reach out only to its namespace,
-// DNS, the ingress (the cell's hosts resolve to it) and public addresses on
-// 80 and 443: nothing else of the cell (E-191, A-24).
+// DNS, the ingress (the cell's hosts resolve to it), public addresses on
+// 80 and 443 and, with a bucket, the object storage's S3 port: nothing
+// else of the cell (E-191, A-24, E-303).
 func network(app *cellv1.App) []client.Object {
 	objs := []client.Object{ingressPolicy(app)}
 	if app.Spec.Owner == "" {
@@ -147,12 +148,27 @@ func network(app *cellv1.App) []client.Object {
 			PodSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
 				{Key: "cnpg.io/cluster", Operator: metav1.LabelSelectorOpDoesNotExist}}},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
-			Egress: []networkingv1.NetworkPolicyEgressRule{
+			Egress: append([]networkingv1.NetworkPolicyEgressRule{
 				{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}, kube("k8s-app", "kube-dns"), kube("app.kubernetes.io/name", "traefik")}},
 				{To: []networkingv1.NetworkPolicyPeer{public}, Ports: []networkingv1.NetworkPolicyPort{{Port: ptr(intstr.FromInt32(443))}, {Port: ptr(intstr.FromInt32(80))}}},
-			},
+			}, bucketEgress(app)...),
 		},
 	})
+}
+
+// bucketEgress lets a personal app with a bucket reach the object
+// storage's S3 port; its key reaches only its own bucket.
+func bucketEgress(app *cellv1.App) []networkingv1.NetworkPolicyEgressRule {
+	if !app.Spec.Needs.Bucket {
+		return nil
+	}
+	return []networkingv1.NetworkPolicyEgressRule{{
+		To: []networkingv1.NetworkPolicyPeer{{
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: cell.SystemNamespace}},
+			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": bucketBlock}},
+		}},
+		Ports: []networkingv1.NetworkPolicyPort{{Port: ptr(intstr.FromInt32(bucketS3Port))}},
+	}}
 }
 
 func ingressPolicy(app *cellv1.App) *networkingv1.NetworkPolicy {

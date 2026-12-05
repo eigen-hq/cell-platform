@@ -61,13 +61,58 @@ var BucketImage string
 type Buckets interface {
 	EnsureBucket(ctx context.Context, token, bucket, keyID, secret string) error
 	Snapshot(ctx context.Context, token string) error
+	Buckets(ctx context.Context, token, prefix string) ([]string, error)
+	DropBucket(ctx context.Context, token, bucket string) (bool, error)
 }
 
-func (r *AppReconciler) buckets() Buckets {
-	if r.Buckets != nil {
-		return r.Buckets
+func (r *AppReconciler) buckets() Buckets { return orGarage(r.Buckets) }
+
+func orGarage(b Buckets) Buckets {
+	if b != nil {
+		return b
 	}
-	return &garage.Client{URL: fmt.Sprintf("http://%s:%d", bucketHost, bucketAdminPort), HTTP: &http.Client{Timeout: 15 * time.Second}}
+	return &garage.Client{URL: fmt.Sprintf("http://%s:%d", bucketHost, bucketAdminPort), S3URL: bucketURL, Region: gatewayRegion,
+		HTTP: &http.Client{Timeout: 15 * time.Second}}
+}
+
+// dropBuckets deletes, with their objects, the buckets of namespace ns
+// that its Secret cell-bucket does not name: all of them once ns is gone.
+// It is how an app's bucket goes with its data (a personal app's removal,
+// a removal with deleteData). done is false while one is being emptied.
+func dropBuckets(ctx context.Context, c client.Reader, b Buckets, ns string) (bool, error) {
+	var block corev1.Secret
+	err := c.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: bucketBlock}, &block)
+	if apierrors.IsNotFound(err) {
+		return true, nil // the object storage never ran
+	}
+	if err != nil {
+		return false, err
+	}
+	token := string(block.Data["adminToken"])
+	names, err := b.Buckets(ctx, token, ns+"-")
+	if err != nil || len(names) == 0 {
+		return err == nil, err
+	}
+	// Listed first: an app installed again makes its Secret before its
+	// bucket, so a bucket listed here is named by a Secret read after.
+	var keep corev1.Secret
+	if err := c.Get(ctx, client.ObjectKey{Namespace: ns, Name: bucketSecret}, &keep); client.IgnoreNotFound(err) != nil {
+		return false, err
+	}
+	done := true
+	for _, name := range names {
+		// Only this namespace's form: app-x's prefix also starts app-x-y's.
+		suffix := strings.TrimPrefix(name, ns+"-")
+		if name == string(keep.Data["bucket"]) || len(suffix) != 6 || strings.Trim(suffix, "0123456789abcdef") != "" {
+			continue
+		}
+		ok, err := b.DropBucket(ctx, token, name)
+		if err != nil {
+			return false, err
+		}
+		done = done && ok
+	}
+	return done, nil
 }
 
 // bucketApps wakes the apps with a bucket when the object storage changes:
@@ -93,11 +138,6 @@ func bucketApps(c client.Client) handler.EventHandler {
 // and key; it returns what templates see as .bucket. Dropping needs.bucket
 // keeps the bucket, its objects and the key, so a rollback finds them.
 func (r *AppReconciler) ensureBucket(ctx context.Context, app *cellv1.App) (map[string]any, string, error) {
-	if app.Spec.Owner != "" {
-		// Its egress reaches nothing of the cell, and its namespace goes
-		// with it while the bucket would stay (E-189).
-		return nil, "a personal app gets no bucket yet", nil
-	}
 	token, wait, err := r.ensureBucketBlock(ctx)
 	if err != nil || wait != "" {
 		return nil, wait, err
@@ -121,11 +161,9 @@ func (r *AppReconciler) ensureBucket(ctx context.Context, app *cellv1.App) (map[
 		"region": gatewayRegion, "secretName": bucketSecret}, "", nil
 }
 
-// bucketName is unique to the app's namespace: a fresh namespace (another
-// app of the name after a personal app's went) gets a fresh bucket. App
-// names have at most 40 characters, so it stays within S3's 63.
-// ponytail: the bucket of a namespace that went stays in the block until
-// removed by hand (`garage bucket delete`); a cleanup comes with removal.
+// bucketName is unique to the app's namespace: a fresh namespace gets a
+// fresh bucket. App names have at most 40 characters, so it stays within
+// S3's 63.
 func bucketName(app *cellv1.App) string {
 	return Namespace(app.Name) + "-" + randomHex(3)
 }

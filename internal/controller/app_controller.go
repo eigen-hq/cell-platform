@@ -1199,6 +1199,16 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		hasNamespace = false
 	}
 	if !hasNamespace {
+		// A personal app's bucket goes with its namespace.
+		if app.Spec.Owner != "" {
+			done, err := dropBuckets(ctx, apiReader(r.Reader, r), r.buckets(), ns)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			if !done {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
+		}
 		for _, label := range []string{hostLabel, portOfLabel} {
 			if err := r.release(ctx, label, app.Name); err != nil {
 				return ctrl.Result{}, err

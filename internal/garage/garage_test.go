@@ -3,11 +3,14 @@ package garage
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A fake admin API: one bucket and key table, the answers Garage v2 gives.
@@ -82,5 +85,92 @@ func TestEnsureBucket(t *testing.T) {
 	}
 	if err := c.EnsureBucket(ctx, "wrong", "app-y", "GKy", "s"); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("a refused token went unnoticed: %v", err)
+	}
+}
+
+// The signature of AWS's own examples (GET object with a range, and a
+// listing with a query).
+func TestSign(t *testing.T) {
+	at := time.Date(2013, 5, 24, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct{ url, header, want string }{
+		{"https://examplebucket.s3.amazonaws.com/test.txt", "bytes=0-9", "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"},
+		{"https://examplebucket.s3.amazonaws.com/?max-keys=2&prefix=J", "", "34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, c.url, nil)
+		req.Header = http.Header{}
+		if c.header != "" {
+			req.Header.Set("Range", c.header)
+		}
+		sign(req, nil, "AKIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "us-east-1", at)
+		if got := req.Header.Get("Authorization"); !strings.HasSuffix(got, "Signature="+c.want) {
+			t.Errorf("%s: %s", c.url, got)
+		}
+	}
+}
+
+// Dropping empties the bucket a page per call, then deletes its key and
+// the bucket; a bucket that is gone is done.
+func TestDropBucket(t *testing.T) {
+	objects := map[string]bool{"a": true, "b&c": true}
+	gone := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/v2/GetBucketInfo":
+			if gone["bucket"] {
+				http.Error(w, "{}", http.StatusNotFound)
+				return
+			}
+			_, _ = w.Write([]byte(`{"id":"b1","keys":[{"accessKeyId":"GKapp","name":"app-x-abc123"},{"accessKeyId":"GKother","name":"else"}]}`))
+		case r.URL.Path == "/v2/GetKeyInfo":
+			if r.URL.Query().Get("showSecretKey") != "true" {
+				t.Error("no secret asked for")
+			}
+			_, _ = w.Write([]byte(`{"accessKeyId":"GKapp","secretAccessKey":"s"}`))
+		case r.URL.Path == "/v2/CleanupIncompleteUploads":
+			_, _ = w.Write([]byte(`{}`))
+		case r.URL.Path == "/v2/DeleteKey" || r.URL.Path == "/v2/DeleteBucket":
+			gone[r.URL.Query().Get("id")] = true
+			if r.URL.Path == "/v2/DeleteBucket" {
+				gone["bucket"] = true
+			}
+		case r.URL.Path == "/app-x-abc123" && r.Method == http.MethodGet:
+			if !strings.Contains(r.Header.Get("Authorization"), "Credential=GKapp/") {
+				t.Errorf("listed with %s", r.Header.Get("Authorization"))
+			}
+			// One object a page.
+			for k := range objects {
+				_, _ = fmt.Fprintf(w, `<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Contents><Key>%s</Key></Contents></ListBucketResult>`, strings.ReplaceAll(k, "&", "&amp;"))
+				return
+			}
+			_, _ = w.Write([]byte(`<ListBucketResult/>`))
+		case r.URL.Path == "/app-x-abc123" && r.URL.RawQuery == "delete=":
+			var del struct {
+				Keys []string `xml:"Object>Key"`
+			}
+			raw, _ := io.ReadAll(r.Body)
+			if err := xml.Unmarshal(raw, &del); err != nil || r.Header.Get("Content-MD5") == "" {
+				t.Errorf("delete body %s: %v", raw, err)
+			}
+			for _, k := range del.Keys {
+				delete(objects, k)
+			}
+			_, _ = w.Write([]byte(`<DeleteResult/>`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{URL: srv.URL, S3URL: srv.URL, Region: "us-east-1"}
+	ctx := context.Background()
+	for i := range 3 { // two pages of one object, then nothing left
+		if done, err := c.DropBucket(ctx, "tok", "app-x-abc123"); err != nil || done != (i == 2) {
+			t.Fatalf("pass %d: done %v, err %v", i, done, err)
+		}
+	}
+	if len(objects) != 0 || !gone["GKapp"] || gone["GKother"] || !gone["b1"] {
+		t.Errorf("objects %v, gone %v", objects, gone)
+	}
+	if done, err := c.DropBucket(ctx, "tok", "app-x-abc123"); !done || err != nil {
+		t.Errorf("a dropped bucket: done %v, err %v", done, err)
 	}
 }
