@@ -14,8 +14,10 @@ import (
 const LogsURL = "http://cell-logs.cell-system.svc.cluster.local:9428"
 
 // CountLogs counts the log lines of the pods in namespace in [start, end)
-// that hold the phrase text, or all of them when text is empty, from the
-// log store at base (LogsURL if empty). The namespace is the log stream's,
+// that hold the phrase text in any field, or all of them when text is
+// empty, from the log store at base (LogsURL if empty). Any field: the
+// collector splits a JSON line into its fields, and an app may write the
+// words of an error into "error" rather than its message. The namespace is the log stream's,
 // which the collector sets from the pod, not a field of the line: an app
 // that logs JSON names its own fields, and so could name another app's
 // namespace. The text is quoted as a LogsQL string, whose escapes are
@@ -26,7 +28,7 @@ func CountLogs(ctx context.Context, base, namespace, text string, start, end tim
 	}
 	q := "_stream:{kubernetes.pod_namespace=" + strconv.Quote(namespace) + "}"
 	if text != "" {
-		q += " " + strconv.Quote(text)
+		q += " *:" + strconv.Quote(text)
 	}
 	res, err := queryStore(ctx, "log", base, "/select/logsql/stats_query", url.Values{
 		"query": {q + " | stats count() lines"},

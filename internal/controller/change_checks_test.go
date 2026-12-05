@@ -748,7 +748,7 @@ func TestChangeCheckLogLine(t *testing.T) {
 	if got.Status.Phase != cellv1.RunSucceeded || res.State != "Passed" || res.Observed == nil || *res.Observed != 0 || res.Message != `none of 40 log lines held "cache \"full\""` {
 		t.Fatalf("passing: %s %+v", got.Status.Phase, res)
 	}
-	if q := logs.asked[0]; q != `_stream:{kubernetes.pod_namespace="app-probe"} "cache \"full\"" | stats count() lines` {
+	if q := logs.asked[0]; q != `_stream:{kubernetes.pod_namespace="app-probe"} *:"cache \"full\"" | stats count() lines` {
 		t.Errorf("query %s", q)
 	}
 
