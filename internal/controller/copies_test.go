@@ -190,3 +190,29 @@ func TestMoveCopied(t *testing.T) {
 		t.Errorf("force-deleted: %v", deleted)
 	}
 }
+
+// What an admin says about a machine reaches its Node as labels, and the
+// entry of a machine whose Node is gone goes (E-351).
+func TestLabelMachines(t *testing.T) {
+	ctx := context.Background()
+	n1 := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "n1", Labels: map[string]string{cell.LabelTrusted: "true"}}}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MachinesConfig},
+		Data: map[string]string{"n1": `{"site":"fra"}`, "old": `{"trusted":true}`}}
+	c := fakeClient(k8s.Scheme(), n1, cm)
+	h := &HealthChecker{Client: c, Reader: c}
+	if err := h.labelMachines(ctx, cell.Config{Storage: "local-path"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(n1), n1); err != nil {
+		t.Fatal(err)
+	}
+	if l := n1.Labels; l[cell.LabelSite] != "fra" || l[corev1.LabelTopologyZone] != "fra" || l[cell.LabelTrusted] != "" {
+		t.Errorf("labels: %v", l)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(cm), cm); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cm.Data["old"]; ok || cm.Data["n1"] == "" {
+		t.Errorf("entries: %v", cm.Data)
+	}
+}

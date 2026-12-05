@@ -71,12 +71,14 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 	if err != nil {
 		return err
 	}
-	// A site-bound app's copies stay on machines of its site (E-350):
-	// Longhorn places them only on machines tagged with it (labelMachines).
-	site := app.Spec.Placement.Site
-	sel := []string{}
-	if site != "" {
-		sel = []string{site}
+	// An app's copies stay on machines of its site, a sensitive app's on
+	// trusted ones (E-350): Longhorn places them only on machines with
+	// those tags (labelMachines).
+	p := app.Spec.Placement
+	sel := dataTags(p.Site, p.Sensitive)
+	allowed := func(node string) bool {
+		m := said[node]
+		return (p.Site == "" || m.Site == p.Site) && (!p.Sensitive || m.Trusted)
 	}
 	held := map[string]bool{}
 	on := app.Spec.SecondCopy && app.Spec.Owner == ""
@@ -124,11 +126,12 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 			errs = append(errs, err)
 			continue
 		}
-		// A copy outside the site goes once one inside is healthy: Longhorn
-		// builds its replacement on a machine of the site.
-		if site != "" && slices.ContainsFunc(slices.Collect(maps.Keys(copies)), func(n string) bool { return said[n].Site == site }) {
+		// A copy on a machine it may not be on goes once one on an allowed
+		// machine is healthy: Longhorn builds its replacement on another
+		// allowed machine.
+		if len(sel) > 0 && slices.ContainsFunc(slices.Collect(maps.Keys(copies)), allowed) {
 			for node, name := range copies {
-				if said[node].Site != site {
+				if !allowed(node) {
 					errs = append(errs, r.deleteReplica(ctx, name))
 				}
 			}

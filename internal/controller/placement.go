@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -27,10 +30,16 @@ func machineLabels(m cell.Machine) map[string]string {
 	return map[string]string{cell.LabelSite: m.Site, corev1.LabelTopologyZone: m.Site, cell.LabelTrusted: trusted}
 }
 
+// trustedTag is the Longhorn tag of a trusted machine, where a sensitive
+// app's volumes keep their copies.
+const trustedTag = "cell-trusted"
+
 // labelMachines puts what admins said about the machines on their Nodes,
-// where the scheduler places apps by it, and on a Longhorn cell the site
-// as the machine's Longhorn tag, where a site-bound app's volumes keep
-// their copies (keepCopies).
+// where the scheduler places apps by it, and on a Longhorn cell as the
+// machine's Longhorn tags (its site, trustedTag), where an app's volumes
+// keep their copies (keepCopies). The entry of a machine whose Node is
+// gone goes too: a machine that joins under its name later is not trusted
+// for it.
 func (h *HealthChecker) labelMachines(ctx context.Context, cfg cell.Config) error {
 	said, err := cell.ReadMachines(ctx, h.Reader)
 	if err != nil {
@@ -41,6 +50,13 @@ func (h *HealthChecker) labelMachines(ctx context.Context, cfg cell.Config) erro
 		return err
 	}
 	var errs []error
+	for name := range said {
+		if !slices.ContainsFunc(nodes.Items, func(n corev1.Node) bool { return n.Name == name }) {
+			cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MachinesConfig}}
+			patch := fmt.Sprintf(`{"data":{%s:null}}`, strconv.Quote(name))
+			errs = append(errs, client.IgnoreNotFound(h.Patch(ctx, cm, client.RawPatch(types.MergePatchType, []byte(patch)))))
+		}
+	}
 	for _, n := range nodes.Items {
 		m := said[n.Name]
 		patch := map[string]any{}
@@ -60,25 +76,34 @@ func (h *HealthChecker) labelMachines(ctx context.Context, cfg cell.Config) erro
 			errs = append(errs, err)
 		}
 		if cfg.Storage == "longhorn" {
-			errs = append(errs, h.tagMachine(ctx, n.Name, m.Site))
+			errs = append(errs, h.tagMachine(ctx, n.Name, dataTags(m.Site, m.Trusted)))
 		}
 	}
 	return errors.Join(errs...)
 }
 
-// tagMachine sets the Longhorn tags of a machine to its site, or none.
-func (h *HealthChecker) tagMachine(ctx context.Context, name, site string) error {
+// dataTags are the Longhorn tags of a machine in site, trusted or not; as
+// a volume's node selector, the tags a machine needs to hold its copies.
+func dataTags(site string, trusted bool) []string {
+	tags := []string{}
+	if site != "" {
+		tags = append(tags, site)
+	}
+	if trusted {
+		tags = append(tags, trustedTag)
+	}
+	return tags
+}
+
+// tagMachine sets the Longhorn tags of a machine.
+func (h *HealthChecker) tagMachine(ctx context.Context, name string, want []string) error {
 	ln := &unstructured.Unstructured{}
 	ln.SetGroupVersionKind(gvkLonghornNode)
 	if err := h.Reader.Get(ctx, client.ObjectKey{Namespace: "longhorn-system", Name: name}, ln); err != nil {
 		return client.IgnoreNotFound(err) // Longhorn has not seen it yet
 	}
 	have, _, _ := unstructured.NestedStringSlice(ln.Object, "spec", "tags")
-	want := []string{}
-	if site != "" {
-		want = []string{site}
-	}
-	if slices.Equal(have, want) || len(have) == 0 && len(want) == 0 {
+	if slices.Equal(have, want) {
 		return nil
 	}
 	raw, err := json.Marshal(map[string]any{"spec": map[string]any{"tags": want}})

@@ -30,7 +30,13 @@
   const sites = $derived([...new Set(nodes.map((m) => m.site ?? ""))].sort((a, b) => (a === "" ? 1 : b === "" ? -1 : a.localeCompare(b))));
   const runs = $derived(nodes.filter((m) => m.apps.includes(app.name)).map((m) => m.name));
   const data = $derived(app.data?.machines ?? []);
-  const astray = $derived(placement.site ? data.filter((d) => nodes.find((m) => m.name === d)?.site !== placement.site) : []);
+  // Copies on machines the placement rules out, which the cell moves.
+  const astray = $derived(
+    data.filter((d) => {
+      const m = nodes.find((n) => n.name === d);
+      return (placement.site && m?.site !== placement.site) || (placement.sensitive && !m?.trusted);
+    }),
+  );
 
   const why = $derived.by(() => {
     const parts: string[] = [];
@@ -114,7 +120,7 @@
       <p class="data" class:warn={astray.length > 0}>
         <Icon name="database" size={12} stroke={2} />
         {#if astray.length}
-          Part of its data is still on {astray.map(machineName).join(", ")}, outside {placement.site}: the cell moves it there.
+          A copy of its data is still on {astray.map(machineName).join(", ")}, where it may no longer be: the cell moves it.
         {:else}
           Its data is on {data.map(machineName).join(" and ")}.
         {/if}
