@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1046,15 +1047,15 @@ func (s *Server) taskChange(ctx context.Context, t *cellv1.Task, name string) (*
 // render is an answer as plain text, the task's result.
 func render(a *cellv1.TaskAnswer) string {
 	var b strings.Builder
-	b.WriteString(strings.TrimSpace(a.Summary))
+	b.WriteString(unmark(strings.TrimSpace(a.Summary)))
 	if a.Understood != "" {
-		b.WriteString("\n\nUnderstood: " + a.Understood)
+		b.WriteString("\n\nUnderstood: " + unmark(a.Understood))
 	}
 	if len(a.Findings) > 0 {
 		b.WriteString("\n\nFound:")
 	}
 	for _, f := range a.Findings {
-		fmt.Fprintf(&b, "\n- [%s] %s%s", f.Status, f.Claim, stepsText(f.Steps))
+		fmt.Fprintf(&b, "\n- [%s] %s%s", f.Status, unmark(f.Claim), stepsText(f.Steps))
 		if f.Quote != "" {
 			fmt.Fprintf(&b, " %q", f.Quote)
 		}
@@ -1064,12 +1065,12 @@ func render(a *cellv1.TaskAnswer) string {
 		b.WriteString("\n\nOptions:")
 	}
 	for i, o := range a.Options {
-		fmt.Fprintf(&b, "\n%d. %s", i+1, o.Title)
+		fmt.Fprintf(&b, "\n%d. %s", i+1, unmark(o.Title))
 		if o.Recommended {
 			b.WriteString(" (recommended)")
 		}
 		if o.Why != "" {
-			b.WriteString(": " + o.Why)
+			b.WriteString(": " + unmark(o.Why))
 		}
 		if o.Change != "" {
 			b.WriteString(" Change: " + o.Change)
@@ -1078,10 +1079,10 @@ func render(a *cellv1.TaskAnswer) string {
 			b.WriteString(" Risk: " + o.Risk + ".")
 		}
 		if o.Effort != "" {
-			b.WriteString(" Effort: " + o.Effort)
+			b.WriteString(" Effort: " + unmark(o.Effort))
 		}
 		if o.Done != "" {
-			b.WriteString(" Done when: " + o.Done)
+			b.WriteString(" Done when: " + unmark(o.Done))
 		}
 	}
 	if rc := a.Receipt; rc != nil {
@@ -1097,10 +1098,27 @@ func render(a *cellv1.TaskAnswer) string {
 		items []string
 	}{{"Affected", a.Affected}, {"Checked and healthy", healthy}, {"Not checked", a.Unchecked}} {
 		if len(l.items) > 0 {
-			b.WriteString("\n\n" + l.title + ":\n- " + strings.Join(l.items, "\n- "))
+			items := make([]string, len(l.items))
+			for i, it := range l.items {
+				items[i] = unmark(it)
+			}
+			b.WriteString("\n\n" + l.title + ":\n- " + strings.Join(items, "\n- "))
 		}
 	}
 	return b.String()
+}
+
+// marks are the bold and code marks an answer's prose may carry (E-254).
+var marks = regexp.MustCompile("`([^`]+)`|\\*\\*((?:`[^`]*`|.)+?)\\*\\*")
+
+// unmark drops them, so the result stays plain text; code keeps its contents.
+func unmark(s string) string {
+	return marks.ReplaceAllStringFunc(s, func(m string) string {
+		if strings.HasPrefix(m, "`") {
+			return m[1 : len(m)-1]
+		}
+		return unmark(m[2 : len(m)-2])
+	})
 }
 
 // stepsText names the steps that show a claim, as " (steps 1, 3)".

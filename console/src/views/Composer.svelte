@@ -27,7 +27,7 @@
   }: {
     app?: string;
     title?: string;
-    suggestions?: { text: string; icon: IconName }[];
+    suggestions?: { text: string; icon: IconName; app?: string; title?: string }[];
     big?: boolean;
     reply?: { task: string; asked: boolean; working?: boolean };
     onsent?: () => void;
@@ -109,9 +109,12 @@
         onsent?.();
         return;
       }
-      const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(app ? { app } : {}), input: input.trim(), effort, ...sent } }));
+      // A picked suggestion's app holds until the person clears it.
+      const about = app ?? chosen?.app;
+      const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(about ? { app: about } : {}), input: input.trim(), effort, ...sent } }));
       note = { text: "Ops is on it. Restarts and updates of only version, tag, digest, title or resources can apply themselves when an admin asked; the rest waits for approval.", task: t.name };
       input = "";
+      chosen = null;
       drop();
     } catch (err) {
       note = { text: err instanceof Error ? err.message : String(err), bad: true };
@@ -252,12 +255,18 @@
     if (mirror) mirror.scrollTop = box.scrollTop;
   });
 
-  /** Starts the box with a text, for example what a reply is about. */
-  export function pick(text: string) {
+  /** Starts the box with a text, for example what a reply is about; a suggestion about an app asks about that app. */
+  export function pick(text: string, about = "", title = about) {
     hush();
     input = text;
+    chosen = about ? { app: about, title } : null;
     box.focus();
   }
+  // The app a picked suggestion is about, shown in the box until cleared or sent.
+  let chosen = $state<{ app: string; title: string } | null>(null);
+  $effect(() => {
+    if (!input.trim()) chosen = null;
+  });
 </script>
 
 <div class="wrap" class:big class:over class:ring-fast={busy} class:active={typing || !!mic} bind:this={wrap}>
@@ -304,19 +313,26 @@
         </div>
       {/if}
       <div class="foot">
-        {#each suggestions as s (s.text)}
-          <button type="button" class="chip" onclick={() => pick(s.text)}><span class="ic"><Icon name={s.icon} size={13} stroke={2} /></span>{s.text}</button>
-        {/each}
+        {#if chosen && !app}
+          <button type="button" class="chip about" onclick={() => (chosen = null)} aria-label="Ask about the whole cell instead of {chosen.title}" title="Ask about the whole cell instead">
+            <span class="ic"><Icon name="apps" size={13} stroke={2} /></span>About {chosen.title}<Icon name="x" size={12} stroke={2} />
+          </button>
+        {:else}
+          {#each suggestions as s (s.text)}
+            <button type="button" class="chip" onclick={() => pick(s.text, s.app, s.title)}><span class="ic"><Icon name={s.icon} size={13} stroke={2} /></span>{s.text}</button>
+          {/each}
+        {/if}
         <span class="space"></span>
         {#if !reply}
           <div class="effort" role="radiogroup" aria-label="How hard Ops works">
+            <!-- One meter: a bar per level, lit up to the chosen one; its name shows on hover. -->
             {#each EFFORTS as e, i (e.value)}
-              <label class="lvl" class:on={effort === e.value} title={e.hint}>
-                <input class="vh" type="radio" name="effort" value={e.value} aria-label={e.label} bind:group={effort} />
-                <span class="bars" aria-hidden="true">{#each [0, 1, 2] as b (b)}<i class:lit={b <= i}></i>{/each}</span>
-                <span class="name" class:vh={effort !== e.value}>{e.label}</span>
+              <label class="lvl" class:lit={i <= EFFORTS.findIndex((x) => x.value === effort)} data-tip={e.label}>
+                <input class="vh" type="radio" name="effort" value={e.value} aria-label={e.hint} bind:group={effort} />
+                <i aria-hidden="true"></i>
               </label>
             {/each}
+            <span class="now" aria-hidden="true">{EFFORTS.find((x) => x.value === effort)?.label}</span>
           </div>
         {/if}
         <input bind:this={picker} type="file" multiple {accept} hidden onchange={(e) => (add(e.currentTarget.files), (e.currentTarget.value = ""))} />
@@ -490,6 +506,10 @@
   .chip:hover {
     background: var(--color-hover);
   }
+  .chip.about {
+    border-color: var(--color-agent-edge);
+    color: var(--color-agent-ink);
+  }
   .ic {
     width: 22px;
     height: 22px;
@@ -505,64 +525,89 @@
   }
   .effort {
     display: inline-flex;
-    align-items: center;
-    gap: 2px;
+    align-items: flex-end;
     height: 40px;
-    padding: 3px;
+    padding: 0;
     border: 1px solid var(--color-chip-line);
     border-radius: var(--radius-tile);
   }
   .lvl {
+    position: relative;
     display: inline-flex;
-    align-items: center;
-    gap: 8px;
+    align-items: flex-end;
     height: 100%;
-    padding: 0 9px;
-    border-radius: 9px;
-    font-size: 13px;
-    color: var(--color-muted);
+    padding: 0 9.5px 12px;
     cursor: pointer;
-    transition: background-color 0.16s ease, color 0.16s ease;
   }
-  .lvl:hover {
-    background: var(--color-hover);
-    color: var(--color-ink);
+  .lvl i {
+    width: 5px;
+    border-radius: 1.5px;
+    background: var(--color-line-strong);
+    transition: background-color 0.16s ease;
   }
-  .lvl.on {
+  .lvl:nth-child(1) i {
+    height: 7px;
+  }
+  .lvl:nth-child(2) i {
+    height: 11px;
+  }
+  .lvl:nth-child(3) i {
+    height: 15px;
+  }
+  .lvl.lit i {
+    background: var(--color-agent);
+  }
+  /* Hover previews the level: the bars up to the one under the pointer. */
+  .effort:hover .lvl i {
+    background: var(--color-line-strong);
+  }
+  .effort:hover .lvl:hover i,
+  .effort:hover .lvl:has(~ .lvl:hover) i {
+    background: var(--color-muted);
+  }
+  .effort:hover .lvl.lit:hover i,
+  .effort:hover .lvl.lit:has(~ .lvl:hover) i {
+    background: var(--color-agent);
+  }
+  .lvl::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    translate: -50% 4px;
+    padding: 4px 8px;
+    border-radius: 6px;
     background: var(--color-tile);
     box-shadow: 0 0 0 1px var(--color-line);
     color: var(--color-ink);
-    padding-right: 11px;
+    font-size: 12px;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 0.12s ease, translate 0.12s ease;
+  }
+  .lvl:hover::after,
+  .lvl:has(:focus-visible)::after {
+    opacity: 1;
+    translate: -50% 0;
+  }
+  /* No hover on a touch screen: the chosen level's name shows beside the bars. */
+  .now {
+    display: none;
+  }
+  @media (hover: none) {
+    .now {
+      display: inline;
+      align-self: center;
+      padding: 0 10px 0 2px;
+      font-size: 12.5px;
+      color: var(--color-muted);
+    }
   }
   .lvl:has(:focus-visible) {
     outline: 2px solid var(--color-agent);
-    outline-offset: 1px;
-  }
-  .bars {
-    display: inline-flex;
-    align-items: flex-end;
-    gap: 2px;
-    height: 13px;
-  }
-  .bars i {
-    width: 3px;
-    border-radius: 1px;
-    background: var(--color-line-strong);
-  }
-  .bars i:nth-child(1) {
-    height: 5px;
-  }
-  .bars i:nth-child(2) {
-    height: 9px;
-  }
-  .bars i:nth-child(3) {
-    height: 13px;
-  }
-  .bars i.lit {
-    background: currentColor;
-  }
-  .lvl.on .bars i.lit {
-    background: var(--color-agent);
+    outline-offset: -2px;
+    border-radius: 6px;
   }
   .mic {
     display: inline-flex;

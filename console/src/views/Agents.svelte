@@ -7,7 +7,8 @@
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { ended, headline, type Change } from "../lib/change";
-  import { isUp } from "../lib/home";
+  import { plain, type Known } from "../lib/prose";
+  import { suggest } from "../lib/suggest";
   import { follow, hear, quiet, settled, type RunEvent } from "../lib/live";
   import { coalesce, newest, STALE } from "../lib/newest";
   import { tagTone } from "../lib/phase";
@@ -45,6 +46,7 @@
   import Icon from "../lib/ui/Icon.svelte";
   import { agentIcon, type IconName } from "../lib/ui/icons";
   import Logo from "../lib/ui/Logo.svelte";
+  import Prose from "../lib/ui/Prose.svelte";
   import Segmented from "../lib/ui/Segmented.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
@@ -362,14 +364,7 @@
   );
 
   // Suggestions for the ask box, from what the cell shows now.
-  let suggestions = $derived.by((): { text: string; icon: IconName }[] => {
-    const s: { text: string; icon: IconName }[] = [];
-    const bad = apps.find((a) => !isUp(a));
-    if (bad) s.push({ text: `Why does ${title(bad.name)} not answer?`, icon: "pulse" });
-    s.push({ text: "What changed this week?", icon: "changes" });
-    s.push({ text: "Which machine is fullest?", icon: "disk" });
-    return s.slice(0, 3);
-  });
+  let suggestions = $derived(suggest({ apps, changes, tasks: tasks ?? [], title }));
 
   // The task page: the changes the task proposed that no option names, as
   // the API has them now.
@@ -440,6 +435,11 @@
 
   // The task as a conversation: a person's reply opens a turn. The turns
   // before the last show above the card, the card is the last one.
+  // The names an answer may mention: links to the app or the change.
+  let known = $derived<Known[]>([
+    ...apps.map((a) => ({ text: title(a.name), kind: "app" as const, name: a.name })),
+    ...changes.map((c) => ({ text: c.name, kind: "change" as const, name: c.name })),
+  ]);
   let thread = $derived(turns(entries ?? []));
   let latest = $derived(thread.at(-1) ?? null);
   // A reply the agent has not read yet: no turn of the transcript opens with it.
@@ -524,7 +524,7 @@
                 <div class="body">
                   {#if turn.steps.length}<Work steps={turn.steps} took={lasted(turn)} />{/if}
                   {#if turn.outcome}
-                    <p class="out">{turn.outcome.text}</p>
+                    <div class="out"><Prose steps={t.steps?.length ?? 0} text={turn.outcome.text} {known} apps={byName} onstep={(n) => t && toStep(t.name, n)} /></div>
                     {#if turn.outcome.kind === "ask"}<span class="asked-you"><Tag tone="agent">Asked you</Tag></span>{/if}
                   {:else}
                     <p class="out none">Ended without an answer.</p>
@@ -544,7 +544,7 @@
             <span>{t.phase === "Succeeded" ? `answered${took(t) ? ` in ${took(t)}` : ""}` : t.phase === "Failed" ? s.label.toLowerCase() : asking(t) ? "asks you" : s.label.toLowerCase()}</span>
             {#if t.stopped}<Tag>Stopped</Tag>{:else if t.phase === "Failed"}<Tag tone="warn">Could not finish</Tag>{:else if asking(t)}<Tag tone="agent">Waiting for your reply</Tag>{/if}
             {#if admin && answer.first && !running(t)}
-              <span class="stop"><Button kind="outline" size="sm" disabled={reading.fetching} onclick={() => read.toggle([answer.first, answer.rest].filter(Boolean).join("\n\n"))}><Icon name="speaker" size={13} stroke={2} />{reading.fetching ? "Getting the voice" : reading.held ? "Play" : reading.playing ? "Stop reading" : "Read aloud"}</Button></span>
+              <span class="stop"><Button kind="outline" size="sm" disabled={reading.fetching} onclick={() => read.toggle(plain([answer.first, answer.rest].filter(Boolean).join("\n\n")))}><Icon name="speaker" size={13} stroke={2} />{reading.fetching ? "Getting the voice" : reading.held ? "Play" : reading.playing ? "Stop reading" : "Read aloud"}</Button></span>
             {/if}
             {#if running(t) || t.phase === "WaitingForInput"}<span class="stop"><Button kind="outline" size="sm" disabled={stopping} onclick={() => t && stop(t.name)}>{stopping ? "Stopping" : "Stop"}</Button></span>{/if}
           </div>
@@ -568,8 +568,8 @@
           {/if}
 
           {#if answer.first}
-            <p class="lead">{answer.first}</p>
-            {#if answer.rest}<p class="more">{answer.rest}</p>{/if}
+            <div class="lead"><Prose steps={t.steps?.length ?? 0} text={answer.first} {known} apps={byName} onstep={(n) => t && toStep(t.name, n)} /></div>
+            {#if answer.rest}<div class="more"><Prose steps={t.steps?.length ?? 0} text={answer.rest} {known} apps={byName} onstep={(n) => t && toStep(t.name, n)} /></div>{/if}
           {:else if !running(t)}
             <p class="more">The agent left no answer.</p>
           {/if}
@@ -584,7 +584,7 @@
             </div>
             {#if chooseFailed}<p class="fail" role="alert">{chooseFailed}</p>{/if}
           {/if}
-          {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}{#if !running(t) && !t.replyClosed} <button type="button" class="ref" onclick={() => about(`You understood: "${ans?.understood}". I mean: `)}>Correct me</button>{/if}</p>{/if}
+          {#if ans?.understood}<p class="understood"><span>Understood as</span> <Prose steps={t.steps?.length ?? 0} onstep={(n) => t && toStep(t.name, n)} text={ans.understood} {known} apps={byName} inline />{#if !running(t) && !t.replyClosed} <button type="button" class="ref" onclick={() => about(`You understood: "${plain(ans?.understood ?? "")}". I mean: `)}>Correct me</button>{/if}</p>{/if}
           {#if ans?.receipt}
             <p class="understood receipt">
               <span>How change {ans.receipt.change} went</span>
@@ -595,67 +595,19 @@
             <AnswerBlocks task={t.name} blocks={ans.blocks} {title} {byName} onstep={(n) => t && toStep(t.name, n)} onask={running(t) ? undefined : about} />
           {/if}
 
-          <div class="depth"><span aria-hidden="true">Depth</span><Segmented label="Depth" options={depths} value={depth} onpick={pick} /></div>
-
-          {#if reaches(depth, "reasoning") && ans?.findings?.length}
-            <h3>{findingsTitle(t.kind)} <span>{ans.findings.length}</span></h3>
-            <ul class="findings">
-              {#each ans.findings as f, i (i)}
-                <li class={f.status}>
-                  <Tag tone={f.status === "confirmed" ? "agent" : "neutral"}>{findingState[f.status]}</Tag>
-                  <span class="claim">{f.claim}{#if f.quote}<q class="quote mono">{f.quote}</q>{/if}</span>
-                  {#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About "${f.claim}": `)}>Ask about this</button>{/if}
-                  <span class="refs">
-                    {#each f.steps ?? [] as n, j (j)}
-                      <button type="button" class="ref mono" title={t.steps?.[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
-                    {:else}
-                      {#if f.status !== "suspected"}<span class="none">No evidence named</span>{/if}
-                    {/each}
-                  </span>
-                </li>
-              {/each}
-            </ul>
-          {/if}
-
-          {#if reaches(depth, "reasoning") && scoped}
-            <!-- Where the investigation stopped (E-173). -->
-            <h3>Scope <span>{scoped}</span></h3>
-            <ul class="findings">
-              {#each ans?.affected ?? [] as w, i (i)}
-                <li><Tag tone="warn">Affected</Tag><span class="claim">{w}</span></li>
-              {/each}
-              {#each ans?.healthy ?? [] as h, i (i)}
-                <li>
-                  <Tag tone="ok">Healthy</Tag>
-                  <span class="claim">{h.what}</span>
-                  <span class="refs">
-                    {#each h.steps ?? [] as n, j (j)}
-                      <button type="button" class="ref mono" title={t.steps?.[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
-                    {:else}
-                      <span class="none">No evidence named</span>
-                    {/each}
-                  </span>
-                </li>
-              {/each}
-              {#each ans?.unchecked ?? [] as w, i (i)}
-                <li class="unchecked"><Tag>Not checked</Tag><span class="claim">{w}</span></li>
-              {/each}
-            </ul>
-          {/if}
-
           {#if ans?.options?.length}
             <h3>Options <span>{ans.options.length}</span></h3>
             <ol class="options">
               {#each ans.options as o, i (optionKey(o, i))}
                 <li class:rec={o.recommended}>
-                  <div class="ot"><span class="on mono">{i + 1}</span><strong>{o.title}</strong>{#if o.recommended}<Tag tone="agent">Recommended</Tag>{/if}</div>
-                  {#if o.why && reaches(depth, "reasoning")}<p class="why">{o.why}</p>{/if}
+                  <div class="ot"><span class="on mono">{i + 1}</span><strong><Prose steps={t.steps?.length ?? 0} onstep={(n) => t && toStep(t.name, n)} text={o.title} {known} apps={byName} inline /></strong>{#if o.recommended}<Tag tone="agent">Recommended</Tag>{/if}</div>
+                  {#if o.why}<div class="why"><Prose steps={t.steps?.length ?? 0} text={o.why} {known} apps={byName} onstep={(n) => t && toStep(t.name, n)} /></div>{/if}
                   {#if o.risk || o.effort || o.done}
                     <!-- What it costs and how we know it worked, at a glance (E-220). -->
                     <dl class="weigh">
                       {#if o.risk}<div><dt>Risk</dt><dd><Tag tone={o.risk === "low" ? "ok" : o.risk === "high" ? "warn" : "neutral"}>{o.risk}</Tag></dd></div>{/if}
-                      {#if o.effort}<div><dt>Effort</dt><dd>{o.effort}</dd></div>{/if}
-                      {#if o.done}<div><dt>Done when</dt><dd>{o.done}</dd></div>{/if}
+                      {#if o.effort}<div><dt>Effort</dt><dd><Prose text={o.effort} inline /></dd></div>{/if}
+                      {#if o.done}<div><dt>Done when</dt><dd><Prose text={o.done} inline /></dd></div>{/if}
                     </dl>
                   {/if}
                   {#if o.change}<div class="oc">{@render changeRow(o.change)}</div>
@@ -729,20 +681,6 @@
             <!-- The parent's agent answers; a decision for a person shows as the parent's question (E-170). -->
             <p class="reply">The agent of <a class="go mono" href={itemPath("/agents", t.parent ?? "")}>{t.parent}</a> answers this, and a question for you shows on that task. Reply here only to decide in its place.</p>
           {/if}
-          {#if queued.length}
-            <ol class="thread queued" aria-label="Messages the agent reads next">
-              {#each queued as q, i (i)}{@render said({ ...q, files: q.attachments ?? [] }, t.name, true)}{/each}
-            </ol>
-          {/if}
-          <!-- keyed by the task: a draft for one task must not reach another. While the agent works, a message waits for its next step (E-218). -->
-          {#if t.replyClosed}
-            <p class="reply">Only {t.requester.name} replies to this task: it read what only they read.</p>
-          {:else}
-            {#key t.name}
-              <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: t.phase === "WaitingForInput", working: running(t) }} big={false} onsent={reloadTask} /></div>
-            {/key}
-          {/if}
-
           {#if names.length}
             <h3>{ans?.options?.length ? "Other changes it proposed" : "Changes it proposed"} <span>{names.length}</span></h3>
             <ul class="changes">
@@ -752,12 +690,53 @@
             </ul>
           {/if}
 
-          {#if reaches(depth, "raw")}
-            <div class="given">
-              <h3>What it was given</h3>
-              <!-- a request is prose; a Compose file keeps its lines -->
-              <pre class="mono" class:wrap={t.kind !== "package"}>{t.input || "nothing"}</pre>
-            </div>
+          <!-- How deep the page looks: what each depth adds shows below the bar, in its order (E-107). -->
+          <div class="depth"><span aria-hidden="true">Depth</span><Segmented label="Depth" options={depths} value={depth} onpick={pick} /></div>
+
+          {#if reaches(depth, "reasoning") && ans?.findings?.length}
+            <h3>{findingsTitle(t.kind)} <span>{ans.findings.length}</span></h3>
+            <ul class="findings">
+              {#each ans.findings as f, i (i)}
+                <li class={f.status}>
+                  <Tag tone={f.status === "confirmed" ? "agent" : "neutral"}>{findingState[f.status]}</Tag>
+                  <span class="claim"><Prose steps={t.steps?.length ?? 0} text={f.claim} {known} apps={byName} onstep={(n) => t && toStep(t.name, n)} inline />{#if f.quote}<q class="quote mono">{f.quote}</q>{/if}</span>
+                  {#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About "${plain(f.claim)}": `)}>Ask about this</button>{/if}
+                  <span class="refs">
+                    {#each f.steps ?? [] as n, j (j)}
+                      <button type="button" class="ref mono" title={t.steps?.[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
+                    {:else}
+                      {#if f.status !== "suspected"}<span class="none">No evidence named</span>{/if}
+                    {/each}
+                  </span>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+
+          {#if reaches(depth, "reasoning") && scoped}
+            <!-- Where the investigation stopped (E-173). -->
+            <h3>Scope <span>{scoped}</span></h3>
+            <ul class="findings">
+              {#each ans?.affected ?? [] as w, i (i)}
+                <li><Tag tone="warn">Affected</Tag><span class="claim"><Prose steps={t.steps?.length ?? 0} onstep={(n) => t && toStep(t.name, n)} text={w} {known} apps={byName} inline /></span></li>
+              {/each}
+              {#each ans?.healthy ?? [] as h, i (i)}
+                <li>
+                  <Tag tone="ok">Healthy</Tag>
+                  <span class="claim"><Prose steps={t.steps?.length ?? 0} onstep={(n) => t && toStep(t.name, n)} text={h.what} {known} apps={byName} inline /></span>
+                  <span class="refs">
+                    {#each h.steps ?? [] as n, j (j)}
+                      <button type="button" class="ref mono" title={t.steps?.[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
+                    {:else}
+                      <span class="none">No evidence named</span>
+                    {/each}
+                  </span>
+                </li>
+              {/each}
+              {#each ans?.unchecked ?? [] as w, i (i)}
+                <li class="unchecked"><Tag>Not checked</Tag><span class="claim"><Prose steps={t.steps?.length ?? 0} onstep={(n) => t && toStep(t.name, n)} text={w} {known} apps={byName} inline /></span></li>
+              {/each}
+            </ul>
           {/if}
 
           {#if reaches(depth, "evidence")}
@@ -773,6 +752,14 @@
               <p class="more">No calls yet.</p>
             {/if}
           </div>
+          {/if}
+
+          {#if reaches(depth, "raw")}
+            <div class="given">
+              <h3>What it was given</h3>
+              <!-- a request is prose; a Compose file keeps its lines -->
+              <pre class="mono" class:wrap={t.kind !== "package"}>{t.input || "nothing"}</pre>
+            </div>
           {/if}
 
           {#if reaches(depth, "raw")}
@@ -803,6 +790,24 @@
             {/if}
           </div>
           {/if}
+          <!-- What waits for the agent reads in the page; only the box is docked. -->
+          {#if queued.length}
+            <ol class="thread queued" aria-label="Messages the agent reads next">
+              {#each queued as q, i (i)}{@render said({ ...q, files: q.attachments ?? [] }, t.name, true)}{/each}
+            </ol>
+          {/if}
+          <!-- The reply box stays in view at the foot of the card. -->
+          <div class="dock">
+          <!-- keyed by the task: a draft for one task must not reach another. While the agent works, a message waits for its next step (E-218). -->
+          {#if t.replyClosed}
+            <p class="reply">Only {t.requester.name} replies to this task: it read what only they read.</p>
+          {:else}
+            {#key t.name}
+              <div class="reply"><Composer bind:this={composer} reply={{ task: t.name, asked: t.phase === "WaitingForInput", working: running(t) }} big={false} onsent={reloadTask} /></div>
+            {/key}
+          {/if}
+
+          </div>
         </section>
       </div>
 
@@ -1167,18 +1172,52 @@
     line-height: 1.4;
     letter-spacing: -0.015em;
     text-wrap: pretty;
-    white-space: pre-line;
     overflow-wrap: anywhere;
+  }
+  /* A summary in parts: its first paragraph large, the rest at reading size. */
+  .lead :global(.prose > :not(:first-child)) {
+    font-size: 15px;
+    line-height: 1.6;
+    letter-spacing: 0;
+    color: var(--color-text);
   }
   .more {
     margin: 12px 0 0;
     font-size: 15px;
+    line-height: 1.6;
     color: var(--color-text);
-    white-space: pre-line;
     overflow-wrap: anywhere;
   }
   .reply {
     margin-top: 18px;
+  }
+  /* The reply box sits at the foot of the card and stays in view while the
+     page above it grows with depth. */
+  .dock {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    margin: 24px -28px -26px;
+    padding: 2px 28px 18px;
+    border-radius: 0 0 var(--radius-hero) var(--radius-hero);
+    background: var(--color-surface);
+  }
+  .dock::before {
+    content: "";
+    position: absolute;
+    inset: -24px 0 auto;
+    height: 24px;
+    background: linear-gradient(to bottom, transparent, var(--color-surface));
+    pointer-events: none;
+  }
+  /* A phone keeps the docked box small: the standing hint goes, a status stays. */
+  @media (max-width: 640px) {
+    .dock :global(.hint:not([role]):not(.warn)) {
+      display: none;
+    }
+  }
+  .dock > .reply:first-child {
+    margin-top: 0;
   }
   .proposal {
     display: grid;
@@ -1291,8 +1330,8 @@
     margin: 0 0 0 8px;
     font-size: 14px;
     line-height: 1.55;
-    white-space: pre-wrap;
     color: var(--color-ink);
+    overflow-wrap: anywhere;
   }
   .out.none {
     color: var(--color-muted);
@@ -1449,7 +1488,9 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    margin-top: 20px;
+    margin-top: 28px;
+    padding-top: 16px;
+    border-top: 1px solid var(--color-hairline);
     font-size: 12.5px;
     color: var(--color-muted);
   }
