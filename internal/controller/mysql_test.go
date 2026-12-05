@@ -200,6 +200,18 @@ func TestMySQLEngine(t *testing.T) {
 	if c.Image != "mysql:test" || c.Env[0].Name != "MYSQL_ROOT_PASSWORD" || !slices.Contains(c.Args, "--skip-log-bin") {
 		t.Errorf("container %s %v", c.Image, c.Env)
 	}
+	if r := c.Resources; r.Requests.Memory().String() != "256Mi" || r.Limits.Memory().String() != "1Gi" {
+		t.Errorf("default memory %v", r)
+	}
+	m := resource.MustParse("2Gi")
+	app.Spec.Needs.Database.Memory = &m
+	for _, o := range mysqlWorkload(app) {
+		if dep, ok := o.(*appsv1.Deployment); ok {
+			if r := dep.Spec.Template.Spec.Containers[0].Resources; r.Requests.Memory().String() != "2Gi" || r.Limits.Memory().String() != "2Gi" {
+				t.Errorf("memory 2Gi gave %v", r)
+			}
+		}
+	}
 	if u := mysqlUser(app); len(u) != 32 {
 		t.Errorf("user %q: MySQL takes at most 32 characters", u)
 	}

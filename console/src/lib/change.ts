@@ -244,7 +244,7 @@ export function grants(c: Change): { icon: "lock" | "users" | "globe" | "disk" |
   if (hosts.length) out.push({ icon: "globe", text: `Serves ${hosts.map((h) => `${h.subdomain} (${h.kind === "tcp" ? "TLS stream" : "web"})`).join(", ")} besides its own address, past the sign-in`, warn: true });
   const db = obj(needs.database);
   const engines: Record<string, string> = { postgres: "PostgreSQL", mariadb: "MariaDB", mysql: "MySQL" };
-  if (db.engine) out.push({ icon: "disk", text: `Keeps a ${engines[String(db.engine)] ?? db.engine} database${db.size ? ` of ${db.size}` : ""}` });
+  if (db.engine) out.push({ icon: "disk", text: `Keeps a ${engines[String(db.engine)] ?? db.engine} database${db.size ? ` of ${db.size}` : ""}${db.memory ? ` with ${db.memory} of memory` : ""}` });
   const vols = Array.isArray(needs.volumes) ? needs.volumes.map(obj) : [];
   if (vols.length) out.push({ icon: "disk", text: `Keeps files on ${vols.map((v) => `${v.name} (${v.size})`).join(", ")}` });
   const creds = Array.isArray(needs.credentials) ? needs.credentials.map(obj) : [];

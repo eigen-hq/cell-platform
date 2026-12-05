@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -125,6 +126,14 @@ func TestDatabaseUsesThePinnedImage(t *testing.T) {
 	t.Cleanup(func() { PostgresImage = "" })
 	if got := spec()["imageName"]; got != PostgresImage {
 		t.Errorf("imageName = %v, want %s", got, PostgresImage)
+	}
+	if _, ok := spec()["resources"]; ok {
+		t.Error("resources set without needs.database.memory")
+	}
+	m := resource.MustParse("768Mi")
+	app.Spec.Needs.Database.Memory = &m
+	if got := fmt.Sprint(spec()["resources"]); got != "map[limits:map[memory:768Mi] requests:map[memory:768Mi]]" {
+		t.Errorf("resources = %s", got)
 	}
 }
 

@@ -158,6 +158,10 @@ func mysqlWorkload(app *cellv1.App) []client.Object {
 	if size.IsZero() {
 		size = resource.MustParse("1Gi")
 	}
+	request, limit := resource.MustParse("256Mi"), resource.MustParse("1Gi")
+	if db.Memory != nil {
+		request, limit = *db.Memory, *db.Memory
+	}
 	m := meta(app, mysqlName)
 	m.Labels[labelDatabase] = app.Name
 	vm := *m.DeepCopy()
@@ -206,8 +210,8 @@ func mysqlWorkload(app *cellv1.App) []client.Object {
 						// ponytail: one size for every app; a field in
 						// needs.database when an app needs more.
 						Resources: corev1.ResourceRequirements{
-							Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("256Mi")},
-							Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+							Requests: corev1.ResourceList{corev1.ResourceMemory: request},
+							Limits:   corev1.ResourceList{corev1.ResourceMemory: limit},
 						},
 					}}, Volumes: []corev1.Volume{{Name: "data", VolumeSource: corev1.VolumeSource{
 						PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: mysqlName}}}}},

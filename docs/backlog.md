@@ -89,7 +89,7 @@ Infrastructure the cell runs for apps, agents and outside clients, so nobody ope
 | Shared services from outside in one place: one console view lists every service of the cell a client outside can use (models, mail, login, databases, queues), each closed until an admin opens it, with its credentials per client, its address and its use; order: models (built, E-231) and login first, then mail clients, databases last and read only by default | open | Outside clients for a block |
 | Blocks of the cell on their own: a database (later a queue) without an app, with its own backups, updates and change log; any number of apps bind it by name in `needs` (two apps share one database), outside clients by their credentials | open | Outside clients for a block |
 | Further databases for apps (MariaDB, MySQL) | built, unit-tested (E-301); waits for the test on the cell | |
-| An app's MariaDB or MySQL: memory per app in `needs.database`, and a test of the move off a machine declared gone (E-301) | open | Further databases for apps |
+| An app's MariaDB or MySQL: a test on the cell of the move off a machine declared gone (E-301) | open | Further databases for apps |
 | Object storage for apps (S3, a bucket of their own) | built, unit-tested (E-300); waits for the test on the cell | |
 | A bucket for personal apps: their egress reaches the object storage, and the bucket goes with the app (E-300) | open | Object storage for apps |
 | Buckets reached from outside the cell: the S3 port on a public address, so apps can hand browsers presigned links and direct uploads (E-300) | open | Outside clients for a block |
