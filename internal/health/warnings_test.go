@@ -201,7 +201,7 @@ func TestDiskWarning(t *testing.T) {
 		obj("Replica", "pvc-1-r1", map[string]any{"spec": map[string]any{"nodeID": "m1", "volumeName": "pvc-1"}}),
 		obj("Replica", "pvc-2-r1", map[string]any{"spec": map[string]any{"nodeID": "m2", "volumeName": "pvc-2"}}),
 	).Build()
-	rs := checkDisks(context.Background(), c, nodes)
+	rs := checkDisks(context.Background(), c, nodes, nil)
 	m1 := byID(rs, "disk/m1")
 	if m1.Hold || m1.Grace != diskGrace || m1.Detail != "70% of 100 GiB used, Longhorn places no volume past 75%; volumes 20 GiB, images 12 GiB packed, the rest 38 GiB (unpacked images, logs, the system, files outside the cell)" {
 		t.Errorf("m1: %+v", m1)
@@ -213,6 +213,30 @@ func TestDiskWarning(t *testing.T) {
 	// kubelet's report of it.
 	if m3 := byID(rs, "disk/m3"); m3.Severity != OK {
 		t.Errorf("m3: %+v", m3)
+	}
+
+	// A disk that reaches Longhorn's line within two days at its rate
+	// warns now; a slow one only says when (E-266).
+	rs = checkDisks(context.Background(), c, nodes, map[string]float64{"m3": float64(15 * gib), "m2": float64(gib) / 2})
+	if m3 := byID(rs, "disk/m3"); m3.Severity != Warn || m3.Hold || !strings.Contains(m3.Detail, "; grows 15 GiB a day, past 75% in about 40 hours") {
+		t.Errorf("m3 fills soon: %+v", m3)
+	}
+	if m2 := byID(rs, "disk/m2"); !m2.Hold || !strings.Contains(m2.Detail, "grows 512 MiB a day, past 75% in about 26 days") {
+		t.Errorf("m2 fills slowly: %+v", m2)
+	}
+}
+
+// The growth is the lower of the last 6 and 24 hours, a day's worth.
+func TestDiskGrowth(t *testing.T) {
+	q := func(_ context.Context, promql string) ([]cell.Series, error) {
+		v := map[bool]string{true: "100", false: "10"}[strings.Contains(promql, "[24h:")]
+		return []cell.Series{{Metric: map[string]string{"node": "m1"}, Value: []any{1.0, v}}}, nil
+	}
+	if g := diskGrowth(context.Background(), q); g["m1"] != 864000 {
+		t.Errorf("growth: %v", g)
+	}
+	if g := diskGrowth(context.Background(), nil); g != nil {
+		t.Errorf("without a store: %v", g)
 	}
 }
 

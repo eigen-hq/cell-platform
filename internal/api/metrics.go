@@ -196,7 +196,15 @@ func (s *Server) chartOf(ctx context.Context, target string) (func(time.Duration
 			return nil, client.IgnoreNotFound(err)
 		}
 		// max: a machine that changed its address has two series for a while.
-		return usage("max", "node", fmt.Sprintf(`{node=%q}`, n.Name)), nil
+		cpuMemory := usage("max", "node", fmt.Sprintf(`{node=%q}`, n.Name))
+		on := func(metric string) string { return strings.Replace(metric, "}", fmt.Sprintf(",node=%q}", n.Name), 1) }
+		return func(step time.Duration) []figure {
+			// The fullest filesystem, read every minute (E-266).
+			w := fmt.Sprintf("[%ds]", int(max(step, 2*time.Minute).Seconds()))
+			return append(cpuMemory(step),
+				figure{name: "disk", query: "max(last_over_time(" + on(cell.FilesystemUsed) + w + "))", whole: true},
+				figure{name: "diskSize", query: "max(last_over_time(" + on(cell.FilesystemSize) + w + "))", whole: true})
+		}, nil
 	case "app":
 		var app cellv1.App
 		if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &app); err != nil {

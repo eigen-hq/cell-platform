@@ -122,7 +122,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 |---|---|---|
 | Diagnosis of an app: pods, logs, events | running | |
 | Diagnosis by the ops agent | running | |
-| Metrics: CPU, RAM, disk per app and cell, history | CPU and memory per container and machine, now and over 1 h, 24 h or 7 d, running (E-87); disk history open | Metrics component |
+| Metrics: CPU, RAM, disk per app and cell, history | CPU and memory per container and machine, now and over 1 h, 24 h or 7 d, running (E-87); disk history and growth per machine (E-266) | Metrics component |
 | Action record: every action in the cell (changes, restores, restarts, rollbacks, machines joining or leaving, cell settings), by people, agents or the operator, with actor, start and end, targets, what it affected, outcome and task; in the platform database | built (E-118): every changing API call, refusals of known callers, the operator's runs and machines joining or leaving; not yet verified on a cell | Platform database |
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |

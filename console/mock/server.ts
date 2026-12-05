@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv6 } from "node:net";
 import type { Plugin } from "vite";
 import { bytes, storedBody, trimSpace } from "../src/lib/text.ts";
-import { cell, reach, usage, type Cell } from "./data.ts";
+import { cell, disk, reach, usage, type Cell } from "./data.ts";
 import type { components } from "../src/lib/api/schema";
 
 type S = components["schemas"];
@@ -368,7 +368,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     }
     case "GET nodes/:name/usage": {
       const n = find(c.nodes, b!, "machine");
-      return marked(c, usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0), `node/${b}`, query);
+      return marked(c, disk(usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0), n.diskUsed ?? 0, n.disk, n.diskGrowth ?? 0), `node/${b}`, query);
     }
     case "GET trends": {
       const range = query.get("range") ?? "7d";
