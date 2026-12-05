@@ -825,6 +825,8 @@ export function cell(now: number, domain: string): Cell {
     security: { dormantAfterDays: 30, admins: ["anna", "jonas"], noSecondFactor: ["lea", "paul"], dormant: ["tom"] },
     loginPolicy: { secondFactorRequired: true, passwordMinLength: 12 },
     actions: [
+      // A change made in the identity's own console, imported and mailed (E-264).
+      { id: "19", actorKind: "person", actor: "admin", action: "grantIdentityRights", targets: ["user/jonas"], detail: "realm-admin, in the identity's own admin console", outcome: "succeeded", startedAt: at(12 * MIN), endedAt: at(12 * MIN), security: "Rights to administer the identity granted to jonas by a person" },
       // A security event and the mail that told the admins (E-261).
       { id: "9", actorKind: "operator", actor: "cell-operator", action: "warnAdmins", targets: ["user/jonas", "group/cell-admins"], detail: "mailed 2 admins: Admin role changed by an agent (added jonas)", outcome: "succeeded", startedAt: at(40 * MIN), endedAt: at(40 * MIN) },
       { id: "8", actorKind: "agent", actor: "ops", action: "changeGroupMembers", targets: ["group/cell-admins", "user/jonas"], task: "people-onboard-r2k8", detail: "added jonas", outcome: "succeeded", startedAt: at(41 * MIN), endedAt: at(41 * MIN), security: "Admin role changed by an agent (added jonas)" },

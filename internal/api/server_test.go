@@ -61,6 +61,8 @@ type fakeIdentity struct {
 	// inviting and release, if set, hold InviteUser before it reads the
 	// person.
 	inviting, release chan struct{}
+	// changes are what admins changed in the identity itself.
+	changes []keycloak.AdminChange
 }
 
 func newFakeIdentity() *fakeIdentity {
