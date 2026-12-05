@@ -268,7 +268,6 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | A mail domain of its own (`example.com` instead of the cell domain), with its DNS records shown like the cell domain's | open | Mailboxes |
 | Mail health beyond DNS: blocklists, certificate expiry, MTA-STS; checked again daily, a mail to the admins when something changes. Learned from: Mail-in-a-Box (status checks) | open | Mailboxes |
 | Check from outside whether 25, 465 and 993 reach the cell, so the console can say which port the customer's firewall still blocks | open | Mailboxes |
-| Bug: removing the cell's own mail server (the installer's E-122 stop, `deploy/lib.sh` `no_mail_server`) leaves the Secret `cell-mail-admin`, so the API keeps its Stalwart client on: removing a person then fails with 502, locking a person and resetting a second factor fail with 502 halfway. Drop the Secret (or switch the API's mail off without a `mail` deployment) and restart the API | open | |
 | Inside the cell every name under the cell domain except the apex, `www` and `mail` resolves to the ingress (CoreDNS view, E-151), also names the cell does not serve, such as `get.` (GitHub Pages). Harmless today; limit the rewrite to the hosts the cell serves once a pod needs such a name | open | |
 
 ### Distributed cell
