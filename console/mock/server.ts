@@ -370,6 +370,27 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const n = find(c.nodes, b!, "machine");
       return marked(c, usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0), `node/${b}`, query);
     }
+    case "GET trends": {
+      const range = query.get("range") ?? "7d";
+      const span = (range === "24h" ? 1 : 7) * 86_400_000;
+      const on = (target: string) => (me.role === "admin" ? c.actions.filter((a) => a.targets.includes(target) && Date.now() - Date.parse(a.startedAt) < span) : undefined);
+      const shift = (target: string, figure: string, before: number, now: number, worse: boolean) => ({ target, figure, before, now, worse, ...(on(target)?.length ? { actions: on(target) } : {}) });
+      return {
+        range,
+        from: new Date(Date.now() - span).toISOString(),
+        to: new Date().toISOString(),
+        shifts:
+          range === "24h"
+            ? [shift("app/vaultwarden", "available", 1, 0.62, true)]
+            : [
+                shift("app/vaultwarden", "available", 1, 0.91, true),
+                shift("app/nextcloud", "responseTime", 0.31, 0.74, true),
+                shift("app/nextcloud", "memory", 520 * 2 ** 20, 690 * 2 ** 20, true),
+                shift("app/forgejo", "errors", 0, 0.004, true),
+                shift("node/m2", "cpu", 1.8, 0.9, false),
+              ],
+      };
+    }
     case "GET changes":
       return c.changes.filter((x) => !query.get("app") || x.app === query.get("app"));
     case "GET changes/:name":

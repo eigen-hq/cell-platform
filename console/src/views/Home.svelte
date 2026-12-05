@@ -1,7 +1,7 @@
 <script lang="ts">
   // The cell at a glance: one sentence on where it stands, the ask box,
   // what agents do and what waits for a yes, the machines with their apps,
-  // four numbers and what was done lately. Everything comes from the API;
+  // four numbers, what shifted lately and what was done lately. Everything comes from the API;
   // each part links to the view that holds the details.
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
@@ -22,6 +22,7 @@
   import Tile from "../lib/ui/Tile.svelte";
   import Composer from "./Composer.svelte";
   import Slip from "./Slip.svelte";
+  import Trends from "./Trends.svelte";
 
   type App = components["schemas"]["App"];
   type Backup = components["schemas"]["Backup"];
@@ -319,6 +320,8 @@
       </div>
     </div>
   </section>
+
+  <Trends {admin} apps={byName} {title} />
 
   <section class="sec" aria-labelledby="h-done">
     <div class="sec-head">

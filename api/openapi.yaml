@@ -1973,6 +1973,22 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/trends:
+    get:
+      operationId: trends
+      x-agent: true
+      description: "What shifted in the cell (E-315): each key figure of every app and machine over the span against the span before it, by rule. A shift is a move of at least 1 point of reach, or of at least a quarter and at least 50 ms of response time, one server error an hour, 64 MiB of memory or 50 millicores of processor. Worse shifts first. Each carries the actions on its target in the span for those who read the action record. A shift next to an action is no proof the action caused it. An agent in a task about one app sees that app only."
+      parameters:
+        - {name: range, in: query, schema: {type: string, enum: [24h, 7d], default: 7d}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The shifts.
+          content: {application/json: {schema: {$ref: "#/components/schemas/Trends"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/nodes/{name}/gone:
     parameters: [{$ref: "#/components/parameters/name"}]
     post:
@@ -3720,6 +3736,27 @@ components:
         seq: {type: integer, description: "The position, from 0."}
         at: {type: string, format: date-time}
         item: {$ref: "#/components/schemas/TranscriptItem"}
+    Trends:
+      type: object
+      additionalProperties: false
+      required: [range, from, to, shifts]
+      properties:
+        range: {type: string, enum: [24h, 7d]}
+        from: {type: string, format: date-time}
+        to: {type: string, format: date-time}
+        shifts:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [target, figure, before, now, worse]
+            properties:
+              target: {type: string, description: "app/<name> or node/<name>."}
+              figure: {type: string, enum: [available, responseTime, errors, memory, cpu], description: "available: share of public probes that passed; responseTime: seconds; errors: server errors per second; memory: bytes; cpu: cores."}
+              before: {type: number, description: The span before.}
+              now: {type: number, description: The span.}
+              worse: {type: boolean}
+              actions: {type: array, items: {$ref: "#/components/schemas/Action"}}
     Action:
       type: object
       additionalProperties: false

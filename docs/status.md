@@ -257,6 +257,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Response-time check on a change (E-312): `responseTimeBelow` from the public probes, a failed probe fails it | `make test-pkg PKG=./internal/controller RUN=TestChangeCheckResponseTime`, `TestChangeActionValidation` | built, waits for the test on the cell |
 | Checks of a change editable before approval (E-313): the approval carries the edited checks, the slip's editor | `go test ./internal/api -run TestApprovalOfAnOption`, `make test-pkg PKG=./internal/controller RUN=TestChangeActionValidation` | built, waits for the test on the cell |
 | What a rollback loses, on the approval slip (E-314): `rollback` on every change, the slip's sentence | `go test ./internal/api -run TestRollbackOf` | built, waits for the test on the cell |
+| Trends (E-315): `GET /v0/trends`, the Overview page's What shifted | `go test ./internal/api -run TestTrends` | built, waits for the test on the cell |
 | Apps | `TestConsoleLogin` (`apps.spec.ts`) | passed (2026-11-27) |
 | Days as pictures | `npm run check` (`unit/time.test.ts`); `make console-mock` screenshots | passed (2026-11-29); not yet: against a cell |
 | Changes | `TestConsoleLogin` (`changes.spec.ts`) | passed (2026-11-27) |

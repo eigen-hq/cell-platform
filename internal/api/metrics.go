@@ -110,19 +110,11 @@ func reach(app string, routers []string) func(time.Duration) []figure {
 		secs := int(max(step, time.Minute).Seconds())
 		w := fmt.Sprintf("[%ds]", secs)
 		public, inside := cell.ProbeSelector(app, cell.ProbePublic), cell.ProbeSelector(app, cell.ProbeInside)
-		// Each probe counts once, so a series that splits (a prober at a
-		// new address) does not weigh its few samples like the rest.
-		share := func(series string) string {
-			return "sum(sum_over_time(" + series + ")) / sum(count_over_time(" + series + "))"
-		}
-		passed := func(sel string) string {
-			return share(fmt.Sprintf("(probe_duration_seconds%s and probe_success%s == 1)[%ds:30s]", sel, sel, secs))
-		}
 		figs := []figure{
-			{name: "available", query: share("probe_success" + public + w)},
-			{name: "availableInside", query: share("probe_success" + inside + w)},
-			{name: "responseTime", query: passed(public)},
-			{name: "responseTimeInside", query: passed(inside)},
+			{name: "available", query: share("sum", "probe_success"+public+w)},
+			{name: "availableInside", query: share("sum", "probe_success"+inside+w)},
+			{name: "responseTime", query: passed("sum", public, secs)},
+			{name: "responseTimeInside", query: passed("sum", inside, secs)},
 		}
 		if len(routers) == 0 {
 			return figs
@@ -164,6 +156,34 @@ func (s *Server) appUsage(w http.ResponseWriter, r *http.Request, c *Caller) err
 	return s.history(w, r, c, "app/"+app.Name, figs)
 }
 
+// share is the mean of the probes in series, combined by agg. Each probe
+// counts once, so a series that splits (a prober at a new address) does
+// not weigh its few samples like the rest.
+func share(agg, series string) string {
+	return agg + "(sum_over_time(" + series + ")) / " + agg + "(count_over_time(" + series + "))"
+}
+
+// passed is the mean duration of the probes sel that passed over secs.
+func passed(agg, sel string, secs int) string {
+	return share(agg, fmt.Sprintf("(probe_duration_seconds%s and probe_success%s == 1)[%ds:30s]", sel, sel, secs))
+}
+
+// routers are the routes of each app as the ingress names them, which the
+// operator writes with the probe targets (E-310).
+func (s *Server) routers(ctx context.Context) (map[string][]string, error) {
+	var targets corev1.ConfigMap
+	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ProbeTargetsConfigMap}, &targets); client.IgnoreNotFound(err) != nil {
+		return nil, err
+	}
+	var routers map[string][]string
+	if v := targets.Data[cell.IngressRoutersKey]; v != "" {
+		if err := json.Unmarshal([]byte(v), &routers); err != nil {
+			return nil, fmt.Errorf("%s: %w", cell.ProbeTargetsConfigMap, err)
+		}
+	}
+	return routers, nil
+}
+
 // chartOf is the figures of the charts of target (app/<name> or
 // node/<name>), or nil when it has none: another kind, or an object that is
 // not there (E-311). Only the name of an object the API read enters a query.
@@ -182,17 +202,9 @@ func (s *Server) chartOf(ctx context.Context, target string) (func(time.Duration
 		if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &app); err != nil {
 			return nil, client.IgnoreNotFound(err)
 		}
-		// The app's routes as the ingress names them, which the operator
-		// writes with the probe targets.
-		var targets corev1.ConfigMap
-		if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ProbeTargetsConfigMap}, &targets); client.IgnoreNotFound(err) != nil {
+		routers, err := s.routers(ctx)
+		if err != nil {
 			return nil, err
-		}
-		var routers map[string][]string
-		if v := targets.Data[cell.IngressRoutersKey]; v != "" {
-			if err := json.Unmarshal([]byte(v), &routers); err != nil {
-				return nil, fmt.Errorf("%s: %w", cell.ProbeTargetsConfigMap, err)
-			}
 		}
 		cpuMemory, probes := usage("sum", "container", fmt.Sprintf(`{namespace=%q}`, "app-"+app.Name)), reach(app.Name, routers[app.Name])
 		return func(step time.Duration) []figure { return append(cpuMemory(step), probes(step)...) }, nil
