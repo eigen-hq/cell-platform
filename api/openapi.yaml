@@ -926,7 +926,8 @@ paths:
         TLS, logs in and has the sender accepted, without sending a mail.
         Only if that works do the settings change. With own the cell sends
         through its own mail server instead: the check then also connects
-        to port 25 of the mail server of a person's address, which many
+        to port 25 of the mail server of a person's address outside the
+        cell's domain (a null MX takes none), which many
         hosting providers block until asked.
         An agent's call proposes it in its task instead (E-202): the API
         checks the fields and keeps the proposal (202), and a person approves

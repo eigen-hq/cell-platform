@@ -1351,7 +1351,7 @@
             <li>Ask your hosting provider to allow outgoing mail on port 25. Many block it for new servers until asked.</li>
             <li>Set the PTR record below at the hosting provider, in the server's network settings.</li>
             <li>Add the other records below in your DNS. Each shows Set once DNS answers with it.</li>
-            <li>Press <em>Use the cell's own server</em>. The cell first checks that it reaches your people's mail servers and changes nothing if it does not.</li>
+            <li>Press <em>Use the cell's own server</em>. The cell first checks that it reaches the mail server of a person's address outside the cell's domain, so one person needs such an address, and changes nothing if it does not.</li>
           </ol>
         {/if}
         <ul class="records">

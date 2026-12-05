@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"slices"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -193,13 +195,22 @@ func TestOwnMail(t *testing.T) {
 	if code, _ = h.do("PUT", "/v0/mail", "admin", map[string]any{"own": true}); code != 400 {
 		t.Errorf("own with nobody to reach: %d", code)
 	}
-	h.do("POST", "/v0/users", "admin", map[string]any{"username": "alice", "name": "Alice", "email": "a@Mail.Example.NET"})
-	h.do("POST", "/v0/users", "admin", map[string]any{"username": "bob", "name": "Bob", "email": "bob@example.org"})
+	// An address on the cell's own domain is the server being switched on:
+	// nothing to reach (E-274).
 	var reached []string
 	h.server.CheckDelivery = func(_ context.Context, d []string) error { reached = d; return errors.New("port 25 blocked") }
-	if code, _ = h.do("PUT", "/v0/mail", "admin", map[string]any{"own": true}); code != 400 || len(reached) != 2 ||
-		!slices.Contains(reached, "mail.example.net") || !slices.Contains(reached, "example.org") {
-		t.Errorf("blocked port 25: %d %v", code, reached)
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "bob", "name": "Bob", "email": "bob@Example.org"})
+	if code, body := h.do("PUT", "/v0/mail", "admin", map[string]any{"own": true}); code != 400 || reached != nil || !strings.Contains(fmt.Sprint(body), "real mail address outside example.org") {
+		t.Errorf("only the own domain: %d %v %v", code, body, reached)
+	}
+	h.do("POST", "/v0/users", "admin", map[string]any{"username": "alice", "name": "Alice", "email": "a@Mail.Example.NET"})
+	if code, body := h.do("PUT", "/v0/mail", "admin", map[string]any{"own": true}); code != 400 || !slices.Equal(reached, []string{"mail.example.net"}) || !strings.Contains(fmt.Sprint(body), "port 25 blocked") {
+		t.Errorf("blocked port 25: %d %v %v", code, body, reached)
+	}
+	// Only null MX left: the addresses are the problem, not port 25.
+	h.server.CheckDelivery = func(_ context.Context, d []string) error { return fmt.Errorf("%w for %s", errNoMailServer, d[0]) }
+	if code, body := h.do("PUT", "/v0/mail", "admin", map[string]any{"own": true}); code != 400 || !strings.Contains(fmt.Sprint(body), "real mail address") {
+		t.Errorf("null MX only: %d %v", code, body)
 	}
 	var s corev1.Secret
 	if err := h.server.Kube.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-mail"}, &s); err == nil {
