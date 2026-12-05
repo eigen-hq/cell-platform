@@ -593,6 +593,16 @@ spec:
                       rule: self.size == oldSelf.size
                     - message: the engine of a database cannot change
                       rule: self.engine == oldSelf.engine
+                  mail:
+                    description: |-
+                      Mail gives the app a login of its own on the cell's mail server
+                      (E-341), which sends only as <app>@<mail domain>, From: header
+                      included: templates see {{ .mail.host }} and {{ .mail.port }} (plain
+                      SMTP inside the cell, AUTH LOGIN), {{ .mail.from }} and
+                      {{ .mail.username }} (the address) and {{ .mail.secretName }} (keys
+                      "username" and "password"). The login goes with the app or when this
+                      is unset. A personal app or a copy gets a login that sends nothing.
+                    type: boolean
                   models:
                     description: |-
                       Models names the model the app asks the cell's model gateway for,
@@ -1593,6 +1603,28 @@ spec:
                 required:
                 - at
                 - name
+                type: object
+              mail:
+                description: Mail is how the app sends mail (E-341); set once its
+                  login is there.
+                properties:
+                  address:
+                    description: Address is the app's sender address and the login's
+                      name.
+                    type: string
+                  relay:
+                    description: |-
+                      Relay is the admin's mail server the app's mail goes out through;
+                      empty while the cell's own server delivers it.
+                    type: string
+                  sends:
+                    description: |-
+                      Sends is false for a personal app or a copy: their login does not
+                      work, so they send nothing as the company.
+                    type: boolean
+                required:
+                - address
+                - sends
                 type: object
               mcpEndpoint:
                 description: |-

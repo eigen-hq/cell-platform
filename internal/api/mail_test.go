@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/mailcheck"
@@ -357,5 +358,20 @@ func TestMailHealthView(t *testing.T) {
 	}
 	if _, body = h.do("GET", "/v0/mail", "admin", nil); field(body, "ownServer").(map[string]any)["health"] != nil {
 		t.Errorf("a check of another domain: %v", body)
+	}
+}
+
+// The app's page shows how it sends mail (E-341).
+func TestAppMailView(t *testing.T) {
+	wiki := installed("wiki", "oidc")
+	wiki.Status.Mail = &cellv1.MailStatus{Address: "wiki@example.com", Sends: true, Relay: "smtp.provider.example"}
+	h := newHarness(t, wiki)
+	code, body := h.do("GET", "/v0/apps/wiki", "admin", nil)
+	if code != 200 {
+		t.Fatalf("%d %v", code, body)
+	}
+	m, _ := field(body, "mail").(map[string]any)
+	if m["address"] != "wiki@example.com" || m["sends"] != true || m["relay"] != "smtp.provider.example" {
+		t.Fatalf("mail: %v", body)
 	}
 }

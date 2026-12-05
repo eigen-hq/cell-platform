@@ -72,11 +72,14 @@ func TestErrors(t *testing.T) {
 // settled are the server's objects once setup for example.org is done.
 func settled(t *testing.T) map[string][]map[string]any {
 	objects := map[string][]map[string]any{
-		"Domain":          {{"id": "b", "name": "example.org"}},
-		"DkimSignature":   {{"domainId": "b", "selector": selector}},
-		"NetworkListener": {{"name": Internal}},
-		"Certificate":     {{"id": "c", "certificate": map[string]any{"filePath": tlsCert}}},
-		"SystemSettings":  {{"defaultHostname": "mail.example.org", "defaultDomainId": "b", "defaultCertificateId": "c"}},
+		"Domain":              {{"id": "b", "name": "example.org"}},
+		"DkimSignature":       {{"domainId": "b", "selector": selector}},
+		"NetworkListener":     {{"name": Internal}, {"name": Apps}},
+		"MtaRoute":            {{"id": "m", "name": "mx", "@type": "Mx"}},
+		"MtaOutboundStrategy": {{"route": strategy(false)}},
+		"SieveSystemScript":   {{"id": "s", "name": fromScript, "contents": fromSieve, "isActive": true}},
+		"Certificate":         {{"id": "c", "certificate": map[string]any{"filePath": tlsCert}}},
+		"SystemSettings":      {{"defaultHostname": "mail.example.org", "defaultDomainId": "b", "defaultCertificateId": "c"}},
 	}
 	for _, r := range rules {
 		var v any
@@ -98,7 +101,10 @@ func fakeServer(objects map[string][]map[string]any, reload func() bool) *httpte
 		var req struct{ MethodCalls [][3]json.RawMessage }
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		var method string
-		var args struct{ Create, Update map[string]map[string]any }
+		var args struct {
+			Create, Update map[string]map[string]any
+			Destroy        []string
+		}
 		_ = json.Unmarshal(req.MethodCalls[0][0], &method)
 		_ = json.Unmarshal(req.MethodCalls[0][1], &args)
 		typ, op, _ := strings.Cut(strings.TrimPrefix(method, "x:"), "/")
@@ -110,6 +116,16 @@ func fakeServer(objects map[string][]map[string]any, reload func() bool) *httpte
 			if !reload() {
 				answer["notCreated"] = map[string]any{"a": map[string]any{"type": "serverFail"}}
 			}
+		case args.Create != nil:
+			created := map[string]any{}
+			for k, o := range args.Create {
+				o["id"] = fmt.Sprintf("%s%d", typ, len(objects[typ]))
+				objects[typ] = append(objects[typ], o)
+				created[k] = map[string]any{"id": o["id"]}
+			}
+			answer["created"] = created
+		case args.Destroy != nil:
+			objects[typ] = slices.DeleteFunc(objects[typ], func(o map[string]any) bool { id, _ := o["id"].(string); return slices.Contains(args.Destroy, id) })
 		case args.Update != nil:
 			for id, patch := range args.Update {
 				for _, o := range objects[typ] {
@@ -157,6 +173,47 @@ func TestSetupTakesOwnMailDomain(t *testing.T) {
 	}
 	if h := objects["SystemSettings"][0]["defaultHostname"]; h != "mail.example.org" {
 		t.Errorf("host name %v, want it on the cell domain", h)
+	}
+}
+
+// Apps' mail goes to the admin's relay while there is one, a new password
+// changes the route although the server shows it masked, and once the
+// relay is gone the receivers get it again (E-341).
+func TestSetupRelay(t *testing.T) {
+	objects := settled(t)
+	reloads := 0
+	srv := fakeServer(objects, func() bool { reloads++; return true })
+	defer srv.Close()
+	c := &Client{URL: srv.URL, Password: "pw", Domain: "example.org", HTTP: srv.Client(), settled: true}
+	ctx := context.Background()
+	route := func() map[string]any {
+		for _, r := range objects["MtaRoute"] {
+			if r["name"] == relayRoute {
+				return r
+			}
+		}
+		return nil
+	}
+	c.SetRelay(&Relay{Host: "smtp.example.net", Port: 465, Username: "cell", Password: "a", TLS: true})
+	if err := c.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	r := route()
+	if r == nil || r["host"] != "smtp.example.net" || !sameJSON(r["auth"], map[string]any{"@type": "Basic", "username": "cell", "secret": map[string]any{"@type": "Value", "secret": "a"}}) ||
+		!sameJSON(objects["MtaOutboundStrategy"][0]["route"], strategy(true)) || reloads != 1 {
+		t.Fatalf("relay: %v %v, %d reloads", r, objects["MtaOutboundStrategy"], reloads)
+	}
+	if err := c.Setup(ctx); err != nil || reloads != 1 {
+		t.Errorf("unchanged: %v, %d reloads", err, reloads)
+	}
+	desc := route()["description"]
+	c.SetRelay(&Relay{Host: "smtp.example.net", Port: 465, Username: "cell", Password: "b", TLS: true})
+	if err := c.Setup(ctx); err != nil || reloads != 2 || route()["description"] == desc {
+		t.Errorf("new password: %v, %d reloads, %v", err, reloads, route())
+	}
+	c.SetRelay(nil)
+	if err := c.Setup(ctx); err != nil || route() != nil || !sameJSON(objects["MtaOutboundStrategy"][0]["route"], strategy(false)) || len(objects["MtaRoute"]) != 1 {
+		t.Errorf("no relay: %v %v %v", err, objects["MtaRoute"], objects["MtaOutboundStrategy"])
 	}
 }
 

@@ -350,6 +350,14 @@ type Needs struct {
 	// its hosts). Templates see {{ .bucket.publicUrl }}. Company apps only:
 	// an admin approves what opens to the internet.
 	BucketPublic bool `json:"bucketPublic,omitempty"`
+	// Mail gives the app a login of its own on the cell's mail server
+	// (E-341), which sends only as <app>@<mail domain>, From: header
+	// included: templates see {{ .mail.host }} and {{ .mail.port }} (plain
+	// SMTP inside the cell, AUTH LOGIN), {{ .mail.from }} and
+	// {{ .mail.username }} (the address) and {{ .mail.secretName }} (keys
+	// "username" and "password"). The login goes with the app or when this
+	// is unset. A personal app or a copy gets a login that sends nothing.
+	Mail bool `json:"mail,omitempty"`
 }
 
 type Credential struct {
@@ -646,6 +654,8 @@ type AppStatus struct {
 	// Data is what the app keeps on its volumes; set on cells with
 	// Longhorn storage.
 	Data *DataStatus `json:"data,omitempty"`
+	// Mail is how the app sends mail (E-341); set once its login is there.
+	Mail *MailStatus `json:"mail,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
@@ -658,6 +668,18 @@ const (
 	CopyOn      = "On"      // each volume has a copy on two machines
 	CopyWaiting = "Waiting" // for a second machine the app can run on
 )
+
+// MailStatus is how an app that declares mail sends it (E-341).
+type MailStatus struct {
+	// Address is the app's sender address and the login's name.
+	Address string `json:"address"`
+	// Sends is false for a personal app or a copy: their login does not
+	// work, so they send nothing as the company.
+	Sends bool `json:"sends"`
+	// Relay is the admin's mail server the app's mail goes out through;
+	// empty while the cell's own server delivers it.
+	Relay string `json:"relay,omitempty"`
+}
 
 // DataStatus is the size of an app's volumes and their copies.
 type DataStatus struct {

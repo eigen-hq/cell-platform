@@ -3286,6 +3286,15 @@ components:
               enum: [Off, Copying, On, Waiting]
               description: "Off: one copy. Copying: the second copy is being made. On: every volume has a copy on two machines. Waiting: for a second machine the app can run on."
             machines: {type: array, items: {type: string}, description: "The machines holding a healthy copy of the app's volumes (E-350)."}
+        mail:
+          type: object
+          additionalProperties: false
+          description: "How the app sends mail (needs.mail, E-341): with a login of its own on the cell's mail server, bound to its address. Absent while it declares no mail or its login is not there yet."
+          required: [address, sends]
+          properties:
+            address: {type: string, description: "The app's sender address; its login's name."}
+            sends: {type: boolean, description: "False for a personal app or a copy: their login does not work, so they send nothing as the company."}
+            relay: {type: string, description: "The admin's mail server the app's mail goes out through; absent while the cell's own server delivers it."}
         spec: {type: object, additionalProperties: true, description: The app manifest (App spec).}
     DomainState:
       type: object

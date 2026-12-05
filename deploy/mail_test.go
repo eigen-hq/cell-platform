@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
 // The own mail server starts closed to mail apps while the API holds mail
@@ -76,7 +77,8 @@ func TestMailRevokeGate(t *testing.T) {
 		t.Errorf("the gate may do more than get Secret %s: %+v", cell.MailRevoke, role.Rules)
 	}
 	// Recovery mode leaves only the management port open, which takes
-	// passwords too: no host port, and only the platform API reaches it.
+	// passwords too: no host port, and only the platform API and the
+	// operator (E-341) reach it.
 	ports := map[string]int32{}
 	for _, p := range c.Ports {
 		ports[p.Name] = p.ContainerPort
@@ -84,10 +86,11 @@ func TestMailRevokeGate(t *testing.T) {
 			t.Errorf("the management port is on the host: %+v", p)
 		}
 	}
-	// Only a restart ends recovery mode, which leaves the submission port
-	// closed: the liveness probe on it brings that restart.
-	if p := c.LivenessProbe; p == nil || p.TCPSocket == nil || ports[p.TCPSocket.Port.String()] != cell.OwnMailPort {
-		t.Errorf("no liveness probe on port %d: %+v", cell.OwnMailPort, c.LivenessProbe)
+	// Only a restart ends recovery mode, which leaves the mail ports closed,
+	// and binds a listener the setup made: the liveness probe on the apps'
+	// port, the last one made (E-341), brings that restart.
+	if p := c.LivenessProbe; p == nil || p.TCPSocket == nil || ports[p.TCPSocket.Port.String()] != stalwart.AppsPort {
+		t.Errorf("no liveness probe on port %d: %+v", stalwart.AppsPort, c.LivenessProbe)
 	}
 	policies := docs(t, "mail.yaml", "NetworkPolicy")
 	if len(policies) != 1 {
@@ -112,8 +115,9 @@ func TestMailRevokeGate(t *testing.T) {
 			ns, pod := from.NamespaceSelector, from.PodSelector
 			if from.IPBlock != nil || ns == nil || pod == nil ||
 				len(ns.MatchExpressions) != 0 || len(ns.MatchLabels) != 1 || ns.MatchLabels["kubernetes.io/metadata.name"] != cell.SystemNamespace ||
-				len(pod.MatchExpressions) != 0 || len(pod.MatchLabels) != 1 || pod.MatchLabels["app.kubernetes.io/name"] != "cell-api" {
-				t.Errorf("the management port is open beyond the platform API: %+v", from)
+				len(pod.MatchExpressions) != 0 || len(pod.MatchLabels) != 1 ||
+				(pod.MatchLabels["app.kubernetes.io/name"] != "cell-api" && pod.MatchLabels["app.kubernetes.io/name"] != "cell-operator") {
+				t.Errorf("the management port is open beyond the platform API and the operator: %+v", from)
 			}
 		}
 		if len(rule.From) == 0 {

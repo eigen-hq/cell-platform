@@ -342,13 +342,31 @@ func (s *Server) setMailDomain(w http.ResponseWriter, r *http.Request, _ *Caller
 }
 
 // SyncMailDomain gives the mail server the mail domain ConfigMap
-// cell.OwnMail names, before each of its setup passes.
+// cell.OwnMail names, and the relay for apps' mail: the admin's outside
+// server while the cell sends its own mail through it (E-341). It runs
+// before each setup pass of the server.
 func (s *Server) SyncMailDomain(ctx context.Context) error {
 	o, err := s.ownMail(ctx)
 	if err != nil || o == nil || s.Mailboxes == nil {
 		return err
 	}
 	s.Mailboxes.SetDomain(o.domain)
+	var sec corev1.Secret
+	err = s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MailSettings}, &sec)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	var relay *stalwart.Relay
+	if err == nil {
+		m, err := cell.ReadMail(sec.Data)
+		if err != nil {
+			return err
+		}
+		if m.Host != cell.OwnMailHost {
+			relay = &stalwart.Relay{Host: m.Host, Port: m.Port, Username: m.Username, Password: m.Password, TLS: m.TLS}
+		}
+	}
+	s.Mailboxes.SetRelay(relay)
 	return nil
 }
 
@@ -457,6 +475,23 @@ func (s *Server) setMail(w http.ResponseWriter, r *http.Request, _ *Caller) erro
 		return errorf(http.StatusBadRequest, "mail server check failed: %v", err)
 	}
 	return s.saveMail(w, r, m)
+}
+
+// relayNow gives the own mail server the new way out for apps' mail at
+// once; the setup pass does it within 10 minutes otherwise.
+func (s *Server) relayNow(ctx context.Context) {
+	if s.Mailboxes == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := s.SyncMailDomain(ctx); err != nil {
+		s.log().Info("apps' mail relay not set", "error", err)
+		return
+	}
+	if err := s.Mailboxes.Setup(ctx); err != nil {
+		s.log().Info("apps' mail relay not set", "error", err)
+	}
 }
 
 // setOwnMail sends through the cell's own mail server (E-84), once it
@@ -588,6 +623,7 @@ func (s *Server) saveMail(w http.ResponseWriter, r *http.Request, m keycloak.Mai
 	if err != nil {
 		return err
 	}
+	s.relayNow(r.Context())
 	v, err := s.mailView(r.Context(), &m)
 	if err != nil {
 		return err

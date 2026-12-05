@@ -39,6 +39,11 @@ const OwnMailDomain = "mailDomain"
 // for (E-208); only the API writes it.
 const MailboxOwners = "cell-mailboxes"
 
+// AppMailSecret is the Secret in an app's namespace with its own login on
+// the cell's mail server (E-341): username (its address), password and
+// passwordId, the operator's.
+const AppMailSecret = "cell-smtp"
+
 // OwnMailHost is the cell's own mail server, reachable only inside the cell.
 // It takes plain SMTP: traffic between the machines is WireGuard (E-42).
 const OwnMailHost = "mail.cell-system.svc.cluster.local"
