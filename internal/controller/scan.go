@@ -51,8 +51,10 @@ var (
 	// own description; folders whose names start with a dot are skipped too.
 	skipDirs = map[string]bool{"node_modules": true, "vendor": true, "dist": true, "target": true, "coverage": true,
 		"__pycache__": true, "venv": true, "bower_components": true}
-	// testPath is a test's file: its variables are no setting of the app.
-	testPath       = regexp.MustCompile(`(?i)(^|/)(tests?|__tests__|spec|e2e|cypress|playwright|fixtures|testdata|examples?|mocks?)/|[._-](test|spec)\.[a-z]+$|_test\.go$`)
+	// testDir holds tests and their fixtures: no file in it is the app's.
+	testDir = regexp.MustCompile(`(?i)(^|/)(tests?|__tests__|spec|e2e|cypress|playwright|fixtures|testdata|mocks?)/`)
+	// testPath is code that is no part of the app: an example or a test.
+	testPath       = regexp.MustCompile(`(?i)(^|/)examples?/|[._-](test|spec)\.[a-z]+$|_test\.go$`)
 	composeName    = regexp.MustCompile(`^(docker-)?compose([.-][\w.-]+)?\.ya?ml$`)
 	dockerfileName = regexp.MustCompile(`^(Dockerfile|Containerfile)([.-][\w.-]+)?$|\.[Dd]ockerfile$`)
 	// envExample: .env.example, env.sample, app.env.dist, whoogle.template.env.
@@ -124,6 +126,9 @@ var (
 	credentialVar = regexp.MustCompile(`API_?(KEY|TOKEN|SECRET)|ACCESS_(KEY|TOKEN)|CLIENT_(ID|SECRET)$|WEBHOOK|_DSN$`)
 	// vendorVar is a service's own name: its key or token is a credential,
 	// its other settings stay settings (SENTRY_DSN, not SENTRY_BASE_URL).
+	// flagVar names a switch or a number, even with a secret's word in it
+	// (ENABLE_CLIENT_SALT, PASSWORD_ITERATIONS, TOKEN_THROTTLE_RATE).
+	flagVar   = regexp.MustCompile(`(^|_)(ENABLE|ENABLED|DISABLE|DISABLED|USE|ALLOW|REQUIRE|ITERATIONS|ROUNDS|ROTATION|RATE|LENGTH|TTL|EXPIRY|EXPIRES|EXPIRATION|LIFETIME|TIMEOUT|LIMIT)(_|$)`)
 	vendorVar = regexp.MustCompile(`^(STRIPE|OPENAI|ANTHROPIC|GITHUB|GITLAB|GOOGLE|AZURE|MS|MICROSOFT|SLACK|DISCORD|TWILIO|SENDGRID|MAILGUN|POSTMARK|RESEND|SENTRY|CLOUDFLARE|PUSHER|ALGOLIA|MAPBOX|HUGGINGFACE|HF|GROQ|MISTRAL|GEMINI|COHERE|REPLICATE|PAYPAL|FIREBASE|SUPABASE|AUTH0|CLERK|NOTION|DEEPGRAM|ELEVENLABS)_`)
 	portVar   = regexp.MustCompile(`(^|_)PORT$`)
 	urlVar    = regexp.MustCompile(`(^|_)(URL|URI|HOST|HOSTNAME|ORIGIN|DOMAIN|FQDN|ENDPOINT|BASE_PATH)$|^SERVICE_(FQDN|URL)_`)
@@ -268,6 +273,8 @@ func skipped(rel string) bool {
 func fileKind(rel, base string) string {
 	depth := strings.Count(rel, "/")
 	switch {
+	case testDir.MatchString(rel):
+		return ""
 	case base == manifestFile:
 		return "manifest"
 	case composeName.MatchString(base):
@@ -662,6 +669,8 @@ func (s *scanner) classOf(name, scheme string) string {
 		return "mail"
 	case loginVar.MatchString(n):
 		return "login"
+	case flagVar.MatchString(n):
+		return "setting"
 	case s.own[prefix] && cell.SecretName(n):
 		return "secret"
 	case credentialVar.MatchString(n), vendorVar.MatchString(n) && cell.SecretName(n):
