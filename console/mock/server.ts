@@ -492,6 +492,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       c.modelsBudget = { currency, monthly, agents, keys, apps, prices, spent: c.modelsBudget.spent };
       return c.modelsBudget;
     }
+    case "GET backup-gaps":
+      return c.backupGaps;
     case "GET backup-target":
       return c.backupTarget;
     case "GET backup-settings":

@@ -25,6 +25,7 @@
   type Backup = components["schemas"]["Backup"];
   type Target = components["schemas"]["BackupTarget"];
   type Settings = components["schemas"]["BackupSettings"];
+  type Gap = components["schemas"]["BackupGap"];
 
   let { admin }: { admin: boolean } = $props();
   let polled = $state<Target | null>(null);
@@ -32,6 +33,8 @@
   let asked = $state<Target | null>(null);
   let apps = $state<App[] | null>(null);
   let backups = $state<Backup[]>([]);
+  // The apps without a working backup, by the rule of the health warnings (E-263).
+  let gaps = $state<Gap[] | null>(null);
   let failed = $state("");
   let failedCopies = $state("");
 
@@ -52,14 +55,16 @@
     try {
       const answer = await guardCopies(
         (async () => {
-          const list = must(await api.GET("/v0/apps"));
+          const [listed, gapped] = await Promise.all([api.GET("/v0/apps"), api.GET("/v0/backup-gaps")]);
+          const list = must(listed);
           const b = await Promise.all(list.map((x) => api.GET("/v0/apps/{name}/backups", { params: { path: { name: x.name } } })));
-          return { list, b: b.flatMap((r) => must(r)) };
+          return { list, b: b.flatMap((r) => must(r)), gaps: must(gapped) };
         })(),
       );
       if (answer === STALE) return;
       apps = answer.list.sort((x, y) => (x.title || x.name).localeCompare(y.title || y.name));
       backups = answer.b.sort((x, y) => y.createdAt.localeCompare(x.createdAt));
+      gaps = answer.gaps;
       failedCopies = "";
     } catch (e) {
       failedCopies = e instanceof Error ? e.message : String(e);
@@ -195,6 +200,15 @@
     return [copy, where].filter(Boolean).join(" ");
   });
   const HISTORY = 60;
+
+  const gapTag = { none: "No copy", failed: "Failed", late: "Late" } as const;
+  const every = { hourly: "every hour", daily: "every day", weekly: "every week", none: "" } as const;
+  function why(g: Gap): string {
+    const copy = g.lastCopy ? `the newest copy is from ${ago(g.lastCopy)}` : "there is no copy yet";
+    if (g.state === "failed") return `The last backup failed ${g.failedAt ? ago(g.failedAt) : ""}; ${copy}.`;
+    if (g.state === "late") return `The newest copy is from ${g.lastCopy ? ago(g.lastCopy) : "long ago"}; the schedule wants one ${every[g.schedule]}.`;
+    return g.schedule === "none" ? "No copy yet, and no schedule: backups start only by hand." : "No copy since the install.";
+  }
 </script>
 
 <header class="page-head">
@@ -271,6 +285,35 @@
 {/if}
 
 {#if apps}
+  {#if gaps}
+    <section class="sec" aria-labelledby="h-gaps">
+      <div class="sec-head">
+        <h2 id="h-gaps">Without a working backup</h2>
+        <span>{gaps.length}</span>
+      </div>
+      {#if gaps.length}
+        <ul class="list">
+          {#each gaps as g (g.app)}
+            <li>
+              <a class="app row" href={itemPath("/apps", g.app)}>
+                <Logo app={byName.get(g.app) ?? { name: g.app }} title={title(g.app)} size={32} />
+                <span class="an">
+                  <strong>{title(g.app)}</strong>
+                  <small>{why(g)}</small>
+                  {#if g.message}<small class="msg">{g.message}</small>{/if}
+                </span>
+                {#if g.running}<Tag>Backing up now</Tag>{/if}
+                <Tag tone="warn">{gapTag[g.state]}</Tag>
+              </a>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="covered"><Icon name="check" size={14} stroke={2.4} /> Every app with data has a copy within its schedule.</p>
+      {/if}
+    </section>
+  {/if}
+
   <section class="sec" aria-labelledby="h-apps">
     <div class="sec-head">
       <h2 id="h-apps">By app</h2>
@@ -601,6 +644,22 @@
   .an small {
     font-size: 12.5px;
     color: var(--color-muted);
+  }
+  .an .msg {
+    margin-top: 4px;
+    color: var(--color-warn-text);
+    overflow-wrap: anywhere;
+  }
+  .covered {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .covered :global(svg) {
+    color: var(--color-ok);
   }
   .app time,
   .never {
