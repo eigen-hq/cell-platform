@@ -132,6 +132,16 @@ type ContextCheck struct {
 	Port int32 `json:"port,omitempty"`
 }
 
+// RestoreTest is a restore of the app's newest backup as a copy that the
+// operator checked and removed again (E-275).
+type RestoreTest struct {
+	At     metav1.Time `json:"at"`
+	Backup string      `json:"backup"`
+	// Passed: the copy came up healthy.
+	Passed  bool   `json:"passed"`
+	Message string `json:"message,omitempty"`
+}
+
 // Archive is a WAL archive of an app's database in the backup target.
 type Archive struct {
 	Name  string      `json:"name"`
@@ -509,6 +519,8 @@ type AppStatus struct {
 	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
 	// LastBackup is the newest completed backup.
 	LastBackup *LastBackup `json:"lastBackup,omitempty"`
+	// RestoreTest is how the app's last restore test went (E-275).
+	RestoreTest *RestoreTest `json:"restoreTest,omitempty"`
 	// Archives are the WAL archives the app's database wrote to, oldest
 	// first, each with when it became the one written to; the last is in
 	// use. An earlier one goes once no backup needs it (E-269).

@@ -1413,6 +1413,24 @@ spec:
                   RestartChecked is the UID of the running restart change whose new
                   pods passed a health check after they rolled out.
                 type: string
+              restoreTest:
+                description: RestoreTest is how the app's last restore test went (E-275).
+                properties:
+                  at:
+                    format: date-time
+                    type: string
+                  backup:
+                    type: string
+                  message:
+                    type: string
+                  passed:
+                    description: 'Passed: the copy came up healthy.'
+                    type: boolean
+                required:
+                - at
+                - backup
+                - passed
+                type: object
               url:
                 type: string
               version:

@@ -329,7 +329,7 @@
             <Logo app={p.app} title={title(p.app.name)} size={32} />
             <span class="an">
               <strong>{title(p.app.name)}</strong>
-              <small>{p.count === 0 ? "No copy yet" : `${p.count} ${p.count === 1 ? "backup" : "backups"}`}</small>
+              <small>{p.count === 0 ? "No copy yet" : `${p.count} ${p.count === 1 ? "backup" : "backups"}`}{#if p.app.restoreTest}{@const rt = p.app.restoreTest}<span class="rtest" class:failed={!rt.passed} title={rt.message}>{rt.passed ? `, restore tested ${ago(rt.at)}` : `, restore test failed ${ago(rt.at)}`}</span>{/if}</small>
             </span>
             <span class="days" role="img" aria-label="The last {DAYS} days: {count(p.days, 'ok')} backed up, {count(p.days, 'warn')} failed">
               {#each p.days as d (d.day)}<span class={d.mark} title="{d.day}: {marks[d.mark]}"></span>{/each}
@@ -523,6 +523,10 @@
 {/if}
 
 <style>
+  .rtest.failed {
+    color: var(--color-warn-text);
+    font-weight: 600;
+  }
   .keep {
     display: flex;
     align-items: center;
