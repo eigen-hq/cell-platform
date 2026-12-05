@@ -59,6 +59,24 @@ data:
             source_labels: [__name__]
             # container_start_time_seconds changes with every restart: noRestarts.
             regex: (node|container)_(cpu_usage_seconds_total|memory_working_set_bytes)|container_start_time_seconds
+      # The probes of every app and the ingress (E-310). The operator keeps
+      # the targets in step with the apps and names the machine each runs
+      # on, so only that machine's collector reads it: a probe is asked
+      # once, not once per machine. Each target carries its own path and
+      # parameters (__metrics_path__, __param_*) and the labels app and probe.
+      - job_name: cell
+        scrape_interval: 30s
+        scrape_timeout: 10s
+        file_sd_configs:
+          - files: [/targets/targets.json]
+        relabel_configs:
+          - action: keep
+            source_labels: [__node]
+            regex: "%{NODE_NAME}"
+        metric_relabel_configs:
+          - action: keep
+            source_labels: [__name__]
+            regex: probe_success|probe_duration_seconds|traefik_router_requests_total|traefik_router_request_duration_seconds_(sum|count)
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -106,6 +124,9 @@ spec:
               readOnly: true
             - name: queue
               mountPath: /queue
+            - name: targets
+              mountPath: /targets
+              readOnly: true
           resources:
             requests: {cpu: 10m, memory: 32Mi}
             limits: {memory: 128Mi}
@@ -119,6 +140,11 @@ spec:
         - name: config
           configMap:
             name: cell-metrics-collector
+        # Written by the operator (E-310); until then the job has no targets.
+        - name: targets
+          configMap:
+            name: cell-metrics-targets
+            optional: true
         # The queue writes files of up to 528 MiB and drops the oldest figures
         # past 64 MiB only by moving its reader, so a long outage of the store
         # needs room for one whole file. Nothing is reserved up front.
@@ -227,3 +253,134 @@ spec:
               app.kubernetes.io/name: cell-operator
       ports:
         - port: 8428
+---
+# The probes (E-310): blackbox_exporter asks each app twice, once through
+# its public address as people reach it, the certificate and the login it
+# leads to included (the cell's names resolve to the ingress inside the
+# cell), and once straight at its service, as the operator checks its
+# health. The collector reads the results; the operator names the targets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cell-probes
+  namespace: cell-system
+data:
+  blackbox.yml: |
+    modules:
+      public:
+        prober: http
+        timeout: 10s
+        http:
+          preferred_ip_protocol: ip4
+          # Redirects lead to the login; a login that asks by status counts.
+          valid_status_codes: [200, 201, 202, 203, 204, 205, 206, 207, 208, 226, 401]
+          tls_config:
+            ca_file: /certs/bundle.crt
+      inside:
+        prober: http
+        timeout: 10s
+        http:
+          preferred_ip_protocol: ip4
+          follow_redirects: false
+          valid_status_codes: [200, 201, 202, 203, 204, 205, 206, 300, 301, 302, 303, 304, 307, 308]
+          headers:
+            X-Forwarded-Proto: https
+  # The system's roots plus, in cells with their own CA, that CA.
+  bundle.sh: |
+    cat /etc/ssl/certs/ca-certificates.crt /cell-ca/ca.crt > /certs/bundle.crt 2>/dev/null ||
+      cat /etc/ssl/certs/ca-certificates.crt > /certs/bundle.crt
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cell-probes
+  namespace: cell-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: cell-probes
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: cell-probes
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      initContainers:
+        - name: certs
+          image: prom/blackbox-exporter:${BLACKBOX_VERSION}
+          command: [sh, /config/bundle.sh]
+          volumeMounts:
+            - {name: config, mountPath: /config}
+            - {name: cell-ca, mountPath: /cell-ca}
+            - {name: certs, mountPath: /certs}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      containers:
+        - name: probes
+          image: prom/blackbox-exporter:${BLACKBOX_VERSION}
+          args:
+            - --config.file=/config/blackbox.yml
+            - --web.listen-address=:9115
+          ports:
+            - name: http
+              containerPort: 9115
+          readinessProbe:
+            httpGet: {path: /-/healthy, port: http}
+          volumeMounts:
+            - {name: config, mountPath: /config}
+            - {name: certs, mountPath: /certs}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {memory: 64Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: config
+          configMap: {name: cell-probes}
+        - name: certs
+          emptyDir: {}
+        - name: cell-ca
+          configMap: {name: cell-ca, optional: true}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cell-probes
+  namespace: cell-system
+spec:
+  selector:
+    app.kubernetes.io/name: cell-probes
+  ports:
+    - name: http
+      port: 9115
+      targetPort: http
+---
+# Every app admits the platform's namespace, so an open prober would be a
+# way from any pod there into any app: only the collectors ask it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: cell-probes
+  namespace: cell-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: cell-probes
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-metrics-collector
+      ports:
+        - port: 9115

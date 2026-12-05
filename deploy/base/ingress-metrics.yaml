@@ -1,0 +1,14 @@
+# A cell on the loopback address keeps the ingress's own address settings
+# (ingress-address.yaml is for cells with an address of their own) but
+# counts per route all the same (E-310): figures per route count what a
+# middleware answers too, such as the login's errors.
+apiVersion: helm.cattle.io/v1
+kind: HelmChartConfig
+metadata:
+  name: traefik
+  namespace: kube-system
+spec:
+  valuesContent: |-
+    metrics:
+      prometheus:
+        addRoutersLabels: true

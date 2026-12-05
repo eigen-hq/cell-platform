@@ -1273,7 +1273,7 @@ paths:
     get:
       operationId: appUsage
       x-agent: true
-      description: What all containers of the app used over a span, from the cell's metrics store (E-87).
+      description: What all containers of the app used over a span, from the cell's metrics store (E-87), and how well it was reached, from its probes and the ingress (E-310).
       parameters:
         - {name: range, in: query, schema: {type: string, enum: [1h, 24h, 7d], default: 24h}}
         - {name: end, in: query, description: "The end of the span; default now. Not in the future: an answer shows a reading as it was when the agent made it.", schema: {type: string, format: date-time}}
@@ -3866,6 +3866,13 @@ components:
               at: {type: string, format: date-time}
               cpu: {type: number, description: Cores in use.}
               memory: {type: integer, format: int64, description: Bytes in use (working set).}
+              available: {type: number, minimum: 0, maximum: 1, description: "Apps only (E-310): the share of probes through the public address that passed, as people reach the app, its certificate and login included."}
+              availableInside: {type: number, minimum: 0, maximum: 1, description: "Apps only: the share of probes straight at the app's service inside the cell that passed: the app itself, without the way to it."}
+              responseTime: {type: number, description: "Apps only: seconds a passed public probe took, the login it leads to included."}
+              responseTimeInside: {type: number, description: "Apps only: seconds a passed probe of the app's service took."}
+              requests: {type: number, description: "Apps only: requests per second through the ingress."}
+              errors: {type: number, description: "Apps only: of those, server errors (5xx) per second."}
+              requestTime: {type: number, description: "Apps only: the mean seconds the ingress waited for the app's answers."}
     Join:
       type: object
       additionalProperties: false

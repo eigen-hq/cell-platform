@@ -4,7 +4,7 @@ What the platform can do today and how it is verified. One line per capability: 
 
 ## Overview
 
-- Last updated: 2026-12-04
+- Last updated: 2026-12-05
 - `make demo` runs the target demo against the local cell (steps 2 to 6, each an end-to-end test with a log); step 1 on a fresh VM is `make vm-test`
 - Open questions are in `decisions.md`
 
@@ -240,6 +240,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Viewers see no actions (E-72) | `npm run check`; `TestConsoleLogin` (`viewer.spec.ts`) | passed (2026-11-27) |
 | Machines | `TestConsoleLogin` (`machines.spec.ts`); `go test ./internal/api` `TestMarkUnmeasured` | passed (2026-11-27); test cell (2026-11-27, v0.3.1-42): both machines measured |
 | Usage history of machines and apps (E-87) | `go test ./internal/api` `TestUsageHistory`; `deploy/rights_test.go`; local VictoriaMetrics | passed; test cell (2026-11-27, v0.3.1-42): 1 h graphs of both machines; 24 h and 7 d fill after 12 and 84 min |
+| Availability and response times per app (E-310): two probes per app, the ingress's requests, errors and duration, on the app page | `go test ./internal/api` `TestUsageHistory`; `make test-pkg PKG=./internal/controller RUN=TestProbeTargets`; `go test ./deploy`; `make console-mock` screenshots | built, waits for the test on the cell |
 | Apps | `TestConsoleLogin` (`apps.spec.ts`) | passed (2026-11-27) |
 | Days as pictures | `npm run check` (`unit/time.test.ts`); `make console-mock` screenshots | passed (2026-11-29); not yet: against a cell |
 | Changes | `TestConsoleLogin` (`changes.spec.ts`) | passed (2026-11-27) |

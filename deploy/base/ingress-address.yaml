@@ -15,3 +15,7 @@ spec:
         type: ClusterIP
         externalIPs: ["${CELL_INGRESS_IP}"]
     nodeSelector: {node-role.kubernetes.io/control-plane: "true"}
+    # Figures per route (E-310), as in ingress-metrics.yaml.
+    metrics:
+      prometheus:
+        addRoutersLabels: true

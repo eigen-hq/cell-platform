@@ -8,7 +8,9 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -62,4 +64,31 @@ func Sample(p []any) (time.Time, float64, bool) {
 		return time.Time{}, 0, false
 	}
 	return time.UnixMilli(int64(at * 1000)).UTC(), v, true
+}
+
+// The probes of every app (E-310): blackbox_exporter asks the public
+// address (ProbePublic, what people reach) and the app's service inside the
+// cell (ProbeInside, the app itself). The operator writes the targets into
+// ProbeTargetsConfigMap (key targets.json); the collector labels each
+// result with app and probe. The same ConfigMap holds, in routers.json,
+// each app's routes as the ingress's metrics name them.
+const (
+	ProbeTargetsConfigMap = "cell-metrics-targets"
+	ProbePublic           = "public"
+	ProbeInside           = "inside"
+	IngressRoutersKey     = "routers.json"
+)
+
+// ProbeSelector selects the results of one probe of an app.
+func ProbeSelector(app, probe string) string {
+	return fmt.Sprintf(`{app=%q,probe=%q}`, app, probe)
+}
+
+// IngressMatchers select the ingress's figures of the routes named.
+func IngressMatchers(routers []string) string {
+	quoted := make([]string, len(routers))
+	for i, s := range routers {
+		quoted[i] = regexp.QuoteMeta(s)
+	}
+	return fmt.Sprintf(`router=~%q`, strings.Join(quoted, "|"))
 }
