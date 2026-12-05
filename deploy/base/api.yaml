@@ -305,6 +305,14 @@ metadata:
   name: cell-mailboxes
   namespace: cell-system
 ---
+# What admins say about the machines, their site and trust (E-350): the API
+# writes it, the operator puts it on the machines. Ships without data.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cell-machines
+  namespace: cell-system
+---
 # The machines an admin declared gone (E-229): the API adds one, the operator
 # moves its apps off it and takes it out again. Ships without data.
 apiVersion: v1
@@ -338,11 +346,11 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-models-status, cell-models-room, cell-mail-dns, cell-mail-backup, cell-budget, cell-mailboxes, cell-health, cell-machines-gone, cell-model-keys, cell-metrics-targets]
+    resourceNames: [cell-models-status, cell-models-room, cell-mail-dns, cell-mail-backup, cell-budget, cell-mailboxes, cell-health, cell-machines, cell-machines-gone, cell-model-keys, cell-metrics-targets]
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-budget, cell-mailboxes, cell-machines-gone, cell-model-keys]
+    resourceNames: [cell-budget, cell-mailboxes, cell-machines, cell-machines-gone, cell-model-keys]
     verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]

@@ -37,6 +37,7 @@
   import Composer from "./Composer.svelte";
   import ContainerPanel from "./ContainerPanel.svelte";
   import Slip from "./Slip.svelte";
+  import Placement from "./Placement.svelte";
 
   type App = components["schemas"]["App"];
   type Backup = components["schemas"]["Backup"];
@@ -47,11 +48,12 @@
     app,
     admin,
     machines,
+    nodes,
     offered,
     source,
     onnavigate,
     onchange,
-  }: { app: App; admin: boolean; machines: string[]; offered: string; source?: Deploy; onnavigate: (href: string) => void; onchange: () => void } = $props();
+  }: { app: App; admin: boolean; machines: string[]; nodes: components["schemas"]["Node"][]; offered: string; source?: Deploy; onnavigate: (href: string) => void; onchange: () => void } = $props();
   // null until the list loads; the app's own last backup stands in until then.
   let backups = $state<Backup[] | null>(null);
   let changes = $state<Change[]>([]);
@@ -257,6 +259,13 @@
       ),
     );
     asking = false;
+  }
+
+  // Where it runs (E-350): a new placement is a change of the app.
+  const placementAsked = $derived(changes.some((c) => open(c) && c.action === "update" && "placement" in obj(c.patch)));
+  async function setPlacement(p: { site?: string; sensitive?: boolean }, reason: string) {
+    const patch = { placement: { site: p.site ?? null, sensitive: p.sensitive ?? null } };
+    await act(async () => outcome(must(await api.PATCH("/v0/apps/{name}", { ...path, body: { patch, reason } }))));
   }
 
   // Ports besides the web address (E-214). The drawer edits a draft of the
@@ -589,6 +598,10 @@
       <p class="empty plain">{title} is reached on its web address only. Calls, games, mail or devices that speak past the web need a port of their own.</p>
     {/if}
   </section>
+{/if}
+
+{#if nodes.length > 1}
+  <Placement {app} {nodes} {admin} asked={placementAsked} propose={setPlacement} />
 {/if}
 
 {#if data && data.volumes > 0 && !app.owner}

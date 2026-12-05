@@ -360,6 +360,35 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.nodes;
     case "GET health":
       return c.health;
+    case "PATCH nodes/:name": {
+      const n = find(c.nodes, b!, "machine");
+      if (typeof body.site === "string") n.site = body.site.trim() || undefined;
+      if (typeof body.trusted === "boolean") n.trusted = body.trusted;
+      return n;
+    }
+    case "PATCH apps/:name": {
+      const a = find(c.apps, b!, "app");
+      const ch = {
+        ...c.changes[0],
+        name: `${a.name}-update-mock-${c.changes.length}`,
+        app: a.name,
+        action: "update" as const,
+        requester: { kind: "Human" as const, name: me.username },
+        reason: String(body.reason ?? ""),
+        risk: "high",
+        patch: (body.patch ?? null) as never,
+        approval: { required: true, at: null },
+        phase: "WaitingForApproval" as const,
+        createdAt: new Date().toISOString(),
+        startedAt: null,
+        finishedAt: null,
+        task: undefined,
+        mayDecide: true,
+      };
+      c.changes.unshift(ch);
+      tell({ type: "ADDED", kind: "ChangeRequest", name: ch.name, app: ch.app, phase: ch.phase });
+      return ch;
+    }
     case "POST nodes/:name/gone": {
       const n = find(c.nodes, b!, "machine");
       if (n.role === "server" || n.ready) throw new Refused(409, `${b} is not a machine that can be declared gone`);

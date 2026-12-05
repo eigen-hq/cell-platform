@@ -13,10 +13,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
@@ -69,12 +71,18 @@ type nodeView struct {
 	// Gone: an admin declared the machine gone; the operator moves its apps
 	// off it (E-229).
 	Gone bool `json:"gone,omitempty"`
+	// What an admin says about it (E-350).
+	Site    string `json:"site,omitempty"`
+	Trusted bool   `json:"trusted,omitempty"`
+	// Arch is the CPU architecture (amd64, arm64).
+	Arch string `json:"arch"`
 }
 
 func viewNode(n *corev1.Node) nodeView {
 	v := nodeView{Name: n.Name, Role: "agent", CPU: n.Status.Capacity.Cpu().Value(), Memory: n.Status.Capacity.Memory().Value(),
 		Disk: n.Status.Capacity.StorageEphemeral().Value(), Apps: []string{},
-		OS: n.Status.NodeInfo.OSImage, Version: n.Status.NodeInfo.KubeletVersion, Joined: n.CreationTimestamp.UTC()}
+		OS: n.Status.NodeInfo.OSImage, Version: n.Status.NodeInfo.KubeletVersion, Joined: n.CreationTimestamp.UTC(),
+		Arch: n.Labels[corev1.LabelArchStable]}
 	if n.Labels["node-role.kubernetes.io/control-plane"] == "true" {
 		v.Role = "server"
 	}
@@ -101,22 +109,13 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err := s.Kube.List(ctx, &nodes); err != nil {
 		return err
 	}
-	// Pods of the apps and of the cell's own services; the API reads no
-	// other namespace (E-70).
-	var apps cellv1.AppList
-	if err := s.Kube.List(ctx, &apps); err != nil {
+	on, err := s.running(ctx)
+	if err != nil {
 		return err
 	}
-	var pods corev1.PodList
-	if err := s.Kube.List(ctx, &pods, client.InNamespace(cell.SystemNamespace)); err != nil {
+	said, err := cell.ReadMachines(ctx, s.Kube)
+	if err != nil {
 		return err
-	}
-	for _, a := range apps.Items {
-		var list corev1.PodList
-		if err := s.appList(ctx, &list, "app-"+a.Name); err != nil {
-			return err
-		}
-		pods.Items = append(pods.Items, list.Items...)
 	}
 	out := []nodeView{}
 	byName := map[string]*nodeView{}
@@ -124,21 +123,12 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		out = append(out, viewNode(&nodes.Items[i]))
 	}
 	for i := range out {
-		byName[out[i].Name] = &out[i]
-	}
-	for i := range pods.Items {
-		p := &pods.Items[i]
-		v := byName[p.Spec.NodeName]
-		if v == nil || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
-			continue
-		}
-		if app, ok := strings.CutPrefix(p.Namespace, "app-"); ok {
-			if !slices.Contains(v.Apps, app) {
-				v.Apps = append(v.Apps, app)
-			}
-		} else if p.Namespace == cell.SystemNamespace {
-			v.System = true
-		}
+		v := &out[i]
+		byName[v.Name] = v
+		v.Site, v.Trusted = said[v.Name].Site, said[v.Name].Trusted
+		v.Apps = append(v.Apps, on[v.Name]...)
+		v.System = slices.Contains(on[v.Name], "")
+		v.Apps = slices.DeleteFunc(v.Apps, func(a string) bool { return a == "" })
 	}
 	var gone corev1.ConfigMap
 	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MachinesGone}, &gone); client.IgnoreNotFound(err) != nil {
@@ -163,6 +153,126 @@ func (s *Server) listNodes(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	})
 	writeJSON(w, http.StatusOK, out)
 	return nil
+}
+
+// running maps each machine to the apps with a running pod on it, "" for
+// the cell's own services. The API reads no other namespace (E-70).
+func (s *Server) running(ctx context.Context) (map[string][]string, error) {
+	var apps cellv1.AppList
+	if err := s.Kube.List(ctx, &apps); err != nil {
+		return nil, err
+	}
+	var pods corev1.PodList
+	if err := s.Kube.List(ctx, &pods, client.InNamespace(cell.SystemNamespace)); err != nil {
+		return nil, err
+	}
+	for _, a := range apps.Items {
+		var list corev1.PodList
+		if err := s.appList(ctx, &list, "app-"+a.Name); err != nil {
+			return nil, err
+		}
+		pods.Items = append(pods.Items, list.Items...)
+	}
+	on := map[string][]string{}
+	for _, p := range pods.Items {
+		if p.Spec.NodeName == "" || p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		app, ok := strings.CutPrefix(p.Namespace, "app-")
+		if !ok {
+			app = ""
+		}
+		if !slices.Contains(on[p.Spec.NodeName], app) {
+			on[p.Spec.NodeName] = append(on[p.Spec.NodeName], app)
+		}
+	}
+	return on, nil
+}
+
+// describeMachine sets what an admin says about a machine (E-350): its
+// site and whether it is trusted. The operator puts it on the machine,
+// where the scheduler places apps by it. It moves nothing: a change that
+// would leave an app on a machine it may no longer run on is refused, the
+// app's placement changes first (through its approval).
+func (s *Server) describeMachine(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	ctx := r.Context()
+	name := r.PathValue("name")
+	var req struct {
+		Site    *string `json:"site"`
+		Trusted *bool   `json:"trusted"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	var node corev1.Node
+	if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &node); apierrors.IsNotFound(err) {
+		return errorf(http.StatusNotFound, "no machine %q", name)
+	} else if err != nil {
+		return err
+	}
+	said, err := cell.ReadMachines(ctx, s.Kube)
+	if err != nil {
+		return err
+	}
+	m := said[name]
+	if req.Site != nil {
+		m.Site = strings.TrimSpace(*req.Site)
+	}
+	if req.Trusted != nil {
+		m.Trusted = *req.Trusted
+	}
+	if errs := validation.IsValidLabelValue(m.Site); len(errs) > 0 {
+		return errorf(http.StatusBadRequest, "site %q: a short name of letters, digits, '-', '_' and '.', starting and ending with a letter or digit, at most 63 characters", m.Site)
+	}
+	on, err := s.running(ctx)
+	if err != nil {
+		return err
+	}
+	for _, name := range on[node.Name] {
+		var app cellv1.App
+		if name == "" {
+			continue
+		}
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &app); apierrors.IsNotFound(err) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		if !cell.Allows(&app.Spec, &node, m) {
+			return errorf(http.StatusConflict, "%s runs on %s and could not stay: %s. Change where %s runs first", name, node.Name, why(&app.Spec, m), name)
+		}
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	patch, err := json.Marshal(map[string]any{"data": map[string]string{name: string(raw)}})
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MachinesConfig}}
+	if err := s.Kube.Patch(ctx, cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return err
+	}
+	v := viewNode(&node)
+	v.Site, v.Trusted = m.Site, m.Trusted
+	writeJSON(w, http.StatusOK, v)
+	return nil
+}
+
+// why says in plain words why an app of spec may not run on a machine
+// described as m (its architecture aside).
+func why(spec *cellv1.AppSpec, m cell.Machine) string {
+	p := spec.Placement
+	switch {
+	case p.Site != "" && p.Site != m.Site:
+		return "it stays in site " + p.Site
+	case p.Sensitive && !m.Trusted:
+		return "it is sensitive and runs only on trusted machines"
+	case spec.Owner != "" && m.Trusted:
+		return "it is a personal app, and those never run on trusted machines"
+	}
+	return "its images do not run on this machine"
 }
 
 // nodeUsage adds what the machines use: processor and memory from the

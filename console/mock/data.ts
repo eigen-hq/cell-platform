@@ -136,7 +136,8 @@ export function cell(now: number, domain: string): Cell {
     app("nextcloud", "Nextcloud", "33.0.2", nextcloudSource, [], {
       url: "https://files.example.com",
       spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com" } },
-      data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On" },
+      // Its copies in two sites (E-350).
+      data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On", machines: ["m2", "m3"] },
       domain: { name: "files.example.com", state: "Live", record: { type: "A", name: "files.example.com", value: "203.0.113.7" } },
       // Its phone and desktop apps sign in with clients of their own (E-331).
       clients: [
@@ -150,8 +151,10 @@ export function cell(now: number, domain: string): Cell {
       domain: { name: "notes.example.com", state: "Issuing", message: "Issuing certificate as Secret does not exist", record: { type: "A", name: "notes.example.com", value: "203.0.113.7" } },
     }),
     app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"], {
-      spec: { title: "Paperless-ngx", version: "2.21.0", source: { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, access: { subdomain: "paperless", auth: { mode: "oidc" }, domain: "docs.example.com" } },
+      spec: { title: "Paperless-ngx", version: "2.21.0", source: { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, placement: { site: "helsinki", sensitive: true }, access: { subdomain: "paperless", auth: { mode: "oidc" }, domain: "docs.example.com" } },
       domain: { name: "docs.example.com", state: "Waiting", message: "DNS does not point docs.example.com at the cell yet", record: { type: "A", name: "docs.example.com", value: "203.0.113.7" } },
+      // Stays in Helsinki, on trusted machines (E-350).
+      data: { size: "8Gi", volumes: 2, copied: 0, secondCopy: "Off", machines: ["m3"] },
     }),
     app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {
       phase: "NeedsAttention",
@@ -315,14 +318,15 @@ export function cell(now: number, domain: string): Cell {
     apps: [],
     system: false,
     os: "Ubuntu 24.04.3 LTS",
+    arch: "amd64",
     version: "v1.34.2+k3s1",
     joined: at(40 * DAY),
     ...more,
   });
   const nodes = [
-    node("m1", { role: "server", system: true, address: "10.0.0.11", apps: ["forgejo", "memos"], cpuUsed: 2.1, memoryUsed: 17 * GB, diskUsed: 202 * GB, diskGrowth: 180 * 1024 ** 2 }),
-    node("m2", { address: "10.0.0.12", apps: ["nextcloud", "outline"], cpuUsed: 3.3, memoryUsed: 23 * GB, diskUsed: 317 * GB, diskGrowth: 1.4 * GB }),
-    node("m3", { address: "10.0.0.13", apps: ["paperless", "vaultwarden"], cpu: 4, memory: 16 * GB, disk: 240 * GB, cpuUsed: 0.6, memoryUsed: 6 * GB, diskUsed: 209 * GB, joined: at(12 * DAY), since: at(12 * DAY) }),
+    node("m1", { role: "server", site: "frankfurt", trusted: true, system: true, address: "10.0.0.11", apps: ["forgejo", "memos"], cpuUsed: 2.1, memoryUsed: 17 * GB, diskUsed: 202 * GB, diskGrowth: 180 * 1024 ** 2 }),
+    node("m2", { site: "frankfurt", address: "10.0.0.12", apps: ["nextcloud", "outline"], cpuUsed: 3.3, memoryUsed: 23 * GB, diskUsed: 317 * GB, diskGrowth: 1.4 * GB }),
+    node("m3", { site: "helsinki", trusted: true, arch: "arm64", address: "10.0.0.13", apps: ["paperless", "vaultwarden"], cpu: 4, memory: 16 * GB, disk: 240 * GB, cpuUsed: 0.6, memoryUsed: 6 * GB, diskUsed: 209 * GB, joined: at(12 * DAY), since: at(12 * DAY) }),
     // Away for two hours: an admin may declare it gone (E-229).
     node("m4", { address: "10.0.0.14", ready: false, apps: [], cpuUsed: undefined, memoryUsed: undefined, diskUsed: undefined, cpu: 4, memory: 16 * GB, disk: 240 * GB, joined: at(20 * DAY), since: at(2 * 3600_000) }),
   ];

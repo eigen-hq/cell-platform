@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -251,9 +252,7 @@ func database(app *cellv1.App, archive string) *unstructured.Unstructured {
 	spec := map[string]any{
 		"instances": int64(1),
 		"storage":   map[string]any{"size": size},
-		"affinity": map[string]any{"nodeAffinity": map[string]any{"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
-			"weight": int64(100), "preference": map[string]any{"matchExpressions": []any{map[string]any{"key": serverLabel, "operator": "DoesNotExist"}}},
-		}}}}, // as elsewhere()
+		"affinity":  map[string]any{"nodeAffinity": nodeAffinity(app)},
 		"bootstrap": map[string]any{"initdb": map[string]any{
 			"database": dbName(app), "owner": dbName(app),
 			"secret": map[string]any{"name": dbCredentials},
@@ -429,7 +428,7 @@ func imageWorkload(app *cellv1.App, src cellv1.ImageSource, bridgeImage, credent
 	// No service links: Kubernetes would set <SERVICE>_PORT=tcp://... for
 	// the app's own Service, which apps read as their own settings (Memos
 	// takes MEMOS_PORT as its port).
-	pod := corev1.PodSpec{Containers: containers, Volumes: volumes, EnableServiceLinks: ptr(false), NodeSelector: archSelector(app), Affinity: elsewhere()}
+	pod := corev1.PodSpec{Containers: containers, Volumes: volumes, EnableServiceLinks: ptr(false), Affinity: placement(app)}
 	// The services of a Compose file call each other by name; in one pod
 	// they are all at localhost, the app itself also as "app".
 	if len(src.Containers) > 0 {
@@ -574,7 +573,7 @@ func cacheWorkload(app *cellv1.App) []client.Object {
 				Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{Labels: pods},
-					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), Affinity: elsewhere(), Containers: []corev1.Container{{
+					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), Affinity: placement(app), Containers: []corev1.Container{{
 						Name:  "valkey",
 						Image: CacheImage,
 						// Memory only: no snapshots, no append log. A quarter of
@@ -618,14 +617,44 @@ func elsewhere() *corev1.Affinity {
 	}}
 }
 
-// archSelector keeps the app's pods on machines its images run on.
-// ponytail: a node selector names one architecture, and both known ones
-// need none; a third architecture needs node affinity.
-func archSelector(app *cellv1.App) map[string]string {
-	if len(app.Spec.Architectures) != 1 {
-		return nil
+// placement keeps the app's pods on the machines it may run on (E-350):
+// those its images run on (E-112), in its site, trusted ones for a
+// sensitive app and never a trusted one for a personal app; among them it
+// prefers joined machines (E-240). cell.Allows is the same rule.
+// ponytail: one architecture or both known ones; a third needs In.
+func placement(app *cellv1.App) *corev1.Affinity {
+	a := elsewhere()
+	in := func(key string, v ...string) corev1.NodeSelectorRequirement {
+		return corev1.NodeSelectorRequirement{Key: key, Operator: corev1.NodeSelectorOpIn, Values: v}
 	}
-	return map[string]string{corev1.LabelArchStable: string(app.Spec.Architectures[0])}
+	var req []corev1.NodeSelectorRequirement
+	if len(app.Spec.Architectures) == 1 {
+		req = append(req, in(corev1.LabelArchStable, string(app.Spec.Architectures[0])))
+	}
+	if site := app.Spec.Placement.Site; site != "" {
+		req = append(req, in(cell.LabelSite, site))
+	}
+	if app.Spec.Placement.Sensitive {
+		req = append(req, in(cell.LabelTrusted, "true"))
+	}
+	if app.Spec.Owner != "" {
+		req = append(req, corev1.NodeSelectorRequirement{Key: cell.LabelTrusted, Operator: corev1.NodeSelectorOpDoesNotExist})
+	}
+	if len(req) > 0 {
+		a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchExpressions: req}}}
+	}
+	return a
+}
+
+// nodeAffinity is placement's node affinity as plain JSON values, for the
+// database's cluster and a chart's workloads.
+func nodeAffinity(app *cellv1.App) map[string]any {
+	m, err := runtime.DefaultUnstructuredConverter.ToUnstructured(placement(app).NodeAffinity)
+	if err != nil {
+		panic(err) // a typed NodeAffinity always converts
+	}
+	return m
 }
 
 // helmWorkload is the chart source and Flux HelmRelease of a Helm app.
@@ -663,25 +692,19 @@ func helmWorkload(app *cellv1.App, src cellv1.HelmSource, credentials string) ([
 		"target": map[string]any{"kind": "PersistentVolumeClaim"},
 		"patch":  "apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: any\n  annotations:\n    helm.sh/resource-policy: keep\n",
 	}}
-	// The chart's pods run only where its images run.
-	for k, v := range archSelector(app) {
-		for _, kind := range []string{"Deployment", "StatefulSet", "Job"} {
-			api := "apps/v1"
-			if kind == "Job" {
-				api = "batch/v1"
-			}
-			patches = append(patches, map[string]any{
-				"target": map[string]any{"kind": kind},
-				"patch":  fmt.Sprintf("apiVersion: %s\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    spec:\n      nodeSelector:\n        %s: %s\n", api, kind, k, v),
-			})
+	// The chart's pods run where the app may run, joined machines first
+	// (E-240, E-350).
+	for _, kind := range []string{"Deployment", "StatefulSet", "Job"} {
+		api := "apps/v1"
+		if kind == "Job" {
+			api = "batch/v1"
 		}
-	}
-	// Its pods prefer joined machines, as an image app's do (E-240).
-	for _, kind := range []string{"Deployment", "StatefulSet"} {
-		patches = append(patches, map[string]any{
-			"target": map[string]any{"kind": kind},
-			"patch":  fmt.Sprintf("apiVersion: apps/v1\nkind: %s\nmetadata:\n  name: any\nspec:\n  template:\n    spec:\n      affinity:\n        nodeAffinity:\n          preferredDuringSchedulingIgnoredDuringExecution:\n            - weight: 100\n              preference:\n                matchExpressions:\n                  - {key: %s, operator: DoesNotExist}\n", kind, serverLabel),
-		})
+		patch, err := json.Marshal(map[string]any{"apiVersion": api, "kind": kind, "metadata": map[string]any{"name": "any"},
+			"spec": map[string]any{"template": map[string]any{"spec": map[string]any{"affinity": map[string]any{"nodeAffinity": nodeAffinity(app)}}}}})
+		if err != nil {
+			return nil, err
+		}
+		patches = append(patches, map[string]any{"target": map[string]any{"kind": kind}, "patch": string(patch)})
 	}
 	// Its pods restart when people enter a credential anew, as an image
 	// app's do.

@@ -256,11 +256,9 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 
 One cluster across all machines, WireGuard in between (E-42); network for people through a mesh of its own (E-43); machines are added through the console (E-44). Running (`status.md`): machines with state, join command from the console, hardware load per machine with its apps, WireGuard between the machines. The rest is open.
 
-- Machines and sites of a cell with state
 - Add a machine: join command from the console (E-44)
 - Add a machine over SSH from the console, building on the join command
 - Remove a machine (apps and volumes move beforehand)
-- Placement: which app runs where, bind an app to a site
 - Hardware load per machine and app
 - Capacity and redistribution (agent proposes moving or more hardware)
 - Failure of a machine or site: what keeps running, what moves

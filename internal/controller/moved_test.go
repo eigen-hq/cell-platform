@@ -941,7 +941,7 @@ func TestRestoreMoveWaitsOnlyForWhatCanCome(t *testing.T) {
 	}
 	rs = restore()
 	c = fakeClient(k8s.Scheme(), arm, rs, declared("m2", "1"), machine("m1", "amd64"))
-	if got := reconcile(c, rs); got.Status.Phase != cellv1.RunPending || got.Status.Message != "waiting for a ready arm64 machine to move to" {
+	if got := reconcile(c, rs); got.Status.Phase != cellv1.RunPending || got.Status.Message != "waiting for a ready machine the app may run on (its architecture, site and trust) to move to" {
 		t.Errorf("no arm64 machine: %s %q", got.Status.Phase, got.Status.Message)
 	}
 	if err := c.Create(ctx, machine("m3", "arm64")); err != nil {

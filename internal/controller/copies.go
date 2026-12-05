@@ -2,8 +2,8 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -67,6 +67,20 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 	if err != nil {
 		return err
 	}
+	said, err := cell.ReadMachines(ctx, rd)
+	if err != nil {
+		return err
+	}
+	// An app's copies stay on machines of its site, a sensitive app's on
+	// trusted ones (E-350): Longhorn places them only on machines with
+	// those tags (labelMachines).
+	p := app.Spec.Placement
+	sel := dataTags(p.Site, p.Sensitive)
+	allowed := func(node string) bool {
+		m := said[node]
+		return (p.Site == "" || m.Site == p.Site) && (!p.Sensitive || m.Trusted)
+	}
+	held := map[string]bool{}
 	on := app.Spec.SecondCopy && app.Spec.Owner == ""
 	want := int64(1)
 	if on {
@@ -94,11 +108,33 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 		if len(copies) >= 2 {
 			d.Copied++
 		}
-		n, _, _ := unstructured.NestedInt64(v.Object, "spec", "numberOfReplicas")
-		if n != want {
-			patch := fmt.Appendf(nil, `{"spec":{"numberOfReplicas":%d}}`, want)
-			errs = append(errs, r.Patch(ctx, v, client.RawPatch(types.MergePatchType, patch)))
+		for node := range copies {
+			held[node] = true
+		}
+		spec := map[string]any{}
+		if n, _, _ := unstructured.NestedInt64(v.Object, "spec", "numberOfReplicas"); n != want {
+			spec["numberOfReplicas"] = want
+		}
+		if have, _, _ := unstructured.NestedStringSlice(v.Object, "spec", "nodeSelector"); !slices.Equal(have, sel) && len(have)+len(sel) > 0 {
+			spec["nodeSelector"] = sel
+		}
+		if len(spec) > 0 {
+			patch, err := json.Marshal(map[string]any{"spec": spec})
+			if err == nil {
+				err = r.Patch(ctx, v, client.RawPatch(types.MergePatchType, patch))
+			}
+			errs = append(errs, err)
 			continue
+		}
+		// A copy on a machine it may not be on goes once one on an allowed
+		// machine is healthy: Longhorn builds its replacement on another
+		// allowed machine.
+		if len(sel) > 0 && slices.ContainsFunc(slices.Collect(maps.Keys(copies)), allowed) {
+			for node, name := range copies {
+				if !allowed(node) {
+					errs = append(errs, r.deleteReplica(ctx, name))
+				}
+			}
 		}
 		// The surplus copy goes only while the volume is in use, so the one
 		// left is the one the app runs on.
@@ -108,14 +144,11 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 				if node == at {
 					continue
 				}
-				rep := &unstructured.Unstructured{}
-				rep.SetGroupVersionKind(gvkReplicaList.GroupVersion().WithKind("Replica"))
-				rep.SetNamespace("longhorn-system")
-				rep.SetName(name)
-				errs = append(errs, client.IgnoreNotFound(r.Delete(ctx, rep)))
+				errs = append(errs, r.deleteReplica(ctx, name))
 			}
 		}
 	}
+	d.Machines = slices.Sorted(maps.Keys(held))
 	switch {
 	case !on:
 	case d.Copied == d.Volumes:
@@ -123,7 +156,7 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 	default:
 		d.SecondCopy = cellv1.CopyCopying
 		// A copy is of use only on a machine the app can start on.
-		if n, err := cell.Machines(ctx, rd, app.Spec.Architectures); err != nil {
+		if n, err := cell.Machines(ctx, rd, &app.Spec); err != nil {
 			errs = append(errs, err)
 		} else if n < 2 {
 			d.SecondCopy = cellv1.CopyWaiting
@@ -131,6 +164,15 @@ func (r *AppReconciler) keepCopies(ctx context.Context, app *cellv1.App) error {
 	}
 	app.Status.Data = d
 	return errors.Join(errs...)
+}
+
+// deleteReplica deletes a Longhorn replica by name.
+func (r *AppReconciler) deleteReplica(ctx context.Context, name string) error {
+	rep := &unstructured.Unstructured{}
+	rep.SetGroupVersionKind(gvkReplicaList.GroupVersion().WithKind("Replica"))
+	rep.SetNamespace("longhorn-system")
+	rep.SetName(name)
+	return client.IgnoreNotFound(r.Delete(ctx, rep))
 }
 
 // moveCopied force-deletes the pods of apps with a second copy (E-244)

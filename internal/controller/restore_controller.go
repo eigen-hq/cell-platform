@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // Restore steps, in order.
@@ -221,15 +222,15 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 					return ctrl.Result{}, err
 				}
 			}
-			// The app's pods run only on machines its images run on.
-			if sel := archSelector(&app); sel != nil {
-				ok, err := readyMachine(ctx, apiReader(r.Reader, r), sel)
-				why := "waiting for a ready " + sel[corev1.LabelArchStable] + " machine to move to"
-				if err == nil && !ok && (rs.Status.Phase != cellv1.RunPending || rs.Status.Message != why) {
+			// The app's pods run only on machines it may run on (E-350).
+			if p := app.Spec.Placement; len(app.Spec.Architectures) == 1 || p.Site != "" || p.Sensitive {
+				n, err := cell.Machines(ctx, apiReader(r.Reader, r), &app.Spec)
+				why := "waiting for a ready machine the app may run on (its architecture, site and trust) to move to"
+				if err == nil && n == 0 && (rs.Status.Phase != cellv1.RunPending || rs.Status.Message != why) {
 					rs.Status.Phase, rs.Status.Message = cellv1.RunPending, why
 					err = r.Status().Update(ctx, &rs)
 				}
-				if err != nil || !ok {
+				if err != nil || n == 0 {
 					return wait, err
 				}
 			}

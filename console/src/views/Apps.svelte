@@ -134,7 +134,7 @@
 {#if open}
   {#if current}
     {#key current.name}
-      <AppPage app={current} {admin} machines={where(current.name)} offered={catalog.find((e) => e.name === current?.name)?.version ?? ""} source={madeBy(deploys, current.uid)} {onnavigate} onchange={load} />
+      <AppPage app={current} {admin} machines={where(current.name)} {nodes} offered={catalog.find((e) => e.name === current?.name)?.version ?? ""} source={madeBy(deploys, current.uid)} {onnavigate} onchange={load} />
     {/key}
   {:else if apps}
     <nav class="crumb" aria-label="Breadcrumb"><a href="/apps">Apps</a><span aria-hidden="true">/</span><span>{open}</span></nav>
