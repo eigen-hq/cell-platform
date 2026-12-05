@@ -154,7 +154,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	removing := !app.DeletionTimestamp.IsZero()
 	// A move brings back what a backup has. With no target, or for a
 	// personal app (E-189), there is none: the lost volumes start empty.
-	noBackup := move && (target == nil || app.Spec.Owner != "")
+	noBackup := move && (target == nil || !app.Backed())
 	if rs.Status.Phase == "" || rs.Status.Phase == cellv1.RunPending {
 		if removing {
 			return fail("app " + app.Name + " is being removed")
@@ -587,7 +587,7 @@ func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app 
 	if name != "latest" {
 		var b cellv1.Backup
 		err := r.Get(ctx, client.ObjectKey{Name: name}, &b)
-		if err == nil && b.Spec.App == app.Name && b.Status.Phase == cellv1.RunCompleted {
+		if err == nil && b.Spec.App == app.BackupApp() && b.Status.Phase == cellv1.RunCompleted {
 			record = &b
 		}
 		if err != nil && !apierrors.IsNotFound(err) {
@@ -972,7 +972,13 @@ func (r *RestoreReconciler) recoverDatabase(ctx context.Context, rs *cellv1.Rest
 	if len(pvcs.Items) > 0 {
 		return false, "waiting for the old database volumes to go", nil
 	}
-	if err := r.Create(ctx, recoveryDatabase(app, *rs.Status.Resolved.Database, newServerName(r.now()), string(rs.UID))); err != nil && !apierrors.IsAlreadyExists(err) {
+	// A copy's database archives nowhere (E-318): it has no backups, and
+	// its key reads only.
+	archive := ""
+	if app.Backed() {
+		archive = newServerName(r.now())
+	}
+	if err := r.Create(ctx, recoveryDatabase(app, *rs.Status.Resolved.Database, archive, string(rs.UID))); err != nil && !apierrors.IsAlreadyExists(err) {
 		return false, "", err
 	}
 	return false, "recovering the database", nil

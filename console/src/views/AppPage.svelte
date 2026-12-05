@@ -171,6 +171,9 @@
   const backupNow = () => act(async () => (must(await api.POST("/v0/apps/{name}/backups", path)), { text: "Backup started." }));
   const restore = (b: Backup) =>
     act(async () => outcome(must(await api.POST("/v0/apps/{name}/restore", { ...path, body: { backup: b.name, reason: "restored from the console" } }))));
+  // A copy is a new app next to this one, so it needs a yes like an install.
+  const openCopy = (b: Backup) =>
+    act(async () => outcome(must(await api.POST("/v0/apps/{name}/copy", { ...path, body: { backup: b.name, reason: "copied from the console" } }))));
   const remove = (deleteData: boolean) =>
     act(async () => outcome(must(await api.DELETE("/v0/apps/{name}", { params: { path: { name: app.name }, query: { deleteData, reason: "removed from the console" } } }))));
   // A diagnosis is an agent task, not a change: it only reads.
@@ -401,6 +404,7 @@
       <span class="name">{title}</span>
       {#if host}<span class="chip mono"><Icon name="globe" size={12} stroke={2} />{host}</span>{/if}
       {#each machines as m (m)}<a class="chip mono" href="/machines"><Icon name="server" size={12} stroke={2} />{m}</a>{/each}
+      {#if app.copyOf}<a class="chip" href="/apps/{app.copyOf.app}">Copy of {app.copyOf.app}, backup {app.copyOf.backup}</a>{/if}
     </p>
     <h1>{sentence}</h1>
   </div>
@@ -495,7 +499,7 @@
     <h2><Tile icon="backups" size={26} />Last backup</h2>
     <span class="big">{lastOk ? ago(doneAt(lastOk)) : !backups && app.lastBackup ? ago(app.lastBackup.at) : "none"}</span>
     <span class="sub">{lastOk && backups ? `${plural(backups.length, "backup")} kept.` : app.lastBackup ? (backups ? "No successful backup is kept." : "") : backups?.length ? "No successful backup yet." : "Nothing backed up yet."}</span>
-    {#if admin}<span class="more-links"><button class="go" onclick={backupNow}>Back up now<Icon name="arrow" size={13} stroke={2.2} /></button><a href="/backups">All backups</a></span>{/if}
+    {#if admin && !app.copyOf}<span class="more-links"><button class="go" onclick={backupNow}>Back up now<Icon name="arrow" size={13} stroke={2.2} /></button><a href="/backups">All backups</a></span>{/if}
   </div>
 </section>
 
@@ -717,12 +721,17 @@
             <li class="line">
               <span class="txt">{ago(b.completedAt ?? b.createdAt)}<small>{b.reason || b.message || b.name}</small></span>
               <Tag tone={backupTone(b)}>{backupWord(b)}</Tag>
-              {#if admin && b.phase === "Completed"}{@render confirm(`restore:${b.name}`, "Bring back", () => restore(b))}{/if}
+              {#if admin && b.phase === "Completed"}
+                <span class="sure">
+                  {@render confirm(`copy:${b.name}`, "Copy", () => openCopy(b))}
+                  {@render confirm(`restore:${b.name}`, "Bring back", () => restore(b))}
+                </span>
+              {/if}
             </li>
           {/each}
         </ul>
       {:else}
-        <p class="empty plain">{title} has no backup yet.</p>
+        <p class="empty plain">{app.copyOf ? `A copy keeps no backups: ${title} came from backup ${app.copyOf.backup} of ${app.copyOf.app}.` : `${title} has no backup yet.`}</p>
       {/if}
     </section>
 

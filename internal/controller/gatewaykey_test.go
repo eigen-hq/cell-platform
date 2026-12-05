@@ -86,6 +86,18 @@ func TestGatewayProxy(t *testing.T) {
 	if err != nil || db["type"] != "combine" || db["upstreams"] != upstream("bucket/cell") || db["_secret_access_key"] != gk.appSecret("notes.db") {
 		t.Errorf("database key: %v %v", db, err)
 	}
+	// A read key (E-318): the same backups through a union whose upstreams
+	// are all read-only, under a secret of its own.
+	read, err := proxy("notes.read")
+	if err != nil || read["type"] != "union" || read["upstreams"] != `"target:bucket/cell/apps/notes:ro" :memory::ro` ||
+		read["_secret_access_key"] != gk.appSecret("notes.read") || read["_secret_access_key"] == gk.appSecret("notes") {
+		t.Errorf("read key: %v %v", read, err)
+	}
+	dbRead, err := proxy("notes.db.read")
+	crypt := `:crypt,remote='target:bucket/cell/apps/notes/crypt',password='obscured-` + sum("crypt:notes:pw") + "',password2='obscured-" + sum("crypt-salt:notes:pw") + "'"
+	if err != nil || dbRead["type"] != "union" || dbRead["upstreams"] != `"`+crypt+`::ro" :memory::ro` || dbRead["_secret_access_key"] != gk.appSecret("notes.db.read") {
+		t.Errorf("database read key: %v %v", dbRead, err)
+	}
 	// Any root a target may have: quoted for the list, the connection
 	// string and JSON.
 	if err := os.WriteFile(filepath.Join(dir, "root"), []byte(`my "bucket"/O'Reilly\x`), 0o600); err != nil {
@@ -101,7 +113,7 @@ func TestGatewayProxy(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "root"), []byte(files["root"]), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, bad := range []string{"", ".db", "notes.db.db", "Notes", "-notes", "notes-.db", "a/b"} {
+	for _, bad := range []string{"", ".db", "notes.db.db", "Notes", "-notes", "notes-.db", "a/b", ".read", "notes.read.read", "notes.read.db"} {
 		if out, err := proxy(bad); err == nil {
 			t.Errorf("key id %q accepted: %v", bad, out)
 		}
