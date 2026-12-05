@@ -58,24 +58,28 @@ var rules = []struct {
 // ErrNoCertificate, after all else is done, while the certificate is
 // missing.
 func (c *Client) Setup(ctx context.Context) error {
+	c.setup.Lock()
+	defer c.setup.Unlock()
+	name := c.domain()
 	ds, err := c.domains(ctx)
 	if err != nil {
 		return err
 	}
-	domain := ds.id(c.Domain)
+	domain := ds.id(name)
 	switch {
 	case domain != "":
 	case len(ds) == 1:
-		// The cell moved to another domain (E-151): its one mail domain
+		// The cell moved to another domain (E-151), or the admin chose a
+		// mail domain of the company's own (E-340): the one mail domain
 		// takes the new name, and the mailboxes on it follow.
 		domain = ds[0].ID
-		if _, err := c.set(ctx, "Domain", map[string]any{"update": map[string]any{domain: map[string]any{"name": c.Domain}}}); err != nil {
+		if _, err := c.set(ctx, "Domain", map[string]any{"update": map[string]any{domain: map[string]any{"name": name}}}); err != nil {
 			return err
 		}
 		c.settled = false
 	default:
 		manual := map[string]any{"@type": "Manual"}
-		if domain, err = c.create(ctx, "Domain", map[string]any{"name": c.Domain,
+		if domain, err = c.create(ctx, "Domain", map[string]any{"name": name,
 			"certificateManagement": manual, "dkimManagement": manual, "dnsManagement": manual}); err != nil {
 			return err
 		}
@@ -140,7 +144,7 @@ func (c *Client) Setup(ctx context.Context) error {
 		return err
 	}
 	patch := map[string]any{}
-	if host := "mail." + c.Domain; sys.DefaultHostname != host {
+	if host := c.host(); sys.DefaultHostname != host {
 		patch["defaultHostname"] = host
 	}
 	if sys.DefaultDomainID != domain {

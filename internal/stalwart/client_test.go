@@ -141,6 +141,25 @@ func TestSetupRenamesMovedDomain(t *testing.T) {
 	}
 }
 
+// A mail domain of the company's own takes over the one mail domain, and
+// the server keeps its name on the cell domain (E-340).
+func TestSetupTakesOwnMailDomain(t *testing.T) {
+	objects := settled(t)
+	srv := fakeServer(objects, func() bool { return true })
+	defer srv.Close()
+	c := &Client{URL: srv.URL, Password: "pw", Domain: "example.org", Host: "mail.example.org", HTTP: srv.Client()}
+	c.SetDomain("example.com")
+	if err := c.Setup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d := objects["Domain"]; len(d) != 1 || d[0]["id"] != "b" || d[0]["name"] != "example.com" {
+		t.Errorf("domains %v, want b renamed to example.com", d)
+	}
+	if h := objects["SystemSettings"][0]["defaultHostname"]; h != "mail.example.org" {
+		t.Errorf("host name %v, want it on the cell domain", h)
+	}
+}
+
 // A settings reload that failed stays owed: the next pass makes it although
 // the stored settings match by then, and a pass after it makes none.
 func TestSetupReloadsUntilDone(t *testing.T) {

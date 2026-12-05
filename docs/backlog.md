@@ -246,7 +246,6 @@ A core part of the platform, not an add-on (E-78): agents and apps reach models 
 | DNS records written through the customer's DNS provider (an API token), so the cell sets its own records instead of showing them. Learned from: Cloudron | open | Cell and domain |
 | System mail of the cell (send only: invitations, password links, warnings) | built (invitations, warnings), through a mail server of the admin's or the cell's own (E-84) | |
 | Mailboxes for people on the cell domain: `<username>@<domain>` on the cell's own mail server, app passwords for mail clients, revoked when a person is locked or removed (E-120) | running (test cell, 2026-12-01: mail from outside, IMAP and SMTP over the internet) | System mail |
-| A mail domain of its own (`example.com` instead of the cell domain), with its DNS records shown like the cell domain's | open | Mailboxes |
 | Mail health beyond DNS: blocklists, certificate expiry, MTA-STS; checked again daily, a mail to the admins when something changes. Learned from: Mail-in-a-Box (status checks) | open | Mailboxes |
 | Check from outside whether 25, 465 and 993 reach the cell, so the console can say which port the customer's firewall still blocks | open | Mailboxes |
 | Inside the cell every name under the cell domain except the apex, `www` and `mail` resolves to the ingress (CoreDNS view, E-151), also names the cell does not serve, such as `get.` (GitHub Pages). Harmless today; limit the rewrite to the hosts the cell serves once a pod needs such a name | open | |

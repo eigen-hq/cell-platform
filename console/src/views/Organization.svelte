@@ -1111,6 +1111,50 @@
       boxesFailed = msg(e);
     }
   }
+  // The mail domain (E-340): the cell domain, or the company's own once
+  // DNS answers with its DKIM record. A check shows the records first.
+  type MailServer = components["schemas"]["MailServer"];
+  let domainOpen = $state(false);
+  let domainName = $state("");
+  let domainPreview = $state<MailServer | null>(null);
+  let domainError = $state("");
+  let domainBusy = $state(false);
+  function openDomain() {
+    domainOpen = true;
+    domainName = mail?.ownServer && mail.ownServer.domain !== mail.ownServer.cellDomain ? mail.ownServer.domain : "";
+    domainPreview = null;
+    domainError = "";
+  }
+  async function checkDomain(e: SubmitEvent) {
+    e.preventDefault();
+    const name = domainName.trim();
+    if (domainBusy || !name) return;
+    domainBusy = true;
+    domainError = "";
+    try {
+      domainPreview = must(await api.GET("/v0/mail/domain", { params: { query: { name } } }));
+    } catch (err) {
+      domainPreview = null;
+      domainError = msg(err);
+    } finally {
+      domainBusy = false;
+    }
+  }
+  async function switchDomain(domain: string) {
+    if (domainBusy) return;
+    domainBusy = true;
+    domainError = "";
+    try {
+      mail = must(await api.PUT("/v0/mail/domain", { body: { domain } }));
+      domainOpen = false;
+      boxNote = { text: `Mail is on ${mail.ownServer?.domain} now. Mail apps sign in with the new addresses.` };
+      await loadBoxes();
+    } catch (err) {
+      domainError = msg(err);
+    } finally {
+      domainBusy = false;
+    }
+  }
   const hasBox = (name: string) => !!boxes?.mailboxes.some((m) => m.name === name);
   let withoutBox = $derived(people.filter((u) => u.active && !hasBox(u.username)));
   let boxNote = $state<{ text: string; bad?: boolean } | null>(null);
@@ -1416,6 +1460,19 @@
     </section>
   {/if}
 
+  {#snippet recordList(records: MailServer["records"], narrow: boolean)}
+    <ul class="records" class:narrow>
+      {#each records as r (r.type + r.name)}
+        <li>
+          <Tag tone={r.set ? "ok" : "warn"}>{r.set ? "Set" : "Missing"}</Tag>
+          <code class="mono">{r.type}</code>
+          <code class="mono name">{r.name}</code>
+          <code class="mono value">{r.value}</code>
+        </li>
+      {/each}
+    </ul>
+  {/snippet}
+
   {#if admin}
   <section class="sec" aria-labelledby="h-mail">
     <div class="sec-head">
@@ -1449,16 +1506,7 @@
             <li>Press <em>Use the cell's own server</em>. The cell first checks that it reaches the mail server of a person's address outside the cell's domain, so one person needs such an address, and changes nothing if it does not.</li>
           </ol>
         {/if}
-        <ul class="records">
-          {#each mail.ownServer.records as r (r.type + r.name)}
-            <li>
-              <Tag tone={r.set ? "ok" : "warn"}>{r.set ? "Set" : "Missing"}</Tag>
-              <code class="mono">{r.type}</code>
-              <code class="mono name">{r.name}</code>
-              <code class="mono value">{r.value}</code>
-            </li>
-          {/each}
-        </ul>
+        {@render recordList(mail.ownServer.records, false)}
       {/if}
     </div>
   </section>
@@ -1500,12 +1548,19 @@
     <div class="sec-head">
       <h2 id="h-mailboxes">Mailboxes</h2>
       <span>{boxes ? `${boxes.mailboxes.length} on ${boxes.domain}` : "on the cell's domain"}</span>
-      <span class="end"><Button kind="outline" size="sm" disabled={!boxes || !withoutBox.length} onclick={() => { addingBox = true; boxPerson = withoutBox[0]?.username ?? ""; boxError = ""; boxNote = null; }}>Add a mailbox</Button></span>
+      <span class="end">
+        <Button kind="outline" size="sm" disabled={!boxes} onclick={openDomain}>Mail domain</Button>
+        <Button kind="outline" size="sm" disabled={!boxes || !withoutBox.length} onclick={() => { addingBox = true; boxPerson = withoutBox[0]?.username ?? ""; boxError = ""; boxNote = null; }}>Add a mailbox</Button>
+      </span>
     </div>
     {#if boxNote}<p class="note" class:fail={boxNote.bad} role="status">{boxNote.text}</p>{/if}
     {#if boxesFailed}<p class="fail" role="alert">{boxesFailed}</p>{/if}
     {#if boxes}
       <div class="panel">
+        {#if mail?.ownServer}
+          {@const own = mail.ownServer.domain !== mail.ownServer.cellDomain}
+          <p class="line"><Tile icon="globe" tone={own ? "ok" : "neutral"} size={28} /><span>Addresses end in <Tag mono>@{boxes.domain}</Tag>{own ? ", the company's own domain." : ", the cell's domain. The company's own domain can take its place: Mail domain."}</span></p>
+        {/if}
         <p class="line"><Tile icon="mail" tone={boxes.mailboxes.length ? "ok" : "neutral"} size={28} /><span>Mail apps sign in at <Tag mono>{boxes.host}</Tag> with the address and a mail password made here: IMAP on port {boxes.imapPort}, SMTP on port {boxes.smtpPort}, both with TLS.</span></p>
         {#each [{ at: "postmaster", to: boxes.adminMail.postmaster, why: "where other mail servers report problems; it stays on the cell, since certificate authorities send domain checks there", fix: "Give an admin a mailbox here." }, { at: "abuse", to: boxes.adminMail.abuse, why: "where others report spam and attacks", fix: `Give an admin a mailbox here, or a mail address outside ${boxes.domain}.` }] as l (l.at)}
           {#if l.to.length}
@@ -2023,6 +2078,36 @@
     </Drawer>
   {/if}
 
+  {#if domainOpen && mail?.ownServer}
+    {@const cur = mail.ownServer}
+    <Drawer title="Mail domain" subtitle={`Mailboxes and the cell's sender are on @${cur.domain}. The server keeps its name ${cur.host}.`} onclose={() => (domainOpen = false)}>
+      <form class="form" onsubmit={checkDomain}>
+        {#if domainError}<p class="fail" role="alert">{domainError}</p>{/if}
+        <label class="field">The company's domain
+          <input bind:value={domainName} placeholder="example.com" autocomplete="off" spellcheck="false" required />
+        </label>
+        <div class="buttons">
+          <Button type="submit" kind="outline" disabled={domainBusy}>{domainBusy && !domainPreview ? "Looking up" : "Check DNS"}</Button>
+          {#if cur.domain !== cur.cellDomain}<Button kind="plain" disabled={domainBusy} onclick={() => switchDomain("")}>Back to {cur.cellDomain}</Button>{/if}
+        </div>
+      </form>
+      {#if domainPreview}
+        {@const p = domainPreview}
+        {@const missing = p.records.filter((r) => !r.set).length}
+        <section class="help" aria-labelledby="h-domain-check">
+          <h3 id="h-domain-check">{p.domain}</h3>
+          <p class="line"><Tile icon={p.proven ? "check" : "key"} tone={p.proven ? "ok" : "warn"} size={28} /><span>{p.proven ? `${p.domain} is proven yours: DNS answers with its DKIM key, so receivers trust mail from it.` : `Add the DKIM record below first. It proves ${p.domain} is yours and lets receivers trust mail from it.`}</span></p>
+          <p class="line"><Tile icon="mail" tone={missing ? "warn" : "ok"} size={28} /><span>{missing ? `${missing} of ${p.records.length} records still missing. If ${p.domain} has an SPF record already, add the address to it instead of a second one. Set MX last: until then mail to ${p.domain} still goes to its current provider.` : "Every record answers: mail from and to the domain runs through the cell."}</span></p>
+          {@render recordList(p.records, true)}
+          {#if p.domain !== cur.domain}
+            <p class="ask">Switch to {p.domain}? Every mailbox and the cell's sender move to @{p.domain}. Mail apps then sign in with the new address, and mail to @{cur.domain} is no longer taken.</p>
+            <div class="buttons"><Button disabled={domainBusy || !p.proven} onclick={() => switchDomain(p.domain)}>Switch to {p.domain}</Button></div>
+          {/if}
+        </section>
+      {/if}
+    </Drawer>
+  {/if}
+
   {#if addingBox && boxes}
     <Drawer title="Add a mailbox" subtitle={`The address is the person's username at ${boxes.domain}.`} onclose={() => (addingBox = false)}>
       <form class="form" onsubmit={addBox}>
@@ -2325,6 +2410,15 @@
   }
   .records .value {
     color: var(--color-text);
+  }
+  /* In a drawer the value goes under the name. */
+  .records.narrow li {
+    display: grid;
+    grid-template-columns: 64px 40px minmax(0, 1fr);
+    row-gap: 2px;
+  }
+  .records.narrow .value {
+    grid-column: 3;
   }
   /* The providers in their order: a rank, the model, and moves. */
   .chain {

@@ -43,11 +43,19 @@ type mailView struct {
 	OwnServer *ownServerView `json:"ownServer,omitempty"`
 }
 
-// ownServerView is the cell's own mail server: its sender and the DNS
-// records it needs, each looked up now.
+// ownServerView is the cell's own mail server: its sender, its mail domain
+// and its name, and the DNS records it needs, each looked up now.
 type ownServerView struct {
-	From    string      `json:"from"`
-	Records []dnsRecord `json:"records"`
+	From string `json:"from"`
+	// Domain is the mail domain: the cell domain or the company's own
+	// (E-340). Host, the server's name, stays on the cell domain.
+	Domain     string      `json:"domain"`
+	CellDomain string      `json:"cellDomain"`
+	Host       string      `json:"host"`
+	Records    []dnsRecord `json:"records"`
+	// Proven: DNS answers with the DKIM key under the mail domain, which
+	// shows the domain is the company's and lets receivers trust its mail.
+	Proven bool `json:"proven"`
 }
 
 type dnsRecord struct {
@@ -74,8 +82,9 @@ func (s *Server) resolver() Resolver {
 }
 
 // ownMail is the cell's own mail server from ConfigMap cell.OwnMail, nil
-// on a cell without one.
-type ownMail struct{ domain, address, selector, dkim string }
+// on a cell without one. domain is the mail domain: the admin's own
+// (key cell.OwnMailDomain, E-340), else the cell domain.
+type ownMail struct{ domain, cellDomain, address, selector, dkim string }
 
 func (s *Server) ownMail(ctx context.Context) (*ownMail, error) {
 	var cm corev1.ConfigMap
@@ -86,9 +95,12 @@ func (s *Server) ownMail(ctx context.Context) (*ownMail, error) {
 	if err != nil {
 		return nil, err
 	}
-	o := &ownMail{cm.Data["domain"], cm.Data["address"], cm.Data["selector"], cm.Data["dkim"]}
+	o := &ownMail{cm.Data[cell.OwnMailDomain], cm.Data["domain"], cm.Data["address"], cm.Data["selector"], cm.Data["dkim"]}
+	if o.domain == "" {
+		o.domain = o.cellDomain
+	}
 	ip, err := netip.ParseAddr(o.address)
-	if o.domain == "" || err != nil || o.selector == "" || o.dkim == "" {
+	if o.cellDomain == "" || err != nil || o.selector == "" || o.dkim == "" {
 		return nil, fmt.Errorf("configmap %s: domain, address, selector and dkim are needed", cell.OwnMail)
 	}
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() {
@@ -98,6 +110,23 @@ func (s *Server) ownMail(ctx context.Context) (*ownMail, error) {
 }
 
 func (o *ownMail) from() string { return "cell@" + o.domain }
+
+// host is the server's name, on the cell domain whatever the mail domain:
+// its certificate, A and PTR name it.
+func (o *ownMail) host() string { return "mail." + o.cellDomain }
+
+// on is the server with d as its mail domain.
+func (o *ownMail) on(d string) *ownMail {
+	p := *o
+	p.domain = d
+	return &p
+}
+
+func (o *ownMail) view(ctx context.Context, dns Resolver) *ownServerView {
+	rs := o.records(ctx, dns)
+	return &ownServerView{From: o.from(), Domain: o.domain, CellDomain: o.cellDomain, Host: o.host(), Records: rs,
+		Proven: slices.ContainsFunc(rs, func(r dnsRecord) bool { return r.Name == o.selector+"._domainkey."+o.domain && r.Set })}
+}
 
 // records are the DNS records the own server needs for receivers to take
 // its mail: SPF and DKIM for the sender's domain, DMARC, and the server's
@@ -113,7 +142,7 @@ func (o *ownMail) records(ctx context.Context, dns Resolver) []dnsRecord {
 		spf, a = "v=spf1 ip6:"+o.address+" -all", "AAAA"
 	}
 	key := "v=DKIM1; k=rsa; p=" + o.dkim
-	host := "mail." + o.domain
+	host := o.host()
 	names, _ := dns.LookupAddr(ctx, o.address)
 	addrs, _ := dns.LookupHost(ctx, host)
 	mxs, _ := dns.LookupMX(ctx, o.domain)
@@ -146,8 +175,120 @@ func (s *Server) mailView(ctx context.Context, m *keycloak.Mail) (mailView, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	v.OwnServer = &ownServerView{From: o.from(), Records: o.records(ctx, s.resolver())}
+	v.OwnServer = o.view(ctx, s.resolver())
 	return v, nil
+}
+
+// mailDomainName is a domain mail can be on: a host name with a dot, no
+// address, lowercase.
+func mailDomainName(raw string) (string, error) {
+	d := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	if !strings.Contains(d, ".") || !validHost(d) || net.ParseIP(d) != nil || strings.HasPrefix(d, ".") || strings.Contains(d, "..") {
+		return "", errorf(http.StatusBadRequest, "domain: a domain such as example.com")
+	}
+	return d, nil
+}
+
+// getMailDomain shows the DNS records the own server would need with the
+// mail domain ?name=, each looked up now, before an admin switches to it.
+func (s *Server) getMailDomain(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	o, err := s.ownMail(r.Context())
+	if err != nil {
+		return err
+	}
+	if o == nil {
+		return errorf(http.StatusConflict, "the cell has no own mail server")
+	}
+	d, err := mailDomainName(r.URL.Query().Get("name"))
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, o.on(d).view(ctx, s.resolver()))
+	return nil
+}
+
+// setMailDomain moves the own server's mailboxes, the logins of their mail
+// apps and the cell's sender to a domain of the company's own, or back to
+// the cell domain (E-340). A domain of its own needs its DKIM record first:
+// it shows the domain is the company's, and without it receivers would
+// file the cell's mail as spam.
+func (s *Server) setMailDomain(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req struct {
+		Domain string `json:"domain"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	ctx := r.Context()
+	o, err := s.ownMail(ctx)
+	if err != nil {
+		return err
+	}
+	if o == nil || s.Mailboxes == nil {
+		return errorf(http.StatusConflict, "the cell has no own mail server")
+	}
+	d := o.cellDomain
+	if req.Domain != "" {
+		if d, err = mailDomainName(req.Domain); err != nil {
+			return err
+		}
+	}
+	if d != o.cellDomain {
+		lookup, cancel := context.WithTimeout(ctx, 10*time.Second)
+		v := o.on(d).view(lookup, s.resolver())
+		cancel()
+		if !v.Proven {
+			return errorf(http.StatusConflict, "add the TXT record %s._domainkey.%s first: it shows %s is yours and lets receivers trust its mail", o.selector, d, d)
+		}
+	}
+	// Invites check addresses against the mail domain under this lock.
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	var val any = d
+	if d == o.cellDomain {
+		val = nil
+	}
+	patch, err := json.Marshal(map[string]any{"data": map[string]any{cell.OwnMailDomain: val}})
+	if err != nil {
+		return err
+	}
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.OwnMail}}
+	if err := s.Kube.Patch(ctx, cm, client.RawPatch(types.MergePatchType, patch)); err != nil {
+		return err
+	}
+	// The cell's own mail goes out from the new domain too.
+	var sec corev1.Secret
+	err = s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MailSettings}, &sec)
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	if err == nil && string(sec.Data["host"]) == cell.OwnMailHost {
+		from, err := json.Marshal(map[string]any{"data": map[string][]byte{"from": []byte(o.on(d).from())}})
+		if err != nil {
+			return err
+		}
+		if err := s.Kube.Patch(ctx, &sec, client.RawPatch(types.MergePatchType, from)); err != nil {
+			return err
+		}
+	}
+	s.Mailboxes.SetDomain(d)
+	if err := s.Mailboxes.Setup(ctx); err != nil {
+		return errorf(http.StatusBadGateway, "the mail domain is %s now; the mail server takes it on its next pass within 10 minutes: %v", d, err)
+	}
+	return s.getMail(w, r, nil)
+}
+
+// SyncMailDomain gives the mail server the mail domain ConfigMap
+// cell.OwnMail names, before each of its setup passes.
+func (s *Server) SyncMailDomain(ctx context.Context) error {
+	o, err := s.ownMail(ctx)
+	if err != nil || o == nil || s.Mailboxes == nil {
+		return err
+	}
+	s.Mailboxes.SetDomain(o.domain)
+	return nil
 }
 
 func (s *Server) getMail(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -282,10 +423,12 @@ func (s *Server) setOwnMail(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The cell's own domain is the server being switched on, which says
 	// nothing about reaching others (E-274).
-	own := strings.ToLower(o.domain)
+	// With a mail domain of its own, the cell domain's MX still names
+	// this server (E-340).
+	own := []string{strings.ToLower(o.domain), strings.ToLower(o.cellDomain)}
 	var domains []string
 	for _, u := range users {
-		if _, d, ok := strings.Cut(u.Email, "@"); ok && strings.ToLower(d) != own && !slices.Contains(domains, strings.ToLower(d)) {
+		if _, d, ok := strings.Cut(u.Email, "@"); ok && !slices.Contains(own, strings.ToLower(d)) && !slices.Contains(domains, strings.ToLower(d)) {
 			domains = append(domains, strings.ToLower(d))
 		}
 	}

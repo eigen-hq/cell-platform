@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 )
 
 var (
@@ -29,14 +30,41 @@ type Client struct {
 	URL string
 	// Password is the recovery admin's (Secret cell-mail-admin).
 	Password string
-	// Domain is the cell's mail domain.
+	// Domain is the cell's mail domain: the cell domain or the company's
+	// own (E-340). SetDomain changes it while the client is in use.
 	Domain string
-	HTTP   *http.Client
+	// Host is the server's own name, mail.<cell domain>, which stays when
+	// the mail domain changes; empty means mail.<Domain>.
+	Host string
+	HTTP *http.Client
 
-	// settled: the server reloaded its settings after this client's last
-	// change to them. Until then every Setup reloads, also after a reload
-	// that failed or a restart of the API. Only Setup uses it.
+	mu sync.Mutex // guards Domain
+	// setup runs one Setup at a time and guards settled: the server
+	// reloaded its settings after this client's last change to them. Until
+	// then every Setup reloads, also after a reload that failed or a
+	// restart of the API.
+	setup   sync.Mutex
 	settled bool
+}
+
+// SetDomain makes d the mail domain; the next Setup moves the server to it.
+func (c *Client) SetDomain(d string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.Domain = d
+}
+
+func (c *Client) domain() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.Domain
+}
+
+func (c *Client) host() string {
+	if c.Host != "" {
+		return c.Host
+	}
+	return "mail." + c.domain()
 }
 
 // call runs one JMAP method and decodes its result into out.
@@ -197,7 +225,7 @@ func (c *Client) action(ctx context.Context, kind string) error {
 // domainID is the id of the cell's mail domain, "" before setup made it.
 func (c *Client) domainID(ctx context.Context) (string, error) {
 	ds, err := c.domains(ctx)
-	return ds.id(c.Domain), err
+	return ds.id(c.domain()), err
 }
 
 type domains []struct{ ID, Name string }

@@ -11,10 +11,12 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
+	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
 // Mail is taken only after its check passes; an invite mails the link once
@@ -222,5 +224,78 @@ func TestOwnMail(t *testing.T) {
 	}
 	if err := h.server.Kube.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-mail"}, &s); err != nil || string(s.Data["host"]) != cell.OwnMailHost || string(s.Data["from"]) != "cell@example.org" || string(s.Data["username"]) != "" {
 		t.Fatalf("own settings: %v %v", err, s.Data)
+	}
+}
+
+// A mail domain of the company's own: its records show before the switch,
+// which waits for the DKIM record and moves the mailboxes and the cell's
+// sender; the server keeps its name on the cell domain (E-340).
+func TestOwnMailDomain(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	mail := &fakeMailboxes{boxes: map[string]*stalwart.Mailbox{}}
+	h.server.Mailboxes = mail
+	if err := h.server.Kube.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.OwnMail},
+		Data: map[string]string{"domain": "example.org", "address": "192.0.2.1", "selector": "mail", "dkim": "KEY"}}); err != nil {
+		t.Fatal(err)
+	}
+	own := keycloak.Mail{Host: cell.OwnMailHost, Port: cell.OwnMailPort, From: "cell@example.org"}
+	if err := h.server.Kube.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.MailSettings}, Data: own.Data()}); err != nil {
+		t.Fatal(err)
+	}
+	dns := fakeDNS{}
+	h.server.DNS = dns
+	code, body := h.do("GET", "/v0/mail/domain?name=Example.COM.", "admin", nil)
+	names := map[string]bool{}
+	for _, r := range field(body, "records").([]any) {
+		r := r.(map[string]any)
+		names[r["type"].(string)+" "+r["name"].(string)] = true
+	}
+	if code != 200 || field(body, "domain") != "example.com" || field(body, "host") != "mail.example.org" || field(body, "proven") != false ||
+		!names["TXT example.com"] || !names["TXT mail._domainkey.example.com"] || !names["MX example.com"] || !names["A mail.example.org"] {
+		t.Fatalf("preview: %d %v", code, body)
+	}
+	for _, c := range []struct {
+		caller, domain string
+		want           int
+	}{
+		{"viewer", "example.com", 403},
+		{"admin", "192.0.2.1", 400},
+		{"admin", "localhost", 400},
+		{"admin", "example.com", 409}, // no DKIM record yet
+	} {
+		if code, body := h.do("PUT", "/v0/mail/domain", c.caller, map[string]any{"domain": c.domain}); code != c.want {
+			t.Errorf("%s sets %s: %d %v, want %d", c.caller, c.domain, code, body, c.want)
+		}
+	}
+	dns["mail._domainkey.example.com"] = []string{"v=DKIM1; k=rsa; p=KEY"}
+	if code, body = h.do("PUT", "/v0/mail/domain", "admin", map[string]any{"domain": "example.com"}); code != 200 {
+		t.Fatalf("switch: %d %v", code, body)
+	}
+	srv, _ := field(body, "ownServer").(map[string]any)
+	if srv["domain"] != "example.com" || srv["from"] != "cell@example.com" || srv["host"] != "mail.example.org" || srv["proven"] != true {
+		t.Errorf("after the switch: %v", srv)
+	}
+	if mail.domain != "example.com" || mail.setups != 1 {
+		t.Errorf("mail server on %q after %d setups", mail.domain, mail.setups)
+	}
+	var s corev1.Secret
+	if err := h.server.Kube.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: cell.MailSettings}, &s); err != nil || string(s.Data["from"]) != "cell@example.com" {
+		t.Errorf("the cell's sender: %v %s", err, s.Data["from"])
+	}
+	if code, body = h.do("GET", "/v0/mailboxes", "admin", nil); code != 200 || field(body, "domain") != "example.com" || field(body, "host") != "mail.example.org" {
+		t.Errorf("mailboxes: %d %v", code, body)
+	}
+	mail.domain = ""
+	if err := h.server.SyncMailDomain(ctx); err != nil || mail.domain != "example.com" {
+		t.Errorf("sync: %v %q", err, mail.domain)
+	}
+	// Back to the cell domain needs no record.
+	if code, body = h.do("PUT", "/v0/mail/domain", "admin", map[string]any{"domain": ""}); code != 200 || mail.domain != "example.org" {
+		t.Fatalf("back: %d %v %q", code, body, mail.domain)
+	}
+	var cm corev1.ConfigMap
+	if err := h.server.Kube.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: cell.OwnMail}, &cm); err != nil || cm.Data[cell.OwnMailDomain] != "" || cm.Data["domain"] != "example.org" {
+		t.Errorf("configmap: %v %v", err, cm.Data)
 	}
 }

@@ -38,7 +38,13 @@ type fakeMailboxes struct {
 	// entered and gate, if set, hold AddPassword before it makes the
 	// password.
 	entered, gate chan struct{}
+	// domain is the mail domain SetDomain gave; setups counts Setup.
+	domain string
+	setups int
 }
+
+func (f *fakeMailboxes) SetDomain(d string)          { f.domain = d }
+func (f *fakeMailboxes) Setup(context.Context) error { f.setups++; return nil }
 
 func (f *fakeMailboxes) List(context.Context) ([]stalwart.Mailbox, error) {
 	out := []stalwart.Mailbox{}
