@@ -229,3 +229,60 @@ func TestDeclareGone(t *testing.T) {
 		t.Errorf("no other machine: status %d: %v", status, body)
 	}
 }
+
+// An admin puts machines in sites and trusts them (E-350); nothing moves,
+// so a change that would strand an app is refused, and an app's new
+// placement needs a machine that fits it.
+func TestPlacement(t *testing.T) {
+	pod := func(ns, name, node string) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name}, Spec: corev1.PodSpec{NodeName: node},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning}}
+	}
+	wiki, notes := installed("wiki", "oidc"), installed("notes", "proxy")
+	wiki.Spec.Placement.Site = "fra"
+	notes.Spec.Owner = "alice"
+	h := newHarness(t, node("server", true, true, "203.0.113.1"), node("m2", false, true, "203.0.113.2"), wiki, notes,
+		pod("app-wiki", "wiki-0", "m2"), pod("app-notes", "notes-0", "server"),
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-machines"}, Data: map[string]string{"m2": `{"site":"fra"}`}})
+	for _, c := range []struct {
+		name, who string
+		body      map[string]any
+		want      int
+	}{
+		{"m2", "admin", map[string]any{"site": "hel"}, 409},                    // wiki stays in fra
+		{"server", "admin", map[string]any{"trusted": true}, 409},              // a personal app runs there
+		{"m2", "admin", map[string]any{"site": "two words"}, 400},              // not a label value
+		{"m2", "viewer", map[string]any{"trusted": true}, 403},                 // admins only
+		{"nope", "admin", map[string]any{"trusted": true}, 404},                // no such machine
+		{"m2", "admin", map[string]any{"trusted": true}, 200},                  // the site stays
+		{"server", "admin", map[string]any{"site": "fra"}, 200},                // nothing site-bound runs there
+		{"m2", "admin", map[string]any{"site": " fra ", "trusted": true}, 200}, // trimmed
+	} {
+		if status, body := h.do("PATCH", "/v0/nodes/"+c.name, c.who, c.body); status != c.want {
+			t.Errorf("%s %v: status %d, want %d: %v", c.name, c.body, status, c.want, body)
+		}
+	}
+	var cm corev1.ConfigMap
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Namespace: "cell-system", Name: "cell-machines"}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if cm.Data["m2"] != `{"site":"fra","trusted":true}` || cm.Data["server"] != `{"site":"fra"}` {
+		t.Errorf("recorded %v", cm.Data)
+	}
+	_, list := h.do("GET", "/v0/nodes", "viewer", nil)
+	for _, n := range list.([]any) {
+		m := n.(map[string]any)
+		if m["site"] != "fra" || (m["trusted"] == true) != (m["name"] == "m2") {
+			t.Errorf("%s: site %v, trusted %v", m["name"], m["site"], m["trusted"])
+		}
+	}
+	// No machine is in site hel; m2 is the one trusted machine in fra.
+	if status, body := h.do("PATCH", "/v0/apps/wiki", "admin", map[string]any{"patch": map[string]any{"placement": map[string]any{"site": "hel"}}}); status != 409 ||
+		!strings.Contains(fmt.Sprint(body), "a machine in site hel") {
+		t.Errorf("no machine in hel: %d %v", status, body)
+	}
+	if status, body := h.do("PATCH", "/v0/apps/wiki", "admin", map[string]any{"patch": map[string]any{"placement": map[string]any{"sensitive": true}}, "reason": "HR data"}); status != 202 ||
+		strings.Contains(fmt.Sprint(body), "moves from") {
+		t.Errorf("sensitive, stays on m2: %d %v", status, body)
+	}
+}

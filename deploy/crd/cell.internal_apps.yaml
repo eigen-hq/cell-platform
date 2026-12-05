@@ -613,6 +613,23 @@ spec:
                   person who may reach it. Set at install, never changed.
                 maxLength: 150
                 type: string
+              placement:
+                description: Placement says where the app may run, in the admin's
+                  words (E-350).
+                properties:
+                  sensitive:
+                    description: |-
+                      Sensitive keeps the app on trusted machines, where personal apps
+                      (E-189), the apps people try out, never run.
+                    type: boolean
+                  site:
+                    description: |-
+                      Site the app and its data stay in; a machine's site is set by an
+                      admin. Empty: any site.
+                    maxLength: 63
+                    pattern: ^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$
+                    type: string
+                type: object
               safeConfig:
                 description: |-
                   SafeConfig names the settings an agent may change without a person
@@ -1244,6 +1261,10 @@ spec:
                 || !self.secondCopy) && (!has(self.access.ports) || size(self.access.ports)
                 == 0) && (!has(self.access.hosts) || size(self.access.hosts) == 0)
                 && (!has(self.needs) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic))'
+            - message: a personal app never runs on trusted machines, so it cannot
+                be sensitive
+              rule: '!has(self.owner) || !has(self.placement) || !has(self.placement.sensitive)
+                || !self.placement.sensitive'
             - message: a personal app (owner set) runs an image behind the cell login
                 (auth proxy), without MCP, access groups, model access or writing
                 to the context index
@@ -1378,6 +1399,12 @@ spec:
                   copied:
                     format: int32
                     type: integer
+                  machines:
+                    description: Machines hold a healthy copy of the app's volumes,
+                      sorted (E-350).
+                    items:
+                      type: string
+                    type: array
                   secondCopy:
                     description: SecondCopy is Off, Copying, On or Waiting.
                     type: string

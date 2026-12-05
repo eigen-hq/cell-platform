@@ -200,6 +200,14 @@ paths:
         change names that cost. 409 for a personal app, an app without
         volumes, on a cell without Longhorn (the app has no `data`) and with
         fewer than two ready machines the app can run on.
+
+        `{"placement": {"site": "frankfurt", "sensitive": true}}` says where
+        the app runs, in the admin's words (E-350): in one site (the machines
+        an admin put there, `GET /v0/nodes`), and for sensitive data only on
+        trusted machines. Its data stays in the site too. "Move the wiki to
+        the Frankfurt machine" is its site. 409 when no ready machine (two
+        with a second copy) may run it so; the change's reason says where it
+        moves.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/UpdateRequest"}}}
@@ -2113,6 +2121,37 @@ paths:
           content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Node"}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/nodes/{name}:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    patch:
+      operationId: describeMachine
+      description: |
+        Sets what an admin says about a machine (E-350): its `site`, a short
+        name the admin picks (a country, city, office or hoster; empty: none),
+        and whether it is `trusted` (owned, or its hoster trusted with
+        sensitive data). Apps that stay in a site run only on its machines
+        and keep their data there; sensitive apps run only on trusted
+        machines, where personal apps never run. It moves nothing: 409 when
+        an app running on the machine could not stay there; change where
+        that app runs first.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                site: {type: string, maxLength: 63}
+                trusted: {type: boolean}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The machine., content: {application/json: {schema: {$ref: "#/components/schemas/Node"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/nodes/{name}/usage:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -3125,6 +3164,7 @@ components:
               type: string
               enum: [Off, Copying, On, Waiting]
               description: "Off: one copy. Copying: the second copy is being made. On: every volume has a copy on two machines. Waiting: for a second machine the app can run on."
+            machines: {type: array, items: {type: string}, description: "The machines holding a healthy copy of the app's volumes (E-350)."}
         spec: {type: object, additionalProperties: true, description: The app manifest (App spec).}
     InstallRequest:
       type: object
@@ -4313,7 +4353,7 @@ components:
     Node:
       type: object
       additionalProperties: false
-      required: [name, role, ready, since, address, cpu, memory, disk, apps, system, os, version, joined]
+      required: [name, role, ready, since, address, cpu, memory, disk, apps, system, os, version, joined, arch]
       properties:
         name: {type: string}
         role: {type: string, enum: [server, agent], description: "server: runs the cell's control plane; agent: runs apps."}
@@ -4334,6 +4374,9 @@ components:
         version: {type: string, description: Kubernetes version of the machine.}
         joined: {type: string, format: date-time}
         gone: {type: boolean, description: "An admin declared the machine gone: the cell moves its apps off it (E-229)."}
+        site: {type: string, description: "The site an admin put the machine in (E-350); absent: none."}
+        trusted: {type: boolean, description: "An admin trusts the machine with sensitive apps; personal apps never run on it (E-350)."}
+        arch: {type: string, description: "CPU architecture: amd64 or arm64."}
     Usage:
       type: object
       additionalProperties: false

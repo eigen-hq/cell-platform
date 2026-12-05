@@ -32,6 +32,7 @@ type App struct {
 // +kubebuilder:validation:XValidation:rule="has(self.owner) == has(oldSelf.owner) && (!has(self.owner) || self.owner == oldSelf.owner)",message="owner is set once, at install, and never changes"
 // +kubebuilder:validation:XValidation:rule="has(self.copyOf) == has(oldSelf.copyOf) && (!has(self.copyOf) || self.copyOf == oldSelf.copyOf)",message="copyOf is set once, at install, and never changes"
 // +kubebuilder:validation:XValidation:rule="!has(self.copyOf) || (!has(self.owner) && !has(self.mcp) && (!has(self.secondCopy) || !self.secondCopy) && (!has(self.access.ports) || size(self.access.ports) == 0) && (!has(self.access.hosts) || size(self.access.hosts) == 0) && (!has(self.needs) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic))",message="a copy (copyOf set) is no personal app and has no MCP, second copy, ports, hosts of its own or public bucket"
+// +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.placement) || !has(self.placement.sensitive) || !self.placement.sensitive",message="a personal app never runs on trusted machines, so it cannot be sensitive"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups, model access or writing to the context index"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic",message="a personal app's bucket stays inside the cell: opening it to the internet needs an admin's approval"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
@@ -83,6 +84,21 @@ type AppSpec struct {
 	// database's included, on another machine (E-244): it moves off a
 	// machine that dies without data loss, for double the disk and writes.
 	SecondCopy bool `json:"secondCopy,omitempty"`
+	// Placement says where the app may run, in the admin's words (E-350).
+	Placement Placement `json:"placement,omitempty"`
+}
+
+// Placement is where an app may run: in one site, and for sensitive data
+// only on trusted machines (E-350). Empty: on any machine.
+type Placement struct {
+	// Site the app and its data stay in; a machine's site is set by an
+	// admin. Empty: any site.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9]$`
+	Site string `json:"site,omitempty"`
+	// Sensitive keeps the app on trusted machines, where personal apps
+	// (E-189), the apps people try out, never run.
+	Sensitive bool `json:"sensitive,omitempty"`
 }
 
 // CopyOf names the original of a copy and the backup it came from.
@@ -620,6 +636,8 @@ type DataStatus struct {
 	Copied  int32 `json:"copied"`
 	// SecondCopy is Off, Copying, On or Waiting.
 	SecondCopy string `json:"secondCopy"`
+	// Machines hold a healthy copy of the app's volumes, sorted (E-350).
+	Machines []string `json:"machines,omitempty"`
 }
 
 // States of an app's port.

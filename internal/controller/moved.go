@@ -135,15 +135,6 @@ func (h *HealthChecker) markOutOfService(ctx context.Context, n *corev1.Node, se
 	return h.Patch(ctx, n, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
 }
 
-// readyMachine tells whether a ready, schedulable machine carries labels sel.
-func readyMachine(ctx context.Context, rd client.Reader, sel map[string]string) (bool, error) {
-	var nodes corev1.NodeList
-	if err := rd.List(ctx, &nodes, client.MatchingLabels(sel)); err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(nodes.Items, func(n corev1.Node) bool { return cell.NodeReady(&n) && !n.Spec.Unschedulable }), nil
-}
-
 // lostVolumes maps each Longhorn volume that had a copy on one of the gone
 // machines and has no good copy on another to a gone machine it was on.
 func lostVolumes(ctx context.Context, rd client.Reader, gone []string) (map[string]string, error) {

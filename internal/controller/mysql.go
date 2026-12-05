@@ -189,7 +189,7 @@ func mysqlWorkload(app *cellv1.App) []client.Object {
 				Strategy: appsv1.DeploymentStrategy{Type: appsv1.RecreateDeploymentStrategyType},
 				Template: corev1.PodTemplateSpec{
 					ObjectMeta: metav1.ObjectMeta{Labels: pods},
-					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), Affinity: elsewhere(), Containers: []corev1.Container{{
+					Spec: corev1.PodSpec{EnableServiceLinks: ptr(false), Affinity: placement(app), Containers: []corev1.Container{{
 						Name:  "database",
 						Image: e.image,
 						Args:  e.args,

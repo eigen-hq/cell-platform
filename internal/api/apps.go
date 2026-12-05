@@ -841,6 +841,11 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 			return err
 		}
 	}
+	if spec.Placement != app.Spec.Placement {
+		if req.Reason, err = s.placementFits(r.Context(), app, spec, req.Reason); err != nil {
+			return err
+		}
+	}
 	// The cluster checks the changed app first (its ports, ...), so a
 	// change it would refuse is refused before anyone approves it.
 	// The operator writes the app's status meanwhile: a conflict checks
@@ -893,7 +898,7 @@ func (s *Server) secondCopy(ctx context.Context, app *cellv1.App, spec *cellv1.A
 	if app.Status.Data.Volumes == 0 {
 		return "", errorf(http.StatusConflict, "app %s keeps no data on volumes: there is nothing to copy", app.Name)
 	}
-	n, err := cell.Machines(ctx, s.Kube, spec.Architectures)
+	n, err := cell.Machines(ctx, s.Kube, spec)
 	if err != nil {
 		return "", err
 	}
@@ -901,6 +906,54 @@ func (s *Server) secondCopy(ctx context.Context, app *cellv1.App, spec *cellv1.A
 		return "", errorf(http.StatusConflict, "a second copy of %s needs two ready machines that can run it, the cell has %d: join another machine first", app.Name, n)
 	}
 	return fmt.Sprintf("%s (second copy: another %s of disk on a second machine, every write goes to both)", reason, app.Status.Data.Size.String()), nil
+}
+
+// placementFits checks that a ready machine may run the app with its new
+// placement (E-350), two with a second copy, and says in the change's
+// reason where it moves, so whoever approves sees it.
+func (s *Server) placementFits(ctx context.Context, app *cellv1.App, spec *cellv1.AppSpec, reason string) (string, error) {
+	n, err := cell.Machines(ctx, s.Kube, spec)
+	if err != nil {
+		return "", err
+	}
+	p := spec.Placement
+	where := "a machine"
+	switch {
+	case p.Site != "" && p.Sensitive:
+		where = "a trusted machine in site " + p.Site
+	case p.Site != "":
+		where = "a machine in site " + p.Site
+	case p.Sensitive:
+		where = "a trusted machine"
+	}
+	switch {
+	case n == 0:
+		return "", errorf(http.StatusConflict, "no ready machine may run %s there: it needs %s. Set a machine's site or trust on the Machines page first", app.Name, where)
+	case spec.SecondCopy && n < 2:
+		return "", errorf(http.StatusConflict, "%s keeps a second copy of its data, which needs two such machines; the cell has one with %s", app.Name, where)
+	}
+	on, err := s.running(ctx)
+	if err != nil {
+		return "", err
+	}
+	said, err := cell.ReadMachines(ctx, s.Kube)
+	if err != nil {
+		return "", err
+	}
+	var nodes corev1.NodeList
+	if err := s.Kube.List(ctx, &nodes); err != nil {
+		return "", err
+	}
+	for _, node := range nodes.Items {
+		if slices.Contains(on[node.Name], app.Name) && !cell.Allows(spec, &node, said[node.Name]) {
+			move := fmt.Sprintf(" (moves from %s to %s", node.Name, where)
+			if d := app.Status.Data; d != nil && d.Volumes > 0 {
+				move += "; its data, up to " + d.Size.String() + ", is copied there"
+			}
+			return reason + move + ")", nil
+		}
+	}
+	return reason, nil
 }
 
 // patchRisk rates an update by what it touches, so the requester cannot

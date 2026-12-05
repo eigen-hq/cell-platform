@@ -96,10 +96,12 @@ rules:
   - apiGroups: [longhorn.io]
     resources: [replicas]
     verbs: [list, delete]
-  # The disk warning per machine reads Longhorn's view of its disks (E-260).
+  # The disk warning per machine reads Longhorn's view of its disks (E-260);
+  # a machine's site is its Longhorn tag, where a site-bound app's volumes
+  # keep their copies (E-350).
   - apiGroups: [longhorn.io]
     resources: [nodes]
-    verbs: [list]
+    verbs: [get, list, patch]
   - apiGroups: [cert-manager.io]
     resources: [clusterissuers]
     verbs: [get]

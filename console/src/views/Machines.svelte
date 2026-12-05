@@ -83,6 +83,30 @@
     }
   }
 
+  // What an admin says about a machine (E-350): its site and whether it is
+  // trusted. Apps that stay in a site, or hold sensitive data, run by it.
+  let describing = $state("");
+  let draftSite = $state("");
+  let draftTrusted = $state(false);
+  let describeError = $state("");
+  const sites = $derived([...new Set((nodes ?? []).map((m) => m.site).filter(Boolean))].sort() as string[]);
+  function describe(m: Node) {
+    describing = m.name;
+    draftSite = m.site ?? "";
+    draftTrusted = !!m.trusted;
+    describeError = "";
+  }
+  async function saveDescription(name: string) {
+    describeError = "";
+    try {
+      must(await api.PATCH("/v0/nodes/{name}", { params: { path: { name } }, body: { site: draftSite.trim(), trusted: draftTrusted } }));
+      describing = "";
+      await load();
+    } catch (e) {
+      describeError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   // One copy button per value; the label says which value it copied.
   let copied = $state<{ label: string; text: string } | null>(null);
   async function copy(value: string, label: string) {
@@ -246,6 +270,31 @@
               {#if m.gone}<Tag tone="warn">gone</Tag>{:else if !m.ready}<Tag tone="warn">not ready</Tag>{:else if hot}<Tag tone="warn">needs a look</Tag>{:else}<span class="okdot pulse-ok" role="img" aria-label="ready"></span>{/if}
             </header>
 
+            <div class="said">
+              {#if describing === m.name}
+                <div class="said-form">
+                  <label>
+                    <span>Site</span>
+                    <input class="mono" list="sites" bind:value={draftSite} placeholder="e.g. frankfurt" maxlength="63" />
+                  </label>
+                  <label class="check">
+                    <input type="checkbox" bind:checked={draftTrusted} />
+                    <span>Trusted: we own it or trust its hoster with sensitive data</span>
+                  </label>
+                  {#if describeError}<p class="said-err" role="alert">{describeError}</p>{/if}
+                  <span class="sure">
+                    <Button size="sm" onclick={() => saveDescription(m.name)}>Save</Button>
+                    <Button kind="plain" size="sm" onclick={() => (describing = "")}>Cancel</Button>
+                  </span>
+                </div>
+              {:else}
+                <span class="said-chip"><Icon name="globe" size={12} stroke={2} />{m.site ?? "No site"}</span>
+                {#if m.trusted}<span class="said-chip"><Icon name="shield" size={12} stroke={2} />Trusted</span>{/if}
+                <span class="said-chip quiet mono">{m.arch}</span>
+                {#if admin}<button class="said-edit" onclick={() => describe(m)}>Edit</button>{/if}
+              {/if}
+            </div>
+
             <div class="meters">
               {#each meters(m) as x (x.label)}
                 {@const full = x.p !== undefined && x.p >= 85}
@@ -382,6 +431,8 @@
   <p class="empty plain">Reading the machines</p>
 {/if}
 
+<datalist id="sites">{#each sites as s (s)}<option value={s}></option>{/each}</datalist>
+
 {#if join}
   <Drawer title="Add a machine" subtitle="More room for apps, on a machine you choose." onclose={() => (join = null)}>
     <ol class="steps">
@@ -466,6 +517,66 @@
   .meters {
     display: grid;
     gap: 14px;
+  }
+  .said {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: -6px;
+  }
+  .said-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    border: 1px solid var(--color-line);
+    font-size: 12px;
+    color: var(--color-ink);
+  }
+  .said-chip.quiet {
+    color: var(--color-muted);
+  }
+  .said-edit {
+    margin-left: auto;
+    padding: 0;
+    border: 0;
+    background: none;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--color-muted);
+    cursor: pointer;
+  }
+  .said-edit:hover {
+    color: var(--color-ink);
+    text-decoration: underline;
+  }
+  .said-form {
+    display: grid;
+    gap: 10px;
+    justify-items: start;
+    width: 100%;
+    font-size: 13px;
+  }
+  .said-form label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--color-text);
+  }
+  .said-form input:not([type]) {
+    font-size: 13px;
+    padding: 5px 8px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-line);
+    background: var(--color-surface);
+    color: var(--color-ink);
+  }
+  .said-err {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--color-warn-text);
   }
   .ml {
     display: flex;

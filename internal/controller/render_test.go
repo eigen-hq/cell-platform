@@ -240,8 +240,8 @@ func TestExtraContainers(t *testing.T) {
 	if len(pod.HostAliases) != 1 || pod.HostAliases[0].IP != "127.0.0.1" || !slices.Equal(pod.HostAliases[0].Hostnames, []string{"app", "worker", "web"}) {
 		t.Errorf("host aliases: %v", pod.HostAliases)
 	}
-	if pod.NodeSelector[corev1.LabelArchStable] != "arm64" {
-		t.Errorf("node selector: %v", pod.NodeSelector)
+	if req := required(pod); len(req) != 1 || req[0].Key != corev1.LabelArchStable || req[0].Values[0] != "arm64" {
+		t.Errorf("placement: %v", req)
 	}
 	if svc.Spec.Ports[0].TargetPort.IntValue() != 8080 {
 		t.Errorf("target port: %v", svc.Spec.Ports[0].TargetPort)
@@ -249,7 +249,7 @@ func TestExtraContainers(t *testing.T) {
 
 	app.Spec.Architectures = []cellv1.Architecture{"amd64", "arm64"}
 	for _, o := range imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "", nil) {
-		if d, ok := o.(*appsv1.Deployment); ok && (d.Spec.Template.Spec.NodeSelector != nil || d.Spec.Template.Spec.HostAliases != nil) {
+		if d, ok := o.(*appsv1.Deployment); ok && (required(d.Spec.Template.Spec) != nil || d.Spec.Template.Spec.HostAliases != nil) {
 			t.Errorf("two architectures or no containers still constrain the pod: %+v", d.Spec.Template.Spec)
 		}
 	}
@@ -294,6 +294,34 @@ func TestPersonalEgress(t *testing.T) {
 	}
 }
 
+// required is the node affinity a pod must meet.
+func required(pod corev1.PodSpec) []corev1.NodeSelectorRequirement {
+	if a := pod.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		return a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
+	}
+	return nil
+}
+
+// An app runs where its placement says (E-350): its site, trusted
+// machines when sensitive, never a trusted one when personal.
+func TestPlacementByIntent(t *testing.T) {
+	app := &cellv1.App{Spec: cellv1.AppSpec{Placement: cellv1.Placement{Site: "fra", Sensitive: true}}}
+	got := required(corev1.PodSpec{Affinity: placement(app)})
+	if fmt.Sprint(got) != fmt.Sprint([]corev1.NodeSelectorRequirement{
+		{Key: cell.LabelSite, Operator: corev1.NodeSelectorOpIn, Values: []string{"fra"}},
+		{Key: cell.LabelTrusted, Operator: corev1.NodeSelectorOpIn, Values: []string{"true"}},
+	}) {
+		t.Errorf("site and sensitive: %v", got)
+	}
+	app.Spec = cellv1.AppSpec{Owner: "alice", Needs: cellv1.Needs{Database: &cellv1.Database{Engine: "postgres"}}}
+	if got := required(corev1.PodSpec{Affinity: placement(app)}); len(got) != 1 || got[0].Key != cell.LabelTrusted || got[0].Operator != corev1.NodeSelectorOpDoesNotExist {
+		t.Errorf("personal app: %v", got)
+	}
+	if db := database(app, ""); db.Object["spec"].(map[string]any)["affinity"].(map[string]any)["nodeAffinity"].(map[string]any)["requiredDuringSchedulingIgnoredDuringExecution"] == nil {
+		t.Errorf("the database runs anywhere: %v", db.Object["spec"])
+	}
+}
+
 func TestHelmArchitecture(t *testing.T) {
 	app := &cellv1.App{Spec: cellv1.AppSpec{Architectures: []cellv1.Architecture{"amd64"}}}
 	app.Name = "x"
@@ -308,21 +336,19 @@ func TestHelmArchitecture(t *testing.T) {
 			patches = pr[0].(map[string]any)["kustomize"].(map[string]any)["patches"].([]any)
 		}
 	}
-	if len(patches) != 9 {
+	if len(patches) != 7 {
 		t.Fatalf("patches: %v", patches)
 	}
-	if p := patches[1].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, "kubernetes.io/arch: amd64") {
+	// Its pods run where the app may run, joined machines first (E-240, E-350).
+	if p := patches[1].(map[string]any)["patch"].(string); !strings.Contains(p, `"kind":"Deployment"`) || !strings.Contains(p, `"key":"kubernetes.io/arch","operator":"In","values":["amd64"]`) ||
+		!strings.Contains(p, `"key":"node-role.kubernetes.io/control-plane","operator":"DoesNotExist"`) {
 		t.Errorf("deployment patch: %s", p)
 	}
-	// Its pods prefer joined machines (E-240).
-	if p := patches[4].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, "{key: node-role.kubernetes.io/control-plane, operator: DoesNotExist}") {
-		t.Errorf("placement patch: %s", p)
-	}
 	// A credential entered anew restarts the chart's pods.
-	if p := patches[6].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
+	if p := patches[4].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: Deployment") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
 		t.Errorf("credentials patch: %s", p)
 	}
-	if p := patches[8].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: DaemonSet") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
+	if p := patches[6].(map[string]any)["patch"].(string); !strings.Contains(p, "kind: DaemonSet") || !strings.Contains(p, `cell.internal/credentials-version: "7"`) {
 		t.Errorf("credentials patch of a DaemonSet: %s", p)
 	}
 }
