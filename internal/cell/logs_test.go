@@ -26,10 +26,10 @@ func TestCountLogs(t *testing.T) {
 	if err != nil || n != 3 {
 		t.Fatalf("count: %d %v", n, err)
 	}
-	if want := `kubernetes.pod_namespace:="app-notes" "x\" or * | delete _msg \\" | stats count() lines`; asked != want {
+	if want := `_stream:{kubernetes.pod_namespace="app-notes"} "x\" or * | delete _msg \\" | stats count() lines`; asked != want {
 		t.Errorf("query %s, want %s", asked, want)
 	}
-	if _, err := CountLogs(context.Background(), srv.URL, "app-notes", "", start, start.Add(time.Minute)); err != nil || asked != `kubernetes.pod_namespace:="app-notes" | stats count() lines` {
+	if _, err := CountLogs(context.Background(), srv.URL, "app-notes", "", start, start.Add(time.Minute)); err != nil || asked != `_stream:{kubernetes.pod_namespace="app-notes"} | stats count() lines` {
 		t.Errorf("all lines: %s %v", asked, err)
 	}
 }
