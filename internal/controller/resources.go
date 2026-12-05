@@ -740,14 +740,15 @@ func sourceName(app *cellv1.App, parts ...string) string {
 	return app.Name + "-" + hex.EncodeToString(h[:])[:8]
 }
 
-// certificate for the app's hosts from the cell issuer. The operator owns it
-// (instead of the ingress annotation) so it can wait for its issuance.
-func certificate(app *cellv1.App, hosts []string) *unstructured.Unstructured {
+// certificate for the app's hosts from the cell issuer, in the Secret of
+// its name. The operator owns it (instead of the ingress annotation) so it
+// can wait for its issuance.
+func certificate(app *cellv1.App, name string, hosts []string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "cert-manager.io/v1", "kind": "Certificate",
-		"metadata": map[string]any{"name": app.Name + "-tls", "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
+		"metadata": map[string]any{"name": name, "namespace": Namespace(app.Name), "labels": toAny(labels(app))},
 		"spec": map[string]any{
-			"secretName": app.Name + "-tls",
+			"secretName": name,
 			"dnsNames":   toAnySlice(hosts),
 			"issuerRef":  map[string]any{"kind": "ClusterIssuer", "name": cell.Issuer},
 		},
@@ -785,8 +786,10 @@ func extraHosts(app *cellv1.App, cfg cell.Config) (hosts []extraHost, wait strin
 // ingress publishes the app under its subdomain and its extra hosts with its
 // certificate: http hosts on its Ingress, tcp hosts on a TCP route whose TLS
 // ends at the ingress. Proxy apps (never with extra hosts) go through the
-// login proxy's middleware (loginProxyObjects).
-func ingress(app *cellv1.App, host, svc string, extra []extraHost) []client.Object {
+// login proxy's middleware (loginProxyObjects). A live own domain (E-330)
+// leads to the app as its subdomain does, with its own certificate; the
+// subdomain stays the first rule.
+func ingress(app *cellv1.App, host, svc string, extra []extraHost, domain string) []client.Object {
 	prefix := networkingv1.PathTypePrefix
 	rule := func(host, path, service string, port int32) networkingv1.IngressRule {
 		return networkingv1.IngressRule{Host: host, IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
@@ -825,7 +828,11 @@ func ingress(app *cellv1.App, host, svc string, extra []extraHost) []client.Obje
 		ing.Spec.Rules = append(ing.Spec.Rules, r)
 		ing.Spec.TLS[0].Hosts = append(ing.Spec.TLS[0].Hosts, h.FQDN)
 	}
-	objs := []client.Object{certificate(app, names), ing}
+	if domain != "" {
+		ing.Spec.Rules = append(ing.Spec.Rules, rule(domain, "/", svc, app.Spec.Access.Port))
+		ing.Spec.TLS = append(ing.Spec.TLS, networkingv1.IngressTLS{Hosts: []string{domain}, SecretName: domainCert(app)})
+	}
+	objs := []client.Object{certificate(app, app.Name+"-tls", names), ing}
 	if routes != nil {
 		objs = append(objs, &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRouteTCP",
@@ -851,15 +858,17 @@ func ingress(app *cellv1.App, host, svc string, extra []extraHost) []client.Obje
 // paths (/oauth2: callback, sign-out) bypass the check. It redeems the
 // sign-in at the identity inside the cell; the browser goes to the public
 // one. An app open to some accounts lets in only those with its access
-// role, checked again at each token refresh (5 minutes).
-func loginProxyObjects(app *cellv1.App, host, authHost string) []client.Object {
+// role, checked again at each token refresh (5 minutes). It sends a sign-in
+// back to the host it started at: the subdomain or the app's live own
+// domain.
+func loginProxyObjects(app *cellv1.App, host, domain, authHost string) []client.Object {
 	// No app label: the app's services select by it.
 	pods := map[string]string{componentLabel: loginProxy}
 	issuer := keycloak.Issuer("https://" + authHost)
 	inside := "http://keycloak." + cell.SystemNamespace + ".svc.cluster.local:8080/realms/" + keycloak.Realm + "/protocol/openid-connect/"
 	args := []string{
 		"--provider=keycloak-oidc", "--client-id=" + app.Name,
-		"--redirect-url=https://" + host + "/oauth2/callback", "--whitelist-domain=" + host,
+		"--whitelist-domain=" + host,
 		"--oidc-issuer-url=" + issuer, "--skip-oidc-discovery", "--login-url=" + issuer + "/protocol/openid-connect/auth",
 		"--redeem-url=" + inside + "token", "--oidc-jwks-url=" + inside + "certs",
 		"--profile-url=" + inside + "userinfo", "--validate-url=" + inside + "userinfo",
@@ -869,15 +878,36 @@ func loginProxyObjects(app *cellv1.App, host, authHost string) []client.Object {
 		"--scope=openid profile", "--oidc-email-claim=preferred_username", "--insecure-oidc-allow-unverified-email", "--email-domain=*",
 		fmt.Sprintf("--http-address=0.0.0.0:%d", loginPort),
 	}
+	if domain != "" {
+		args = append(args, "--whitelist-domain="+domain)
+	}
 	if len(app.Spec.Access.Groups) > 0 || app.Spec.Owner != "" {
 		args = append(args, "--allowed-role="+app.Name+":access")
+	}
+	callback := func(host string) networkingv1.IngressRule {
+		return networkingv1.IngressRule{Host: host, IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
+			Paths: []networkingv1.HTTPIngressPath{{Path: "/oauth2", PathType: ptr(networkingv1.PathTypePrefix), Backend: networkingv1.IngressBackend{
+				Service: &networkingv1.IngressServiceBackend{Name: loginProxy, Port: networkingv1.ServiceBackendPort{Number: loginPort}},
+			}}},
+		}}}
+	}
+	callbacks := &networkingv1.Ingress{
+		ObjectMeta: meta(app, loginProxy),
+		Spec: networkingv1.IngressSpec{
+			IngressClassName: ptr("traefik"),
+			TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: app.Name + "-tls"}},
+			Rules:            []networkingv1.IngressRule{callback(host)},
+		},
+	}
+	if domain != "" {
+		callbacks.Spec.TLS = append(callbacks.Spec.TLS, networkingv1.IngressTLS{Hosts: []string{domain}, SecretName: domainCert(app)})
+		callbacks.Spec.Rules = append(callbacks.Spec.Rules, callback(domain))
 	}
 	secret := func(env, key string) corev1.EnvVar {
 		return corev1.EnvVar{Name: env, ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
 			LocalObjectReference: corev1.LocalObjectReference{Name: loginProxy}, Key: key}}}
 	}
 	port := intstr.FromInt32(loginPort)
-	prefix := networkingv1.PathTypePrefix
 	return []client.Object{
 		&appsv1.Deployment{
 			ObjectMeta: meta(app, loginProxy),
@@ -917,18 +947,7 @@ func loginProxyObjects(app *cellv1.App, host, authHost string) []client.Object {
 				"authResponseHeaders": toAnySlice(proxyHeaders),
 			}},
 		}},
-		&networkingv1.Ingress{
-			ObjectMeta: meta(app, loginProxy),
-			Spec: networkingv1.IngressSpec{
-				IngressClassName: ptr("traefik"),
-				TLS:              []networkingv1.IngressTLS{{Hosts: []string{host}, SecretName: app.Name + "-tls"}},
-				Rules: []networkingv1.IngressRule{{Host: host, IngressRuleValue: networkingv1.IngressRuleValue{HTTP: &networkingv1.HTTPIngressRuleValue{
-					Paths: []networkingv1.HTTPIngressPath{{Path: "/oauth2", PathType: &prefix, Backend: networkingv1.IngressBackend{
-						Service: &networkingv1.IngressServiceBackend{Name: loginProxy, Port: networkingv1.ServiceBackendPort{Number: loginPort}},
-					}}},
-				}}}},
-			},
-		},
+		callbacks,
 	}
 }
 

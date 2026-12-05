@@ -60,8 +60,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Installed apps with state, version, address | running | |
 | Install by IT: catalog, own manifest | running | |
 | Default set: apps a new cell starts with (among them parts of the office UI), installed and updated like any catalog app | open | First setup |
-| Own domain per app (e.g. the office UI on `eigen-office.com`): DNS check, certificate, login redirects and the app's base URL follow the domain; the cell address stays as a fallback | open | |
-| Own clients per app (mobile, desktop, CLI): the manifest declares them, each gets its own login client (public, PKCE) and reaches the app on its domain | open | Own domain per app |
+| Own clients per app (mobile, desktop, CLI): the manifest declares them, each gets its own login client (public, PKCE) and reaches the app on its domain | open | |
 | Model access for apps: an app declares it in the manifest and gets the cell's model gateway with its own key and budget, no provider key in the app | running (E-81, verified on the test cell 2026-11-27) | Model gateway |
 | Packaging of an open-source project by an agent (Compose) | running | Helm charts: O-15 |
 | Update and remove | running (update by hand; update policy: O-09) | O-09 |
@@ -278,7 +277,7 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Requests API: new app, feature request, personal trial version, with group of people and data access; status for the requesters | open | O-27 |
 | Events for apps, the office UI one of them (request approved, app ready) | open | O-27 |
 | Shared login (own client per UI) | open | E-52 |
-| Office UI as a catalog app of the cell, on its own domain; no special path in the platform (E-78) | open | Own domain per app, shared login |
+| Office UI as a catalog app of the cell, on its own domain; no special path in the platform (E-78) | open | shared login |
 
 ### Self-hosting
 

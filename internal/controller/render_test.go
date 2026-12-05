@@ -423,7 +423,7 @@ func TestServicePortsKeepRouted(t *testing.T) {
 func TestPlacement(t *testing.T) {
 	app := &cellv1.App{Spec: cellv1.AppSpec{Needs: cellv1.Needs{Database: &cellv1.Database{Engine: "postgres"}}}}
 	app.Name = "x"
-	for _, o := range slices.Concat(imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "", nil), loginProxyObjects(app, "x.example", "auth.example")) {
+	for _, o := range slices.Concat(imageWorkload(app, cellv1.ImageSource{Repository: "r/x"}, "", "", nil), loginProxyObjects(app, "x.example", "", "auth.example")) {
 		d, ok := o.(*appsv1.Deployment)
 		if !ok {
 			continue

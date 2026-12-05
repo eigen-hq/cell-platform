@@ -353,7 +353,7 @@ func (a *App) CopySpec(backup, suffix, title string) AppSpec {
 	spec.CopyOf = &CopyOf{App: a.Name, Backup: backup}
 	spec.Title = cmp.Or(spec.Title, a.Name) + " (" + title + ")"
 	spec.Access.Subdomain = cmp.Or(spec.Access.Subdomain, a.Name) + suffix
-	spec.Access.Ports, spec.Access.Hosts = nil, nil
+	spec.Access.Ports, spec.Access.Hosts, spec.Access.Domain = nil, nil, ""
 	spec.MCP, spec.SecondCopy, spec.Needs.BucketPublic = nil, false, false
 	return *spec
 }
