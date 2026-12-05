@@ -1175,9 +1175,6 @@ func TestAgentCatalogInstallsApplyThemselves(t *testing.T) {
 
 func TestBackups(t *testing.T) {
 	h := newHarness(t, installed("notes", "oidc"))
-	if code, _ := h.do("POST", "/v0/apps/notes/backups", "agent", nil); code != 403 {
-		t.Errorf("agent backs up: %d", code)
-	}
 	code, body := h.do("POST", "/v0/apps/notes/backups", "admin", nil)
 	if code != 201 || field(body, "name") != "notes-20261119-120000" || field(body, "reason") != "manual, by admin-user" {
 		t.Fatalf("backup: %d %v", code, body)

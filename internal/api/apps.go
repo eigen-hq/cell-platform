@@ -1136,9 +1136,14 @@ func (s *Server) listBackupGaps(w http.ResponseWriter, r *http.Request, c *Calle
 }
 
 // createBackup starts a backup at once: it changes nothing in the app, so
-// it needs no approval, only an admin.
+// it needs no approval. An admin, or an agent on a task about the app
+// (E-265).
 func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, c *Caller) error {
-	app, err := s.app(r.Context(), r.PathValue("name"))
+	name := r.PathValue("name")
+	if err := agentApp(r.Context(), c, &name); err != nil {
+		return err
+	}
+	app, err := s.app(r.Context(), name)
 	if err != nil {
 		return err
 	}

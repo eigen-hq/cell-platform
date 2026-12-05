@@ -559,6 +559,9 @@ func checkBackups(ctx context.Context, rd client.Reader, now time.Time) []Result
 		switch h.State {
 		case cellv1.BackupFailed:
 			detail = "the last backup failed: " + cmp.Or(h.Ended.Status.Message, "no reason given")
+			if h.Ended.Spec.Reason == cellv1.BackupRetry {
+				detail = "the last backup failed, also when tried again: " + cmp.Or(h.Ended.Status.Message, "no reason given")
+			}
 		case cellv1.BackupNone:
 			detail = "no backup yet, installed " + a.CreationTimestamp.UTC().Format(time.RFC3339)
 		case cellv1.BackupLate:
@@ -569,6 +572,9 @@ func checkBackups(ctx context.Context, rd client.Reader, now time.Time) []Result
 		// A backup that runs or waits may still come, unless it takes
 		// longer than the schedule allows.
 		hold := h.Running != nil && now.Sub(h.Running.CreationTimestamp.Time) < interval+cellv1.BackupSlack
+		// A failed backup the operator tries again first (E-265).
+		hold = hold || h.State == cellv1.BackupFailed && h.Ended.Spec.Reason != cellv1.BackupRetry &&
+			now.Sub(h.Ended.Status.CompletedAt.Time) < cellv1.BackupRetryAfter+5*time.Minute
 		out = append(out, Result{ID: "backup/app-" + a.Name, Layer: App, Component: a.Name, Severity: Warn, Detail: detail, Hold: hold, Notify: true})
 	}
 	return out
