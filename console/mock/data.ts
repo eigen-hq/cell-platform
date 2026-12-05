@@ -30,6 +30,7 @@ export type Cell = {
   models: S["Models"];
   cellModels: S["CellModel"][];
   modelKeys: S["ModelKey"][];
+  ssoClients: S["SSOClient"][];
   modelsUsage: S["ModelsUsage"];
   modelsBudget: S["ModelsBudgetView"];
   modelPrices: S["ModelPriceList"];
@@ -805,6 +806,10 @@ export function cell(now: number, domain: string): Cell {
     cellModels: [
       { name: "qwen", model: "cell-qwen", file: "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", replicas: 1, memory: "6Gi", storage: "8Gi", ready: 1, apps: ["wiki"], agents: [] },
       { name: "coder", model: "cell-coder", file: "https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", replicas: 1, memory: "24Gi", storage: "24Gi", ready: 0, waiting: "No machine has 24Gi of memory free.", apps: [], agents: [] },
+    ],
+    ssoClients: [
+      { name: "crm", title: "CRM", clientId: "cell-sso-crm", issuer: `https://auth.${domain}/realms/cell`, redirectUris: ["https://acme.crm.example.com/oidc/callback"], groups: ["engineering"], everyone: false },
+      { name: "chat", title: "Team chat", clientId: "cell-sso-chat", issuer: `https://auth.${domain}/realms/cell`, redirectUris: ["https://acme.chat.example.com/auth/oidc/callback"], groups: [], everyone: true },
     ],
     modelKeys: [
       { name: "ci", created: at(9 * DAY), by: "anna", stopped: true },

@@ -1168,6 +1168,55 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/sso-clients:
+    get:
+      operationId: listSSOClients
+      description: The outside services people sign in to with their cell account (single sign-on, OIDC), and who may. A lock or removal of a person ends their sign-in there too; the service's own session runs until it ends.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The services, without their secrets.
+          content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/SSOClient"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createSSOClient
+      description: Registers an outside service as a confidential OIDC client of the cell's identity. The answer carries the client secret; no later answer does.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/SSOClientRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: Registered; the secret is in this answer only., content: {application/json: {schema: {$ref: "#/components/schemas/SSOClient"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/sso-clients/{name}:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    put:
+      operationId: updateSSOClient
+      description: Changes a service's title, redirect addresses and who may sign in. The name comes from the path; the secret stays.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/SSOClientRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The service afterwards., content: {application/json: {schema: {$ref: "#/components/schemas/SSOClient"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeSSOClient
+      description: Removes the service's client; nobody signs in there with the cell any more.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /v0/apps/{name}/pods:
     parameters: [{$ref: "#/components/parameters/name"}]
     get:
@@ -3248,6 +3297,29 @@ components:
         kind: {$ref: "#/components/schemas/GroupKind"}
         parent: {type: string, description: "The group whose apps this one may use: a team's department."}
     GroupKind: {type: string, enum: [department, team, group]}
+    SSOClient:
+      type: object
+      additionalProperties: false
+      required: [name, title, clientId, redirectUris, groups, everyone]
+      properties:
+        name: {type: string}
+        title: {type: string}
+        clientId: {type: string, description: "What the service asks for as client ID: cell-sso-<name>."}
+        issuer: {type: string, description: "The OIDC issuer the service signs in with; its discovery document is at <issuer>/.well-known/openid-configuration."}
+        redirectUris: {type: array, items: {type: string}}
+        groups: {type: array, items: {type: string}, description: "Who may sign in: members of these groups and of the groups below them."}
+        everyone: {type: boolean, description: "Every account may sign in."}
+        secret: {type: string, description: "The client secret, only in the answer that registers the service."}
+    SSOClientRequest:
+      type: object
+      additionalProperties: false
+      required: [redirectUris]
+      properties:
+        name: {type: string, pattern: "^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$", description: "Required to register; an edit takes the name from its path."}
+        title: {type: string, description: "Default: the name."}
+        redirectUris: {type: array, minItems: 1, maxItems: 20, items: {type: string}, description: "The sign-in callbacks the service names, https without wildcards."}
+        groups: {type: array, items: {type: string}, description: "Who may sign in. Set groups or everyone, not both: nobody else is let in by default."}
+        everyone: {type: boolean}
     GroupRequest:
       type: object
       additionalProperties: false

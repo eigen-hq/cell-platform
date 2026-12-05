@@ -3,6 +3,7 @@ package keycloak
 import (
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -132,6 +133,136 @@ func TestLive(t *testing.T) {
 		t.Fatalf("flow copy of an open app: %q, %v", id, err)
 	}
 
+	// Single sign-on for an outside service: only its groups, the secret
+	// stays across an edit, and no other client is touched.
+	svc := "svc-" + s
+	t.Cleanup(func() { _ = c.RemoveSSO(ctx, svc) })
+	if _, err := c.CreateSSO(ctx, SSOClient{Name: svc, Title: "Svc", RedirectURIs: []string{"https://svc.example.test/cb"}}); err == nil {
+		t.Fatal("a service without groups or everyone")
+	}
+	if id, err := c.clientID(ctx, SSOClientID(svc)); err != nil || id != "" {
+		t.Fatalf("a failed registration left its client: %q, %v", id, err)
+	}
+	secret, err := c.CreateSSO(ctx, SSOClient{Name: svc, Title: "Svc", RedirectURIs: []string{"https://svc.example.test/cb"}, Groups: []string{team}})
+	must(err)
+	if _, err := c.CreateSSO(ctx, SSOClient{Name: svc, Groups: []string{team}}); !errors.Is(err, ErrExists) {
+		t.Fatalf("a second registration: %v", err)
+	}
+	sso := func(want map[string]bool) {
+		t.Helper()
+		for u, w := range want {
+			ok, err := c.CheckAccess(ctx, SSOClientID(svc), u)
+			must(err)
+			if ok != w {
+				t.Fatalf("sign-in of %s to %s: %v, want %v", u, svc, ok, w)
+			}
+		}
+	}
+	sso(map[string]bool{p: true, q: false})
+	if err := c.UpdateSSO(ctx, SSOClient{Name: svc, Title: "Typo", RedirectURIs: []string{"https://svc.example.test/cb"}, Groups: []string{"nope-" + s}}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown group: %v", err)
+	}
+	list, err := c.ListSSO(ctx)
+	must(err)
+	if i := slices.IndexFunc(list, func(x SSOClient) bool { return x.Name == svc }); i < 0 || !slices.Equal(list[i].Groups, []string{team}) || list[i].Everyone || list[i].Title != "Svc" {
+		t.Fatalf("listed %+v", list)
+	}
+	if slices.ContainsFunc(list, func(x SSOClient) bool { return x.Name == app || strings.HasPrefix(x.Name, "cell-") }) {
+		t.Fatalf("an app or platform client listed: %+v", list)
+	}
+	// A refresh token from before an edit is refused after it. The script's
+	// machine account (in team) signs in by password, which the test alone
+	// turns on.
+	id, err := c.clientID(ctx, SSOClientID(svc))
+	must(err)
+	var rep map[string]any
+	must(c.do(ctx, http.MethodGet, "clients/"+id, nil, &rep))
+	rep["directAccessGrantsEnabled"] = true
+	must(c.do(ctx, http.MethodPut, "clients/"+id, rep, nil))
+	tok := func(form url.Values) (int, string) {
+		t.Helper()
+		form.Set("client_id", SSOClientID(svc))
+		form.Set("client_secret", secret)
+		resp, err := http.PostForm(Issuer(base)+"/protocol/openid-connect/token", form)
+		must(err)
+		defer func() { _ = resp.Body.Close() }()
+		var out struct {
+			Refresh string `json:"refresh_token"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out.Refresh
+	}
+	code, refresh := tok(url.Values{"grant_type": {"password"}, "username": {script}, "password": {pw}, "scope": {"openid"}})
+	if code != http.StatusOK || refresh == "" {
+		t.Fatalf("the script's sign-in to %s: HTTP %d", svc, code)
+	}
+	if code, _ := tok(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}); code != http.StatusOK {
+		t.Fatalf("refresh before the edit: HTTP %d", code)
+	}
+	// Leaving a group ends it too.
+	time.Sleep(1100 * time.Millisecond) // notBefore counts whole seconds
+	_, err = c.ChangeGroupMembers(ctx, team, nil, []string{script})
+	must(err)
+	if code, _ := tok(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}); code == http.StatusOK {
+		t.Fatal("a refresh token from before leaving the group still works")
+	}
+	_, err = c.ChangeGroupMembers(ctx, team, []string{script}, nil)
+	must(err)
+	signIn := func() {
+		t.Helper()
+		time.Sleep(1100 * time.Millisecond)
+		if code, refresh = tok(url.Values{"grant_type": {"password"}, "username": {script}, "password": {pw}, "scope": {"openid"}}); code != http.StatusOK {
+			t.Fatalf("the script's sign-in again: HTTP %d", code)
+		}
+	}
+	// So does moving its team out of the department.
+	signIn()
+	time.Sleep(1100 * time.Millisecond)
+	_, err = c.SetGroupStructure(ctx, team, "", "")
+	must(err)
+	if code, _ := tok(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}); code == http.StatusOK {
+		t.Fatal("a refresh token from before its team left the department still works")
+	}
+	_, err = c.SetGroupStructure(ctx, team, KindTeam, dept)
+	must(err)
+	signIn()
+	// An edit that shuts the script out ends its token.
+	other := "other-" + s
+	_, err = c.CreateGroup(ctx, Group{Name: other, Kind: KindTeam, Parent: dept})
+	must(err)
+	_, err = c.ChangeGroupMembers(ctx, other, []string{q}, nil)
+	must(err)
+	time.Sleep(1100 * time.Millisecond)
+	must(c.UpdateSSO(ctx, SSOClient{Name: svc, Title: "Svc 2", RedirectURIs: []string{"https://svc.example.test/cb2"}, Groups: []string{other}}))
+	if code, _ := tok(url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}}); code == http.StatusOK {
+		t.Fatal("a refresh token from before the edit still works")
+	}
+	sso(map[string]bool{p: false, q: true})
+	must(c.UpdateSSO(ctx, SSOClient{Name: svc, Title: "Svc 2", RedirectURIs: []string{"https://svc.example.test/cb2"}, Everyone: true}))
+	sso(map[string]bool{p: true, q: true})
+	var kept struct {
+		Value string `json:"value"`
+	}
+	must(c.do(ctx, http.MethodGet, "clients/"+id+"/client-secret", nil, &kept))
+	if kept.Value != secret {
+		t.Fatal("an edit changed the secret")
+	}
+	var on struct {
+		Enabled bool `json:"enabled"`
+	}
+	if must(c.do(ctx, http.MethodGet, "clients/"+id, nil, &on)); !on.Enabled {
+		t.Fatal("a registered service is disabled")
+	}
+	must(c.UpdateSSO(ctx, SSOClient{Name: svc, Title: "Svc 2", RedirectURIs: []string{"https://svc.example.test/cb2"}, Groups: []string{team}}))
+	sso(map[string]bool{p: true, q: false})
+	must(c.RemoveSSO(ctx, svc))
+	if err := c.RemoveSSO(ctx, svc); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("removing twice: %v", err)
+	}
+	if id, err := c.clientID(ctx, app); err != nil || id == "" {
+		t.Fatalf("the app's client went with the service: %q, %v", id, err)
+	}
+
 	// Login policy.
 	before, err := c.LoginPolicy(ctx)
 	must(err)
@@ -155,7 +286,7 @@ func TestLive(t *testing.T) {
 	}
 	_, err = c.SetLoginPolicy(ctx, LoginPolicy{PasswordMinLength: before.PasswordMinLength})
 	must(err)
-	code := grant(t, base, p, "a long enough password")
+	code = grant(t, base, p, "a long enough password")
 	_, err = c.SetLoginPolicy(ctx, before)
 	must(err)
 	if code != http.StatusOK {
