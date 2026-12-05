@@ -36,6 +36,10 @@ var (
 	LabelRestoreTest = GroupVersion.Group + "/restore-test"
 	// LabelDeploy names the deploy a change or task belongs to (E-186).
 	LabelDeploy = GroupVersion.Group + "/deploy"
+	// AnnotationDescription and AnnotationCategory on a catalog entry say in
+	// plain words what the app is for and where the catalog files it.
+	AnnotationDescription = GroupVersion.Group + "/description"
+	AnnotationCategory    = GroupVersion.Group + "/category"
 	// AnnotationOwner names the owner of a personal app's namespace (E-189);
 	// an annotation, since a username need not be a valid label value.
 	AnnotationOwner = GroupVersion.Group + "/owner"

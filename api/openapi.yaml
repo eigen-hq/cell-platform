@@ -3035,14 +3035,19 @@ components:
     CatalogEntry:
       type: object
       additionalProperties: false
-      required: [name, title, version, source, auth, subdomain]
+      required: [name, title, description, category, version, source, auth, subdomain]
       properties:
         name: {type: string}
         title: {type: string}
+        description: {type: string, description: "What the app is for, in one plain sentence."}
+        category: {type: string, description: "Where the catalog files it, such as Files and documents."}
         version: {type: string}
         source: {type: string, enum: [helm, image]}
         auth: {type: string, enum: [oidc, proxy, none]}
         subdomain: {type: string}
+        database: {type: string, enum: [postgres, mariadb, mysql], description: "The engine of the database the cell gives it; absent without one."}
+        storage: {type: string, description: "Size of the volumes the cell gives it, such as 10Gi; absent without any."}
+        bucket: {type: boolean, description: "It gets a bucket of its own in the cell's object storage."}
         manifest: {type: object, description: The app manifest (App spec)., additionalProperties: true}
     Condition:
       type: object

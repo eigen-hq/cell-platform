@@ -1,0 +1,107 @@
+# Vikunja (tasks and projects, AGPL-3.0): one Go container, Postgres from the
+# platform, sign-in with cell accounts only (OpenID Connect; local accounts
+# and sign-up off). Attachments go into the app's bucket: the image runs as
+# uid 1000 from scratch and cannot make a volume its own. The provider is
+# named in the config file (Vikunja reads a provider's secret from the
+# environment only when the file names it).
+apiVersion: cell.internal/v1alpha1
+kind: App
+metadata:
+  name: vikunja
+  annotations:
+    cell.internal/description: Plan work in lists, boards and timelines, and see who does what by when.
+    cell.internal/category: Teamwork
+spec:
+  title: Vikunja
+  version: "2.8.0"
+  # Digest of the multi-arch index of the image for this version, verified
+  # 2026-12-05. A new version needs a new entry, or it runs by tag.
+  digests:
+    "2.8.0": sha256:35d937baf3b5d5803bed6b9e11d007448b7b536df9e4346dc35551e1072636c3
+  source:
+    image:
+      repository: vikunja/vikunja
+      env:
+        - name: VIKUNJA_SERVICE_PUBLICURL
+          value: "{{ .access.url }}/"
+        - name: VIKUNJA_SERVICE_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .secrets.jwt }}"
+              key: password
+        - name: VIKUNJA_SERVICE_ENABLEREGISTRATION
+          value: "false"
+        - name: VIKUNJA_DATABASE_TYPE
+          value: postgres
+        - name: VIKUNJA_DATABASE_HOST
+          value: "{{ .database.host }}:{{ .database.port }}"
+        - name: VIKUNJA_DATABASE_DATABASE
+          value: "{{ .database.name }}"
+        - name: VIKUNJA_DATABASE_USER
+          value: "{{ .database.user }}"
+        - name: VIKUNJA_DATABASE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .database.secretName }}"
+              key: password
+        - name: VIKUNJA_DATABASE_SSLMODE
+          value: require
+        - name: VIKUNJA_FILES_TYPE
+          value: s3
+        - name: VIKUNJA_FILES_S3_ENDPOINT
+          value: "{{ .bucket.url }}"
+        - name: VIKUNJA_FILES_S3_BUCKET
+          value: "{{ .bucket.name }}"
+        - name: VIKUNJA_FILES_S3_REGION
+          value: "{{ .bucket.region }}"
+        - name: VIKUNJA_FILES_S3_USEPATHSTYLE
+          value: "true"
+        - name: VIKUNJA_FILES_S3_ACCESSKEY
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .bucket.secretName }}"
+              key: accessKeyId
+        - name: VIKUNJA_FILES_S3_SECRETKEY
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .bucket.secretName }}"
+              key: secretAccessKey
+        - name: VIKUNJA_AUTH_OPENID_PROVIDERS_CELL_CLIENTSECRET
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .auth.secretName }}"
+              key: clientSecret
+      files:
+        - path: /etc/vikunja/config.yml
+          content: |
+            auth:
+              local:
+                enabled: false
+              openid:
+                enabled: true
+                providers:
+                  cell:
+                    name: Cell account
+                    authurl: "{{ .auth.issuer }}"
+                    clientid: "{{ .auth.clientId }}"
+                    scope: openid profile email
+      resources:
+        requests: {memory: 64Mi}
+        limits: {memory: 512Mi}
+  needs:
+    database:
+      engine: postgres
+      size: 1Gi
+    bucket: true
+    secrets:
+      - jwt
+  access:
+    subdomain: tasks
+    port: 3456
+    auth:
+      mode: oidc
+      redirectPaths:
+        - /auth/openid/cell
+  health:
+    path: /health
+    timeoutSeconds: 300

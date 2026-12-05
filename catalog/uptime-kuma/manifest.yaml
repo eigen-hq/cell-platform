@@ -1,0 +1,62 @@
+# Uptime Kuma (uptime monitoring, MIT): one Node container, MariaDB from the
+# platform (2.x keeps its monitors there; its own setup wizard is skipped by
+# the env), the volume for its settings and uploads. It has no sign-in with
+# outside accounts, so it sits behind the cell's login, open to the cell's
+# admins only: the first person to open it creates its one account, which
+# may then turn its own login off (Settings, Security), the cell's staying
+# in front. An admin can open it to more groups. Status pages are behind the
+# cell's login too.
+apiVersion: cell.internal/v1alpha1
+kind: App
+metadata:
+  name: uptime-kuma
+  annotations:
+    cell.internal/description: Watch your websites and services around the clock and see the moment one goes down.
+    cell.internal/category: Websites and IT
+spec:
+  title: Uptime Kuma
+  version: "2.5.13"
+  # Digest of the multi-arch index of the image for this version, verified
+  # 2026-12-05. A new version needs a new entry, or it runs by tag.
+  digests:
+    "2.5.13": sha256:d4cc60d8f4f2b103425ae4206ddbb2f2cc8f01b3280c7b9f9b4f1a5dc9eb279e
+  source:
+    image:
+      repository: louislam/uptime-kuma
+      env:
+        - name: UPTIME_KUMA_DB_TYPE
+          value: mariadb
+        - name: UPTIME_KUMA_DB_HOSTNAME
+          value: "{{ .database.host }}"
+        - name: UPTIME_KUMA_DB_PORT
+          value: "{{ .database.port }}"
+        - name: UPTIME_KUMA_DB_NAME
+          value: "{{ .database.name }}"
+        - name: UPTIME_KUMA_DB_USERNAME
+          value: "{{ .database.user }}"
+        - name: UPTIME_KUMA_DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .database.secretName }}"
+              key: password
+      resources:
+        requests: {memory: 128Mi}
+        limits: {memory: 768Mi}
+  needs:
+    database:
+      engine: mariadb
+      size: 2Gi
+    volumes:
+      - name: data
+        size: 1Gi
+        mountPath: /app/data
+  access:
+    subdomain: status
+    port: 3001
+    auth:
+      mode: proxy
+    groups:
+      - cell-admins
+  health:
+    path: /api/entry-page
+    timeoutSeconds: 300

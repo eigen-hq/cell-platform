@@ -169,11 +169,18 @@ export function cell(now: number, domain: string): Cell {
     app("standup", "standup", "a41f9c2", { image: { repository: `registry.cell-system/apps/standup` } }, [], { owner: "lea", expiresAt: at(-12 * DAY), lastBackup: null }),
   ];
 
+  const entry = (name: string, title: string, category: string, description: string, version: string, subdomain: string, more: Partial<S["CatalogEntry"]> = {}): S["CatalogEntry"] => ({
+    name, title, category, description, version, subdomain, source: "image", auth: "oidc", database: "postgres", ...more,
+  });
   const catalog: S["CatalogEntry"][] = [
-    { name: "forgejo", title: "Forgejo", version: "15.0.11", source: "helm", auth: "oidc", subdomain: "forgejo" },
-    { name: "memos", title: "Memos", version: "0.28.1", source: "image", auth: "oidc", subdomain: "memos" },
-    { name: "nextcloud", title: "Nextcloud", version: "33.0.2", source: "helm", auth: "oidc", subdomain: "nextcloud" },
-    { name: "whoami", title: "Whoami", version: "1.11.0", source: "image", auth: "proxy", subdomain: "whoami" },
+    entry("bookstack", "BookStack", "Writing and knowledge", "A wiki for your team, with shelves, books and pages that everyone can read and edit.", "26.09.3", "wiki", { database: "mariadb", storage: "2Gi" }),
+    entry("etherpad", "Etherpad", "Writing and knowledge", "Write documents together in real time, everyone's text in their own color, with chat beside it.", "3.3.22", "pad", { auth: "proxy" }),
+    entry("forgejo", "Forgejo", "Development", "Keep code in Git repositories, review changes together and run automated builds.", "15.0.12", "git", { source: "helm", bucket: true }),
+    entry("hedgedoc", "HedgeDoc", "Writing and knowledge", "Write notes, agendas and slides together in Markdown and share them with a link.", "1.12.3", "md", { storage: "2Gi" }),
+    entry("memos", "Memos", "Writing and knowledge", "Jot down quick notes, links and to-dos, keep them private or share them with your team.", "26.11.3", "notes", { storage: "2Gi" }),
+    entry("nextcloud", "Nextcloud", "Files and documents", "Store and share files, calendars and contacts, and reach them from every computer and phone.", "34.0.6", "cloud", { storage: "10Gi" }),
+    entry("uptime-kuma", "Uptime Kuma", "Websites and IT", "Watch your websites and services around the clock and see the moment one goes down.", "2.5.13", "status", { auth: "proxy", database: "mariadb", storage: "1Gi" }),
+    entry("vikunja", "Vikunja", "Teamwork", "Plan work in lists, boards and timelines, and see who does what by when.", "2.8.0", "tasks", { bucket: true }),
   ];
 
   const change = (name: string, a: string, action: S["ChangeRequest"]["action"], phase: S["ChangeRequest"]["phase"], ago: number, more: Partial<S["ChangeRequest"]> = {}): S["ChangeRequest"] => {

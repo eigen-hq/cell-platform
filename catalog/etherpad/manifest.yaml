@@ -1,0 +1,68 @@
+# Etherpad (writing together, Apache-2.0): one Node container, its pads in
+# Postgres from the platform. It has no sign-in of its own (OIDC needs a
+# plugin the image lacks), so it sits behind the cell's login: whoever
+# signs in to the cell may open and write pads. No admin page (no admin
+# password), no update checks or plugin catalogue calls home.
+apiVersion: cell.internal/v1alpha1
+kind: App
+metadata:
+  name: etherpad
+  annotations:
+    cell.internal/description: Write documents together in real time, everyone's text in their own color, with chat beside it.
+    cell.internal/category: Writing and knowledge
+spec:
+  title: Etherpad
+  version: "3.3.22"
+  # Digest of the multi-arch index of the image for this version, verified
+  # 2026-12-05. A new version needs a new entry, or it runs by tag.
+  digests:
+    "3.3.22": sha256:a6c5adbdf315beac5062e01059fd3021f2f790bfaf1669372a72bb300527b323
+  source:
+    image:
+      repository: etherpad/etherpad
+      env:
+        - name: DB_TYPE
+          value: postgres
+        - name: DB_HOST
+          value: "{{ .database.host }}"
+        - name: DB_PORT
+          value: "{{ .database.port }}"
+        - name: DB_NAME
+          value: "{{ .database.name }}"
+        - name: DB_USER
+          value: "{{ .database.user }}"
+        - name: DB_PASS
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .database.secretName }}"
+              key: password
+        # Encrypted; the database's certificate is not the cell CA's.
+        - name: PGSSLMODE
+          value: no-verify
+        - name: TRUST_PROXY
+          value: "true"
+        - name: PUBLIC_URL
+          value: "{{ .access.url }}"
+        - name: UPDATES_TIER
+          value: "off"
+        - name: PRIVACY_UPDATE_CHECK
+          value: "false"
+        - name: PRIVACY_PLUGIN_CATALOG
+          value: "false"
+        - name: DEFAULT_PAD_TEXT
+          value: ""
+      resources:
+        requests: {memory: 128Mi}
+        limits: {memory: 768Mi}
+  needs:
+    database:
+      engine: postgres
+      size: 2Gi
+  access:
+    subdomain: pad
+    port: 9001
+    auth:
+      mode: proxy
+  health:
+    path: /health
+    timeoutSeconds: 300

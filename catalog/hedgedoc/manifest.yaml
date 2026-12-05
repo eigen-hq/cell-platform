@@ -1,0 +1,92 @@
+# HedgeDoc (Markdown notes written together, AGPL-3.0): one Node container,
+# Postgres from the platform, sign-in with cell accounts through its generic
+# OAuth 2.0 login (it reads no discovery document, so the endpoints come one
+# by one). No e-mail login, no anonymous notes. Uploads stay on the volume.
+apiVersion: cell.internal/v1alpha1
+kind: App
+metadata:
+  name: hedgedoc
+  annotations:
+    cell.internal/description: Write notes, agendas and slides together in Markdown and share them with a link.
+    cell.internal/category: Writing and knowledge
+spec:
+  title: HedgeDoc
+  version: "1.12.3"
+  # Digest of the multi-arch index of the image for this version, verified
+  # 2026-12-05. A new version needs a new entry, or it runs by tag.
+  digests:
+    "1.12.3": sha256:9e5b57ef05b476d2e849042d7915872410a667380c1c29231ff17456e78897a2
+  source:
+    image:
+      repository: quay.io/hedgedoc/hedgedoc
+      env:
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .database.secretName }}"
+              key: password
+        - name: CMD_DB_URL
+          value: "postgres://{{ .database.user }}:$(DB_PASSWORD)@{{ .database.host }}:{{ .database.port }}/{{ .database.name }}"
+        - name: CMD_DOMAIN
+          value: "{{ .access.host }}"
+        - name: CMD_PROTOCOL_USESSL
+          value: "true"
+        - name: CMD_URL_ADDPORT
+          value: "false"
+        - name: CMD_SESSION_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .secrets.session }}"
+              key: password
+        - name: CMD_EMAIL
+          value: "false"
+        - name: CMD_ALLOW_EMAIL_REGISTER
+          value: "false"
+        - name: CMD_ALLOW_ANONYMOUS
+          value: "false"
+        - name: CMD_OAUTH2_PROVIDERNAME
+          value: Cell account
+        - name: CMD_OAUTH2_AUTHORIZATION_URL
+          value: "{{ .auth.authorizeUrl }}"
+        - name: CMD_OAUTH2_TOKEN_URL
+          value: "{{ .auth.tokenUrl }}"
+        - name: CMD_OAUTH2_USER_PROFILE_URL
+          value: "{{ .auth.userinfoUrl }}"
+        - name: CMD_OAUTH2_USER_PROFILE_USERNAME_ATTR
+          value: preferred_username
+        - name: CMD_OAUTH2_USER_PROFILE_DISPLAY_NAME_ATTR
+          value: name
+        - name: CMD_OAUTH2_USER_PROFILE_EMAIL_ATTR
+          value: email
+        - name: CMD_OAUTH2_SCOPE
+          value: openid email profile
+        - name: CMD_OAUTH2_CLIENT_ID
+          value: "{{ .auth.clientId }}"
+        - name: CMD_OAUTH2_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .auth.secretName }}"
+              key: clientSecret
+      resources:
+        requests: {memory: 192Mi}
+        limits: {memory: 768Mi}
+  needs:
+    database:
+      engine: postgres
+      size: 1Gi
+    volumes:
+      - name: uploads
+        size: 2Gi
+        mountPath: /hedgedoc/public/uploads
+    secrets:
+      - session
+  access:
+    subdomain: md
+    port: 3000
+    auth:
+      mode: oidc
+      redirectPaths:
+        - /auth/oauth2/callback
+  health:
+    path: /_health
+    timeoutSeconds: 300
