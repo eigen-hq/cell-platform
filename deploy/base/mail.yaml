@@ -163,6 +163,8 @@ spec:
             # Inside the cell only: the cell's own services and the API.
             - name: submission
               containerPort: 587
+            - name: apps
+              containerPort: 2525
             - name: manage
               containerPort: 8080
           readinessProbe:
@@ -171,8 +173,10 @@ spec:
           # The server binds a new listener only when it starts: the first
           # time the API adds the internal one (587), this restarts it. It
           # also ends recovery mode (E-215), which leaves 587 closed.
+          # The listener the ensure pass makes last (E-341): a server
+          # that does not bind it yet restarts once and binds them all.
           livenessProbe:
-            tcpSocket: {port: submission}
+            tcpSocket: {port: apps}
             initialDelaySeconds: 120
             periodSeconds: 30
             failureThreshold: 3
@@ -236,14 +240,18 @@ spec:
     - name: submission
       port: 587
       targetPort: submission
+    - name: apps
+      port: 2525
+      targetPort: apps
     - name: manage
       port: 8080
       targetPort: manage
 ---
 # Anyone reaches the public ports; only cell-system reaches the plain
-# submission port, which sends without a login, and only the platform API
-# the management API, which also takes people's mail passwords, in recovery
-# mode too (E-215).
+# submission port, which sends without a login; every namespace the apps'
+# port, which sends only after an app's own login; and only the platform
+# API and the operator the management API, which also takes people's mail
+# passwords, in recovery mode too (E-215, E-341).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -268,6 +276,12 @@ spec:
               kubernetes.io/metadata.name: cell-system
       ports:
         - port: 587
+    # Apps send only after the login of their own (E-341).
+    - from:
+        - namespaceSelector: {}
+      ports:
+        - port: 2525
+    # The operator makes the apps' logins (E-341).
     - from:
         - namespaceSelector:
             matchLabels:
@@ -275,5 +289,11 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: cell-api
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cell-system
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: cell-operator
       ports:
         - port: 8080

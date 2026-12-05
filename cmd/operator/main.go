@@ -22,6 +22,7 @@ import (
 	"github.com/eigen-hq/eigen-platform/internal/health"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/oci"
+	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
 func main() {
@@ -68,6 +69,15 @@ func run() error {
 		Identity:    identity,
 		SystemCAs:   systemCAs,
 		BridgeImage: os.Getenv("BRIDGE_IMAGE"),
+	}
+	// Apps' own mail logins on the cell's mail server (E-341); a cell
+	// without one has no admin password for it.
+	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {
+		url := os.Getenv("MAIL_URL")
+		if url == "" {
+			url = "http://mail.cell-system.svc.cluster.local:8080"
+		}
+		r.Mail = &stalwart.Client{URL: url, Password: pw, HTTP: &http.Client{Timeout: 20 * time.Second}}
 	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err

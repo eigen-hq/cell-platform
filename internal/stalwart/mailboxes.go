@@ -40,6 +40,7 @@ type account struct {
 	Created     time.Time `json:"createdAt"`
 	Used        int64     `json:"usedDiskQuota"`
 	Address     string    `json:"emailAddress"`
+	ExternalID  *string   `json:"externalId"`
 	Credentials map[string]struct {
 		ID          string    `json:"credentialId"`
 		Type        string    `json:"@type"`
@@ -59,7 +60,8 @@ func (a account) mailbox() Mailbox {
 	return m
 }
 
-// accounts are the people's accounts on the cell's domain.
+// accounts are the people's accounts on the cell's domain, apps' aside
+// (E-341).
 func (c *Client) accounts(ctx context.Context) ([]account, error) {
 	domain, err := c.domainID(ctx)
 	if err != nil || domain == "" {
@@ -71,7 +73,7 @@ func (c *Client) accounts(ctx context.Context) ([]account, error) {
 	}
 	var out []account
 	for _, a := range all {
-		if a.Type == "User" && a.DomainID == domain {
+		if a.Type == "User" && a.DomainID == domain && !a.isApp() {
 			out = append(out, a)
 		}
 	}

@@ -40,10 +40,11 @@ var rules = []struct {
 	typ, prop string
 	value     string
 }{
-	{"MtaStageAuth", "saslMechanisms", `{"match":{"0":{"if":"is_tls","then":"[plain, login, oauthbearer, xoauth2]"}},"else":"false"}`},
+	{"MtaStageAuth", "saslMechanisms", `{"match":{"0":{"if":"listener == 'apps'","then":"[login]"},"1":{"if":"is_tls","then":"[plain, login, oauthbearer, xoauth2]"}},"else":"false"}`},
 	{"MtaStageAuth", "require", `{"match":{"0":{"if":"listener == 'internal'","then":"false"}},"else":"local_port != 25"}`},
 	{"MtaStageRcpt", "allowRelaying", `{"match":{"0":{"if":"listener == 'internal'","then":"true"}},"else":"!is_empty(authenticated_as)"}`},
 	{"MtaStageData", "dkimSignDomain", `{"match":{"0":{"if":"is_local_domain(sender_domain) && (!is_empty(authenticated_as) || listener == 'internal')","then":"sender_domain"}},"else":"false"}`},
+	{"MtaStageData", "script", `{"match":{"0":{"if":"listener == 'apps'","then":"'` + appFromScript + `'"}},"else":"false"}`},
 	{"MtaStageData", "enableSpamFilter", `{"match":{"0":{"if":"listener == 'internal'","then":"false"}},"else":"is_empty(authenticated_as)"}`},
 	{"Security", "authBanPeriod", `3600000`},
 	{"DataRetention", "backupTarget", `{"@type":"FileSystem","path":"/var/lib/stalwart/backup"}`},
@@ -52,7 +53,8 @@ var rules = []struct {
 
 // Setup brings the server to the cell's settings, creating or changing only
 // what differs: the domain, its host name, DKIM with the installer's key,
-// the internal listener, the rules and the certificate, and reloads the
+// the internal and the apps' listener, the rules, the relay for apps'
+// mail and the certificate, and reloads the
 // settings until a reload after the last change worked. A new listener
 // binds when the server starts next (the pod's liveness probe). It returns
 // ErrNoCertificate, after all else is done, while the certificate is
@@ -106,9 +108,12 @@ func (c *Client) Setup(ctx context.Context) error {
 	if err := c.list(ctx, "NetworkListener", map[string]any{"properties": []string{"name"}}, &listeners); err != nil {
 		return err
 	}
-	if !slices.ContainsFunc(listeners, func(l struct{ Name string }) bool { return l.Name == Internal }) {
-		if _, err := c.create(ctx, "NetworkListener", map[string]any{"name": Internal, "protocol": "smtp",
-			"bind": map[string]bool{"[::]:587": true}, "useTls": false}); err != nil {
+	for _, l := range []struct{ name, bind string }{{Internal, "[::]:587"}, {Apps, fmt.Sprintf("[::]:%d", AppsPort)}} {
+		if slices.ContainsFunc(listeners, func(x struct{ Name string }) bool { return x.Name == l.name }) {
+			continue
+		}
+		if _, err := c.create(ctx, "NetworkListener", map[string]any{"name": l.name, "protocol": "smtp",
+			"bind": map[string]bool{l.bind: true}, "useTls": false}); err != nil {
 			return err
 		}
 		c.settled = false
@@ -129,6 +134,13 @@ func (c *Client) Setup(ctx context.Context) error {
 			}
 			c.settled = false
 		}
+	}
+
+	if err := c.ensureRelay(ctx); err != nil {
+		return err
+	}
+	if err := c.ensureAppFrom(ctx); err != nil {
+		return err
 	}
 
 	cert, certErr := c.certificate(ctx)
