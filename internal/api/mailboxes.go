@@ -40,6 +40,10 @@ type Mailboxes interface {
 	// list stalwart.Postmaster or stalwart.Abuse (E-273).
 	AdminMail(ctx context.Context, list string) ([]string, error)
 	SetAdminMail(ctx context.Context, list string, to []string) error
+	// SetDomain changes the mail domain, which Setup moves the server to
+	// (E-340).
+	SetDomain(domain string)
+	Setup(ctx context.Context) error
 }
 
 // Ports mail clients use; deploy/base/mail.yaml opens them.
@@ -181,7 +185,7 @@ func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller
 	if admins.Abuse, err = mb.AdminMail(r.Context(), stalwart.Abuse); err != nil {
 		return mailboxError(err)
 	}
-	out := mailboxesView{Domain: o.domain, Host: "mail." + o.domain, IMAPPort: imapPort, SMTPPort: smtpPort, Mailboxes: []mailboxView{}, AdminMail: admins}
+	out := mailboxesView{Domain: o.domain, Host: o.host(), IMAPPort: imapPort, SMTPPort: smtpPort, Mailboxes: []mailboxView{}, AdminMail: admins}
 	for _, m := range list {
 		v := mailboxView{Mailbox: m, Person: "removed"}
 		if u, ok := owner(users, owners, m); ok {

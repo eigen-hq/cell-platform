@@ -350,7 +350,7 @@ rules:
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-budget, cell-mailboxes, cell-machines, cell-machines-gone, cell-model-keys]
+    resourceNames: [cell-budget, cell-mailboxes, cell-machines, cell-machines-gone, cell-model-keys, cell-mail-dns]
     verbs: [patch]
   - apiGroups: [""]
     resources: [secrets]

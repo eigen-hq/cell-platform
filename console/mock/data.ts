@@ -885,6 +885,10 @@ export function cell(now: number, domain: string): Cell {
       from: `cell@${domain}`,
       ownServer: {
         from: `cell@${domain}`,
+        domain,
+        cellDomain: domain,
+        host: `mail.${domain}`,
+        proven: true,
         records: [
           { type: "A", name: `mail.${domain}`, value: "203.0.113.11", set: true },
           { type: "MX", name: domain, value: `10 mail.${domain}`, set: true },

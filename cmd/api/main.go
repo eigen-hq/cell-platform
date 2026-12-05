@@ -138,9 +138,17 @@ func serve(ctx context.Context, log *slog.Logger, cfg *rest.Config, kube client.
 	// The own mail server (E-120): the API sets it up and keeps it so; its
 	// certificate comes later and renews in place.
 	if pw := os.Getenv("MAIL_ADMIN_PASSWORD"); pw != "" {
-		mail := &stalwart.Client{URL: env("MAIL_URL", "http://mail.cell-system.svc.cluster.local:8080"), Password: pw, Domain: domain, HTTP: hc}
+		mail := &stalwart.Client{URL: env("MAIL_URL", "http://mail.cell-system.svc.cluster.local:8080"), Password: pw, Domain: domain,
+			Host: "mail." + domain, HTTP: hc}
 		platform.Mailboxes = mail
-		go keepMail(ctx, log, mail.Setup, platform.DrainMail, 30*time.Second)
+		setup := func(ctx context.Context) error {
+			// The mail domain may be the company's own (E-340).
+			if err := platform.SyncMailDomain(ctx); err != nil {
+				return err
+			}
+			return mail.Setup(ctx)
+		}
+		go keepMail(ctx, log, setup, platform.DrainMail, 30*time.Second)
 	}
 	db, err := store.Open(ctx, dbURI)
 	if err != nil {

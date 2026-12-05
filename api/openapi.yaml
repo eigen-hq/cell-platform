@@ -1075,6 +1075,49 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/mail/domain:
+    get:
+      operationId: getMailDomain
+      description: |
+        The own mail server with the mail domain name, before an admin
+        switches to it (E-340): its sender and the DNS records it would need,
+        each looked up now. 409 on a cell without its own mail server.
+      parameters:
+        - {name: name, in: query, required: true, schema: {type: string}, description: "The domain, such as example.com."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The server on that domain., content: {application/json: {schema: {$ref: "#/components/schemas/MailServer"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+    put:
+      operationId: setMailDomain
+      description: |
+        Moves the own mail server to a mail domain of the company's own, or
+        back to the cell domain with an empty domain (E-340): the mailboxes,
+        the logins of their mail apps and the cell's sender go to the new
+        addresses; mail to the old ones is no longer taken. A domain of its
+        own needs its DKIM record first (409 until DNS answers with it). The
+        server keeps its name on the cell domain.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [domain]
+              properties:
+                domain: {type: string, description: "The domain, such as example.com; empty: the cell domain."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Switched., content: {application/json: {schema: {$ref: "#/components/schemas/Mail"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+        "502": {$ref: "#/components/responses/Error"}
   /v0/mail/revoking:
     get:
       operationId: getMailRevoking
@@ -4599,25 +4642,30 @@ components:
         from: {type: string}
         tls: {type: boolean, description: "TLS from the start (port 465); false: STARTTLS."}
         own: {type: boolean, description: "The cell sends through its own mail server."}
-        ownServer:
-          type: object
-          additionalProperties: false
-          description: The cell's own mail server; absent on a cell without one.
-          required: [from, records]
-          properties:
-            from: {type: string, description: "Its sender."}
-            records:
-              type: array
-              description: The DNS records receivers check before they take its mail, and MX, which brings mail for the domain to it.
-              items:
-                type: object
-                additionalProperties: false
-                required: [type, name, value, set]
-                properties:
-                  type: {type: string, enum: [TXT, A, AAAA, PTR, MX]}
-                  name: {type: string, description: "The name, for PTR the address (set at the hosting provider)."}
-                  value: {type: string}
-                  set: {type: boolean, description: "DNS answers with it now."}
+        ownServer: {$ref: "#/components/schemas/MailServer"}
+    MailServer:
+      type: object
+      additionalProperties: false
+      description: The cell's own mail server; absent on a cell without one.
+      required: [from, domain, cellDomain, host, records, proven]
+      properties:
+        from: {type: string, description: "Its sender."}
+        domain: {type: string, description: "The mail domain: the cell domain, or the company's own (E-340). Mailboxes and the sender are on it."}
+        cellDomain: {type: string}
+        host: {type: string, description: "The server's name, on the cell domain whatever the mail domain; mail apps and MX name it."}
+        proven: {type: boolean, description: "DNS answers with the DKIM key under the mail domain: the domain is the company's, and receivers can trust its mail."}
+        records:
+          type: array
+          description: The DNS records receivers check before they take its mail, and MX, which brings mail for the domain to it.
+          items:
+            type: object
+            additionalProperties: false
+            required: [type, name, value, set]
+            properties:
+              type: {type: string, enum: [TXT, A, AAAA, PTR, MX]}
+              name: {type: string, description: "The name, for PTR the address (set at the hosting provider)."}
+              value: {type: string}
+              set: {type: boolean, description: "DNS answers with it now."}
     MailBackup:
       type: object
       additionalProperties: false

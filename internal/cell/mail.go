@@ -30,6 +30,11 @@ const MailSettings = "cell-mail"
 // the DNS records the admin sets.
 const OwnMail = "cell-mail-dns"
 
+// OwnMailDomain is the key of ConfigMap OwnMail with the mail domain of
+// the company's own (E-340); without it mail is on the cell domain. The
+// API writes it, the installer only its own keys.
+const OwnMailDomain = "mailDomain"
+
 // MailboxOwners records whom each mailbox of the own mail server was made
 // for (E-208); only the API writes it.
 const MailboxOwners = "cell-mailboxes"

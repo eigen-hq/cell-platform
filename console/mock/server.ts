@@ -509,6 +509,35 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       tell({ type: "ADDED", kind: "ChangeRequest", name: change.name, app: change.app, phase: change.phase });
       return change;
     }
+    // The mail domain (E-340): a domain whose name starts with "new" lacks
+    // its DKIM record, so the switch waits for it.
+    case "GET mail/domain":
+    case "PUT mail/domain": {
+      const own = c.mail.ownServer;
+      if (!own) throw new Refused(409, "the cell has no own mail server");
+      const raw = String((method === "GET" ? query.get("name") : body.domain) ?? "").trim().toLowerCase().replace(/\.$/, "");
+      const name = raw || own.cellDomain;
+      if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name)) throw new Refused(400, "domain: a domain such as example.com");
+      const proven = name === own.cellDomain || !name.startsWith("new");
+      const ip = own.records.find((r) => r.type === "A")?.value ?? "203.0.113.11";
+      const view: S["MailServer"] = {
+        from: `cell@${name}`, domain: name, cellDomain: own.cellDomain, host: own.host, proven,
+        records: [
+          { type: "TXT", name, value: `v=spf1 ip4:${ip} -all`, set: name === own.cellDomain },
+          { type: "TXT", name: `mail._domainkey.${name}`, value: "v=DKIM1; k=rsa; p=MIIBIjANBgkq...", set: proven },
+          { type: "TXT", name: `_dmarc.${name}`, value: "v=DMARC1; p=quarantine", set: proven },
+          { type: "A", name: own.host, value: ip, set: true },
+          { type: "PTR", name: ip, value: own.host, set: false },
+          { type: "MX", name, value: `10 ${own.host}`, set: name === own.cellDomain },
+        ],
+      };
+      if (method === "GET") return view;
+      if (!proven) throw new Refused(409, `add the TXT record mail._domainkey.${name} first: it shows ${name} is yours and lets receivers trust its mail`);
+      c.mail = { ...c.mail, from: c.mail.own ? view.from : c.mail.from, ownServer: view };
+      c.mailboxes.domain = name;
+      c.mailboxes.mailboxes = c.mailboxes.mailboxes.map((m) => ({ ...m, address: `${m.name}@${name}` }));
+      return c.mail;
+    }
     case "GET models":
       return c.models;
     case "PUT models": {

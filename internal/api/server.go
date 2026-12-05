@@ -317,6 +317,8 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},
 		{"PUT", "/v0/login-policy", RoleAdmin, s.setLoginPolicy},
 		{"GET", "/v0/mail", RoleAdmin, s.getMail},
+		{"GET", "/v0/mail/domain", RoleAdmin, s.getMailDomain},
+		{"PUT", "/v0/mail/domain", RoleAdmin, s.setMailDomain},
 		{"GET", "/v0/channels", RoleAdmin, s.listChannels},
 		{"PUT", "/v0/channels/{name}", RoleAdmin, s.setChannel},
 		{"DELETE", "/v0/channels/{name}", RoleAdmin, s.removeChannel},

@@ -2,7 +2,11 @@ package stalwart
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
+	"net"
 	"net/http"
+	"net/smtp"
 	"os"
 	"slices"
 	"testing"
@@ -62,4 +66,61 @@ func TestLiveAdminMail(t *testing.T) {
 			t.Fatalf("%s stays without recipients: %v %v", name, l, err)
 		}
 	}
+}
+
+// TestLiveMailDomain moves the server to a mail domain of the company's own
+// (E-340): the mailbox and its login follow, and the server keeps its
+// name. Needs the server of TestLiveAdminMail with the DKIM key and a
+// certificate mounted at the paths of deploy/base/mail.yaml, and
+// STALWART_TEST_SMTP, its port 465 (e.g. localhost:18165).
+func TestLiveMailDomain(t *testing.T) {
+	url, smtpAddr := os.Getenv("STALWART_TEST_URL"), os.Getenv("STALWART_TEST_SMTP")
+	if url == "" || smtpAddr == "" {
+		t.Skip("STALWART_TEST_URL or STALWART_TEST_SMTP is not set")
+	}
+	ctx := context.Background()
+	c := &Client{URL: url, Password: os.Getenv("STALWART_TEST_PASSWORD"), Domain: "cell.test", Host: "mail.cell.test", HTTP: http.DefaultClient}
+	if err := c.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Create(ctx, "jane", "Jane"); err != nil && !errors.Is(err, ErrExists) {
+		t.Fatal(err)
+	}
+	c.SetDomain("corp.test")
+	if err := c.Setup(ctx); err != nil {
+		t.Fatal(err)
+	}
+	boxes, err := c.List(ctx)
+	if err != nil || len(boxes) != 1 || boxes[0].Address != "jane@corp.test" {
+		t.Fatalf("mailboxes after the move: %v %v", boxes, err)
+	}
+	_, secret, err := c.AddPassword(ctx, "jane", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := login(smtpAddr, "jane@corp.test", secret, "jane@corp.test"); err != nil {
+		t.Errorf("login on the new domain: %v", err)
+	}
+	var sys struct{ DefaultHostname string }
+	if err := c.singleton(ctx, "SystemSettings", []string{"defaultHostname"}, &sys); err != nil || sys.DefaultHostname != "mail.cell.test" {
+		t.Errorf("host name %q %v", sys.DefaultHostname, err)
+	}
+}
+
+// login signs in over implicit TLS and has from accepted as the sender.
+func login(addr, user, password, from string) error {
+	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true}) // the test server's own certificate
+	if err != nil {
+		return err
+	}
+	host, _, _ := net.SplitHostPort(addr)
+	c, err := smtp.NewClient(conn, host)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close() }()
+	if err := c.Auth(smtp.PlainAuth("", user, password, host)); err != nil {
+		return err
+	}
+	return c.Mail(from)
 }
