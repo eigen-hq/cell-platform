@@ -22,6 +22,7 @@ import (
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
+	"github.com/eigen-hq/eigen-platform/internal/mailcheck"
 	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
@@ -56,6 +57,9 @@ type ownServerView struct {
 	// Proven: DNS answers with the DKIM key under the mail domain, which
 	// shows the domain is the company's and lets receivers trust its mail.
 	Proven bool `json:"proven"`
+	// Health is the operator's daily check of the server (E-342), once it
+	// checked this mail domain and address.
+	Health *mailHealthView `json:"health,omitempty"`
 	// Taken and Missing, before a switch: people whose address is on the
 	// domain but whose mail the cell would put into another person's
 	// mailbox, or bounce for want of one (strayMail).
@@ -63,27 +67,54 @@ type ownServerView struct {
 	Missing []string `json:"missing,omitempty"`
 }
 
-type dnsRecord struct {
-	Type  string `json:"type"`
-	Name  string `json:"name"`
-	Value string `json:"value"`
-	Set   bool   `json:"set"`
-}
+type dnsRecord = mailcheck.Record
 
 // Resolver looks up the own mail server's DNS records and its receivers'
 // mail servers; *net.Resolver.
-type Resolver interface {
-	LookupTXT(ctx context.Context, name string) ([]string, error)
-	LookupAddr(ctx context.Context, addr string) ([]string, error)
-	LookupMX(ctx context.Context, name string) ([]*net.MX, error)
-	LookupHost(ctx context.Context, host string) ([]string, error)
-}
+type Resolver = mailcheck.Resolver
 
 func (s *Server) resolver() Resolver {
 	if s.DNS == nil {
 		return net.DefaultResolver
 	}
 	return s.DNS
+}
+
+// mailHealthView is what the daily check found beyond the records, which
+// GET /v0/mail looks up live.
+type mailHealthView struct {
+	Checked    time.Time           `json:"checked"`
+	Blocklists []mailcheck.Listing `json:"blocklists"`
+	Policy     mailcheck.Policy    `json:"policy"`
+	// Certificate is when the certificate mail apps see ends.
+	Certificate *time.Time `json:"certificate,omitempty"`
+}
+
+// mailHealth is the operator's last daily check of o, nil before one.
+func (s *Server) mailHealth(ctx context.Context, o *ownMail) (*mailHealthView, error) {
+	var cm corev1.ConfigMap
+	err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: mailcheck.ReportConfigMap}, &cm)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var r mailcheck.Report
+	if err := json.Unmarshal([]byte(cm.Data[mailcheck.ReportKey]), &r); err != nil {
+		return nil, fmt.Errorf("configmap %s: %w", mailcheck.ReportConfigMap, err)
+	}
+	if r.Domain != o.domain || r.Address != o.address {
+		return nil, nil
+	}
+	v := &mailHealthView{Checked: r.Checked, Blocklists: r.Blocklists, Policy: r.Policy}
+	if v.Blocklists == nil {
+		v.Blocklists = []mailcheck.Listing{}
+	}
+	if !r.Certificate.IsZero() {
+		v.Certificate = &r.Certificate
+	}
+	return v, nil
 }
 
 // ownMail is the cell's own mail server from ConfigMap cell.OwnMail, nil
@@ -133,40 +164,14 @@ func (o *ownMail) view(ctx context.Context, dns Resolver) *ownServerView {
 		Proven: slices.ContainsFunc(rs, func(r dnsRecord) bool { return r.Name == o.selector+"._domainkey."+o.domain && r.Set })}
 }
 
-// records are the DNS records the own server needs for receivers to take
-// its mail: SPF and DKIM for the sender's domain, DMARC, and the server's
-// name (A or AAAA, and PTR back) matching its greeting, and MX for mail to
-// the domain.
+// server is the own server as DNS should name it.
+func (o *ownMail) server() mailcheck.Server {
+	return mailcheck.Server{Domain: o.domain, Host: o.host(), Address: o.address, Selector: o.selector, DKIM: o.dkim}
+}
+
+// records are the DNS records the own server needs, each looked up now.
 func (o *ownMail) records(ctx context.Context, dns Resolver) []dnsRecord {
-	txt := func(name string, ok func(string) bool) bool {
-		vals, _ := dns.LookupTXT(ctx, name)
-		return slices.ContainsFunc(vals, ok)
-	}
-	spf, a := "v=spf1 ip4:"+o.address+" -all", "A"
-	if strings.Contains(o.address, ":") {
-		spf, a = "v=spf1 ip6:"+o.address+" -all", "AAAA"
-	}
-	key := "v=DKIM1; k=rsa; p=" + o.dkim
-	host := o.host()
-	names, _ := dns.LookupAddr(ctx, o.address)
-	addrs, _ := dns.LookupHost(ctx, host)
-	mxs, _ := dns.LookupMX(ctx, o.domain)
-	return []dnsRecord{
-		{"TXT", o.domain, spf, txt(o.domain, func(v string) bool {
-			return strings.HasPrefix(v, "v=spf1 ") && slices.Contains(strings.Fields(v), strings.Fields(spf)[1])
-		})},
-		{"TXT", o.selector + "._domainkey." + o.domain, key, txt(o.selector+"._domainkey."+o.domain, func(v string) bool {
-			return strings.Contains(strings.ReplaceAll(v, " ", ""), "p="+o.dkim)
-		})},
-		{"TXT", "_dmarc." + o.domain, "v=DMARC1; p=quarantine", txt("_dmarc."+o.domain, func(v string) bool { return strings.HasPrefix(v, "v=DMARC1") })},
-		{a, host, o.address, slices.ContainsFunc(addrs, func(v string) bool {
-			p, err := netip.ParseAddr(v)
-			return err == nil && p.String() == netip.MustParseAddr(o.address).String()
-		})},
-		{"PTR", o.address, host, slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(strings.TrimSuffix(n, "."), host) })},
-		// Mail for the domain's mailboxes comes in here (E-120).
-		{"MX", o.domain, "10 " + host, slices.ContainsFunc(mxs, func(m *net.MX) bool { return strings.EqualFold(strings.TrimSuffix(m.Host, "."), host) })},
-	}
+	return mailcheck.Records(ctx, dns, o.server())
 }
 
 func (s *Server) mailView(ctx context.Context, m *keycloak.Mail) (mailView, error) {
@@ -181,7 +186,8 @@ func (s *Server) mailView(ctx context.Context, m *keycloak.Mail) (mailView, erro
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	v.OwnServer = o.view(ctx, s.resolver())
-	return v, nil
+	v.OwnServer.Health, err = s.mailHealth(ctx, o)
+	return v, err
 }
 
 // mailDomainName is a domain mail can be on: a host name with a dot, no

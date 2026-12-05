@@ -2,7 +2,9 @@ package health
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/mailcheck"
 )
 
 func limited(ns, name, container string, limit string, statuses ...corev1.ContainerStatus) corev1.Pod {
@@ -284,5 +287,54 @@ func TestBytes(t *testing.T) {
 		if got := Bytes(n); got != want {
 			t.Errorf("Bytes(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+// The daily mail check warns of a listing, a record that went missing and
+// an MTA-STS policy that sends senders elsewhere; a list that did not
+// answer keeps its warning open as it was (E-342).
+func TestMailWarnings(t *testing.T) {
+	report := func(r mailcheck.Report) *corev1.ConfigMap {
+		raw, _ := json.Marshal(r)
+		return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: mailcheck.ReportConfigMap},
+			Data: map[string]string{mailcheck.ReportKey: string(raw)}}
+	}
+	if rs := checkMail(context.Background(), fake.NewClientBuilder().Build()); rs != nil {
+		t.Errorf("no report: %v", rs)
+	}
+	r := mailcheck.Report{Domain: "example.com", Receives: true,
+		Records:    []mailcheck.Record{{Type: "TXT", Name: "mail._domainkey.example.com", Value: "v=DKIM1; p=KEY"}, {Type: "TXT", Name: "_dmarc.example.com"}},
+		Seen:       []string{"TXT mail._domainkey.example.com"},
+		Blocklists: []mailcheck.Listing{{List: "Spamhaus ZEN", Zone: "zen.spamhaus.org", Of: "192.0.2.1", State: mailcheck.Listed, Code: "127.0.0.4"}, {List: "SpamCop", Zone: "bl.spamcop.net", State: mailcheck.Unknown}},
+		Policy:     mailcheck.Policy{State: mailcheck.Elsewhere, MX: []string{"aspmx.l.google.com"}}}
+	rs := checkMail(context.Background(), fake.NewClientBuilder().WithObjects(report(r)).Build())
+	ids := map[string]Result{}
+	for _, x := range rs {
+		ids[x.ID] = x
+	}
+	if x := ids["mail/blocklist/zen.spamhaus.org"]; !x.Notify || !strings.Contains(x.Detail, "check.spamhaus.org/results/?query=192.0.2.1") {
+		t.Errorf("listing: %+v", x)
+	}
+	if x := ids["mail/dns/TXT/mail._domainkey.example.com"]; !x.Notify || !strings.Contains(x.Detail, "v=DKIM1; p=KEY") {
+		t.Errorf("gone record: %+v", x)
+	}
+	if _, ok := ids["mail/dns/TXT/_dmarc.example.com"]; ok {
+		t.Error("a record never set warns")
+	}
+	if x := ids["mail/mta-sts"]; !x.Notify || !strings.Contains(x.Detail, "aspmx.l.google.com") {
+		t.Errorf("policy: %+v", x)
+	}
+	// SpamCop did not answer today: yesterday's listing stays open.
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	prev := Status{Checked: now.Add(-time.Minute), Findings: []Finding{{Result: Result{ID: "mail/blocklist/bl.spamcop.net", Severity: Warn}, Since: now.Add(-24 * time.Hour), Warned: "mailed"}}}
+	st := Track(prev, rs, now)
+	if !slices.ContainsFunc(st.Findings, func(f Finding) bool { return f.ID == "mail/blocklist/bl.spamcop.net" && f.Warned == "mailed" }) {
+		t.Errorf("unknown list dropped its warning: %+v", st.Findings)
+	}
+	// Policy ignored while MX names another server.
+	r.Receives = false
+	rs = checkMail(context.Background(), fake.NewClientBuilder().WithObjects(report(r)).Build())
+	if slices.ContainsFunc(rs, func(x Result) bool { return x.ID == "mail/mta-sts" }) {
+		t.Error("policy warns while MX names another server")
 	}
 }

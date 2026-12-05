@@ -13,6 +13,7 @@
   import { newest, STALE, turns } from "../lib/newest";
   import { replaced } from "../lib/draft";
   import { bytes, obj } from "../lib/change";
+  import { mailStates } from "../lib/mailhealth";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -1496,8 +1497,14 @@
         <p class="line"><Tile icon="mail" size={28} /><span>No mail server yet. Invites come back as links to hand over, and warnings stay in the console.</span></p>
       {/if}
       {#if mail?.ownServer}
+        {#each mailStates(mail.ownServer) as m (m.key)}
+          <p class="line"><Tile icon={m.icon} tone={m.tone} size={28} /><span>{m.text}{#if m.link}{" "}<a href={m.link.href} target="_blank" rel="noreferrer">{m.link.label}</a>{/if}</span></p>
+        {/each}
         {#if mail.own}
-          <p class="hint">Keep these records: without them receivers file the cell's mail as spam.</p>
+          <details class="raw">
+            <summary>DNS records</summary>
+            {@render recordList(mail.ownServer.records, false)}
+          </details>
         {:else}
           <ol class="mail-steps">
             <li>Ask your hosting provider to allow outgoing mail on port 25. Many block it for new servers until asked.</li>
@@ -1505,8 +1512,8 @@
             <li>Add the other records below in your DNS. Each shows Set once DNS answers with it.</li>
             <li>Press <em>Use the cell's own server</em>. The cell first checks that it reaches the mail server of a person's address outside the cell's domain, so one person needs such an address, and changes nothing if it does not.</li>
           </ol>
+          {@render recordList(mail.ownServer.records, false)}
         {/if}
-        {@render recordList(mail.ownServer.records, false)}
       {/if}
     </div>
   </section>
@@ -2381,6 +2388,14 @@
   }
   .hint {
     margin: 14px 0 0;
+    font-size: 12.5px;
+    color: var(--color-muted);
+  }
+  .raw {
+    margin-top: 12px;
+  }
+  .raw summary {
+    cursor: pointer;
     font-size: 12.5px;
     color: var(--color-muted);
   }

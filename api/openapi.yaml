@@ -4654,6 +4654,36 @@ components:
         cellDomain: {type: string}
         host: {type: string, description: "The server's name, on the cell domain whatever the mail domain; mail apps and MX name it."}
         proven: {type: boolean, description: "DNS answers with the DKIM key under the mail domain: the domain is the company's, and receivers can trust its mail."}
+        health:
+          type: object
+          additionalProperties: false
+          description: "The operator's daily check (E-342), once it checked this mail domain and address. A listing, a record that answered before and no longer does, or an MTA-STS policy naming other servers while MX names this one also warns the admins, once."
+          required: [checked, blocklists, policy]
+          properties:
+            checked: {type: string, format: date-time}
+            blocklists:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [list, zone, of, state]
+                properties:
+                  list: {type: string, description: "Such as Spamhaus ZEN."}
+                  zone: {type: string}
+                  of: {type: string, description: "The address or domain asked about."}
+                  state: {type: string, enum: [clear, listed, unknown], description: "unknown: the list did not answer, or refused the cell's resolver (Spamhaus refuses public ones)."}
+                  code: {type: string, description: "The list's answer, such as 127.0.0.2."}
+            policy:
+              type: object
+              additionalProperties: false
+              required: [state]
+              description: The mail domain's MTA-STS policy (RFC 8461), which senders that follow it obey.
+              properties:
+                state: {type: string, enum: [none, ok, elsewhere, unreadable], description: "elsewhere: it names other mail servers only, as one left from an earlier provider does."}
+                mode: {type: string}
+                mx: {type: array, items: {type: string}}
+                detail: {type: string}
+            certificate: {type: string, format: date-time, description: "When the certificate mail apps see ends; cert-manager renews it a third of its life before."}
         taken:
           type: array
           items: {type: string}

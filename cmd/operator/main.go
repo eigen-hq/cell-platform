@@ -201,6 +201,9 @@ func run() error {
 	if err := mgr.Add(&controller.RestoreTester{Client: mgr.GetClient(), Reader: mgr.GetAPIReader()}); err != nil {
 		return err
 	}
+	if err := mgr.Add(&controller.MailHealth{Client: mgr.GetClient()}); err != nil {
+		return err
+	}
 	if err := mgr.Add(&controller.MailBackup{Client: mgr.GetClient(), ResticImage: restic}); err != nil {
 		return err
 	}

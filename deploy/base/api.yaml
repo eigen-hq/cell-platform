@@ -346,7 +346,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [cell-models-status, cell-models-room, cell-mail-dns, cell-mail-backup, cell-budget, cell-mailboxes, cell-health, cell-machines, cell-machines-gone, cell-model-keys, cell-metrics-targets]
+    resourceNames: [cell-models-status, cell-models-room, cell-mail-dns, cell-mail-health, cell-mail-backup, cell-budget, cell-mailboxes, cell-health, cell-machines, cell-machines-gone, cell-model-keys, cell-metrics-targets]
     verbs: [get]
   - apiGroups: [""]
     resources: [configmaps]

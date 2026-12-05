@@ -128,6 +128,7 @@ func Run(ctx context.Context, rd client.Reader, cfg cell.Config, now time.Time, 
 		}
 	}
 	out = append(out, checkCertificates(ctx, rd, now)...)
+	out = append(out, checkMail(ctx, rd)...)
 	if cfg.Storage == "longhorn" {
 		// Longhorn's view of a disk replaces the kubelet's report of it.
 		var nodes corev1.NodeList
