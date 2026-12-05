@@ -6,7 +6,7 @@
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
   import { deciders, type Change } from "../lib/change";
-  import { healthOf, known, onMachine, what, type Health } from "../lib/health";
+  import { healthOf, isDefaultWarning, known, onMachine, told, what, type Health } from "../lib/health";
   import { doneLately, hero, isDown, isUp, lastBackup } from "../lib/home";
   import { suggest } from "../lib/suggest";
   import { follow } from "../lib/live";
@@ -102,7 +102,9 @@
   const byName = $derived(new Map((apps ?? []).map((a) => [a.name, a])));
   const who = (c: Change) => (c.requester.kind === "Agent" ? `${c.requester.name.replace(/^./, (x) => x.toUpperCase())} agent` : c.requester.kind === "Operator" ? "Operator" : c.requester.name);
   let waiting = $derived(changes.filter((c) => c.phase === "WaitingForApproval").sort((x, y) => y.createdAt.localeCompare(x.createdAt)));
+  // Confirmed failures first, then the default warnings (E-260).
   let problems = $derived(health?.findings.filter((f) => f.confirmed) ?? []);
+  let warnings = $derived(health?.findings.filter((f) => !f.confirmed && isDefaultWarning(f)) ?? []);
   let top = $derived(hero(apps ?? [], changes, title, problems.length));
   let running = $derived(apps?.filter(isUp).length ?? 0);
   let down = $derived(apps?.filter(isDown).length ?? 0);
@@ -235,7 +237,7 @@
       <span>{plural(apps.length, "app")} on {plural(nodes.length, "machine")}.{admin && busyApps.size ? " A moving ring shows where an agent works right now." : ""}</span>
       <span class="end">{#if admin}<a href="/machines">Add a machine</a>{/if}</span>
     </div>
-    {#if problems.length || healthFailed}
+    {#if problems.length || warnings.length || healthFailed}
       <ul class="problems" aria-label="What the platform found under the apps">
         {#if healthFailed}
           <li><Icon name="alert" size={14} stroke={2} /><strong>Cell health</strong><span class="pd">The platform's findings could not be read.</span></li>
@@ -246,6 +248,14 @@
             <strong>{what(f)}</strong>
             {#if f.detail}<span class="pd">{f.detail}</span>{/if}
             {#if known(f)}<small>found <time datetime={f.since}>{ago(f.since)}</time></small>{/if}
+          </li>
+        {/each}
+        {#each warnings as f (f.id)}
+          <li>
+            <Icon name="alert" size={14} stroke={2} />
+            <strong>{what(f, title)}</strong>
+            {#if f.detail}<span class="pd">{f.detail}</span>{/if}
+            {#if known(f)}<small>found <time datetime={f.since}>{ago(f.since)}</time>{told(f) ? `, ${told(f)}` : ""}</small>{/if}
           </li>
         {/each}
       </ul>

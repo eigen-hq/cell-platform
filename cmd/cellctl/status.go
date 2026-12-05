@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"text/tabwriter"
 	"time"
 
@@ -26,7 +27,7 @@ func status(ctx context.Context, c client.Client, w io.Writer) int {
 		return 1
 	}
 	now := time.Now()
-	results := append(health.Run(ctx, c, cfg, now), checkLogin(ctx, c, cfg))
+	results := append(health.Run(ctx, c, cfg, now, nil), checkLogin(ctx, c, cfg))
 	st, err := health.Load(ctx, c, now)
 	if err != nil {
 		results = append(results, health.Result{ID: health.StaleID, Severity: health.Fail, Detail: err.Error()})
@@ -61,10 +62,14 @@ func status(ctx context.Context, c client.Client, w io.Writer) int {
 // rollout or a reboot that ends in a minute, the operator's minute by
 // minute look can. A stopped operator fails the status on its own.
 func byOperator(results []health.Result, st health.Status) []health.Result {
-	confirmed := map[string]bool{}
+	confirmed, open := map[string]bool{}, map[string]bool{}
 	for _, f := range st.Findings {
 		confirmed[f.ID] = f.Confirmed && !st.Stale()
+		open[f.ID] = true
 	}
+	// A warning between its clear and its raise level is one only while
+	// the operator has it open (E-260).
+	results = slices.DeleteFunc(results, func(r health.Result) bool { return r.Hold && !open[r.ID] })
 	for i, r := range results {
 		if r.Severity == health.Fail && r.Grace > 0 && !confirmed[r.ID] {
 			results[i].Severity = health.Warn

@@ -132,10 +132,8 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Trends: what shifted in the cell over a period, next to the changes around it | open | Impact of every change |
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |
-| Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82); other events and channels open | System mail |
-| Default warnings with no setup: out-of-memory kills, restart loops, memory near its limit, disk, certificate expiry; each with its own level to raise and to clear, one mail per incident, and a diagnose task where it helps (today only failed changes, restores and health checks reach the agent). Learned from: Netdata (stock alerts), HolmesGPT (alert investigation) | open | Warnings and notifications, metrics |
+| Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82) and the default warnings (E-260); other events and channels open | System mail |
 | Capacity: when the cell needs to grow | open | Metrics |
-| Disk warning per machine: a warning to IT well before Longhorn stops scheduling at 75 % use, with what takes the space (images, volumes, logs, outside the cell); both disk leaks so far showed only after volumes faulted | open | Metrics (disk history), warnings and notifications |
 | Memory and CPU limits per app: set in the manifest, changed as a change with approval, shown next to the use | set in the manifest (`resources`, E-112), built; shown next to the use open | Metrics |
 
 ### Backups and data

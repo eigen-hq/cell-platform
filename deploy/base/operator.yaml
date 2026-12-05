@@ -96,9 +96,17 @@ rules:
   - apiGroups: [longhorn.io]
     resources: [replicas]
     verbs: [list, delete]
+  # The disk warning per machine reads Longhorn's view of its disks (E-260).
+  - apiGroups: [longhorn.io]
+    resources: [nodes]
+    verbs: [list]
   - apiGroups: [cert-manager.io]
-    resources: [clusterissuers, certificates]
+    resources: [clusterissuers]
     verbs: [get]
+  # The warning of a certificate that is not renewed lists them all (E-260).
+  - apiGroups: [cert-manager.io]
+    resources: [certificates]
+    verbs: [get, list]
   # Only app-* namespaces and their RoleBindings (policy cell-operator-scope
   # below). No delete for RoleBindings: they go with the namespace.
   - apiGroups: [""]

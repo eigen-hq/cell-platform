@@ -38,6 +38,8 @@ const (
 	Machine    Layer = "machine"
 	Kubernetes Layer = "kubernetes"
 	Platform   Layer = "platform"
+	// App: what an app runs, for the default warnings (E-260).
+	App Layer = "app"
 )
 
 // Result is one check. ID names what was checked and never its detail, so
@@ -61,6 +63,16 @@ type Result struct {
 	// heal. It is when the first of those pods was deleted, which names
 	// the failure: the watchdog heals each once.
 	Heal time.Time `json:"-"`
+	// Hold: the check is between its clear and its raise level. It keeps
+	// a warning that is open and opens none (Track, E-260).
+	Hold bool `json:"-"`
+	// Notify: the operator mails IT of the warning, once per incident,
+	// once it lasted its Grace (E-260).
+	Notify bool `json:"-"`
+	// Keep: while this result lasts, the open findings whose ID starts
+	// with one of these stay as they are: their check could not look
+	// (E-260).
+	Keep []string `json:"-"`
 }
 
 const (
@@ -89,9 +101,33 @@ var runtimeReasons = []string{"FailedKillPod", "FailedCreatePodSandBox", "Failed
 var diskFull = regexp.MustCompile(`^Insufficient free disk space on the node's image filesystem \((\d{1,3}% of [0-9.]+ [KMGTP]i?B used)\)`)
 
 // Run checks the cell from inside: everything but what only a person's
-// way in shows (the login through the public address).
-func Run(ctx context.Context, rd client.Reader, cfg cell.Config, now time.Time) []Result {
+// way in shows (the login through the public address). metrics, nil
+// outside the cell, asks the metrics store for the memory warning.
+func Run(ctx context.Context, rd client.Reader, cfg cell.Config, now time.Time, metrics Query) []Result {
 	out := checkMachines(ctx, rd, now)
+	// ponytail: checkMachines lists the pods too; pass them down once two
+	// lists a minute weigh on a busy cell.
+	var pods corev1.PodList
+	if err := rd.List(ctx, &pods); err != nil {
+		out = append(out, Result{ID: "pods", Layer: Kubernetes, Severity: Warn, Detail: "listing the pods: " + err.Error(),
+			Keep: []string{"oom/", "restarts/", "memory/"}})
+	} else {
+		out = append(out, checkContainers(pods.Items, now)...)
+		if metrics != nil {
+			out = append(out, checkMemory(ctx, pods.Items, metrics, now)...)
+		}
+	}
+	out = append(out, checkCertificates(ctx, rd, now)...)
+	if cfg.Storage == "longhorn" {
+		// Longhorn's view of a disk replaces the kubelet's report of it.
+		var nodes corev1.NodeList
+		if err := rd.List(ctx, &nodes); err == nil {
+			for _, d := range checkDisks(ctx, rd, nodes.Items) {
+				out = slices.DeleteFunc(out, func(r Result) bool { return r.ID == d.ID })
+				out = append(out, d)
+			}
+		}
+	}
 	namespaces := []string{"kube-system", "cert-manager", "cnpg-system", "flux-system", cell.SystemNamespace, "cell-build"}
 	if cfg.Storage == "longhorn" {
 		namespaces = append(namespaces, "longhorn-system")
@@ -215,7 +251,7 @@ func checkMachines(ctx context.Context, rd client.Reader, now time.Time) []Resul
 		// through the kubelet's DiskPressure.
 		if use, ok := disk[n.Name]; ok {
 			out = append(out, Result{ID: "disk/" + n.Name, Layer: Machine, Component: n.Name, Severity: Warn,
-				Detail: use + ", past the line where unused images go, and none is left to remove"})
+				Detail: use + ", past the line where unused images go, and none is left to remove", Notify: true, Grace: diskGrace})
 		}
 	}
 	if len(unplaced) > 0 {
@@ -474,6 +510,9 @@ type Finding struct {
 	Result
 	Since     time.Time `json:"since"`
 	Confirmed bool      `json:"confirmed"`
+	// Warned is, for a warning IT is mailed of, when the mail went out,
+	// or why none did (E-260). It stays with the finding while it lasts.
+	Warned string `json:"warned,omitempty"`
 }
 
 const (
@@ -486,19 +525,37 @@ const (
 // machine that goes down for its reboot gets its grace.
 func Track(prev Status, results []Result, now time.Time) Status {
 	since := map[string]time.Time{}
+	// What was open before, and whether IT heard of it: a pause in the
+	// checks (an operator update) does not make it a new incident.
+	open := map[string]string{}
 	// After a pause in the checks nobody knows how long a failure lasted.
 	fresh := now.Sub(prev.Checked) <= StaleAfter
 	for _, f := range prev.Findings {
-		if fresh {
+		open[f.ID] = f.Warned
+		// A warning degrades nothing: it keeps its start, so its mail
+		// keeps its hour (E-260).
+		if fresh || f.Severity == Warn {
 			since[f.ID+"/"+string(f.Severity)] = f.Since
 		}
 	}
 	st := Status{State: StateOK, Checked: now, Findings: []Finding{}}
+	checked := map[string]bool{}
 	for _, r := range results {
-		if r.Severity == OK {
+		checked[r.ID] = true
+	}
+	for _, f := range prev.Findings {
+		if !checked[f.ID] && slices.ContainsFunc(results, func(r Result) bool {
+			return slices.ContainsFunc(r.Keep, func(p string) bool { return strings.HasPrefix(f.ID, p) })
+		}) {
+			st.Findings = append(st.Findings, f)
+		}
+	}
+	for _, r := range results {
+		warned, wasOpen := open[r.ID]
+		if r.Severity == OK || r.Hold && !wasOpen {
 			continue
 		}
-		f := Finding{Result: r, Since: now}
+		f := Finding{Result: r, Since: now, Warned: warned}
 		// A failure only reports show began with its report, not with
 		// the check that read it.
 		if !r.Seen.IsZero() {
