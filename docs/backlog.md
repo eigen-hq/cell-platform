@@ -48,7 +48,6 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | See before approval which data and permissions an app gets | from the manifest built (E-222); open: data it reads from other apps | Data access per app |
 | Improve changes, preview, undo with one call | open | |
 | Four-eyes principle | open | O-12 |
-| Try on a copy: before it proposes a risky change, an agent applies it to a restored copy of the app and runs the checks there | open | |
 | Approval policy: what the platform can undo applies itself, a person decides the rest (E-95) | built (E-205, E-221, E-237) | |
 | Update policy: a time window, an opt-out per app, no update when the backup before it fails. Learned from: Cloudron | open | O-09 |
 | Roles in the console: managers approve for their department, auditors read only | built | E-119 |
@@ -61,8 +60,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | Installed apps with state, version, address | running | |
 | Install by IT: catalog, own manifest | running | |
 | Default set: apps a new cell starts with (among them parts of the office UI), installed and updated like any catalog app | open | First setup |
-| Own domain per app (e.g. the office UI on `eigen-office.com`): DNS check, certificate, login redirects and the app's base URL follow the domain; the cell address stays as a fallback | open | |
-| Own clients per app (mobile, desktop, CLI): the manifest declares them, each gets its own login client (public, PKCE) and reaches the app on its domain | open | Own domain per app |
+| Own clients per app (mobile, desktop, CLI): the manifest declares them, each gets its own login client (public, PKCE) and reaches the app on its domain | open | |
 | Model access for apps: an app declares it in the manifest and gets the cell's model gateway with its own key and budget, no provider key in the app | running (E-81, verified on the test cell 2026-11-27) | Model gateway |
 | Packaging of an open-source project by an agent (Compose) | running | Helm charts: O-15 |
 | Update and remove | running (update by hand; update policy: O-09) | O-09 |
@@ -128,7 +126,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |
 | Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82), the default warnings (E-260), security warnings (E-261) and backup health (E-262), also to chat, push and incident services (E-267); other events open | System mail |
 | Capacity: when the cell needs to grow | open | Metrics |
-| Memory and CPU limits per app: set in the manifest, changed as a change with approval, shown next to the use | set in the manifest (`resources`, E-112), built; shown next to the use open | Metrics |
 
 ### Backups and data
 
@@ -280,7 +277,7 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Requests API: new app, feature request, personal trial version, with group of people and data access; status for the requesters | open | O-27 |
 | Events for apps, the office UI one of them (request approved, app ready) | open | O-27 |
 | Shared login (own client per UI) | open | E-52 |
-| Office UI as a catalog app of the cell, on its own domain; no special path in the platform (E-78) | open | Own domain per app, shared login |
+| Office UI as a catalog app of the cell, on its own domain; no special path in the platform (E-78) | open | shared login |
 
 ### Self-hosting
 
@@ -289,7 +286,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Cell across two servers without a private network (node traffic over public addresses, firewall per server) | running, not yet verified (E-61) | Add machine |
 | Machines of mixed CPU architecture: place apps only where their images run | built: `architectures` in the manifest (E-112); found out from the image itself open | |
 | Update of the platform to a release tag | running (E-59) | |
-| Install and join check free disk, memory and the OS before they start; today they check only ports and architecture | open | |
 | Short install address `get.eigen-platform.com` | running (E-59) | |
 
 ### The platform's own development on a cell

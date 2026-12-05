@@ -6,7 +6,7 @@ import type { components } from "../src/lib/api/schema";
 type S = components["schemas"];
 
 // The x-agent operations of api/openapi.yaml, as GET /v0/agents spells out "*".
-const agentTools = "appEvents appLogs appUsage askAgent callAppTool callMCPTool cellHealth createNote deleteNote getAgentTask getApp getBackupTarget getCatalogEntry getChange getContextEntry getDeploy getModels getRemoteTask installApp listApps listAppTools listBackups listCatalog listChanges listDeployFiles listMCPServers listMCPTools listNodes listPods listRemoteAgents nodeUsage removeApp restartApp restoreApp searchContext sendRemoteMessage setBackupTarget setDeployManifest setMail setModels updateApp updateNote".split(" ");
+const agentTools = "appEvents appLogs appUsage askAgent callAppTool callMCPTool cellHealth copyApp createNote deleteNote getAgentTask getApp getBackupTarget getCatalogEntry getChange getContextEntry getDeploy getModels getRemoteTask installApp listApps listAppTools listBackups listCatalog listChanges listDeployFiles listMCPServers listMCPTools listNodes listPods listRemoteAgents nodeUsage removeApp restartApp restoreApp searchContext sendRemoteMessage setBackupTarget setDeployManifest setMail setModels updateApp updateNote".split(" ");
 
 // A task keeps all its steps; the server shows them as the API does (E-245).
 type MockTask = Omit<S["Task"], "stepCount" | "lastStep" | "steps"> & { steps: S["TaskStep"][] };
@@ -130,14 +130,22 @@ export function cell(now: number, domain: string): Cell {
       ],
     }),
     // A second copy of its data on another machine (E-244).
+    // On the company's own domain (E-330): live, issuing, waiting for DNS.
     app("nextcloud", "Nextcloud", "33.0.2", nextcloudSource, [], {
-      spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" } } },
+      url: "https://files.example.com",
+      spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com" } },
       data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On" },
+      domain: { name: "files.example.com", state: "Live", record: { type: "A", name: "files.example.com", value: "203.0.113.7" } },
     }),
     app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }, [], {
       restoreTest: { at: at(26 * HOUR), backup: "memos-nightly-1", passed: false, message: "the copy was not healthy within 1h0m0s: NeedsAttention, migration 0042 failed" },
+      spec: { title: "Memos", version: "0.28.1", source: { image: { repository: "ghcr.io/usememos/memos" } }, access: { subdomain: "memos", auth: { mode: "oidc" }, domain: "notes.example.com" } },
+      domain: { name: "notes.example.com", state: "Issuing", message: "Issuing certificate as Secret does not exist", record: { type: "A", name: "notes.example.com", value: "203.0.113.7" } },
     }),
-    app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"]),
+    app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"], {
+      spec: { title: "Paperless-ngx", version: "2.21.0", source: { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, access: { subdomain: "paperless", auth: { mode: "oidc" }, domain: "docs.example.com" } },
+      domain: { name: "docs.example.com", state: "Waiting", message: "DNS does not point docs.example.com at the cell yet", record: { type: "A", name: "docs.example.com", value: "203.0.113.7" } },
+    }),
     app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {
       phase: "NeedsAttention",
       conditions: [{ type: "Ready", status: "False", reason: "Unhealthy", message: "The health check fails: GET /alive answers 500 since the container restarted." }],
@@ -197,6 +205,14 @@ export function cell(now: number, domain: string): Cell {
       approval: { required: true, at: null },
       task: "diagnose-nextcloud-x4mq",
       rollback: { kind: "restore", loses: ["database", "chart"] },
+      tried: {
+        change: "nextcloud-copy-update-r2d4",
+        phase: "Succeeded",
+        checks: [
+          { kind: "noRestarts", for: 3600, state: "Passed", observed: 0, before: 4, at: at(25 * MIN) },
+          { kind: "memoryBelow", max: 900 * 1024 * 1024, for: 3600, state: "Passed", observed: 702 * 1024 * 1024, before: 512 * 1024 * 1024, at: at(25 * MIN) },
+        ],
+      },
     }),
     change("meet-ports-4hd2", "meet", "update", "WaitingForApproval", 9 * MIN, {
       reason: "Opens UDP 5060 (sip), from the console",

@@ -69,6 +69,39 @@ if [ -n "$joining" ] && [ -z "${CELL_UI_LOG:-}" ]; then
   joined=1
 fi
 
+# Preflight on a first install or first join (E-354): what the machine has
+# against what the cell needs, said up front instead of a failure deep in
+# k3s or Longhorn. Total memory, not free: a running cell uses its own.
+# The limits sit a little under the sizes the docs name, as a "6 GB" machine
+# reports less than 6 GiB. Updates skip it: k3s is installed by then.
+# os_untested prints the name of an OS (os-release on stdin) that is not
+# tested; mem_short and disk_short print what a machine has (meminfo, or
+# df -Pk, on stdin) when it is under the given MiB or GB.
+os_untested() {
+  local ID='' VERSION_ID='' PRETTY_NAME=''
+  # shellcheck source=/dev/null
+  . /dev/stdin
+  case "$ID $VERSION_ID" in "ubuntu 24.04" | "ubuntu 26.04") ;; *) printf '%s' "${PRETTY_NAME:-unknown}" ;; esac
+}
+mem_short() { awk -v min="$1" '$1 == "MemTotal:" && $2 / 1024 < min {printf "%d MiB", $2 / 1024}'; }
+disk_short() { awk -v min="$1" 'END {if ($4 / 1048576 < min) printf "%.0f GB", $4 / 1048576}'; }
+if [ ! -e /etc/systemd/system/k3s.service ] && [ ! -e /etc/systemd/system/k3s-agent.service ]; then
+  step "Checking the machine"
+  if [ -n "$joining" ]; then min_mem=1800 min_disk=15 min_text="2 GB of memory and 15 GB of free disk"
+  else min_mem=5500 min_disk=30 min_text="6 GB of memory (8 recommended) and 30 GB of free disk (80 recommended)"; fi
+  for tool in apt-get dpkg systemctl; do
+    command -v "$tool" >/dev/null && continue
+    die "this machine has no $tool: the cell runs on Ubuntu 24.04 LTS (also tested: 26.04) or Debian. Create the machine again with Ubuntu 24.04"
+  done
+  [ -d /run/systemd/system ] || die "this machine does not run systemd: create it again with Ubuntu 24.04 LTS"
+  untested=$(os_untested </etc/os-release)
+  [ -z "$untested" ] || note "$untested is not tested: Ubuntu 24.04 LTS and 26.04 are. It should work on Ubuntu 22.04 and Debian 12 or 13; if the install fails, create the machine with Ubuntu 24.04"
+  found=$(mem_short "$min_mem" </proc/meminfo)
+  [ -z "$found" ] || die "this machine has $found of memory, the cell needs $min_text. Choose a bigger machine at the hoster, or add memory"
+  found=$(df -Pk /var/lib | disk_short "$min_disk")
+  [ -z "$found" ] || die "this machine has $found free on its disk, the cell needs $min_text. Choose a machine with a bigger disk, or free space"
+fi
+
 step "System packages"
 export DEBIAN_FRONTEND=noninteractive
 packages=(curl nftables)

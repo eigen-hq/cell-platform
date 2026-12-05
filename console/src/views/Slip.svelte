@@ -3,7 +3,7 @@
   // app, why; the plan (steps, risk, what protects it) opens below. Who
   // decides is the API's to say (mayDecide): anyone else sees the plan alone.
   import { api, must } from "../lib/api/client";
-  import { backupOf, checkLine, grants, groupsOf, headline, onFail, rollbackLine, safety, steps, type Change } from "../lib/change";
+  import { backupOf, checkLine, grants, groupsOf, headline, onFail, rollbackLine, safety, steps, triedLine, type Change } from "../lib/change";
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
   import type { components } from "../lib/api/schema";
@@ -62,6 +62,7 @@
   const shown = $derived(c.replace ?? c.patch);
   const patch = $derived(shown && Object.keys(shown).length ? JSON.stringify(shown, null, 2) : "");
   const loss = $derived(rollbackLine(draft ? { ...c, checks: draft as Change["checks"] } : c));
+  const tried = $derived(triedLine(c));
 </script>
 
 <article class="slip" aria-label={headline(c, title)}>
@@ -107,6 +108,7 @@
         {#if c.action === "restore"}<span><Icon name="restore" size={13} stroke={2} />Back to {backupOf(c)}</span>{/if}
         {#if groups}<span><Icon name="users" size={13} stroke={2} />Open to {groups.length ? groups.join(", ") : "everyone"}</span>{/if}
       </p>
+      {#if tried}<p class="loss" class:warn={c.tried?.phase === "Failed" || c.tried?.phase === "RolledBack"}><Icon name="copy" size={13} stroke={2} />{tried}.</p>{/if}
       {#if loss}<p class="loss" class:warn={c.rollback?.kind === "restore"}><Icon name="restore" size={13} stroke={2} />{loss}.</p>{/if}
       {#if grants(c).length}
         <ul class="gets" aria-label="What the app gets">
