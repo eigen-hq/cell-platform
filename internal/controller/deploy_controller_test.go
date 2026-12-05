@@ -1715,3 +1715,41 @@ func TestDeploySetup(t *testing.T) {
 		t.Errorf("personal needs %+v access %+v", spec.Needs, spec.Access)
 	}
 }
+
+// A published image goes by the packer when an agent runs (E-319); a
+// packer that adds nothing leaves the rules' manifest to install.
+func TestDeployImageByPacker(t *testing.T) {
+	ctx := context.Background()
+	raw := []byte(`{"version":"1.0","digests":{"1.0":"` + testDigest + `"},"source":{"image":{"repository":"ghcr.io/o/chat"}},"access":{"port":8065,"auth":{"mode":"proxy"}}}`)
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-chat"},
+		Spec: cellv1.DeploySpec{Input: cellv1.DeployInput{Kind: "image", URL: "ghcr.io/o/chat:1.0"}, Requester: cellv1.Requester{Kind: "Human", Name: "ada"},
+			Start: &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "chat", Mode: "company"}},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployUnderstood, Detected: &cellv1.DeployDetected{Kind: "image", Port: 8065},
+			Manifest: &apiextensionsv1.JSON{Raw: raw}, Image: "ghcr.io/o/chat:1.0@" + testDigest}}
+	cl := fakeClient(k8s.Scheme(), d, modelsSet())
+	r := &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.start(ctx, d); err != nil || d.Status.Stage != cellv1.DeployBuild || d.Status.Task == "" {
+		t.Fatalf("an image with an agent: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+	var task cellv1.Task
+	if err := cl.Get(ctx, client.ObjectKey{Name: d.Status.Task}, &task); err != nil || !strings.Contains(task.Spec.Input, "ghcr.io/o/chat") {
+		t.Fatalf("packer's task: %v %q", err, task.Spec.Input)
+	}
+	task.Status.Phase, task.Status.Result = cellv1.RunCompleted, "Nothing to add: the image runs as it is."
+	if err := cl.Update(ctx, &task); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.step(ctx, d); err != nil || d.Status.Change != "dep-chat-r0" || d.Status.Revision != 0 {
+		t.Fatalf("after a packer that added nothing: %v %s %q %s", err, d.Status.Stage, d.Status.Change, d.Status.Summary)
+	}
+
+	// Without an agent the rules' manifest installs at once, as before.
+	plain := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "dep-plain"}, Spec: *d.Spec.DeepCopy(),
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployUnderstood, Detected: d.Status.Detected, Manifest: &apiextensionsv1.JSON{Raw: raw}}}
+	plain.Spec.Start.Name = "plain"
+	cl = fakeClient(k8s.Scheme(), plain)
+	r = &DeployReconciler{Client: cl, Reader: cl, Now: time.Now}
+	if _, err := r.start(ctx, plain); err != nil || plain.Status.Task != "" || plain.Status.Change != "dep-plain-r0" {
+		t.Fatalf("an image without an agent: %v %s %s", err, plain.Status.Stage, plain.Status.Summary)
+	}
+}

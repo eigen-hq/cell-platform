@@ -57,6 +57,9 @@ var proposable = map[string]settingProposal{
 		}},
 	// A model the cell runs (E-282): setLocalModel keeps it, checked.
 	"PUT /v0/models/cell/{name}": {op: "setCellModel", request: cellModelApproval, done: cellModelDone},
+	// An app a person asked for by name (E-319): the deploy is theirs once
+	// they approve it, and they install what it prepared with one look.
+	"POST /v0/deploys": {op: "createDeploy", check: proposeDeploy, done: deployDone},
 	// A call of an outside tool not marked read-only (E-203).
 	"POST /v0/mcp-servers/{name}/tools/{tool}": {op: "callMCPTool", request: mcpApproval, done: mcpDone},
 }
@@ -162,6 +165,39 @@ func proposeMail(body []byte) (any, []string, error) {
 		need = []string{"password"}
 	}
 	return q, need, nil
+}
+
+// proposeDeploy checks a deploy an agent proposes: a published image, a
+// repository or an app of the catalog, nothing a person pastes.
+func proposeDeploy(body []byte) (any, []string, error) {
+	var q deployRequest
+	if err := strictJSON(body, &q); err != nil {
+		return nil, nil, err
+	}
+	switch q.Kind {
+	case "image", "git":
+		if strings.TrimSpace(q.URL) == "" {
+			return nil, nil, errorf(http.StatusBadRequest, "url: the image reference or the repository's https link")
+		}
+	case "catalog":
+		if q.Catalog == "" {
+			return nil, nil, errorf(http.StatusBadRequest, "catalog: the entry's name")
+		}
+	default:
+		return nil, nil, errorf(http.StatusBadRequest, "kind: image, git or catalog")
+	}
+	return q, []string{}, nil
+}
+
+// deployDone tells the agent which deploy its approved proposal made.
+func deployDone(_ context.Context, _ *Server, answer []byte) (string, error) {
+	var v struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(answer, &v); err != nil || v.Name == "" {
+		return "", fmt.Errorf("the deploy's answer names no deploy: %s", answer)
+	}
+	return "deploy " + v.Name + " reads it and prepares the app; the person installs it from its page, /deploys/" + v.Name, nil
 }
 
 func proposeModels(body []byte) (any, []string, error) {

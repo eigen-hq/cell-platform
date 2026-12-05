@@ -4,7 +4,7 @@
   // platform reads it, says what it found and waits for its start on the
   // deploy's page (E-186).
   import { api, must } from "../lib/api/client";
-  import { fileKind, linkKind, uploadProblem, type Deploy } from "../lib/deploy";
+  import { fileKind, linkKind, made, uploadProblem, type Deploy } from "../lib/deploy";
   import { MAX_CHARS } from "../lib/package";
   import { itemPath } from "../lib/route";
   import Button from "../lib/ui/Button.svelte";
@@ -49,11 +49,22 @@
       if (what === "archive" && archive) {
         const file = archive;
         d = must(await api.POST("/v0/deploys/upload", { params: { query: { file: file.name, path } }, body: "", bodySerializer: () => file, headers: { "Content-Type": "application/octet-stream" } }));
+      } else if (what === "link" && kind === "name") {
+        // A name (E-319): the catalog's app of that name, else Ops finds it
+        // and proposes its deploy for the person to approve.
+        const wanted = link.trim();
+        const hit = must(await api.GET("/v0/catalog")).find((e) => [e.name, e.title].some((x) => x?.toLowerCase() === wanted.toLowerCase()));
+        if (!hit) {
+          const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", input: `Install ${wanted}: find the app and propose its deploy.` } }));
+          onnavigate(itemPath("/agents", t.name));
+          return;
+        }
+        d = made(must(await api.POST("/v0/deploys", { body: { kind: "catalog", catalog: hit.name } })));
       } else if (what === "link") {
         const url = link.trim();
-        d = must(await api.POST("/v0/deploys", { body: kind === "git" ? { kind, url, ref: ref.trim() || undefined, path } : { kind, url } }));
+        d = made(must(await api.POST("/v0/deploys", { body: kind === "git" ? { kind, url, ref: ref.trim() || undefined, path } : { kind: "image", url } })));
       } else {
-        d = must(await api.POST("/v0/deploys", { body: { kind: as === "detect" ? fileKind(text) : as, text } }));
+        d = made(must(await api.POST("/v0/deploys", { body: { kind: as === "detect" ? fileKind(text) : as, text } })));
       }
       onnavigate(itemPath("/deploys", d.name));
     } catch (err) {
@@ -67,8 +78,8 @@
 <form class="deploy" onsubmit={submit}>
   <Segmented bind:value={what} label="What you have" options={[["link", "A link"], ["archive", "Its files"], ["file", "A file"]]} />
   {#if what === "link"}
-    <label class="field">Repository or image
-      <input class="mono" bind:value={link} autocomplete="off" spellcheck="false" placeholder="https://codeberg.org/team/wiki or ghcr.io/team/wiki:2.1" /></label>
+    <label class="field">The app's name, its repository or its image
+      <input bind:value={link} autocomplete="off" spellcheck="false" placeholder="Mattermost, https://codeberg.org/team/wiki or ghcr.io/team/wiki:2.1" /></label>
     {#if link.trim() && kind === "git"}
       <div class="pair">
         <label class="field">Branch, tag or commit<input class="mono" bind:value={ref} autocomplete="off" spellcheck="false" placeholder="the default branch" /></label>
@@ -93,8 +104,8 @@
     {/if}
   {/if}
   {#if problem}<p class="problem">{problem}</p>{/if}
-  <p class="hint">The platform reads it and shows what it found. Nothing runs before you start it.</p>
-  <div><Button type="submit" disabled={busy || !ready}>{busy ? "Sending" : "Read it"}</Button></div>
+  <p class="hint">The platform reads it and prepares the app. Nothing is installed before you say Install.</p>
+  <div><Button type="submit" disabled={busy || !ready}>{busy ? "Sending" : what === "link" && kind === "name" ? "Find it" : "Read it"}</Button></div>
   {#if failed}<p class="fail" role="alert">{failed}</p>{/if}
 </form>
 

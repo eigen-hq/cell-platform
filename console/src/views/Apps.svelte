@@ -100,7 +100,7 @@
     new Map(
       changes
         .filter((c) => c.action === "install" && ["", "Pending", "WaitingForApproval", "Running"].includes(c.phase))
-        .map((c) => [c.app, c.phase === "WaitingForApproval" ? "Waits for approval" : "Installing"]),
+        .map((c) => [c.app, c.phase === "WaitingForApproval" ? "Ready to install" : "Installing"]),
     ),
   );
 
@@ -223,7 +223,7 @@
 
   <!-- Adding an app is a write: viewers see what runs, not the catalog (E-63). -->
   {#if admin && adding}
-    <Drawer title="Add an app" subtitle="An app from the catalog installs right away. One from a link or its files installs once an admin approves it; a personal app right away." onclose={() => (adding = false)}>
+    <Drawer title="Add an app" subtitle="An app from the catalog installs right away. For one from a link or its files, the platform prepares it and you install it with one look." onclose={() => (adding = false)}>
       <section class="part" aria-labelledby="h-catalog">
         <h3 id="h-catalog">From the catalog</h3>
         {#if offer.length}

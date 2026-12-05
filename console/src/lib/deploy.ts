@@ -12,11 +12,11 @@ const stages: Record<Deploy["stage"], [string, Tone]> = {
   Reading: ["Reading", "wait"],
   Understood: ["Waits for its start", "wait"],
   WaitingForYou: ["Waits for you", "bad"],
-  Build: ["Building", "wait"],
+  Build: ["Preparing", "wait"],
   Start: ["Installing", "wait"],
   Check: ["Checking", "wait"],
   Ready: ["Running", "ok"],
-  WaitingForApproval: ["Waits for approval", "wait"],
+  WaitingForApproval: ["Ready to install", "wait"],
   Failed: ["Failed", "bad"],
   Cancelled: ["Cancelled", "none"],
 };
@@ -88,7 +88,14 @@ export function madeBy(deploys: Deploy[], uid: string) {
 }
 
 /** What a link in the box is: an https link is a repository, anything else an image. */
-export const linkKind = (s: string): "git" | "image" => (/^https?:\/\//i.test(s.trim()) ? "git" : "image");
+/** The deploy a person's call made: only an agent's call is kept as a proposal (202, E-319). */
+export const made = (x: Deploy | components["schemas"]["TaskProposal"]): Deploy => {
+  if ("name" in x) return x;
+  throw new Error(`The platform kept a proposal of ${x.operation} instead of making the deploy.`);
+};
+
+/** What a person typed: a repository's link, an image, or an app's name (E-319), which has no slash, colon, dot or @. */
+export const linkKind = (s: string): "git" | "image" | "name" => (/^https?:\/\//i.test(s.trim()) ? "git" : /[/:.@]/.test(s.trim()) ? "image" : "name");
 
 /** What is wrong with a file for the upload, or nothing: the API takes these archives up to 100 MB. */
 export const uploadProblem = (f: { name: string; size: number }) =>

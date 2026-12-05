@@ -89,6 +89,11 @@ type DeployInput struct {
 	// Source is the uploaded source artifact (sources/<deploy>@digest).
 	// +kubebuilder:validation:MaxLength=100
 	Source string `json:"source,omitempty"`
+	// From is the deploy whose upload this one reads again: a start
+	// adjusted after the person looked at what it prepared (E-319).
+	// +kubebuilder:validation:MaxLength=63
+	// +optional
+	From string `json:"from,omitempty"`
 	// File is the name of the uploaded archive.
 	// +kubebuilder:validation:MaxLength=200
 	File string `json:"file,omitempty"`

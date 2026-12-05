@@ -418,3 +418,81 @@ func SetupOf(spec *AppSpec) *DeploySetup {
 	}
 	return s
 }
+
+// scanURLVar names a variable that takes a whole connection URL.
+var scanURLVar = regexp.MustCompile(`(^|_)(URL|URI|DSN)$`)
+
+// Setup is what a scan says for sure an app built from its source needs
+// (E-319): a database only when the source names one engine and an example
+// or Compose file sets a URL variable of the database, a cache likewise.
+// Never the login: a source that can sign in with OpenID Connect still runs
+// behind the cell's login until the packer or a person wires it.
+func (s *DeployScan) Setup() *DeploySetup {
+	if s == nil {
+		return nil
+	}
+	described := map[string]bool{}
+	for _, f := range s.Files {
+		switch f.Kind {
+		case "env", "appjson", "blueprint", "compose", "config":
+			described[f.Path] = true
+		}
+	}
+	urlOf := func(class string) string {
+		found := ""
+		for _, v := range s.Variables {
+			if v.Class == class && scanURLVar.MatchString(v.Name) && slices.ContainsFunc(v.From, func(p string) bool { return described[p] }) {
+				if v.Name == "DATABASE_URL" || v.Name == "REDIS_URL" {
+					return v.Name
+				}
+				found = cmp.Or(found, v.Name)
+			}
+		}
+		return found
+	}
+	var out DeploySetup
+	var engines []string
+	for _, n := range s.Needs {
+		if n == "postgres" || n == "mysql" || n == "mariadb" {
+			engines = append(engines, n)
+		}
+	}
+	if env := urlOf("database"); len(engines) == 1 && env != "" {
+		out.Database = &SetupBlock{Use: true, Engine: engines[0], Env: env}
+	}
+	if env := urlOf("cache"); slices.Contains(s.Needs, "redis") && env != "" {
+		out.Cache = &SetupBlock{Use: true, Env: env}
+	}
+	if out.Database == nil && out.Cache == nil {
+		return nil
+	}
+	return &out
+}
+
+// Merged is s with over on top (E-319): a block or the login over names
+// replaces s's, and a list entry over names replaces s's of the same port,
+// subdomain, path or name. An adjusted start keeps what was chosen before.
+func (s *DeploySetup) Merged(over *DeploySetup) *DeploySetup {
+	if s == nil {
+		return over
+	}
+	if over == nil {
+		return s
+	}
+	out := *s
+	out.Database, out.Cache, out.Bucket = cmp.Or(over.Database, s.Database), cmp.Or(over.Cache, s.Cache), cmp.Or(over.Bucket, s.Bucket)
+	out.Turn, out.Models, out.Login = cmp.Or(over.Turn, s.Turn), cmp.Or(over.Models, s.Models), cmp.Or(over.Login, s.Login)
+	out.Ports = mergeBy(s.Ports, over.Ports, func(p SetupPort) string { return fmt.Sprint(p.Port, "/", cmp.Or(p.Protocol, corev1.ProtocolTCP)) })
+	out.Hosts = mergeBy(s.Hosts, over.Hosts, func(h SetupHost) string { return h.Subdomain })
+	out.Storage = mergeBy(s.Storage, over.Storage, func(v SetupStorage) string { return v.Path })
+	out.Settings = mergeBy(s.Settings, over.Settings, func(e SetupSetting) string { return e.Name })
+	out.Secrets = mergeBy(s.Secrets, over.Secrets, func(e SetupSecret) string { return e.Name })
+	return &out
+}
+
+func mergeBy[T any](old, over []T, key func(T) string) []T {
+	out := slices.DeleteFunc(slices.Clone(old), func(o T) bool {
+		return slices.ContainsFunc(over, func(n T) bool { return key(n) == key(o) })
+	})
+	return append(out, over...)
+}

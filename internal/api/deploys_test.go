@@ -759,3 +759,55 @@ func mustJSON(v any) []byte {
 	b, _ := json.Marshal(v)
 	return b
 }
+
+// Adjust starts what a deploy prepared again with the person's change
+// (E-319): a new deploy of the same input, the setup chosen before kept
+// under the new one, an upload read from the first deploy's files; the
+// first one ends.
+func TestAdjustDeploy(t *testing.T) {
+	up := understoodDeploy("dep-up")
+	up.Spec.Input = cellv1.DeployInput{Kind: "upload", Source: "sources/dep-up@sha256:" + strings.Repeat("a", 64), File: "app.zip"}
+	up.Spec.Start = &cellv1.DeployStart{By: "admin-user", ByID: "uid-admin-user", Name: "board", Mode: "company",
+		Setup: &cellv1.DeploySetup{Cache: &cellv1.SetupBlock{Use: true}}}
+	up.Status.Stage = cellv1.DeployWaitingForApproval
+	h := newHarness(t, up, understoodDeploy("dep-fresh"))
+	ctx := context.Background()
+	if code, body := h.do("POST", "/v0/deploys/dep-fresh/adjust", "admin", map[string]any{"name": "fresh", "mode": "company"}); code != 409 {
+		t.Errorf("adjusting a deploy not started: %d %v", code, body)
+	}
+	code, body := h.do("POST", "/v0/deploys/dep-up/adjust", "admin", map[string]any{"name": "board", "mode": "company",
+		"setup": map[string]any{"database": map[string]any{"use": true, "engine": "mariadb"}}})
+	if code != 201 {
+		t.Fatalf("adjust: %d %v", code, body)
+	}
+	var made cellv1.Deploy
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: field(body, "name").(string)}, &made); err != nil {
+		t.Fatal(err)
+	}
+	if st := made.Spec.Start; made.Spec.Input.From != "dep-up" || st.By != "admin-user" || st.Setup.Cache == nil || st.Setup.Database.Engine != "mariadb" {
+		t.Errorf("adjusted deploy: %+v %+v", made.Spec.Input, made.Spec.Start)
+	}
+	var old cellv1.Deploy
+	if err := h.kube.Get(ctx, client.ObjectKey{Name: "dep-up"}, &old); err != nil || !old.Spec.Cancelled {
+		t.Errorf("the first deploy runs on: %v %v", err, old.Spec.Cancelled)
+	}
+	if code, _ := h.do("POST", "/v0/deploys/dep-up/adjust", "admin", map[string]any{"name": "board", "mode": "company"}); code != 409 {
+		t.Errorf("adjusting a cancelled deploy: %d", code)
+	}
+}
+
+// An agent's deploy is a proposal of an image, a repository or a catalog
+// app, nothing pasted (E-319).
+func TestProposeDeploy(t *testing.T) {
+	for body, ok := range map[string]bool{
+		`{"kind":"image","url":"mattermost/mattermost-team-edition:10.5"}`: true,
+		`{"kind":"git","url":"https://codeberg.org/o/app"}`:                true,
+		`{"kind":"catalog","catalog":"forgejo"}`:                           true,
+		`{"kind":"image"}`:                                                 false,
+		`{"kind":"compose","text":"services: {}"}`:                         false,
+	} {
+		if _, _, err := proposeDeploy([]byte(body)); (err == nil) != ok {
+			t.Errorf("%s: %v", body, err)
+		}
+	}
+}

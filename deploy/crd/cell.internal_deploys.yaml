@@ -85,6 +85,12 @@ spec:
                     description: File is the name of the uploaded archive.
                     maxLength: 200
                     type: string
+                  from:
+                    description: |-
+                      From is the deploy whose upload this one reads again: a start
+                      adjusted after the person looked at what it prepared (E-319).
+                    maxLength: 63
+                    type: string
                   kind:
                     enum:
                     - git

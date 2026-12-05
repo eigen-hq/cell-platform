@@ -129,14 +129,8 @@ func (r *DeployReconciler) dropCredentials(ctx context.Context, d *cellv1.Deploy
 		return nil
 	}
 	store := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(st.Name, st.Owner)}}
-	var app cellv1.App
-	err := r.Get(ctx, client.ObjectKey{Name: st.Name}, &app)
-	if apierrors.IsNotFound(err) && st.AppUID == "" {
-		return client.IgnoreNotFound(r.Delete(ctx, store))
-	}
-	if err != nil || app.Spec.Owner != st.Owner {
-		return client.IgnoreNotFound(err)
-	}
+	// Another deploy of the app under way, as one adjusted (E-319), keeps
+	// what was entered.
 	var all cellv1.DeployList
 	if err := r.List(ctx, &all); err != nil {
 		return err
@@ -145,6 +139,14 @@ func (r *DeployReconciler) dropCredentials(ctx context.Context, d *cellv1.Deploy
 		if o := e.Spec.Start; o != nil && e.Name != d.Name && o.Name == st.Name && o.Owner == st.Owner && !e.Spec.Cancelled && e.Status.Stage != cellv1.DeployReady && !ended(e.Status.Stage) {
 			return nil
 		}
+	}
+	var app cellv1.App
+	err := r.Get(ctx, client.ObjectKey{Name: st.Name}, &app)
+	if apierrors.IsNotFound(err) && st.AppUID == "" {
+		return client.IgnoreNotFound(r.Delete(ctx, store))
+	}
+	if err != nil || app.Spec.Owner != st.Owner {
+		return client.IgnoreNotFound(err)
 	}
 	if err := r.Get(ctx, client.ObjectKeyFromObject(store), store); err != nil {
 		return client.IgnoreNotFound(err)
@@ -626,17 +628,17 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		if d.Status.Manifest == nil {
 			return r.fail(d, "Nothing to install.")
 		}
-		raw, why, err := r.named(ctx, d)
-		switch {
-		case why != "":
-			return r.fail(d, why)
-		case errors.Is(err, oci.ErrPermanent):
-			return r.fail(d, "An image does not resolve under the name "+d.Spec.Start.Name+": "+err.Error())
-		case err != nil:
-			r.to(d, d.Status.Stage, "Asking the registry again for an image under the name "+d.Spec.Start.Name+": "+err.Error())
-			return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+		// A published image goes by the packer first when an agent runs
+		// (E-319): it knows what the image needs that its config does not
+		// say. Without one the rules' manifest installs, as before.
+		if d.Spec.Input.Kind == "image" && d.Spec.Start.AppUID == "" {
+			if ok, err := r.agentRuns(ctx); err != nil {
+				return ctrl.Result{}, err
+			} else if ok {
+				return r.packImage(ctx, d)
+			}
 		}
-		return r.record(ctx, d, 0, raw)
+		return r.recordFound(ctx, d)
 	}
 	if ok, err := r.agentRuns(ctx); err != nil || !ok {
 		if err != nil {
@@ -667,6 +669,36 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		return ctrl.Result{}, err
 	}
 	r.to(d, cellv1.DeployBuild, "The packer turns the source into an app.")
+	return ctrl.Result{RequeueAfter: packerWait}, nil
+}
+
+// recordFound records the manifest the rules found, named for the start.
+func (r *DeployReconciler) recordFound(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
+	raw, why, err := r.named(ctx, d)
+	switch {
+	case why != "":
+		return r.fail(d, why)
+	case errors.Is(err, oci.ErrPermanent):
+		return r.fail(d, "An image does not resolve under the name "+d.Spec.Start.Name+": "+err.Error())
+	case err != nil:
+		r.to(d, d.Status.Stage, "Asking the registry again for an image under the name "+d.Spec.Start.Name+": "+err.Error())
+		return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+	}
+	return r.record(ctx, d, 0, raw)
+}
+
+// packImage opens the packer for a published image (E-319): it adds what
+// the image needs to the rules' manifest, or answers that it knows nothing
+// to add, and the rules' manifest installs.
+func (r *DeployReconciler) packImage(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
+	brief, err := packerBrief(d, "image "+d.Status.Image+". The rules made the manifest below from its config (version, port, platforms) and put it behind the cell's login. You cannot read the image's files: from what you know of this image and its documentation, add only what you are sure it needs to run, such as its database, cache or bucket wired into the variables it reads, its storage, the settings it must have, its secrets, and sign-in with cell accounts when it supports OpenID Connect. Keep source.image as it is. When you know nothing to add, answer so, and the platform installs the rules' manifest")
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.openPacker(ctx, d, brief, "The rules' manifest:\n"+string(cell.WithholdJSON(d.Status.Manifest.Raw))); err != nil {
+		return ctrl.Result{}, err
+	}
+	r.to(d, cellv1.DeployBuild, "The packer reads what the image needs.")
 	return ctrl.Result{RequeueAfter: packerWait}, nil
 }
 
@@ -741,6 +773,11 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	// not into one a person wrote by hand, and before the personal profile
 	// (E-255).
 	if by := d.Spec.ManifestBy; rev == 0 || by == nil || by.Kind != "Human" {
+		// What the scan says for sure goes into the rules' manifest of a
+		// build first, so the person sees and changes it (E-319).
+		if rev == 0 && builds(d) {
+			d.Status.Detected.Scan.Setup().Apply(&spec)
+		}
 		st.Setup.Apply(&spec)
 	}
 	st.Settle(&spec)
@@ -1629,7 +1666,8 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 	case "", cellv1.RunPending:
 		r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" waits to run: "+cmp.Or(cr.Status.Message, "it starts soon")+".")
 	case cellv1.RunWaitingForApproval:
-		r.to(d, cellv1.DeployWaitingForApproval, "An admin decides on change "+cr.Name+".")
+		// The person's one look (E-319): what the app gets, then Install.
+		r.to(d, cellv1.DeployWaitingForApproval, "App "+cr.Spec.App+" is ready to install: look at what it gets, then install it.")
 	case cellv1.RunRunning:
 		if cr.Status.AppliedAt == nil {
 			r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" "+does(cr)+" the app.")
@@ -1782,6 +1820,11 @@ func (r *DeployReconciler) packer(ctx context.Context, d *cellv1.Deploy, cr *cel
 		d.Status.Question = t.Status.Result
 		return ctrl.Result{RequeueAfter: packerWait}, nil
 	case cellv1.RunSucceeded, cellv1.RunFailed, cellv1.RunCompleted:
+		// An image the packer added nothing to installs as the rules
+		// found it (E-319).
+		if !news && cr == nil && d.Spec.Input.Kind == "image" && d.Spec.Revision == 0 {
+			return r.recordFound(ctx, d)
+		}
 		if !news {
 			return r.fail(d, "The packer ended without a manifest that runs: "+firstLine(t.Status.Result))
 		}

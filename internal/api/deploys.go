@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -115,6 +116,11 @@ func viewDeploy(d *cellv1.Deploy) deployView {
 		v.Manifest = d.Status.Manifest.Raw
 	}
 	v.Found = foundSetup(v.Manifest)
+	// A build has no manifest before its start: what its scan says for
+	// sure is what the rules will give it (E-319).
+	if det := d.Status.Detected; v.Found == nil && det != nil && (det.Kind == "dockerfile" || det.Kind == "language") {
+		v.Found = det.Scan.Setup()
+	}
 	return v
 }
 
@@ -892,23 +898,8 @@ func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	if req.Mode != "personal" && req.Mode != "company" {
-		return errorf(http.StatusBadRequest, "mode: personal (just me) or company")
-	}
-	if !appName.MatchString(req.Name) || strings.HasPrefix(req.Name, "cell-") {
-		return errorf(http.StatusBadRequest, "name %q: lowercase letters, digits and dashes, at most 40, starting with a letter, not with cell- (the platform's)", req.Name)
-	}
-	if req.Port < 0 || req.Port > 65535 {
-		return errorf(http.StatusBadRequest, "port: 1 to 65535")
-	}
-	// A secret typed as a setting would stand in the manifest, the change
-	// and the app for everyone who reads them (E-257).
-	if req.Setup != nil {
-		for _, e := range req.Setup.Settings {
-			if !e.Remove && e.Value != "" && cell.SecretName(e.Name) {
-				return errorf(http.StatusBadRequest, "setting %s looks like a secret: add it under secrets, and enter its value once the deploy started", e.Name)
-			}
-		}
+	if err := checkStart(c, &req); err != nil {
+		return err
 	}
 	if err := s.mayStartPersonal(c, req.Mode); err != nil {
 		return err
@@ -929,31 +920,10 @@ func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 		case d.Status.Stage != cellv1.DeployUnderstood:
 			return errorf(http.StatusConflict, "deploy %s is still being read: start it once it says what it found", d.Name)
 		}
-		if d.Spec.Input.Kind == "app" && req.Mode != "company" {
-			return errorf(http.StatusBadRequest, "sharing app %s makes a company app: mode company", d.Spec.Input.App)
-		}
-		if d.Status.Detected != nil && d.Status.Detected.Port == 0 && req.Port == 0 && d.Status.Detected.Kind != "compose" && d.Status.Detected.Kind != "unknown" {
-			return errorf(http.StatusBadRequest, "port: the platform found no port the app listens on; give it")
-		}
-		if _, err := s.app(r.Context(), req.Name); err == nil {
-			return errorf(http.StatusConflict, "app %q is already installed", req.Name)
-		}
-		// ponytail: two starts at once may both pass; the second install's
-		// change then fails on the first one's app.
-		other, err := s.deployHolding(r.Context(), req.Name, d.Name)
-		if err != nil {
+		if err := s.startFits(r.Context(), d, &req, d.Name); err != nil {
 			return err
 		}
-		if other != "" {
-			return errorf(http.StatusConflict, "deploy %s installs app %q already", other, req.Name)
-		}
-		if err := s.subdomainFree(r.Context(), req.Name, req.Name); err != nil {
-			return err
-		}
-		d.Spec.Start = &cellv1.DeployStart{By: c.Username, ByID: c.ID, At: metav1.NewTime(s.now()), Name: req.Name, Mode: req.Mode, Port: req.Port, Setup: req.Setup}
-		if req.Mode == "personal" {
-			d.Spec.Start.Owner = c.Username
-		}
+		d.Spec.Start = newStart(c, &req, s.now())
 		return s.Kube.Update(r.Context(), d)
 	})
 	if err != nil {
@@ -965,6 +935,128 @@ func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 	affects(r.Context(), "app/"+req.Name)
 	actionDetail(r.Context(), req.Mode)
 	writeJSON(w, http.StatusAccepted, viewDeploy(d))
+	return nil
+}
+
+// checkStart checks a start on its own: mode, name, port, and no secret
+// typed as a setting.
+func checkStart(c *Caller, req *startRequest) error {
+	if req.Mode != "personal" && req.Mode != "company" {
+		return errorf(http.StatusBadRequest, "mode: personal (just me) or company")
+	}
+	if !appName.MatchString(req.Name) || strings.HasPrefix(req.Name, "cell-") {
+		return errorf(http.StatusBadRequest, "name %q: lowercase letters, digits and dashes, at most 40, starting with a letter, not with cell- (the platform's)", req.Name)
+	}
+	if req.Port < 0 || req.Port > 65535 {
+		return errorf(http.StatusBadRequest, "port: 1 to 65535")
+	}
+	// A secret typed as a setting would stand in the manifest, the change
+	// and the app for everyone who reads them (E-257).
+	if req.Setup != nil {
+		for _, e := range req.Setup.Settings {
+			if !e.Remove && e.Value != "" && cell.SecretName(e.Name) {
+				return errorf(http.StatusBadRequest, "setting %s looks like a secret: add it under secrets, and enter its value once the deploy started", e.Name)
+			}
+		}
+	}
+	return nil
+}
+
+// startFits checks a start against deploy d and the cell: the port, and a
+// name no app, no other deploy than self and no subdomain holds.
+func (s *Server) startFits(ctx context.Context, d *cellv1.Deploy, req *startRequest, self string) error {
+	if d.Spec.Input.Kind == "app" && req.Mode != "company" {
+		return errorf(http.StatusBadRequest, "sharing app %s makes a company app: mode company", d.Spec.Input.App)
+	}
+	if d.Status.Detected != nil && d.Status.Detected.Port == 0 && req.Port == 0 && d.Status.Detected.Kind != "compose" && d.Status.Detected.Kind != "unknown" {
+		return errorf(http.StatusBadRequest, "port: the platform found no port the app listens on; give it")
+	}
+	if _, err := s.app(ctx, req.Name); err == nil {
+		return errorf(http.StatusConflict, "app %q is already installed", req.Name)
+	}
+	// ponytail: two starts at once may both pass; the second install's
+	// change then fails on the first one's app.
+	other, err := s.deployHolding(ctx, req.Name, self)
+	if err != nil {
+		return err
+	}
+	if other != "" {
+		return errorf(http.StatusConflict, "deploy %s installs app %q already", other, req.Name)
+	}
+	return s.subdomainFree(ctx, req.Name, req.Name)
+}
+
+func newStart(c *Caller, req *startRequest, now time.Time) *cellv1.DeployStart {
+	st := &cellv1.DeployStart{By: c.Username, ByID: c.ID, At: metav1.NewTime(now), Name: req.Name, Mode: req.Mode, Port: req.Port, Setup: req.Setup}
+	if req.Mode == "personal" {
+		st.Owner = c.Username
+	}
+	return st
+}
+
+// adjustDeploy starts what deploy name prepared again with another name,
+// mode or setup (E-319): the person looked at what it would install and
+// changed it. A new deploy of the same input runs with the new start, and
+// this one ends, its waiting change with it. An install only: an update
+// runs again from the app's page.
+func (s *Server) adjustDeploy(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	var req startRequest
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	if err := checkStart(c, &req); err != nil {
+		return err
+	}
+	if err := s.mayStartPersonal(c, req.Mode); err != nil {
+		return err
+	}
+	old, err := s.deploy(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	switch st := old.Spec.Start; {
+	case st == nil:
+		return errorf(http.StatusConflict, "deploy %s is not started: start it with this setup", old.Name)
+	case st.AppUID != "" || st.Follows != "":
+		return errorf(http.StatusConflict, "deploy %s updates app %s: run it again from the app's page", old.Name, st.Name)
+	case old.Spec.Cancelled || old.Status.AppUID != "" || old.Status.Stage == cellv1.DeployFailed || old.Status.Stage == cellv1.DeployCancelled || old.Status.Stage == cellv1.DeployReady ||
+		old.Status.Stage == cellv1.DeployStartStage || old.Status.Stage == cellv1.DeployCheck:
+		return errorf(http.StatusConflict, "deploy %s is past its install: %s", old.Name, old.Status.Summary)
+	}
+	if err := s.startFits(r.Context(), old, &req, old.Name); err != nil {
+		return err
+	}
+	in := old.Spec.Input
+	if in.Kind == "upload" {
+		in.From = cmp.Or(in.From, old.Name)
+	}
+	// The console sends what differs from what this deploy prepared, which
+	// holds what the person chose before.
+	req.Setup = old.Spec.Start.Setup.Merged(req.Setup)
+	// The new deploy first: one the cluster refuses leaves this one as it was.
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{GenerateName: "deploy-"},
+		Spec: cellv1.DeploySpec{Input: in, Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}, Start: newStart(c, &req, s.now())}}
+	if err := s.Kube.Create(r.Context(), d); err != nil {
+		if apierrors.IsInvalid(err) {
+			return errorf(http.StatusBadRequest, "%v", err)
+		}
+		return err
+	}
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		cur, err := s.deploy(r.Context(), old.Name)
+		if err != nil || cur.Spec.Cancelled {
+			return err
+		}
+		cur.Spec.Cancelled = true
+		return s.Kube.Update(r.Context(), cur)
+	})
+	if err != nil {
+		return fmt.Errorf("deploy %s runs with the new setup, and deploy %s does not end: cancel it: %w", d.Name, old.Name, err)
+	}
+	affects(r.Context(), "deploy/"+d.Name)
+	affects(r.Context(), "app/"+req.Name)
+	actionDetail(r.Context(), req.Mode)
+	writeJSON(w, http.StatusCreated, viewDeploy(d))
 	return nil
 }
 

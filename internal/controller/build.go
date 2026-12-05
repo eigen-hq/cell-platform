@@ -394,7 +394,7 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	if r.Builder == nil {
 		return r.fail(d, "This cell has no builder: deploy an image instead.")
 	}
-	if in.Kind == "upload" && !strings.HasPrefix(in.Source, "sources/"+d.Name+"@") {
+	if in.Kind == "upload" && !strings.HasPrefix(in.Source, "sources/"+cmp.Or(in.From, d.Name)+"@") {
 		return r.fail(d, "The upload "+in.Source+" is not this deploy's.")
 	}
 	if d.Status.Source == nil {

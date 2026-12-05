@@ -12,7 +12,9 @@
   import Segmented from "../lib/ui/Segmented.svelte";
 
   type Start = components["schemas"]["DeployStartRequest"];
-  let { d, busy, onstart }: { d: Deploy; busy: boolean; onstart: (body: Start) => void } = $props();
+  // verb names the button: a start prepares the app, an adjusted one
+  // prepares it again (E-319).
+  let { d, busy, onstart, verb }: { d: Deploy; busy: boolean; onstart: (body: Start) => void; verb?: string } = $props();
 
   let appName = $state("");
   let touched = false;
@@ -81,7 +83,7 @@
         {#if nameProblem}<p class="problem">{nameProblem}</p>{/if}
         <div class="who">
           <Segmented bind:value={mode} label="Who it is for" options={[["company", "For the company"], ["personal", "Just for me"]]} />
-          <small>{personal ? "Only you open it, nobody approves it, and it goes away when you stop opening it." : "Everyone you let in can open it. An admin approves the install."}</small>
+          <small>{personal ? "Only you open it, nobody approves it, and it goes away when you stop opening it." : "Everyone you let in can open it. You see what it gets before it installs."}</small>
         </div>
       </fieldset>
 
@@ -208,8 +210,8 @@
       {#if problems.length}
         <ul class="problems">{#each problems as p (p)}<li>{p}</li>{/each}</ul>
       {/if}
-      <p class="decides">{personal ? "Runs at once, only for you." : "An admin approves the install and sees this list."}</p>
-      <Button type="submit" size="lg" disabled={busy || !appName || !!nameProblem || problems.length > 0}>{personal ? "Start it" : "Ask for approval"}</Button>
+      <p class="decides">{personal ? "Installs at once, only for you." : "The platform prepares it; you see what it gets, then install it."}</p>
+      <Button type="submit" size="lg" disabled={busy || !appName || !!nameProblem || problems.length > 0}>{verb ?? (personal ? "Install it for me" : "Prepare it")}</Button>
     </aside>
   </form>
 </section>
