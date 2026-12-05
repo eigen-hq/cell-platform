@@ -36,7 +36,7 @@ const (
 // night (Stalwart's own backup, consistent while the server runs) into the
 // cell's backup target with restic, an hour later, and keeps there what the
 // cell's retention says (E-276). The result is in ConfigMap
-// cell.MailBackupStatus, which the health check and the console read.
+// cell.MailBackupStatus, which the health check reads.
 type MailBackup struct {
 	Client      client.Client
 	ResticImage string
@@ -182,14 +182,20 @@ func mailBackupJobName(run time.Time) string {
 // the retention lets go, and keeps only that copy on the server's volume.
 // Its message is the copy's name, none while the server wrote none.
 const mailBackupScript = `set -eu
-newest=$(ls -d /data/backup/backup-* 2>/dev/null | sort | tail -n 1)
-[ -n "$newest" ] || exit 0
-restic cat config >/dev/null 2>&1 || restic init
+[ -d /data/backup ] || exit 0
 cd /data/backup
-restic backup --host cell-mail --tag mail "$(basename "$newest")" 2> /tmp/backup.err || { tail -c 1000 /tmp/backup.err > /dev/termination-log; exit 1; }
-restic forget --host cell-mail --keep-within "${KEEP_DAYS}d" --keep-last "$KEEP_COPIES" --prune >/dev/null 2>&1 || true
-for d in /data/backup/backup-*; do [ "$d" = "$newest" ] || rm -rf "$d"; done
-basename "$newest" > /dev/termination-log`
+newest=$(ls -d backup-* 2>/dev/null | sort | tail -n 1)
+[ -n "$newest" ] || exit 0
+# Listed before the upload: a copy the server starts meanwhile stays.
+older=$(ls -d backup-* | grep -vx "$newest" || true)
+restic cat config >/dev/null 2>&1 || restic init >/dev/null
+# Each copy has its own folder name: grouped by host, not paths.
+restic backup --host cell-mail --tag mail --group-by host "$newest" >/dev/null 2> /tmp/backup.err ||
+  { tail -c 1000 /tmp/backup.err > /dev/termination-log; exit 1; }
+restic forget --host cell-mail --group-by host --keep-within "${KEEP_DAYS}d" --keep-last "$KEEP_COPIES" --prune >/dev/null 2> /tmp/forget.err ||
+  { tail -c 1000 /tmp/forget.err > /dev/termination-log; exit 1; }
+for d in $older; do rm -rf "$d"; done
+echo "$newest" > /dev/termination-log`
 
 // mailBackupJob runs the upload next to the mail server, on its volume.
 func mailBackupJob(image string, run time.Time, days, copies int) *batchv1.Job {
@@ -209,7 +215,10 @@ func mailBackupJob(image string, run time.Time, days, copies int) *batchv1.Job {
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
 					// The server's volume is attached where the server runs.
-					NodeSelector: map[string]string{"node-role.kubernetes.io/control-plane": "true"},
+					Affinity: &corev1.Affinity{PodAffinity: &corev1.PodAffinity{RequiredDuringSchedulingIgnoredDuringExecution: []corev1.PodAffinityTerm{{
+						LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": cell.OwnMailApp}},
+						TopologyKey:   "kubernetes.io/hostname",
+					}}}},
 					SecurityContext: &corev1.PodSecurityContext{RunAsUser: ptr(int64(2000)), RunAsGroup: ptr(int64(2000)),
 						RunAsNonRoot: ptr(true), FSGroup: ptr(int64(2000)),
 						// The store's files are the server's already: no walk through them each night.
