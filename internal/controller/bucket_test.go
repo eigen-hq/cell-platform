@@ -29,6 +29,7 @@ type fakeBuckets struct {
 	buckets   map[string]string
 	origins   map[string][]string
 	snapshots int
+	ensured   int
 }
 
 var store = &fakeBuckets{buckets: map[string]string{}}
@@ -40,6 +41,7 @@ func (f *fakeBuckets) EnsureBucket(_ context.Context, token, bucket, keyID, secr
 		return fmt.Errorf("bad call: token %q, key %q", token, keyID)
 	}
 	f.buckets[bucket] = keyID
+	f.ensured++
 	if f.origins == nil {
 		f.origins = map[string][]string{}
 	}
@@ -264,6 +266,42 @@ func TestBucketNameIsTheApps(t *testing.T) {
 	}
 	if len(f.buckets) != 0 {
 		t.Errorf("buckets touched: %v", f.buckets)
+	}
+}
+
+// Garage's admin API is asked once while nothing changes, again when the
+// app's origins change or the resync is due.
+func TestBucketEnsuredOnce(t *testing.T) {
+	ctx := context.Background()
+	BucketImage = "garage:test"
+	block := bucketDeployment(BucketImage, "", "")
+	block.Generation = 1
+	block.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
+	now := time.Now()
+	f := &fakeBuckets{buckets: map[string]string{}}
+	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-foo", Name: bucketSecret},
+		Data: map[string][]byte{"bucket": []byte("app-foo-abc123"), "accessKeyId": []byte("GK" + strings.Repeat("0", 24)), "secretAccessKey": []byte(strings.Repeat("0", 64))}}
+	admin := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: block.Namespace, Name: bucketBlock},
+		Data: map[string][]byte{"rpcSecret": []byte(strings.Repeat("0", 64)), "adminToken": []byte("token")}}
+	r := &AppReconciler{Client: fakeClient(k8s.Scheme(), block, sec, admin), Buckets: f, Now: func() time.Time { return now }}
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "foo"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Bucket: true, BucketPublic: true}}}
+	for i, step := range []struct {
+		origins []string
+		later   time.Duration
+		calls   int
+	}{
+		{[]string{"https://foo.cell.test"}, 0, 1},
+		{[]string{"https://foo.cell.test"}, time.Minute, 1},
+		{[]string{"https://foo.cell.test", "https://extra.test"}, 0, 2},
+		{[]string{"https://foo.cell.test", "https://extra.test"}, bucketResync, 3},
+	} {
+		now = now.Add(step.later)
+		if _, wait, err := r.ensureBucket(ctx, app, cell.Config{Domain: "cell.test"}, step.origins); err != nil || wait != "" {
+			t.Fatalf("step %d: wait %q, err %v", i, wait, err)
+		}
+		if f.ensured != step.calls {
+			t.Errorf("step %d: %d calls, want %d", i, f.ensured, step.calls)
+		}
 	}
 }
 

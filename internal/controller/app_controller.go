@@ -82,7 +82,11 @@ type AppReconciler struct {
 	// (app name -> loginSync), so the identity is not written on every
 	// reconcile but still heals drift and operator restarts.
 	loginSynced sync.Map
-	Identity    Identity
+	// bucketSynced remembers what each bucket was last ensured with
+	// (bucket -> bucketSync), so Garage's admin API is not asked on every
+	// reconcile but still heals drift and operator restarts.
+	bucketSynced sync.Map
+	Identity     Identity
 	// Buckets gives apps their buckets; nil means the cell's Garage.
 	Buckets Buckets
 	// SystemCAs are the public roots of the operator image (PEM).
