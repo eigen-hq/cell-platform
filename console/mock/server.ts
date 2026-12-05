@@ -679,6 +679,10 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       const approved = d === "approve";
       if (approved && typeof body.revision !== "string") throw new Refused(400, `an approval names the revision of app ${change.app} it saw: send the change's revision`);
       if (approved && body.revision !== (change.revision ?? "")) throw new Refused(409, `app ${change.app} changed since you looked at change ${change.name}: look at it again`);
+      if (approved && Array.isArray(body.checks)) {
+        if (!["update", "install", "restart"].includes(change.action)) throw new Refused(400, "checks: checks are only for update, install and restart");
+        change.checks = body.checks.map((k: Record<string, unknown>) => ({ ...k, observed: null, before: null, at: null })) as typeof change.checks;
+      }
       const reason = approved ? "" : String(body.reason ?? "").trim();
       change.approval = { ...change.approval, decision: approved ? "Approved" : "Rejected", by: me.username, at: now, ...(reason ? { reason } : {}) };
       change.phase = approved ? "Succeeded" : "Rejected";

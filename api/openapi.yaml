@@ -1807,7 +1807,10 @@ paths:
         change's `revision`, "" for an install (E-247). 400 without one, 409
         when the app changed since; the change then runs only on that
         revision. Approving the change of one option of a task's answer
-        rejects the changes of its other options.
+        rejects the changes of its other options. `checks`, when sent,
+        replace the change's checks as the decider edited them (E-313); an
+        empty list removes them. 400 when they are invalid or the change
+        is no update, install or restart.
       requestBody:
         required: false
         content:
@@ -1817,6 +1820,10 @@ paths:
               additionalProperties: false
               properties:
                 revision: {type: string, maxLength: 300}
+                checks:
+                  type: array
+                  maxItems: 8
+                  items: {$ref: "#/components/schemas/Check"}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: The change., content: {application/json: {schema: {$ref: "#/components/schemas/ChangeRequest"}}}}

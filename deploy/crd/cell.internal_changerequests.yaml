@@ -271,9 +271,9 @@ spec:
             - message: task is immutable
               rule: has(self.task) == has(oldSelf.task) && (!has(self.task) || self.task
                 == oldSelf.task)
-            - message: checks are immutable
-              rule: has(self.checks) == has(oldSelf.checks) && (!has(self.checks)
-                || self.checks == oldSelf.checks)
+            - message: checks change only until the change is decided
+              rule: '!has(oldSelf.approval.decision) || (has(self.checks) == has(oldSelf.checks)
+                && (!has(self.checks) || self.checks == oldSelf.checks))'
             - message: checks are only for update, install and restart
               rule: self.action in ['update', 'install', 'restart'] || !has(self.checks)
           status:

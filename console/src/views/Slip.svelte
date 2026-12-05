@@ -6,6 +6,7 @@
   import { backupOf, checkLine, grants, groupsOf, headline, onFail, safety, steps, type Change } from "../lib/change";
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
+  import type { components } from "../lib/api/schema";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Icon from "../lib/ui/Icon.svelte";
@@ -13,6 +14,7 @@
   import Logo from "../lib/ui/Logo.svelte";
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
+  import CheckEditor from "./CheckEditor.svelte";
 
   let {
     change: c,
@@ -27,6 +29,11 @@
   let failed = $state("");
   // Why the person declines, if they say: the agent hears it (E-178).
   let reason = $state("");
+  // The checks as the decider edits them, sent with the approval (E-313);
+  // null keeps the proposed ones.
+  let draft = $state<components["schemas"]["Check"][] | null>(null);
+  let draftOk = $state(true);
+  const editable = $derived(c.mayDecide && ["update", "install", "restart"].includes(c.action));
 
   async function decide(verb: "approve" | "reject") {
     busy = true;
@@ -36,7 +43,7 @@
       const why = reason.trim();
       must(
         await (verb === "approve"
-          ? api.POST("/v0/changes/{name}/approve", { ...path, body: { revision: c.revision ?? "" } })
+          ? api.POST("/v0/changes/{name}/approve", { ...path, body: { revision: c.revision ?? "", ...(draft ? { checks: draft } : {}) } })
           : api.POST("/v0/changes/{name}/reject", why ? { ...path, body: { reason: why } } : path)),
       );
       ondecided();
@@ -77,7 +84,7 @@
       <Button kind="warn" disabled={busy} onclick={() => decide("reject")}>Yes, decline</Button>
       <Button kind="plain" disabled={busy} onclick={() => (declining = false)}>Keep it</Button>
     {:else if c.mayDecide}
-      <Button disabled={busy} onclick={() => decide("approve")}>Approve</Button>
+      <Button disabled={busy || (draft !== null && !draftOk)} onclick={() => decide("approve")}>{draft ? "Approve with these checks" : "Approve"}</Button>
       <Button kind="outline" disabled={busy} onclick={() => (declining = true)}>Decline</Button>
     {/if}
     <Button kind="plain" aria-expanded={plan} onclick={() => (plan = !plan)}>{plan ? "Hide the plan" : "See the plan"}</Button>
@@ -104,12 +111,21 @@
           {#each grants(c) as g (g.text)}<li class:warn={g.warn}><Icon name={g.icon} size={13} stroke={2} />{g.text}</li>{/each}
         </ul>
       {/if}
-      {#if c.checks.length}
+      {#if draft}
         <div class="checks">
-          <ul aria-label="Checks after the health check">
-            {#each c.checks as k, i (i)}<li><Icon name="pulse" size={13} stroke={2} />{checkLine(k)}</li>{/each}
-          </ul>
-          <p>{onFail(c)}.</p>
+          <CheckEditor checks={c.checks} onchange={(k, ok) => ((draft = k), (draftOk = ok))} />
+          <p>{draft.length ? `${onFail({ ...c, checks: draft as Change["checks"] })}.` : "No checks: the health check alone decides."}</p>
+          <span><Button kind="plain" size="sm" onclick={() => (draft = null)}>Keep the proposed checks</Button></span>
+        </div>
+      {:else if c.checks.length || editable}
+        <div class="checks">
+          {#if c.checks.length}
+            <ul aria-label="Checks after the health check">
+              {#each c.checks as k, i (i)}<li><Icon name="pulse" size={13} stroke={2} />{checkLine(k)}</li>{/each}
+            </ul>
+            <p>{onFail(c)}.</p>
+          {/if}
+          {#if editable}<span><Button kind="outline" size="sm" onclick={() => ((draft = []), (draftOk = true))}>{c.checks.length ? "Edit the checks" : "Add checks"}</Button></span>{/if}
         </div>
       {/if}
       {#if patch}

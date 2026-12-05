@@ -1368,7 +1368,10 @@ func (s *Server) decider(ctx context.Context, c *Caller) (func(*cellv1.ChangeReq
 // is now must be that one, and the change runs only on it (the operator's
 // pin). Approving an option of a task's answer rejects the changes of the
 // other options first.
-func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision, reason string, revision *string) error {
+//
+// An approval may bring the checks the decider edited (E-313): they
+// replace the change's checks in the same write as the decision.
+func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decision, reason string, revision *string, checks *[]cellv1.Check) error {
 	mine, scope, err := s.decider(r.Context(), c)
 	if err != nil {
 		return err
@@ -1396,6 +1399,9 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 			if err := s.approving(r.Context(), c, mine, cr, revision); err != nil {
 				return err
 			}
+			if checks != nil {
+				cr.Spec.Checks = *checks
+			}
 		}
 		cr.Spec.Approval.Decision, cr.Spec.Approval.By, cr.Spec.Approval.ByID, cr.Spec.Approval.At = decision, c.Username, c.ID, &metav1.Time{Time: s.now()}
 		cr.Spec.Approval.Reason = reason
@@ -1411,6 +1417,9 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 		if apierrors.IsConflict(err) {
 			return errorf(http.StatusConflict, "change %s keeps changing, try again", r.PathValue("name"))
 		}
+		if checks != nil && apierrors.IsInvalid(err) {
+			return errorf(http.StatusBadRequest, "checks: %v", err)
+		}
 		return err
 	}
 	affects(r.Context(), "app/"+cr.Spec.App)
@@ -1422,6 +1431,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, c *Caller, decis
 func (s *Server) approveChange(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	var req struct {
 		Revision *string `json:"revision"`
+		// Checks, when sent, replace the change's checks (E-313).
+		Checks *[]cellv1.Check `json:"checks"`
 	}
 	// As readJSON, but the body is optional: one without a revision is
 	// refused once the caller may decide.
@@ -1430,7 +1441,7 @@ func (s *Server) approveChange(w http.ResponseWriter, r *http.Request, c *Caller
 	if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
 		return errorf(http.StatusBadRequest, "request body: %v", err)
 	}
-	return s.decide(w, r, c, "Approved", "", req.Revision)
+	return s.decide(w, r, c, "Approved", "", req.Revision, req.Checks)
 }
 
 // revisionOf names an app as it is now: its UID and generation, "" for
@@ -1556,7 +1567,7 @@ func (s *Server) rejectChange(w http.ResponseWriter, r *http.Request, c *Caller)
 	if n := utf8.RuneCountInString(reason); n > maxRejectReason {
 		return errorf(http.StatusBadRequest, "the reason has %d characters, at most %d", n, maxRejectReason)
 	}
-	return s.decide(w, r, c, "Rejected", reason, nil)
+	return s.decide(w, r, c, "Rejected", reason, nil, nil)
 }
 
 // undoChange puts back the manifest a finished update replaced (E-221): a
