@@ -32,8 +32,10 @@ var ErrNoCertificate = errors.New("no certificate yet")
 // most hosts allow: Apple Mail picks 25 first and sends without a login
 // where 25 offers none (E-150). A ban for failed logins ends after an hour
 // instead of never: one phone with an old password would otherwise lock a
-// whole office behind one address out for good (E-250). The rest keeps
-// Stalwart's defaults.
+// whole office behind one address out for good (E-250). Each night at
+// 02:30 the server writes a consistent copy of its store to backup/ of its
+// volume, which the operator puts into the backup target (E-276). The rest
+// keeps Stalwart's defaults.
 var rules = []struct {
 	typ, prop string
 	value     string
@@ -44,6 +46,8 @@ var rules = []struct {
 	{"MtaStageData", "dkimSignDomain", `{"match":{"0":{"if":"is_local_domain(sender_domain) && (!is_empty(authenticated_as) || listener == 'internal')","then":"sender_domain"}},"else":"false"}`},
 	{"MtaStageData", "enableSpamFilter", `{"match":{"0":{"if":"listener == 'internal'","then":"false"}},"else":"is_empty(authenticated_as)"}`},
 	{"Security", "authBanPeriod", `3600000`},
+	{"DataRetention", "backupTarget", `{"@type":"FileSystem","path":"/var/lib/stalwart/backup"}`},
+	{"DataRetention", "backupSchedule", `{"@type":"Daily","hour":2,"minute":30}`},
 }
 
 // Setup brings the server to the cell's settings, creating or changing only

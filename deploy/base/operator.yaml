@@ -201,7 +201,7 @@ rules:
     verbs: [get, list, watch, create]
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [cell-models, backup-target, backup-target-request]
+    resourceNames: [cell-models, backup-target, backup-target-request, mail-backup]
     verbs: [update, delete]
   # The apps' TURN secrets: one key per app (E-257).
   - apiGroups: [""]

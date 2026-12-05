@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -120,6 +121,34 @@ func TestBackupWarnings(t *testing.T) {
 	none := fake.NewClientBuilder().WithScheme(s).WithObjects(objs[1:]...).Build()
 	if rs := checkBackups(context.Background(), none, now); len(rs) != 0 {
 		t.Errorf("without a target: %+v", rs)
+	}
+}
+
+// The mailboxes warn once no upload of the server's copy worked for more
+// than a day, counted from the first upload (E-276).
+func TestMailBackupWarning(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	server := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.OwnMailApp}}
+	check := func(since time.Duration, st cell.MailBackup) []Result {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MailBackupStatus,
+			CreationTimestamp: metav1.NewTime(now.Add(-since))}, Data: st.Data()}
+		return checkMailBackup(context.Background(), fake.NewClientBuilder().WithObjects(server, cm).Build(), now)
+	}
+	if rs := check(10*time.Hour, cell.MailBackup{}); len(rs) != 0 {
+		t.Errorf("first day: %+v", rs)
+	}
+	if rs := check(30*time.Hour, cell.MailBackup{}); len(rs) != 1 || rs[0].ID != "backup/mail" {
+		t.Errorf("never uploaded: %+v", rs)
+	}
+	if rs := check(90*time.Hour, cell.MailBackup{At: now.Add(-20 * time.Hour), Error: "s3: unreachable"}); len(rs) != 0 {
+		t.Errorf("one failed upload: %+v", rs)
+	}
+	rs := check(90*time.Hour, cell.MailBackup{At: now.Add(-30 * time.Hour), Error: "s3: unreachable"})
+	if len(rs) != 1 || !strings.Contains(rs[0].Detail, "s3: unreachable") || !rs[0].Notify {
+		t.Errorf("failed for a day: %+v", rs)
+	}
+	if rs := checkMailBackup(context.Background(), fake.NewClientBuilder().WithObjects(server).Build(), now); len(rs) != 0 {
+		t.Errorf("no target: %+v", rs)
 	}
 }
 
