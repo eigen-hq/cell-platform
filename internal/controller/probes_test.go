@@ -71,7 +71,7 @@ func TestProbeTargets(t *testing.T) {
 		t.Errorf("inside probe: %+v", inside)
 	}
 	// The login proxy's route counts for the app too, named as Traefik does.
-	if services != `{"notes":["app-notes-login-proxy-notes-example-com-oauth2@kubernetes","app-notes-notes-notes-example-com@kubernetes"]}` {
+	if services != `{"notes":["app-notes-login-proxy-notes-example-com-oauth2@kubernetes","app-notes-notes-notes-example-com@kubernetes","websecure-app-notes-login-proxy-notes-example-com-oauth2@kubernetes","websecure-app-notes-notes-notes-example-com@kubernetes"]}` {
 		t.Errorf("services: %s", services)
 	}
 	if ingress.Targets[0] != "10.42.0.7:9100" || ingress.Labels["__node"] != "server" || ingress.Labels["__metrics_path__"] != "/metrics" {
@@ -83,7 +83,7 @@ func TestProbeTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	read()
-	if services != `{"notes":["app-notes-login-proxy-notes-example-com-oauth2@kubernetes","app-notes-notes-notes-example-com@kubernetes","app-notes-notes-wiki-example-com@kubernetes"]}` {
+	if services != `{"notes":["app-notes-login-proxy-notes-example-com-oauth2@kubernetes","app-notes-notes-notes-example-com@kubernetes","app-notes-notes-wiki-example-com@kubernetes","websecure-app-notes-login-proxy-notes-example-com-oauth2@kubernetes","websecure-app-notes-notes-notes-example-com@kubernetes","websecure-app-notes-notes-wiki-example-com@kubernetes"]}` {
 		t.Errorf("services after a changed route: %s", services)
 	}
 	// A removed app loses its probes and services; without a running
