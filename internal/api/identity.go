@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // Users and groups live in the identity; the API passes them through. An
@@ -51,7 +53,13 @@ type userView struct {
 	// MailRevoking: a lock whose mail passwords wait for a mail server
 	// that is gone (E-215).
 	MailRevoking bool `json:"mailRevoking,omitempty"`
+	// DeleteAt: a removed person, locked until the platform deletes them
+	// then; an unlock restores them (E-271).
+	DeleteAt *time.Time `json:"deleteAt,omitempty"`
 }
+
+// removeAfter is how long a removed person stays restorable (E-271).
+const removeAfter = 20 * 24 * time.Hour
 
 func viewUser(u keycloak.User) userView {
 	groups := u.Groups
@@ -59,7 +67,12 @@ func viewUser(u keycloak.User) userView {
 		groups = []string{}
 	}
 	sort.Strings(groups)
-	return userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups, Active: u.Active, LastLogin: u.LastLogin, Machine: u.Machine}
+	v := userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups, Active: u.Active, LastLogin: u.LastLogin, Machine: u.Machine}
+	if u.Removed != nil {
+		at := u.Removed.Add(removeAfter)
+		v.DeleteAt = &at
+	}
+	return v
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -104,6 +117,14 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	if !userName.MatchString(req.Username) {
 		return errorf(http.StatusBadRequest, "username %q: 2 to 63 lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit", req.Username)
 	}
+	// A removed person keeps their name until they are deleted (E-271).
+	users, err := s.Identity.ListUsers(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	if i := slices.IndexFunc(users, func(u keycloak.User) bool { return strings.EqualFold(u.Username, req.Username) }); i >= 0 && users[i].Removed != nil {
+		return errorf(http.StatusConflict, "%s was removed and is deleted on %s: restore them, or delete them now to use the name again", req.Username, users[i].Removed.Add(removeAfter).Format("January 2"))
+	}
 	// A personal app belongs to a username (E-189): a new person under a
 	// former one's name would own their apps.
 	var apps cellv1.AppList
@@ -142,40 +163,147 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ *Caller) e
 	return nil
 }
 
+// removeUser locks a person and marks them removed; the platform deletes
+// them 20 days later, and an unlock restores them until then (E-271). With
+// now=true it deletes them at once. The mail passwords go first either way,
+// and the name is held before anything changes (E-215).
 func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	name := r.PathValue("name")
 	if err := notYourself(name, c, "remove"); err != nil {
 		return err
 	}
-	// The mail passwords go first: a removed person is no retry target. The
-	// name is held before anything changes (E-215).
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
 	if err := s.mayChange(r, name); err != nil {
 		return err
 	}
-	hctx, cancel := detached(r.Context())
+	if r.URL.Query().Get("now") == "true" {
+		actionDetail(r.Context(), "deleted at once")
+		waits, err := s.deleteUser(r.Context(), name)
+		if err != nil {
+			return err
+		}
+		if waits {
+			writeJSON(w, http.StatusOK, map[string]bool{"mailRevoking": true})
+			return nil
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return nil
+	}
+	ctx, cancel := detached(r.Context())
 	defer cancel()
-	if err := s.holdMail(hctx, name); err != nil {
+	if err := s.holdMail(ctx, name); err != nil {
 		return err
 	}
-	waits, err := s.revokeMail(r.Context(), name, "nothing is removed")
-	if err != nil {
-		return err
-	}
-	err = s.Identity.RemoveUser(r.Context(), name)
-	if errors.Is(err, keycloak.ErrServiceAccount) {
-		return errorf(http.StatusBadRequest, "%v", err)
-	}
+	u, err := s.Identity.RemoveLater(ctx, name, s.now())
 	if err != nil {
 		return identityError(err)
 	}
-	if waits {
-		writeJSON(w, http.StatusOK, map[string]bool{"mailRevoking": true})
+	waits, err := s.revokeMail(ctx, name, name+" is removed")
+	if err != nil {
+		return err
+	}
+	v := viewUser(u)
+	v.MailRevoking = waits
+	if v.DeleteAt != nil {
+		actionDetail(r.Context(), "locked, deleted on "+v.DeleteAt.Format("January 2"))
+	}
+	writeJSON(w, http.StatusOK, v)
+	return nil
+}
+
+// deleteUser deletes a person at once, under mailMu: their mail passwords
+// first, so a running mail server that does not answer leaves them as they
+// are (502); a removed person is no retry target.
+func (s *Server) deleteUser(ctx context.Context, name string) (bool, error) {
+	hctx, cancel := detached(ctx)
+	defer cancel()
+	if err := s.holdMail(hctx, name); err != nil {
+		return false, err
+	}
+	waits, err := s.revokeMail(ctx, name, "nothing is removed")
+	if err != nil {
+		return false, err
+	}
+	err = s.Identity.RemoveUser(ctx, name)
+	if errors.Is(err, keycloak.ErrServiceAccount) {
+		return false, errorf(http.StatusBadRequest, "%v", err)
+	}
+	if err != nil {
+		return false, identityError(err)
+	}
+	return waits, nil
+}
+
+// DeleteRemoved deletes, each pass, the people removed 20 days ago or more
+// who are still locked, each with a record in the audit log (E-271).
+func (s *Server) DeleteRemoved(ctx context.Context, every time.Duration) {
+	for {
+		if err := s.deleteRemoved(ctx); err != nil && ctx.Err() == nil {
+			s.log().Error("removed people not deleted", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+func (s *Server) deleteRemoved(ctx context.Context) error {
+	users, err := s.Identity.ListUsers(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, u := range users {
+		if s.due(u) {
+			errs = append(errs, s.deleteRemovedOne(ctx, u.Username))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Server) due(u keycloak.User) bool {
+	return !u.Active && u.Removed != nil && s.now().Sub(*u.Removed) >= removeAfter
+}
+
+func (s *Server) deleteRemovedOne(ctx context.Context, name string) error {
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	// Read again under the lock, which an unlock takes too: a person
+	// restored meanwhile stays.
+	users, err := s.Identity.ListUsers(ctx)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(users, func(u keycloak.User) bool { return u.Username == name })
+	if i < 0 || !s.due(users[i]) {
 		return nil
 	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
+	// The record starts before the deletion: one that cannot be written
+	// stops it, so no person goes without a trace.
+	var id int64
+	if s.Actions != nil {
+		id, err = s.Actions.StartAction(ctx, store.Action{ActorKind: store.ByOperator, Actor: operator, Action: "deleteUser",
+			Targets: []string{"user/" + name}, StartedAt: s.now().UTC()})
+		if err != nil {
+			return fmt.Errorf("%s not deleted: its record in the audit log: %w", name, err)
+		}
+	}
+	// The removal revoked the mail passwords, or the drain still revokes
+	// them; a locked person gets no new one.
+	err = identityError(s.Identity.RemoveUser(ctx, name))
+	if s.Actions != nil {
+		outcome, detail := store.Succeeded, "removed on "+users[i].Removed.Format("January 2")+", deleted after 20 days"
+		if err != nil {
+			outcome, detail = store.Failed, err.Error()
+		}
+		if eerr := s.Actions.EndAction(ctx, id, s.now().UTC(), outcome, detail, nil); eerr != nil {
+			err = errors.Join(err, eerr)
+		}
+	}
+	return err
 }
 
 // updateUser changes a person's name or mail address; a field left out
@@ -255,8 +383,17 @@ func (s *Server) lockUser(w http.ResponseWriter, r *http.Request, c *Caller) err
 	return nil
 }
 
-func (s *Server) unlockUser(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	u, err := s.Identity.UnlockUser(r.Context(), r.PathValue("name"))
+// unlockUser also restores a removed person (E-271); it takes the mail
+// lock, so the deletion of a person due waits for it or sees them restored.
+func (s *Server) unlockUser(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	name := r.PathValue("name")
+	// A removed admin's token works a little longer: not to undo that.
+	if err := notYourself(name, c, "unlock"); err != nil {
+		return err
+	}
+	s.mailMu.Lock()
+	defer s.mailMu.Unlock()
+	u, err := s.Identity.UnlockUser(r.Context(), name)
 	if err != nil {
 		return identityError(err)
 	}

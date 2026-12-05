@@ -604,6 +604,26 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET mailboxes":
       return c.mailboxes;
 
+    case "DELETE users/:name": {
+      const u = c.users.find((x) => x.username === b);
+      if (!u) throw new Refused(404, `no person "${b}"`);
+      if (u.username === me.username) throw new Refused(400, "you cannot remove yourself; another admin can");
+      if (query.get("now") === "true") {
+        c.users = c.users.filter((x) => x !== u);
+        return undefined;
+      }
+      u.active = false;
+      u.deleteAt ??= new Date(Date.now() + 20 * 24 * 3600_000).toISOString();
+      return u;
+    }
+    case "POST users/:name/lock":
+    case "POST users/:name/unlock": {
+      const u = c.users.find((x) => x.username === b);
+      if (!u) throw new Refused(404, `no person "${b}"`);
+      u.active = d === "unlock";
+      if (u.active) delete u.deleteAt;
+      return u;
+    }
     case "POST users/:name/mailbox": {
       const u = c.users.find((x) => x.username === b);
       if (!u) throw new Refused(404, `no person "${b}"`);

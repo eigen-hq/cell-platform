@@ -76,6 +76,7 @@ func TestMailAndInvites(t *testing.T) {
 }
 
 // Admins remove people, but not themselves, superusers or service accounts.
+// DELETE ?now=true deletes a person at once.
 func TestRemoveUser(t *testing.T) {
 	h := newHarness(t)
 	h.do("POST", "/v0/users", "admin", map[string]any{"username": "alice", "name": "Alice"})
@@ -92,7 +93,7 @@ func TestRemoveUser(t *testing.T) {
 		{"alice", "admin", 204},
 		{"alice", "admin", 404},
 	} {
-		if code, body := h.do("DELETE", "/v0/users/"+c.name, c.caller, nil); code != c.want {
+		if code, body := h.do("DELETE", "/v0/users/"+c.name+"?now=true", c.caller, nil); code != c.want {
 			t.Errorf("%s removes %s: %d %v, want %d", c.caller, c.name, code, body, c.want)
 		}
 	}
