@@ -4274,6 +4274,10 @@ components:
           type: object
           description: "What each named app that calls models (needs.models) may spend per month with its own key, apart from monthly (E-283); at it the gateway refuses the app's key until next month or a higher budget."
           additionalProperties: {type: number, minimum: 0, exclusiveMinimum: true}
+        departments:
+          type: object
+          description: "What agents may spend per month on the tasks of each named department's people, its teams' people too (E-284); a person in two departments counts toward both. At it, a running task of its people ends and new ones wait. That spend counts in monthly too. Any agent may work for a department, so every agent's model needs a price."
+          additionalProperties: {type: number, minimum: 0, exclusiveMinimum: true}
         prices: {$ref: "#/components/schemas/ModelPrices"}
     ModelPrices:
       type: object
@@ -4309,18 +4313,19 @@ components:
     ModelsBudgetView:
       type: object
       additionalProperties: false
-      required: [currency, monthly, agents, keys, apps, prices, spent]
+      required: [currency, monthly, agents, keys, apps, departments, prices, spent]
       properties:
         currency: {type: string}
         monthly: {type: number}
         agents: {type: object, additionalProperties: {type: number}}
         keys: {type: object, additionalProperties: {type: number}}
         apps: {type: object, additionalProperties: {type: number}}
+        departments: {type: object, additionalProperties: {type: number}}
         prices: {$ref: "#/components/schemas/ModelPrices"}
         spent:
           type: object
           additionalProperties: false
-          required: [since, all, agents, keys, apps, unpriced, reached, agentsReached, nearly, agentsNearly, keysReached, keysNearly, appsReached, appsNearly]
+          required: [since, all, agents, keys, apps, unpriced, reached, agentsReached, nearly, agentsNearly, keysReached, keysNearly, appsReached, appsNearly, departments, departmentsReached, departmentsNearly]
           properties:
             since: {type: string, format: date-time, description: The start of this month.}
             all: {type: number}
@@ -4336,6 +4341,9 @@ components:
             keysNearly: {type: array, items: {type: string}, description: The keys at 80 percent or more of their budget; those that reached it are in too.}
             appsReached: {type: array, items: {type: string}, description: "The apps at their budget, or with a budget and use of a model without a price: the gateway refuses their key (E-283)."}
             appsNearly: {type: array, items: {type: string}, description: The apps at 80 percent or more of their budget; those that reached it are in too.}
+            departments: {type: object, additionalProperties: {type: number}, description: "What agents spent on the tasks of each department with a budget (E-284)."}
+            departmentsReached: {type: array, items: {type: string}, description: "The departments at their budget, or with a budget and tasks on a model without a price: their people's tasks wait."}
+            departmentsNearly: {type: array, items: {type: string}, description: The departments at 80 percent or more of their budget; those that reached it are in too.}
     ModelsUsage:
       type: object
       additionalProperties: false

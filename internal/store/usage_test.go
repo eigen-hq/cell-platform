@@ -49,13 +49,15 @@ func testUsage(t *testing.T, s usage) {
 		{Task: "t1", Seq: 4, Call: "again", Agent: "ops", Model: "m", Input: 1, Output: 1},
 		{Task: "t2", Seq: 1, Agent: "ops", Model: "n", Input: 5, Output: 1},
 		{Task: "t3", Seq: 1, Agent: "aide", Model: "m", Input: 7, Output: 2},
+		// A person's task: its spend counts for them too (E-284).
+		{Task: "t4", Seq: 1, Agent: "ops", Model: "m", Input: 3, Output: 1, Requester: "ann"},
 	} {
 		if err := s.RecordUsage(ctx, u); err != nil {
 			t.Fatal(err)
 		}
 	}
 	got, err := s.Spent(ctx, start)
-	want := []Spend{{"aide", "m", 7, 2}, {"ops", "m", 301, 31}, {"ops", "n", 5, 1}}
+	want := []Spend{{"aide", "", "m", 7, 2}, {"ops", "", "m", 301, 31}, {"ops", "", "n", 5, 1}, {"ops", "ann", "m", 3, 1}}
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("spent: %v %v, want %v", got, err, want)
 	}

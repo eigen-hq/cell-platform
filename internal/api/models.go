@@ -42,8 +42,8 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	// Before a model call of a running task: is it still for its person?
 	// A pending one's claim tells that (E-280).
 	task := r.URL.Query().Get("task")
+	var t cellv1.Task
 	if task != "" {
-		var t cellv1.Task
 		if err := s.Kube.Get(r.Context(), client.ObjectKey{Name: task}, &t); client.IgnoreNotFound(err) != nil {
 			return err
 		}
@@ -105,7 +105,12 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		if long {
 			gated = []string{cell.ProviderModel(v.LongContext.Model)}
 		}
-		if reached, err = s.budgetReached(r.Context(), a.Name, gated...); err != nil {
+		// A person's task counts toward their departments (E-284).
+		requester := ""
+		if t.Spec.Requester.Kind == "Human" {
+			requester = t.Spec.Requester.Name
+		}
+		if reached, err = s.budgetReached(r.Context(), a.Name, requester, gated...); err != nil {
 			return err
 		}
 	}

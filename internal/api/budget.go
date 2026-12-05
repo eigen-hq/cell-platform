@@ -20,6 +20,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -56,6 +57,10 @@ type Budget struct {
 	// Apps bound each named app's calls with its own key (E-283), apart
 	// from Monthly, as Keys.
 	Apps map[string]float64 `json:"apps"`
+	// Departments bound what agents spend on the tasks of each named
+	// department's people, its teams' too (E-284); that spend counts in
+	// Monthly as well.
+	Departments map[string]float64 `json:"departments"`
 	// Prices are per million tokens, by model.
 	Prices map[string]Price `json:"prices"`
 }
@@ -99,6 +104,8 @@ type Spent struct {
 	// (E-283).
 	Keys map[string]float64 `json:"keys"`
 	Apps map[string]float64 `json:"apps"`
+	// Departments is what agents spent on each department's tasks (E-284).
+	Departments map[string]float64 `json:"departments"`
 	// Reached tells whether all agents together reached their budget;
 	// AgentsReached are the agents that reached their own.
 	Reached       bool     `json:"reached"`
@@ -115,6 +122,14 @@ type Spent struct {
 	// AppsReached and AppsNearly are the same for apps (E-283).
 	AppsReached []string `json:"appsReached"`
 	AppsNearly  []string `json:"appsNearly"`
+	// DepartmentsReached are the departments at their budget, or with a
+	// budget and tasks on a model without a price: their people's tasks
+	// wait. DepartmentsNearly are those at softShare (E-284).
+	DepartmentsReached []string `json:"departmentsReached"`
+	DepartmentsNearly  []string `json:"departmentsNearly"`
+	// membersOf are the people of each department with a budget, its
+	// teams' too; departmentsUnpriced the unpriced models of its tasks.
+	membersOf, departmentsUnpriced map[string][]string
 	// agentsUnpriced are the unpriced models agents used, unpricedOf the
 	// same by agent, keysUnpriced by key, appsUnpriced by app.
 	agentsUnpriced                         []string
@@ -168,6 +183,11 @@ func (b Budget) check(models ...string) error {
 			return fmt.Errorf("apps.%s: more than 0; leave the app out for no budget of its own", name)
 		}
 	}
+	for name, v := range b.Departments {
+		if v <= 0 {
+			return fmt.Errorf("departments.%s: more than 0; leave the department out for no budget of its own", name)
+		}
+	}
 	for m, p := range b.Prices {
 		if p.Input < 0 || p.Output < 0 {
 			return fmt.Errorf("prices.%s: 0 or more", m)
@@ -184,7 +204,10 @@ func (b Budget) check(models ...string) error {
 // bounds says whether b bounds agent's spend: a shared bound counts every
 // agent, a cap of its own only that agent. A bounded agent's model needs a
 // price.
-func (b Budget) bounds(agent string) bool { return b.Monthly > 0 || b.Agents[agent] > 0 }
+// A department's budget bounds every agent, as any may work for its people.
+func (b Budget) bounds(agent string) bool {
+	return b.Monthly > 0 || b.Agents[agent] > 0 || len(b.Departments) > 0
+}
 
 // checkFor checks b against agents on the cell's models v: each agent it
 // bounds needs a price for every model that may answer it: its own or any
@@ -261,9 +284,11 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 	now := s.now().UTC()
 	sp := Spent{Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Agents: map[string]float64{}, Unpriced: []string{}, Keys: map[string]float64{}, Apps: map[string]float64{},
 		AgentsReached: []string{}, AgentsNearly: []string{}, KeysReached: []string{}, KeysNearly: []string{}, AppsReached: []string{}, AppsNearly: []string{},
-		unpricedOf: map[string][]string{}, keysUnpriced: map[string][]string{}, appsUnpriced: map[string][]string{}}
-	if s.Usage == nil {
-		return sp, nil
+		Departments: map[string]float64{}, DepartmentsReached: []string{}, DepartmentsNearly: []string{},
+		unpricedOf: map[string][]string{}, keysUnpriced: map[string][]string{}, appsUnpriced: map[string][]string{}, departmentsUnpriced: map[string][]string{}}
+	var err error
+	if sp.membersOf, err = s.departmentMembers(ctx, b); err != nil || s.Usage == nil {
+		return sp, err
 	}
 	rows, err := s.Usage.Spent(ctx, sp.Since)
 	if err != nil {
@@ -280,17 +305,32 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 	}
 	for _, r := range rows {
 		p, ok := b.price(r.Model)
+		// A person's task counts toward each department they are in.
+		var deps []string
+		for d, people := range sp.membersOf {
+			if r.Requester != "" && slices.Contains(people, r.Requester) {
+				deps = append(deps, d)
+			}
+		}
 		if !ok {
 			unpriced(&sp.agentsUnpriced, r.Model)
 			unpriced(&sp.Unpriced, r.Model)
 			l := sp.unpricedOf[r.Agent]
 			unpriced(&l, r.Model)
 			sp.unpricedOf[r.Agent] = l
+			for _, d := range deps {
+				l := sp.departmentsUnpriced[d]
+				unpriced(&l, r.Model)
+				sp.departmentsUnpriced[d] = l
+			}
 			continue
 		}
 		cost := p.cost(r.Input, r.Output)
 		sp.Agents[r.Agent] += cost
 		sp.All += cost
+		for _, d := range deps {
+			sp.Departments[d] += cost
+		}
 	}
 	// What the gateway metered: keys from outside (E-232) and apps (E-283).
 	metered := []struct {
@@ -348,11 +388,43 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 	}
 	slices.Sort(sp.AgentsReached)
 	slices.Sort(sp.AgentsNearly)
+	for name, own := range b.Departments {
+		if over(sp.Departments[name], own) || len(sp.departmentsUnpriced[name]) > 0 {
+			sp.DepartmentsReached = append(sp.DepartmentsReached, name)
+		}
+		if nearly(sp.Departments[name], own) {
+			sp.DepartmentsNearly = append(sp.DepartmentsNearly, name)
+		}
+	}
+	slices.Sort(sp.DepartmentsReached)
+	slices.Sort(sp.DepartmentsNearly)
 	return sp, nil
 }
 
-// budgetReached is why agent may not call model now, or "".
-func (s *Server) budgetReached(ctx context.Context, agent string, models ...string) (string, error) {
+// departmentMembers are the people of each department b bounds, its teams'
+// people too (E-284); none without such a budget.
+func (s *Server) departmentMembers(ctx context.Context, b Budget) (map[string][]string, error) {
+	if len(b.Departments) == 0 {
+		return nil, nil
+	}
+	groups, err := s.Identity.ListGroups(ctx)
+	if err != nil {
+		return nil, identityError(err)
+	}
+	out := map[string][]string{}
+	for _, g := range groups {
+		for _, d := range []string{g.Name, g.Parent} {
+			if _, bounded := b.Departments[d]; bounded && (d == g.Name || g.Kind == keycloak.KindTeam) {
+				out[d] = append(out[d], g.Members...)
+			}
+		}
+	}
+	return out, nil
+}
+
+// budgetReached is why agent may not call model now for requester, the
+// person its task works for ("" for the platform's), or "".
+func (s *Server) budgetReached(ctx context.Context, agent, requester string, models ...string) (string, error) {
 	b, err := s.budget(ctx)
 	if err != nil {
 		return "", err
@@ -370,7 +442,7 @@ func (s *Server) budgetReached(ctx context.Context, agent string, models ...stri
 		return "", nil
 	}
 	own := b.Agents[agent]
-	if b.Monthly == 0 && own == 0 {
+	if b.Monthly == 0 && own == 0 && (requester == "" || len(b.Departments) == 0) {
 		return "", nil
 	}
 	sp, err := s.spent(ctx, b)
@@ -380,7 +452,22 @@ func (s *Server) budgetReached(ctx context.Context, agent string, models ...stri
 	// Only its own budget: only its own spend must be known.
 	missing := sp.agentsUnpriced
 	if b.Monthly == 0 {
-		missing = sp.unpricedOf[agent]
+		missing = slices.Clone(sp.unpricedOf[agent])
+	}
+	// The departments of the person it works for (E-284).
+	var deps []string
+	for _, d := range slices.Sorted(maps.Keys(sp.membersOf)) {
+		if requester != "" && slices.Contains(sp.membersOf[d], requester) {
+			deps = append(deps, d)
+			for _, m := range sp.departmentsUnpriced[d] {
+				if !slices.Contains(missing, m) {
+					missing = append(missing, m)
+				}
+			}
+		}
+	}
+	if b.Monthly == 0 && own == 0 && len(deps) == 0 {
+		return "", nil
 	}
 	for _, model := range models {
 		if _, ok := b.price(model); !ok && !slices.Contains(missing, model) {
@@ -394,6 +481,11 @@ func (s *Server) budgetReached(ctx context.Context, agent string, models ...stri
 		return fmt.Sprintf("agent %s spent %.2f of its %.2f %s this month", agent, sp.Agents[agent], own, b.Currency), nil
 	case sp.Reached:
 		return fmt.Sprintf("the agents spent %.2f of their %.2f %s this month", sp.All, b.Monthly, b.Currency), nil
+	}
+	for _, d := range deps {
+		if over(sp.Departments[d], b.Departments[d]) {
+			return fmt.Sprintf("the tasks of department %s spent %.2f of its %.2f %s this month", d, sp.Departments[d], b.Departments[d], b.Currency), nil
+		}
 	}
 	return "", nil
 }
@@ -422,6 +514,9 @@ func (s *Server) writeBudget(w http.ResponseWriter, ctx context.Context, b Budge
 	}
 	if b.Apps == nil {
 		b.Apps = map[string]float64{}
+	}
+	if b.Departments == nil {
+		b.Departments = map[string]float64{}
 	}
 	writeJSON(w, http.StatusOK, budgetView{Budget: b, Spent: sp})
 	return nil
@@ -478,6 +573,18 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			return errorf(http.StatusBadRequest, "apps.%s: the cell has no app of the name that calls models (needs.models)", name)
 		}
 	}
+	// A department's cap needs a department of the cell, or one kept as it was.
+	if len(b.Departments) > 0 {
+		groups, err := s.Identity.ListGroups(r.Context())
+		if err != nil {
+			return identityError(err)
+		}
+		for name, v := range b.Departments {
+			if !slices.ContainsFunc(groups, func(g keycloak.Group) bool { return g.Name == name && g.Kind == keycloak.KindDepartment }) && before.Departments[name] != v {
+				return errorf(http.StatusBadRequest, "departments.%s: the cell has no department of the name (a group of kind department)", name)
+			}
+		}
+	}
 	if err := s.saveBudget(r.Context(), b); err != nil {
 		return err
 	}
@@ -529,7 +636,7 @@ func (s *Server) warnBudget(ctx context.Context) error {
 	defer s.warnMu.Unlock()
 	s.warnWaits.Store(false)
 	b, err := s.budget(ctx)
-	if err != nil || b.Monthly == 0 && len(b.Agents) == 0 && len(b.Keys) == 0 && len(b.Apps) == 0 {
+	if err != nil || b.Monthly == 0 && len(b.Agents) == 0 && len(b.Keys) == 0 && len(b.Apps) == 0 && len(b.Departments) == 0 {
 		return err
 	}
 	sp, err := s.spent(ctx, b)
@@ -558,6 +665,9 @@ func (s *Server) warnBudget(ctx context.Context) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.Apps)) {
 		add("app/"+name, "The app "+name, sp.Apps[name], b.Apps[name])
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.Departments)) {
+		add("department/"+name, "The tasks of department "+name, sp.Departments[name], b.Departments[name])
 	}
 	if len(nearBy) == 0 {
 		return nil
