@@ -130,7 +130,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 |---|---|---|
 | Backups per app, trigger a backup now | running | |
 | Restore over the current state | running | |
-| Sign-in to a copy of an app that signs in by OIDC: the copy now reaches the identity through the ingress (E-318), but a sign-in on it is not proven, and its way there reaches every app's address too; a route to the identity alone would close that | open | |
+| Sign-in to a copy of an app that signs in by OIDC: the copy now reaches the identity through the ingress (E-318), but a sign-in on it is not proven, and its way there reaches every app's address too. A route to the identity alone (a TLS listener of its own, E-318) waits for a case: a copy whose data calls another app of the cell (a webhook, a push mirror, a scheduled job) and acts twice or with old state; the weekly restore test makes such copies unattended | open | |
 | Set and change the backup target (console, API) | running | |
 | Keep a single backup beyond retention (Cloudron). To solve first: a keep confirmed on the old target after a target switch (E-60), and keeps a replacement cell inherits from the bucket but cannot list or release | open | |
 | Backup of the whole cell or selected apps at once | open | |
