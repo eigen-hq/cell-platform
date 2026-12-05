@@ -365,15 +365,15 @@ put /usr/local/sbin/cell-watchdog "$(watchdog_script)"
 chmod 755 /usr/local/sbin/cell-watchdog
 put /etc/systemd/system/cell-watchdog.service "$(printf '[Unit]\nDescription=Machine watchdog of the cell\n\n[Service]\nType=oneshot\nTimeoutStartSec=5min\nEnvironment=HOME=/root\nExecStart=/usr/local/sbin/cell-watchdog %s\n' "$watch_args")"
 put /etc/systemd/system/cell-watchdog.timer "$(printf '[Unit]\nDescription=Machine watchdog of the cell, every minute\n\n[Timer]\nOnBootSec=10min\nOnUnitActiveSec=1min\nAccuracySec=5s\n\n[Install]\nWantedBy=timers.target\n')"
-# The TURN relay (E-252) sends from its ports on the cell's address. Back to
-# that address it reaches only another relay port, never a service of the
-# machine that the provider's firewall keeps from the internet (E-257). Apps'
+# The TURN relay (E-252) sends from its ports on the cell's address. To any
+# address of the machine it reaches only another relay port, never a service
+# of the machine that the provider's firewall keeps from the internet (E-257). Apps'
 # ports pass: kube-proxy rewrites them to their pods before this hook.
 if [ "$role" = server ]; then
   fam=ip
   [[ $CELL_INGRESS_IP != *:* ]] || fam=ip6
   mkdir -p /etc/cell
-  put /etc/cell/relay-guard.nft "$(printf 'table inet cell_relay\ndelete table inet cell_relay\ntable inet cell_relay {\n  chain input {\n    type filter hook input priority filter; policy accept;\n    %s saddr %s %s daddr %s udp sport 49152-49407 udp dport != 49152-49407 drop\n  }\n}' "$fam" "$CELL_INGRESS_IP" "$fam" "$CELL_INGRESS_IP")"
+  put /etc/cell/relay-guard.nft "$(printf 'table inet cell_relay\ndelete table inet cell_relay\ntable inet cell_relay {\n  chain input {\n    type filter hook input priority filter; policy accept;\n    %s saddr %s udp sport 49152-49407 fib daddr type local udp dport != 49152-49407 drop\n  }\n}' "$fam" "$CELL_INGRESS_IP")"
   put /etc/systemd/system/cell-relay-guard.service "$(printf '[Unit]\nDescription=Keeps the TURN relay of the cell off the machine'"'"'s own services\n\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/sbin/nft -f /etc/cell/relay-guard.nft\n\n[Install]\nWantedBy=multi-user.target\n')"
   nft -f /etc/cell/relay-guard.nft
 fi
