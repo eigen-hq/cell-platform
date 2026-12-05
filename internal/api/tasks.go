@@ -1108,7 +1108,7 @@ func render(a *cellv1.TaskAnswer) string {
 	return b.String()
 }
 
-// marks are the bold and code marks an answer's prose may carry (E-253).
+// marks are the bold and code marks an answer's prose may carry (E-254).
 var marks = regexp.MustCompile("`([^`]+)`|\\*\\*((?:`[^`]*`|.)+?)\\*\\*")
 
 // unmark drops them, so the result stays plain text; code keeps its contents.

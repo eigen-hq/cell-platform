@@ -584,7 +584,7 @@
             </div>
             {#if chooseFailed}<p class="fail" role="alert">{chooseFailed}</p>{/if}
           {/if}
-          {#if ans?.understood}<p class="understood"><span>Understood as</span> {ans.understood}{#if !running(t) && !t.replyClosed} <button type="button" class="ref" onclick={() => about(`You understood: "${ans?.understood}". I mean: `)}>Correct me</button>{/if}</p>{/if}
+          {#if ans?.understood}<p class="understood"><span>Understood as</span> <Prose steps={t.steps?.length ?? 0} onstep={(n) => t && toStep(t.name, n)} text={ans.understood} {known} apps={byName} inline />{#if !running(t) && !t.replyClosed} <button type="button" class="ref" onclick={() => about(`You understood: "${plain(ans?.understood ?? "")}". I mean: `)}>Correct me</button>{/if}</p>{/if}
           {#if ans?.receipt}
             <p class="understood receipt">
               <span>How change {ans.receipt.change} went</span>
@@ -700,7 +700,7 @@
                 <li class={f.status}>
                   <Tag tone={f.status === "confirmed" ? "agent" : "neutral"}>{findingState[f.status]}</Tag>
                   <span class="claim"><Prose steps={t.steps?.length ?? 0} text={f.claim} {known} apps={byName} onstep={(n) => t && toStep(t.name, n)} inline />{#if f.quote}<q class="quote mono">{f.quote}</q>{/if}</span>
-                  {#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About "${f.claim}": `)}>Ask about this</button>{/if}
+                  {#if !running(t) && !t.replyClosed}<button type="button" class="ref" onclick={() => about(`About "${plain(f.claim)}": `)}>Ask about this</button>{/if}
                   <span class="refs">
                     {#each f.steps ?? [] as n, j (j)}
                       <button type="button" class="ref mono" title={t.steps?.[n - 1]?.call} onclick={() => t && toStep(t.name, n)}>step {n}</button>
@@ -1209,6 +1209,12 @@
     height: 24px;
     background: linear-gradient(to bottom, transparent, var(--color-surface));
     pointer-events: none;
+  }
+  /* A phone keeps the docked box small: the standing hint goes, a status stays. */
+  @media (max-width: 640px) {
+    .dock :global(.hint:not([role]):not(.warn)) {
+      display: none;
+    }
   }
   .dock > .reply:first-child {
     margin-top: 0;

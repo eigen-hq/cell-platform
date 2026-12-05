@@ -264,6 +264,9 @@
   }
   // The app a picked suggestion is about, shown in the box until cleared or sent.
   let chosen = $state<{ app: string; title: string } | null>(null);
+  $effect(() => {
+    if (!input.trim()) chosen = null;
+  });
 </script>
 
 <div class="wrap" class:big class:over class:ring-fast={busy} class:active={typing || !!mic} bind:this={wrap}>

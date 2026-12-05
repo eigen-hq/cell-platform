@@ -1,7 +1,7 @@
 // An agent's prose, read as a small set of marks: paragraphs, "- " lists,
 // **bold** and `code`. Names the console knows (an app, a change) and
 // evidence as the agent sees it in its tool results, [step N], become links. Parsed to tokens and drawn as nodes, never as HTML: the
-// text may quote a log (E-253).
+// text may quote a log (E-254). Its patterns do not overlap: no backtracking on long text.
 
 /** A name in the text the console can open, matched as written (an app's title, a change's name). */
 export type Known = { text: string; kind: "app" | "change"; name: string };
@@ -27,7 +27,7 @@ export function inline(text: string, known: Known[], linked = new Set<string>())
   const byText = new Map(names.map((k) => [k.text, k]));
   const words = names.length ? `|(?<![\\w-])(${names.map((k) => escape(k.text)).join("|")})(?![\\w-])` : "";
   // code, bold, a step reference, then a known name.
-  const re = new RegExp(`\`([^\`]+)\`|\\*\\*((?:\`[^\`]*\`|.)+?)\\*\\*|\\[(step (\\d+))\\]${words}`, "g");
+  const re = new RegExp(`\`([^\`]+)\`|\\*\\*((?:\`[^\`]*\`|[^\`*]|\\*(?!\\*))+?)\\*\\*|\\[(step (\\d+))\\]${words}`, "g");
   let at = 0;
   const text_ = (v: string) => v && out.push({ t: "text", v });
   for (const m of text.matchAll(re)) {
