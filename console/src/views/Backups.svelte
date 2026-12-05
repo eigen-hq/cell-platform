@@ -600,8 +600,8 @@
       </fieldset>
       <label class="field">Why, optional<input bind:value={restoreWhy} maxlength="200" autocomplete="off" /></label>
       <p class="note">
-        The mail server stops for a few minutes; other servers hold mail for it meanwhile. Mail passwords made after the copy stop working, and those of people locked or removed since are revoked
-        again. Until the server runs on the copy, the cell keeps the mailboxes as they are now and goes back to them if it does not start.
+        The mail server stops for a few minutes; other servers hold mail for it meanwhile. Mail passwords made after the copy stop working, and those removed since, or of people locked or removed
+        since, are revoked again. Until the server runs on the copy, the cell keeps the mailboxes as they are now and goes back to them if it does not start.
       </p>
       {#if restoreError}<p class="fail" role="alert">{restoreError}</p>{/if}
       <div><Button type="submit" size="lg" kind="warn" disabled={restoreBusy || !pick}>{restoreBusy ? "Starting..." : "Restore this copy"}</Button></div>

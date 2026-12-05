@@ -80,8 +80,13 @@ func (r *ChangeReconciler) restoreMail(ctx context.Context, cr *cellv1.ChangeReq
 			return false, err
 		}
 		var pods corev1.PodList
-		err := r.List(ctx, &pods, client.InNamespace(cell.SystemNamespace), client.MatchingLabels{"app.kubernetes.io/name": cell.OwnMailApp})
-		return err == nil && len(pods.Items) == 0, err
+		if err := r.List(ctx, &pods, client.InNamespace(cell.SystemNamespace), client.MatchingLabels{"app.kubernetes.io/name": cell.OwnMailApp}); err != nil {
+			return false, err
+		}
+		// An evicted or ended pod lingers without its server.
+		return !slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool {
+			return p.Status.Phase != corev1.PodSucceeded && p.Status.Phase != corev1.PodFailed
+		}), nil
 	}
 	// ran is a Job's result once it ended (done, worked, its message); a
 	// missing one is created unless only read.
@@ -103,12 +108,17 @@ func (r *ChangeReconciler) restoreMail(ctx context.Context, cr *cellv1.ChangeReq
 
 	if cr.Status.Restore != "" {
 		// The rollback: the store from before the restore comes back.
-		ok, err := stopped()
-		if err != nil || !ok {
+		if ok, err := stopped(); err != nil || !ok {
+			if err != nil {
+				return ctrl.Result{}, err
+			}
 			return set(cellv1.RunRunning, "stopping the mail server to roll back", 5*time.Second)
 		}
 		done, worked, msg, err := ran(mailStoreJob(&server, cr.Status.Restore, mailRollbackScript, "", ""), false)
-		if err != nil || !done {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !done {
 			return set(cellv1.RunRunning, "putting the store from before the restore back", 10*time.Second)
 		}
 		if err := r.scaleMail(ctx, &server, 1); err != nil {
@@ -125,8 +135,10 @@ func (r *ChangeReconciler) restoreMail(ctx context.Context, cr *cellv1.ChangeReq
 	}
 
 	if cr.Status.AppliedAt == nil {
-		ok, err := stopped()
-		if err != nil || !ok {
+		if ok, err := stopped(); err != nil || !ok {
+			if err != nil {
+				return ctrl.Result{}, err
+			}
 			return set(cellv1.RunRunning, "stopping the mail server", 5*time.Second)
 		}
 		// Before the server starts on the copy: it starts closed to mail
@@ -135,7 +147,10 @@ func (r *ChangeReconciler) restoreMail(ctx context.Context, cr *cellv1.ChangeReq
 			return ctrl.Result{}, err
 		}
 		done, worked, _, err := ran(restore, false)
-		if err != nil || !done {
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if !done {
 			return set(cellv1.RunRunning, "restoring "+copyName, 10*time.Second)
 		}
 		if !worked {
@@ -199,7 +214,8 @@ func noteMailCheck(ctx context.Context, c client.Client, change string) error {
 
 // mailRestoreScript restores the copy restic fetched to restore/ while the
 // server is stopped, with the store kept as db-pre: a restore that fails
-// puts it back. Its message is why it failed.
+// puts it back. db-pre exists only once the store's copy is whole, as the
+// rollback puts back whatever db-pre holds. Its message is why it failed.
 //
 // ponytail: db-pre doubles the store's room while the restore runs; a
 // volume snapshot once stores outgrow their volume.
@@ -207,11 +223,11 @@ const mailRestoreScript = `set -eu
 cd /var/lib/stalwart
 from="restore/$COPY"
 [ -d "$from" ] || { echo "the snapshot holds no $COPY" > /dev/termination-log; exit 1; }
-rm -rf db-pre
 need=$(du -sk db | cut -f1)
 free=$(df -Pk . | tail -n 1 | tr -s ' ' | cut -d' ' -f4)
 [ "$free" -gt "$need" ] || { echo "nothing changed: the store needs $need KiB beside it while it is restored, the volume has $free KiB free" > /dev/termination-log; exit 1; }
-cp -a db db-pre
+cp -a db db-pre.part
+mv db-pre.part db-pre
 if ! /usr/local/bin/stalwart --config /etc/stalwart/config.json --restore-backup "$from" --force > /tmp/restore.log 2>&1; then
   rm -rf db && mv db-pre db
   { echo "Stalwart could not restore $COPY, the store is as before:"; tail -c 900 /tmp/restore.log; } > /dev/termination-log
@@ -219,9 +235,10 @@ if ! /usr/local/bin/stalwart --config /etc/stalwart/config.json --restore-backup
 fi`
 
 // mailFetchScript fetches the copy from the backup target to restore/ of
-// the server's volume.
+// the server's volume. It runs first, so it also clears what an earlier
+// restore left: a db-pre from before it must never be rolled back to.
 const mailFetchScript = `set -eu
-rm -rf /data/restore
+rm -rf /data/restore /data/db-pre /data/db-pre.part
 id=$(restic snapshots --host cell-mail --path "/data/backup/$COPY" --latest 1 --json | grep -o '"id":"[0-9a-f]*"' | head -n 1 | cut -d'"' -f4)
 [ -n "$id" ] || { echo "the backup target holds no $COPY" > /dev/termination-log; exit 1; }
 restic restore "$id:/data/backup/$COPY" --target "/data/restore/$COPY" > /dev/null 2> /tmp/restore.err ||
@@ -232,9 +249,9 @@ restic restore "$id:/data/backup/$COPY" --target "/data/restore/$COPY" > /dev/nu
 const mailRollbackScript = `set -eu
 cd /var/lib/stalwart
 if [ -d db-pre ]; then rm -rf db && mv db-pre db; fi
-rm -rf restore`
+rm -rf restore db-pre.part`
 
-const mailCleanupScript = `rm -rf /var/lib/stalwart/db-pre /var/lib/stalwart/restore`
+const mailCleanupScript = `rm -rf /var/lib/stalwart/db-pre /var/lib/stalwart/db-pre.part /var/lib/stalwart/restore`
 
 // mailStoreJob runs script in the mail server's own container (its image,
 // user, capability and mounts), on its volume. With a restic image, an init
@@ -303,8 +320,10 @@ func mailStoreJob(server *appsv1.Deployment, name, script, restic, copyName stri
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            ptr(int32(0)),
 			TTLSecondsAfterFinished: ptr(int32(3 * 24 * 3600)),
-			ActiveDeadlineSeconds:   ptr(int64(6 * 3600)),
-			Template:                corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: pod},
+			// The server is down meanwhile: a Job that cannot start or
+			// fetch ends, and the store goes back.
+			ActiveDeadlineSeconds: ptr(int64(2 * 3600)),
+			Template:              corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels}, Spec: pod},
 		},
 	}
 }

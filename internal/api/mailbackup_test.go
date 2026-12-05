@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +30,7 @@ func TestMailRestore(t *testing.T) {
 	for _, u := range []keycloak.User{
 		{Username: "bob", UID: "u-bob", Active: true},
 		{Username: "dave", UID: "u-dave", Active: true},
+		{Username: "erin", UID: "u-erin", Active: true},
 	} {
 		f.users[u.Username] = u
 	}
@@ -38,7 +40,7 @@ func TestMailRestore(t *testing.T) {
 	if err := h.server.Kube.Create(ctx, own); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []string{"bob", "dave"} {
+	for _, u := range []string{"bob", "dave", "erin"} {
 		if code, body := h.do("POST", "/v0/users/"+u+"/mailbox", "admin", nil); code != 201 {
 			t.Fatalf("mailbox for %s: %d %v", u, code, body)
 		}
@@ -46,8 +48,27 @@ func TestMailRestore(t *testing.T) {
 			t.Fatalf("password for %s: %d %v", u, code, body)
 		}
 	}
-	// The copy holds bob's password, though bob was locked since, and the
-	// mailbox of carol, removed since, with hers.
+	// Since the copy: dave removed his first password and made another;
+	// erin's passwords ended (a lock, undone since); bob was locked; carol
+	// was removed with her mailbox. The copy holds all their passwords.
+	if code, body := h.do("POST", "/v0/users/dave/mailbox/passwords", "admin", map[string]any{"description": "Laptop"}); code != 201 {
+		t.Fatalf("second password: %d %v", code, body)
+	}
+	lost := mail.boxes["dave"].Passwords[0]
+	if code, body := h.do("DELETE", "/v0/users/dave/mailbox/passwords/"+lost.ID, "admin", nil); code != 204 {
+		t.Fatalf("remove password: %d %v", code, body)
+	}
+	mail.boxes["dave"].Passwords = append(mail.boxes["dave"].Passwords, lost)
+	erins := mail.boxes["erin"].Passwords
+	// Made before the lock, by the harness's clock.
+	erins[0].Created = h.server.now().Add(-time.Hour)
+	if err := h.server.holdMail(ctx, "erin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.server.DrainMail(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mail.boxes["erin"].Passwords = erins
 	f.mu.Lock()
 	bob := f.users["bob"]
 	bob.Active = false
@@ -86,9 +107,12 @@ func TestMailRestore(t *testing.T) {
 
 	// The operator notes the check while the server is stopped; the server
 	// starts closed, and a drain with nobody held keeps the note.
-	sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.MailRevoke},
-		Data: map[string][]byte{cell.MailRevokeCheck: []byte(cr.Name)}}
-	if err := h.server.Kube.Create(ctx, sec); err != nil {
+	sec := &corev1.Secret{}
+	if err := h.server.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MailRevoke}, sec); err != nil {
+		t.Fatal(err)
+	}
+	sec.Data[cell.MailRevokeCheck] = []byte(cr.Name)
+	if err := h.server.Kube.Update(ctx, sec); err != nil {
 		t.Fatal(err)
 	}
 	mail.restart(t, h.server.Kube)
@@ -109,7 +133,8 @@ func TestMailRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	mail.restart(t, h.server.Kube)
-	if mail.recovery || mail.login("bob", "1") || mail.login("carol", "carol") || !mail.login("dave", "2") {
-		t.Errorf("after the drain: closed %v, bob %v, carol %v, dave %v", mail.recovery, mail.login("bob", "1"), mail.login("carol", "carol"), mail.login("dave", "2"))
+	if mail.recovery || mail.login("bob", "1") || mail.login("carol", "carol") || mail.login("dave", lost.ID) || mail.login("erin", erins[0].ID) || !mail.login("dave", "4") {
+		t.Errorf("after the drain: closed %v, bob %v, carol %v, dave's removed %v, erin %v, dave's new %v", mail.recovery, mail.login("bob", "1"),
+			mail.login("carol", "carol"), mail.login("dave", lost.ID), mail.login("erin", erins[0].ID), mail.login("dave", "4"))
 	}
 }

@@ -52,12 +52,14 @@ const OwnMailApp = "mail"
 // every start (cmd/mailgate) and starts in recovery mode, closed to mail
 // apps, unless MailClosed says otherwise. Key MailRevokeCheck is set by a
 // restore of the mail server's store (E-276): the copy brings back mail
-// passwords revoked since, so the API holds every mailbox whose person is
-// not active before it lets go of the key.
+// passwords revoked since, so the API revokes them again before it lets go
+// of the key, by the identity and by key MailRevokeRecord, which keeps
+// which passwords were revoked.
 const (
-	MailRevoke      = "cell-mail-revoke"
-	MailRevokeNames = "names"
-	MailRevokeCheck = "check"
+	MailRevoke       = "cell-mail-revoke"
+	MailRevokeNames  = "names"
+	MailRevokeCheck  = "check"
+	MailRevokeRecord = "revoked"
 )
 
 // MailRevokeHeld is the usernames Secret MailRevoke holds. A key
