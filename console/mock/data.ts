@@ -41,6 +41,7 @@ export type Cell = {
   backupGaps: S["BackupGap"][];
   health: S["CellHealth"];
   backupSettings: S["BackupSettings"];
+  mailBackup: S["MailBackup"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
   actions: S["Action"][];
@@ -87,6 +88,7 @@ export function cell(now: number, domain: string): Cell {
     conditions: ready,
     ports: [],
     hosts: [],
+    clients: [],
     data: { size: "8Gi", volumes: 2, copied: 0, secondCopy: "Off" },
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
     ...more,
@@ -136,6 +138,11 @@ export function cell(now: number, domain: string): Cell {
       spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com" } },
       data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On" },
       domain: { name: "files.example.com", state: "Live", record: { type: "A", name: "files.example.com", value: "203.0.113.7" } },
+      // Its phone and desktop apps sign in with clients of their own (E-331).
+      clients: [
+        { name: "mobile", clientId: "nextcloud_mobile", issuer: `https://auth.${domain}/realms/cell` },
+        { name: "desktop", clientId: "nextcloud_desktop", issuer: `https://auth.${domain}/realms/cell` },
+      ],
     }),
     app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }, [], {
       restoreTest: { at: at(26 * HOUR), backup: "memos-nightly-1", passed: false, message: "the copy was not healthy within 1h0m0s: NeedsAttention, migration 0042 failed" },
@@ -963,6 +970,11 @@ export function cell(now: number, domain: string): Cell {
       },
     },
     backupSettings: { retentionDays: 30, keepCopies: 3 },
+    mailBackup: (() => {
+      const night = (d: number) => new Date(Math.floor((now - 3.5 * HOUR) / DAY) * DAY - d * DAY + 2.5 * HOUR);
+      const copies = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ name: `backup-${night(d).toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`, taken: night(d).toISOString() }));
+      return { at: at(now - Date.parse(copies[0]!.taken) - HOUR), copy: copies[0]!.name, tried: at(now - Date.parse(copies[0]!.taken) - HOUR), copies };
+    })(),
     health: {
       state: "degraded",
       checked: at(20_000),

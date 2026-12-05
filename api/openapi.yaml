@@ -405,18 +405,25 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
     post:
       operationId: createDeploy
+      x-agent: true
       description: |
         Records what a person dropped in the box: a Git repository, an image,
         a Compose file, a manifest, a catalog entry, or a personal app to
         share with the company. Nothing runs yet: the platform reads it and
-        says what it found (stage Understood); building and installing wait
-        for a start.
+        says what it found (stage Understood); its page then prepares the
+        app, and the person installs it with one look (E-355).
+        An agent's call proposes it in its task instead (E-355): only kind
+        image (url: the published image with its tag), git (url: the
+        repository's https link) or catalog (catalog: the entry's name). A
+        person approves it in the task; the deploy is theirs then. Propose
+        the app's official image when it publishes one.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/DeployRequest"}}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "201": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "202": {description: An agent's proposal., content: {application/json: {schema: {$ref: "#/components/schemas/TaskProposal"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -482,7 +489,7 @@ paths:
       description: |
         Starts an understood deploy with the app's name and who it is for:
         personal (just the caller, decided by policy, E-189) or company
-        (an admin approves the install), and the setup the person chose
+        (the person installs what it prepared with one look, E-355), and the setup the person chose
         (E-255): building blocks, sign-in, ports, addresses, storage,
         settings and secrets to enter. 409 once started, cancelled, failed,
         still being read, or when the name is taken.
@@ -492,6 +499,28 @@ paths:
       responses:
         default: {$ref: "#/components/responses/Error"}
         "202": {description: The deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/deploys/{name}/adjust:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: adjustDeploy
+      description: |
+        Starts what a started install prepared again with another name,
+        mode or setup (E-355), once the person looked at what it would
+        install: a new deploy of the same input runs with the new start,
+        and this one ends with its waiting change. 409 for an update, a
+        deploy not started, or one past its install; the name checks are
+        those of startDeploy.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/DeployStartRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "201": {description: The new deploy., content: {application/json: {schema: {$ref: "#/components/schemas/Deploy"}}}}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -1050,6 +1079,41 @@ paths:
         "200": {description: Who waits., content: {application/json: {schema: {$ref: "#/components/schemas/MailRevoking"}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/mail/backup:
+    get:
+      operationId: getMailBackup
+      description: |
+        How the own mail server's mailboxes are backed up (E-276): the last
+        nightly upload into the backup target, and the copies the target
+        holds, newest first (at most 100). 409 on a cell without its own
+        mail server.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The backups., content: {application/json: {schema: {$ref: "#/components/schemas/MailBackup"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/mail/restore:
+    post:
+      operationId: restoreMail
+      description: |
+        Proposes to bring every mailbox of the own mail server back to one
+        of its copies (E-276), for an admin to approve; mail since the copy
+        is lost. The change stops the server, restores the copy, keeps the
+        store as it was until the server is ready on the copy (else it goes
+        back), and revokes again the mail passwords of people who are not
+        active. It is change app cell-mail, action restore.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/MailRestoreRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {$ref: "#/components/responses/Change"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/models:
     get:
       operationId: getModels
@@ -2958,7 +3022,7 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, spec]
+      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, clients, spec]
       properties:
         name: {type: string}
         uid: {type: string, description: "Tells this app from an earlier one of the name."}
@@ -3024,6 +3088,17 @@ components:
             properties:
               name: {type: string}
               address: {type: string}
+        clients:
+          type: array
+          description: "The login clients of the app's own clients on people's devices (access.clients, E-331): public, code with PKCE, their tokens meant for the app; who may sign in follows the app's groups. Empty until the operator wrote them for the app's current spec."
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, clientId, issuer]
+            properties:
+              name: {type: string}
+              clientId: {type: string}
+              issuer: {type: string, description: "The OpenID Connect issuer the client signs people in at."}
         domain:
           type: object
           additionalProperties: false
@@ -3880,7 +3955,7 @@ components:
       description: "A setting an agent proposed in its task instead of setting it (E-202), or a call of an outside tool (E-203); never a credential."
       required: [operation, values, credentials, step, at]
       properties:
-        operation: {type: string, enum: [setBackupTarget, setMail, setModels, setCellModel, callMCPTool]}
+        operation: {type: string, enum: [setBackupTarget, setMail, setModels, setCellModel, callMCPTool, createDeploy]}
         values: {type: object, additionalProperties: true, description: "The request's fields as the agent gave them."}
         credentials: {type: array, items: {type: string}, description: "The fields a person enters as they approve; empty ones keep what the setting keeps."}
         step: {type: integer, description: "The agent's call that proposed it; an approval names it."}
@@ -4352,6 +4427,32 @@ components:
                   name: {type: string, description: "The name, for PTR the address (set at the hosting provider)."}
                   value: {type: string}
                   set: {type: boolean, description: "DNS answers with it now."}
+    MailBackup:
+      type: object
+      additionalProperties: false
+      required: [at, tried, copies]
+      properties:
+        at: {type: string, format: date-time, nullable: true, description: "When the last upload that worked started; null before the first."}
+        copy: {type: string, description: "The copy that upload took."}
+        tried: {type: string, format: date-time, nullable: true, description: "When the last upload started."}
+        error: {type: string, description: "Why the last upload failed."}
+        copies:
+          type: array
+          description: The copies the backup target holds, newest first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, taken]
+            properties:
+              name: {type: string, description: "Such as backup-20261205T023000Z."}
+              taken: {type: string, format: date-time, description: "When the mail server wrote it."}
+    MailRestoreRequest:
+      type: object
+      additionalProperties: false
+      required: [copy]
+      properties:
+        copy: {type: string, description: "A copy GET /v0/mail/backup lists."}
+        reason: {type: string}
     MailRevoking:
       type: object
       additionalProperties: false

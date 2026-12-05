@@ -21,15 +21,13 @@ import (
 const (
 	// mailBackupKey is the mail server's key at the backup gateway: its
 	// copies live at <root>/apps/cell-mail of the target (E-276).
-	mailBackupKey = "cell-mail"
+	mailBackupKey = cell.MailBackupKey
 	// mailBackupSecret holds what the upload needs: the restic password
 	// and the gateway key.
 	mailBackupSecret = "mail-backup"
 	// mailBackupAt is when the upload starts each day (UTC): an hour after
 	// the server writes its copy (internal/stalwart).
 	mailBackupAt = 3*time.Hour + 30*time.Minute
-	// mailCopyName is how the server names a copy.
-	mailCopyName = "backup-20060102T150405Z"
 )
 
 // MailBackup puts the copy the cell's mail server writes of its store each
@@ -127,15 +125,21 @@ func (m *MailBackup) follow(ctx context.Context, status *corev1.ConfigMap, st ce
 		}
 	}
 	st.Done, st.Error = st.Tried, ""
-	copied, parseErr := time.Parse(mailCopyName, strings.TrimSpace(msg))
+	// The copy it took, then the copies the target holds.
+	lines := strings.Fields(msg)
+	lines = append(lines, "")
+	copied, parsed := cell.MailCopyTime(lines[0])
 	switch {
 	case err != nil:
 		st.Error = err.Error()
-	case parseErr != nil:
+	case !parsed:
 	case st.Tried.Sub(copied) > 26*time.Hour:
 		st.Error = "the mail server wrote no copy of its store since " + copied.Format(time.RFC3339)
 	default:
-		st.At, st.Copy = st.Tried, strings.TrimSpace(msg)
+		st.At, st.Copy = st.Tried, lines[0]
+		if held := lines[1 : len(lines)-1]; len(held) > 0 {
+			st.Copies = held
+		}
 	}
 	return m.saveStatus(ctx, status, st)
 }
@@ -180,7 +184,9 @@ func mailBackupJobName(run time.Time) string {
 
 // mailBackupScript uploads the newest copy the server wrote, forgets what
 // the retention lets go, and keeps only that copy on the server's volume.
-// Its message is the copy's name, none while the server wrote none.
+// Its message is the copy's name, none while the server wrote none, then
+// the copies the target holds, newest first, for a restore to pick from
+// (at most 100: 2.5 KB of the message's 4096 bytes).
 const mailBackupScript = `set -eu
 [ -d /data/backup ] || exit 0
 cd /data/backup
@@ -195,7 +201,7 @@ restic backup --host cell-mail --tag mail --group-by host "$newest" >/dev/null 2
 restic forget --host cell-mail --group-by host --keep-within "${KEEP_DAYS}d" --keep-last "$KEEP_COPIES" --prune >/dev/null 2> /tmp/forget.err ||
   { tail -c 1000 /tmp/forget.err > /dev/termination-log; exit 1; }
 for d in $older; do rm -rf "$d"; done
-echo "$newest" > /dev/termination-log`
+{ echo "$newest"; restic snapshots --host cell-mail --json | grep -oE 'backup-[0-9]{8}T[0-9]{6}Z' | sort -ru | head -n 100; } > /dev/termination-log`
 
 // mailBackupJob runs the upload next to the mail server, on its volume.
 func mailBackupJob(image string, run time.Time, days, copies int) *batchv1.Job {

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -99,9 +100,11 @@ func TestMailBackup(t *testing.T) {
 	if job.Name == mailBackupJobName(time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)) {
 		job = js[1]
 	}
-	end(&job, true, "backup-20261206T023000Z\n")
+	// The message names the copy, then the copies the target holds.
+	end(&job, true, "backup-20261206T023000Z\nbackup-20261206T023000Z\nbackup-20261205T023000Z\n")
 	run()
-	if st := status(); st.Copy != "backup-20261206T023000Z" || !st.At.Equal(now) || st.Error != "" {
+	if st := status(); st.Copy != "backup-20261206T023000Z" || !st.At.Equal(now) || st.Error != "" ||
+		!slices.Equal(st.Copies, []string{"backup-20261206T023000Z", "backup-20261205T023000Z"}) {
 		t.Fatalf("uploaded: %+v", st)
 	}
 	now = now.Add(20 * time.Hour)
@@ -121,7 +124,7 @@ func TestMailBackup(t *testing.T) {
 	}
 	end(&j, false, "s3: unreachable")
 	run()
-	if st := status(); st.Error == "" || st.Copy != "backup-20261206T023000Z" {
+	if st := status(); st.Error == "" || st.Copy != "backup-20261206T023000Z" || len(st.Copies) != 2 {
 		t.Fatalf("failed: %+v", st)
 	}
 	now = now.Add(30 * time.Minute)

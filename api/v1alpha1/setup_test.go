@@ -117,3 +117,49 @@ func TestSetupBucketAndEngine(t *testing.T) {
 		t.Errorf("needs %+v, env %v", spec.Needs, envNames(spec.Source.Image.Env))
 	}
 }
+
+// A scan switches on only what it is sure of (E-355): one engine and a URL
+// variable an example sets; never two engines, a variable only code reads,
+// or the login.
+func TestScanSetup(t *testing.T) {
+	example := []ScanFile{{Path: ".env.example", Kind: "env"}, {Path: "src/db.ts", Kind: "code"}}
+	sure := &DeployScan{Files: example, Needs: []string{"postgres", "redis", "oidc"}, Variables: []ScanVariable{
+		{Name: "DB_DSN", Class: "database", From: []string{".env.example"}},
+		{Name: "DATABASE_URL", Class: "database", From: []string{".env.example"}},
+		{Name: "CACHE_URL", Class: "cache", From: []string{".env.example"}},
+		{Name: "OIDC_ISSUER", Class: "login", From: []string{".env.example"}},
+	}}
+	got := sure.Setup()
+	if got == nil || got.Database == nil || got.Database.Engine != "postgres" || got.Database.Env != "DATABASE_URL" ||
+		got.Cache == nil || got.Cache.Env != "CACHE_URL" || got.Login != "" {
+		t.Fatalf("sure scan: %+v", got)
+	}
+	for name, s := range map[string]*DeployScan{
+		"two engines": {Files: example, Needs: []string{"postgres", "mysql"}, Variables: sure.Variables},
+		"code only":   {Files: example, Needs: []string{"postgres"}, Variables: []ScanVariable{{Name: "DATABASE_URL", Class: "database", From: []string{"src/db.ts"}}}},
+		"no URL":      {Files: example, Needs: []string{"postgres"}, Variables: []ScanVariable{{Name: "DB_HOST", Class: "database", From: []string{".env.example"}}}},
+		"none":        nil,
+	} {
+		if got := s.Setup(); got != nil {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
+// An adjusted start keeps what was chosen before under what it changes.
+func TestSetupMerged(t *testing.T) {
+	before := &DeploySetup{Cache: &SetupBlock{Use: true}, Login: "oidc",
+		Settings: []SetupSetting{{Name: "TZ", Value: "UTC"}, {Name: "LANG", Value: "en"}}}
+	got := before.Merged(&DeploySetup{Database: &SetupBlock{Use: true, Engine: "mariadb"}, Settings: []SetupSetting{{Name: "TZ", Value: "Europe/Berlin"}}})
+	if got.Cache == nil || got.Database.Engine != "mariadb" || got.Login != "oidc" ||
+		!reflect.DeepEqual(got.Settings, []SetupSetting{{Name: "LANG", Value: "en"}, {Name: "TZ", Value: "Europe/Berlin"}}) {
+		t.Errorf("merged %+v", got)
+	}
+	if len(before.Settings) != 2 || before.Settings[0].Value != "UTC" {
+		t.Errorf("the setup before changed: %+v", before.Settings)
+	}
+	var none *DeploySetup
+	if none.Merged(nil) != nil || none.Merged(before) != before || before.Merged(nil) != before {
+		t.Error("a missing side")
+	}
+}

@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
+	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // changeFinalizer keeps a running change until it ended.
@@ -47,6 +48,8 @@ type ChangeReconciler struct {
 	Logs string
 	// Buckets reaches the object storage (Garage if nil).
 	Buckets Buckets
+	// ResticImage fetches a copy of the mail server's store (E-276).
+	ResticImage string
 	// passes holds each change's last pass over the store.
 	passes sync.Map
 }
@@ -193,6 +196,9 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, release()
 	}
 	wait := 5 * time.Second
+	if cr.Spec.App == cell.MailBackupKey {
+		return r.restoreMail(ctx, &cr, set, end)
+	}
 
 	action := cr.Spec.Action
 	if action == "" {

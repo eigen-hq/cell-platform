@@ -6,7 +6,7 @@
   // page sends them and keeps nothing; the API never returns them (E-103).
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { again, deployState, ended, given, missing, stageLabel, startable, takesCredentials, uploadProblem, type Deploy } from "../lib/deploy";
+  import { again, deployState, draftOf, ended, given, missing, receipt, stageLabel, startable, takesCredentials, uploadProblem, type Deploy } from "../lib/deploy";
   import { newest, STALE } from "../lib/newest";
     import { tagTone } from "../lib/phase";
   import { itemPath } from "../lib/route";
@@ -19,7 +19,7 @@
 
   type Files = components["schemas"]["DeployFiles"];
 
-  let { name, onnavigate }: { name: string; onnavigate: (href: string) => void } = $props();
+  let { name, me = "", onnavigate }: { name: string; me?: string; onnavigate: (href: string) => void } = $props();
   let d = $state<Deploy | null>(null);
   let failed = $state("");
   let busy = $state(false);
@@ -61,6 +61,48 @@
     } finally {
       busy = false;
     }
+  }
+
+  // Agent first (E-355): a person's own deploy, freshly read, prepares by
+  // itself for the company under the proposed name; Install is their one
+  // look at what it prepared. One that does not start (a name taken, no
+  // port found) shows the setup instead.
+  const PREPARES = new Set(["git", "upload", "image", "compose", "manifest", "catalog"]);
+  let preparing = false;
+  let prepareProblem = $state("");
+  const prepares = $derived(!!d && startable(d) && !prepareProblem && d.requester.name === me && PREPARES.has(d.input.kind) && Date.now() - Date.parse(d.createdAt) < 15 * 60_000);
+  $effect(() => {
+    if (!d || !prepares || preparing) return;
+    preparing = true;
+    const body = { name: d.proposedName || d.name, mode: "company" as const };
+    api
+      .POST("/v0/deploys/{name}/start", { ...path(), body })
+      .then((r) => {
+        must(r);
+        return load();
+      })
+      .catch((e) => (prepareProblem = why(e)));
+  });
+
+  // What it prepared, in plain words, and the one click that installs it.
+  let adjusting = $state(false);
+  const gets = $derived(d?.found ? receipt(d.found, draftOf(d.found), d.start?.mode === "personal") : []);
+  function install() {
+    const change = d?.change;
+    if (!change) return;
+    // The approval names the app's revision the change was made for: none
+    // for an install, the running app's for an update.
+    const at = { params: { path: { name: change } } };
+    act(async () => {
+      const revision = must(await api.GET("/v0/changes/{name}", at)).revision ?? "";
+      must(await api.POST("/v0/changes/{name}/approve", { ...at, body: { revision } }));
+    });
+  }
+  function adjust(body: components["schemas"]["DeployStartRequest"]) {
+    act(async () => {
+      const next = must(await api.POST("/v0/deploys/{name}/adjust", { ...path(), body }));
+      onnavigate(itemPath("/deploys", next.name));
+    });
   }
 
   // Credentials: only the filled fields go, and the fields empty after.
@@ -182,8 +224,32 @@
 
   {#if note}<p class={note.bad ? "fail" : "note"} role={note.bad ? "alert" : "status"}>{note.text}</p>{/if}
 
-  {#if startable(d)}
+  {#if prepares}
+    <p class="note" role="status">Preparing {title}: the platform reads what it needs.</p>
+  {:else if startable(d)}
+    {#if prepareProblem}<p class="fail" role="alert">{prepareProblem}</p>{/if}
     <DeployStart {d} {busy} onstart={(body) => act(async () => must(await api.POST("/v0/deploys/{name}/start", { ...path(), body })))} />
+  {/if}
+
+  {#if d.stage === "WaitingForApproval" && d.change && !adjusting}
+    <section class="sec" aria-labelledby="h-install">
+      <div class="card ready">
+        <h2 id="h-install">{title} is ready to install</h2>
+        <p class="hint">This is what it gets. Nothing runs until you install it.</p>
+        <ul class="gets">
+          {#each gets as g, i (i)}<li><Icon name={g.icon} size={15} stroke={2} />{g.icon === "disk" ? `Storage, ${g.detail}` : g.text}</li>{/each}
+        </ul>
+        <div class="buttons">
+          <Button size="lg" disabled={busy} onclick={install}>Install {title}</Button>
+          <Button kind="outline" disabled={busy} onclick={() => (adjusting = true)}>Adjust</Button>
+        </div>
+      </div>
+    </section>
+  {/if}
+
+  {#if adjusting && d.start && d.stage === "WaitingForApproval"}
+    <DeployStart {d} {busy} verb="Prepare it again" onstart={adjust} />
+    <div><Button kind="plain" onclick={() => (adjusting = false)}>Keep it as it is</Button></div>
   {/if}
 
   {#if takesCredentials(d)}
@@ -346,6 +412,38 @@
     padding: 20px;
     border-radius: var(--radius-panel);
     border: 1px solid var(--color-line);
+  }
+  /* The one look before an install (E-355): what the app gets, then Install. */
+  .ready {
+    max-width: 720px;
+    gap: 18px;
+    padding: 28px;
+    background: var(--color-surface-2);
+  }
+  .ready h2 {
+    margin: 0;
+    font-size: 24px;
+    letter-spacing: -0.01em;
+    color: var(--color-ink);
+  }
+  .gets {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 10px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .gets li {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-line);
+    background: var(--color-surface);
+    color: var(--color-ink);
+    font-size: 14px;
   }
   .field small {
     font-size: 12.5px;

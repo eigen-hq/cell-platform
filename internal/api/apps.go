@@ -184,25 +184,26 @@ type condition struct {
 }
 
 type appView struct {
-	Name           string               `json:"name"`
-	UID            string               `json:"uid"`
-	Title          string               `json:"title,omitempty"`
-	Version        string               `json:"version"`
-	RunningVersion string               `json:"runningVersion,omitempty"`
-	Phase          string               `json:"phase"`
-	URL            string               `json:"url,omitempty"`
-	Owner          string               `json:"owner,omitempty"`
-	CopyOf         *cellv1.CopyOf       `json:"copyOf,omitempty"`
-	ExpiresAt      *time.Time           `json:"expiresAt,omitempty"`
-	Groups         []string             `json:"groups"`
-	LastBackup     *lastBackup          `json:"lastBackup"`
-	RestoreTest    *cellv1.RestoreTest  `json:"restoreTest,omitempty"`
-	Conditions     []condition          `json:"conditions"`
-	Ports          []cellv1.PortStatus  `json:"ports"`
-	Hosts          []cellv1.HostStatus  `json:"hosts"`
-	Domain         *cellv1.DomainStatus `json:"domain,omitempty"`
-	Data           *cellv1.DataStatus   `json:"data,omitempty"`
-	Spec           json.RawMessage      `json:"spec"`
+	Name           string                `json:"name"`
+	UID            string                `json:"uid"`
+	Title          string                `json:"title,omitempty"`
+	Version        string                `json:"version"`
+	RunningVersion string                `json:"runningVersion,omitempty"`
+	Phase          string                `json:"phase"`
+	URL            string                `json:"url,omitempty"`
+	Owner          string                `json:"owner,omitempty"`
+	CopyOf         *cellv1.CopyOf        `json:"copyOf,omitempty"`
+	ExpiresAt      *time.Time            `json:"expiresAt,omitempty"`
+	Groups         []string              `json:"groups"`
+	LastBackup     *lastBackup           `json:"lastBackup"`
+	RestoreTest    *cellv1.RestoreTest   `json:"restoreTest,omitempty"`
+	Conditions     []condition           `json:"conditions"`
+	Ports          []cellv1.PortStatus   `json:"ports"`
+	Hosts          []cellv1.HostStatus   `json:"hosts"`
+	Domain         *cellv1.DomainStatus  `json:"domain,omitempty"`
+	Clients        []cellv1.ClientStatus `json:"clients"`
+	Data           *cellv1.DataStatus    `json:"data,omitempty"`
+	Spec           json.RawMessage       `json:"spec"`
 }
 
 type lastBackup struct {
@@ -213,13 +214,14 @@ type lastBackup struct {
 func viewApp(a *cellv1.App) (appView, error) {
 	v := appView{Name: a.Name, UID: string(a.UID), Title: a.Spec.Title, Version: a.Spec.Version, RunningVersion: a.Status.Version,
 		Phase: string(a.Status.Phase), URL: a.Status.URL, Groups: a.Spec.Access.Groups, Conditions: []condition{},
-		Ports: []cellv1.PortStatus{}, Hosts: []cellv1.HostStatus{}}
+		Ports: []cellv1.PortStatus{}, Hosts: []cellv1.HostStatus{}, Clients: []cellv1.ClientStatus{}}
 	// Port and host states follow names: until the operator has seen this
 	// spec, a changed one would show the old one's state.
 	if a.Status.ObservedGeneration == a.Generation {
 		v.Ports = append(v.Ports, a.Status.Ports...)
 		v.Hosts = append(v.Hosts, a.Status.Hosts...)
 		v.Domain = a.Status.Domain
+		v.Clients = append(v.Clients, a.Status.Clients...)
 	}
 	if v.Groups == nil {
 		v.Groups = []string{}

@@ -56,7 +56,7 @@ var granted = map[string]map[string]bool{
 	RoleAuditor: {"GET /v0/users": true, "GET /v0/groups": true, "GET /v0/security": true, "GET /v0/login-policy": true, "GET /v0/actions": true, "GET /v0/sso-clients": true},
 	RoleManager: {"POST /v0/changes/{name}/approve": true, "POST /v0/changes/{name}/reject": true},
 	// An agent's call to a setting is only a proposal (E-202).
-	RoleAgent: {"PUT /v0/backup-target": true, "PUT /v0/mail": true, "PUT /v0/models": true, "PUT /v0/models/cell/{name}": true},
+	RoleAgent: {"PUT /v0/backup-target": true, "PUT /v0/mail": true, "PUT /v0/models": true, "PUT /v0/models/cell/{name}": true, "POST /v0/deploys": true},
 }
 
 // Caller is the authenticated user of a request.
@@ -290,6 +290,7 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/deploys/{name}", RoleAgent, s.getDeploy},
 		{"GET", "/v0/deploys/{name}/files", RoleAgent, s.listDeployFiles},
 		{"POST", "/v0/deploys/{name}/start", RoleAdmin, s.startDeploy},
+		{"POST", "/v0/deploys/{name}/adjust", RoleAdmin, s.adjustDeploy},
 		{"POST", "/v0/deploys/{name}/cancel", RoleAdmin, s.cancelDeploy},
 		{"POST", "/v0/deploys/{name}/again", RoleAdmin, s.againDeploy},
 		{"PUT", "/v0/deploys/{name}/credentials", RoleAdmin, s.setDeployCredentials},
@@ -321,6 +322,8 @@ func (s *Server) routes() []route {
 		{"DELETE", "/v0/channels/{name}", RoleAdmin, s.removeChannel},
 		{"POST", "/v0/channels/{name}/test", RoleAdmin, s.testChannel},
 		{"GET", "/v0/mail/revoking", RoleAdmin, s.getRevoking},
+		{"GET", "/v0/mail/backup", RoleAdmin, s.getMailBackup},
+		{"POST", "/v0/mail/restore", RoleAdmin, s.restoreMail},
 		{"PUT", "/v0/mail", RoleAdmin, s.setMail},
 		{"GET", "/v0/models", RoleAgent, s.getModels},
 		{"PUT", "/v0/models", RoleAdmin, s.setModels},

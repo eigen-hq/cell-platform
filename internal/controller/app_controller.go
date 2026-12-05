@@ -546,11 +546,12 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		return false, "", err
 	}
 
-	// Sign-ins return to the domain as soon as the spec names it, so its
-	// first one works the moment it goes live.
+	// Sign-ins return to the domain once it is live: before, nothing has
+	// proven the name leads here. Going live rewrites the client before
+	// the route serves it (loginCurrent compares the launch address).
 	hosts := []string{host}
-	if domain != "" {
-		hosts = append(hosts, domain)
+	if live != "" {
+		hosts = append(hosts, live)
 	}
 	if err := r.ensureLogin(ctx, app, cfg, hosts, addr, data); err != nil {
 		r.condition(app, condLogin, false, "Error", err.Error())
@@ -803,6 +804,11 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 			"authorizeUrl": authorize, "tokenUrl": tokenURL, "userinfoUrl": userinfo,
 			"clientId": clientID, "secretName": oidcSecret,
 		}
+		clients := map[string]any{}
+		for _, c := range app.Spec.Access.Clients {
+			clients[c.Name] = map[string]any{"clientId": nativeClient(app, c.Name)}
+		}
+		data["clients"] = clients
 		if r.loginCurrent(app, launch) {
 			return nil
 		}
@@ -817,6 +823,20 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 			ClientSecret: clientSecret, RedirectURIs: redirects,
 		}); err != nil {
 			return err
+		}
+		// The app's own clients on people's devices (E-331): public, their
+		// tokens for the app; each restricted to the app's groups at once.
+		for _, c := range app.Spec.Access.Clients {
+			id := nativeClient(app, c.Name)
+			if err := r.Identity.EnsureOIDC(ctx, keycloak.OIDC{
+				Slug: id, Title: cmp.Or(app.Spec.Title, app.Name) + " (" + c.Name + ")",
+				Public: true, RedirectURIs: clientRedirects(c, hosts), Audience: app.Name,
+			}); err != nil {
+				return err
+			}
+			if err := r.Identity.EnsureAccess(ctx, id, app.Spec.Access.Groups, app.Spec.Owner); err != nil {
+				return fmt.Errorf("access groups of client %s: %w", c.Name, err)
+			}
 		}
 	case "proxy":
 		creds, err := r.ensureSecret(ctx, ns, loginProxy, corev1.SecretTypeOpaque,
@@ -850,6 +870,19 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 			}
 		}
 	}
+	// Clients the app no longer declares go.
+	var own []cellv1.ClientStatus
+	for _, c := range app.Spec.Access.Clients {
+		own = append(own, cellv1.ClientStatus{Name: c.Name, ClientID: nativeClient(app, c.Name), Issuer: issuer})
+	}
+	for _, c := range app.Status.Clients {
+		if !slices.ContainsFunc(own, func(o cellv1.ClientStatus) bool { return o.ClientID == c.ClientID }) {
+			if err := r.Identity.Delete(ctx, c.ClientID); err != nil {
+				return fmt.Errorf("client %s: %w", c.Name, err)
+			}
+		}
+	}
+	app.Status.Clients = own
 	r.loginSynced.Store(app.Name, loginSync{generation: app.Generation, launch: launch, at: r.now()})
 	r.condition(app, condLogin, true, "Ready", mode)
 	return nil
@@ -1255,6 +1288,16 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	}
 	if err := r.Identity.Delete(ctx, app.Name); err != nil {
 		return ctrl.Result{}, err
+	}
+	for _, c := range app.Status.Clients {
+		if err := r.Identity.Delete(ctx, c.ClientID); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	for _, c := range app.Spec.Access.Clients {
+		if err := r.Identity.Delete(ctx, nativeClient(app, c.Name)); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 	// What people entered goes with the app, not to a later one of its name.
 	store := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(app.Name, app.Spec.Owner)}}

@@ -50,10 +50,16 @@ const OwnMailApp = "mail"
 // writes a name there before it changes the person. Key MailRevokeNames
 // holds their usernames as a JSON array. The own mail server reads it at
 // every start (cmd/mailgate) and starts in recovery mode, closed to mail
-// apps, unless MailClosed says otherwise.
+// apps, unless MailClosed says otherwise. Key MailRevokeCheck is set by a
+// restore of the mail server's store (E-276): the copy brings back mail
+// passwords revoked since, so the API revokes them again before it lets go
+// of the key, by the identity and by key MailRevokeRecord, which keeps
+// which passwords were revoked.
 const (
-	MailRevoke      = "cell-mail-revoke"
-	MailRevokeNames = "names"
+	MailRevoke       = "cell-mail-revoke"
+	MailRevokeNames  = "names"
+	MailRevokeCheck  = "check"
+	MailRevokeRecord = "revoked"
 )
 
 // MailRevokeHeld is the usernames Secret MailRevoke holds. A key
@@ -82,7 +88,8 @@ func MailRevokeHeld(sec *corev1.Secret) ([]string, error) {
 
 // MailClosed decides from a read of Secret MailRevoke (its result and
 // error) whether the own mail server starts closed to mail apps. Only a
-// Secret that is gone or holds nobody opens it; an error closes it.
+// Secret that is gone or holds nobody and no restore's check opens it; an
+// error closes it.
 func MailClosed(sec *corev1.Secret, err error) (bool, error) {
 	if apierrors.IsNotFound(err) {
 		return false, nil
@@ -91,19 +98,38 @@ func MailClosed(sec *corev1.Secret, err error) (bool, error) {
 		return true, err
 	}
 	names, err := MailRevokeHeld(sec)
-	return err != nil || len(names) > 0, err
+	_, check := sec.Data[MailRevokeCheck]
+	return err != nil || len(names) > 0 || check, err
 }
 
 // MailBackupStatus is the ConfigMap in SystemNamespace where the operator
 // keeps how the upload of the mail server's copies goes (E-276).
 const MailBackupStatus = "cell-mail-backup"
 
+// MailBackupKey is the mail server's name at the backup gateway and in the
+// change log, where a restore of it is a change of this "app" (E-276): no
+// app can take a cell- name.
+const MailBackupKey = "cell-mail"
+
+// MailCopyName is how the mail server names a copy of its store, as a time
+// layout: backup-20261205T023000Z.
+const MailCopyName = "backup-20060102T150405Z"
+
+// MailCopyTime is when the copy of that name was written; false for a name
+// that is no copy's.
+func MailCopyTime(name string) (time.Time, bool) {
+	t, err := time.Parse(MailCopyName, name)
+	return t, err == nil && t.Format(MailCopyName) == name
+}
+
 // MailBackup is how the upload of the mail server's copies goes: when
 // the last one that worked started (At) and which copy it took, when the
-// last one started and ended, and its error.
+// last one started and ended, and its error. Copies are the copies the
+// backup target held after the last upload that worked, newest first.
 type MailBackup struct {
 	At, Tried, Done time.Time
 	Copy, Error     string
+	Copies          []string
 }
 
 // ReadMailBackup reads MailBackupStatus's data; a missing or garbled
@@ -113,12 +139,13 @@ func ReadMailBackup(data map[string]string) MailBackup {
 		t, _ := time.Parse(time.RFC3339, data[k])
 		return t
 	}
-	return MailBackup{At: at("at"), Tried: at("tried"), Done: at("done"), Copy: data["copy"], Error: data["error"]}
+	return MailBackup{At: at("at"), Tried: at("tried"), Done: at("done"), Copy: data["copy"], Error: data["error"],
+		Copies: strings.Fields(data["copies"])}
 }
 
 // Data is the MailBackup as MailBackupStatus's data.
 func (b MailBackup) Data() map[string]string {
-	out := map[string]string{"copy": b.Copy, "error": b.Error}
+	out := map[string]string{"copy": b.Copy, "error": b.Error, "copies": strings.Join(b.Copies, "\n")}
 	for k, t := range map[string]time.Time{"at": b.At, "tried": b.Tried, "done": b.Done} {
 		if !t.IsZero() {
 			out[k] = t.UTC().Format(time.RFC3339)

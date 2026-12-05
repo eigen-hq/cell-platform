@@ -208,7 +208,7 @@
     {:else if section === "/catalog" && admin}
       <Catalog {cell} />
     {:else if section === "/deploys" && admin && rest}
-      {#key rest}<DeployPage name={rest} onnavigate={navigate} />{/key}
+      {#key rest}<DeployPage name={rest} me={me.username} onnavigate={navigate} />{/key}
     {:else if section === "/changes"}
       <Changes open={rest} {admin} />
     {:else if section === "/organization" && (admin || role === "auditor")}
