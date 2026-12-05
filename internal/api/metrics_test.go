@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // fakeStore answers the store's query API: per query the result of the
@@ -71,16 +75,35 @@ func TestUsageHistory(t *testing.T) {
 	if code, _ := h.do("GET", "/v0/apps/notes/usage", "viewer", nil); code != 403 {
 		t.Errorf("viewer reads an app's usage: %d", code)
 	}
-	if code, _ := h.do("GET", "/v0/apps/notes/usage?range=7d", "agent", nil); code != 200 || len(store.asks) != 2 {
-		t.Errorf("app history: %d", code)
+	// An app's history adds what the probes saw (E-310), and the ingress's
+	// figures of the app's routes once the operator named them.
+	if code, _ := h.do("GET", "/v0/apps/notes/usage?range=7d", "agent", nil); code != 200 || len(store.asks) != 6 {
+		t.Errorf("app history without services: %d, %d queries", code, len(store.asks))
+	}
+	store.asks = nil
+	if err := h.kube.Create(context.Background(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-metrics-targets"},
+		Data: map[string]string{"routers.json": `{"notes":["app-notes-login-proxy-notes-example-com-oauth2@kubernetes","app-notes-notes-notes-example-com@kubernetes"]}`}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := h.do("GET", "/v0/apps/notes/usage?range=7d", "agent", nil); code != 200 || len(store.asks) != 9 {
+		t.Errorf("app history: %d, %d queries", code, len(store.asks))
+	}
+	ing := `router=~"app-notes-login-proxy-notes-example-com-oauth2@kubernetes|app-notes-notes-notes-example-com@kubernetes"`
+	requests := `sum(increase_pure(traefik_router_requests_total{` + ing + `}[5040s]))`
+	want := []string{
+		`avg_over_time(sum(rate(container_cpu_usage_seconds_total{namespace="app-notes"}[1m]))[5040s:60s])`,
+		`avg_over_time(sum(container_memory_working_set_bytes{namespace="app-notes"})[5040s:60s])`,
+		`avg(avg_over_time(probe_success{app="notes",probe="public"}[5040s]))`,
+		`avg(avg_over_time(probe_success{app="notes",probe="inside"}[5040s]))`,
+		`avg(avg_over_time((probe_duration_seconds{app="notes",probe="public"} and probe_success{app="notes",probe="public"} == 1)[5040s:30s]))`,
+		`avg(avg_over_time((probe_duration_seconds{app="notes",probe="inside"} and probe_success{app="notes",probe="inside"} == 1)[5040s:30s]))`,
+		requests + ` / 5040`,
+		`(sum(increase_pure(traefik_router_requests_total{` + ing + `,code=~"5.."}[5040s])) or ` + requests + ` * 0) / 5040`,
+		`sum(increase_pure(traefik_router_request_duration_seconds_sum{` + ing + `}[5040s])) / sum(increase_pure(traefik_router_request_duration_seconds_count{` + ing + `}[5040s]))`,
 	}
 	for i, q := range store.asks {
-		want := []string{
-			`avg_over_time(sum(rate(container_cpu_usage_seconds_total{namespace="app-notes"}[1m]))[5040s:60s])`,
-			`avg_over_time(sum(container_memory_working_set_bytes{namespace="app-notes"})[5040s:60s])`,
-		}
 		if !slices.Contains(want, q.Get("query")) {
-			t.Errorf("app query %d: %v", i, q)
+			t.Errorf("app query %d: %v", i, q.Get("query"))
 		}
 	}
 	// A span can end in the past, so an answer shows a reading as the

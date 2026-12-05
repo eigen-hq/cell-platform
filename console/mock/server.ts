@@ -10,7 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIPv6 } from "node:net";
 import type { Plugin } from "vite";
 import { bytes, storedBody, trimSpace } from "../src/lib/text.ts";
-import { cell, usage, type Cell } from "./data.ts";
+import { cell, reach, usage, type Cell } from "./data.ts";
 import type { components } from "../src/lib/api/schema";
 
 type S = components["schemas"];
@@ -306,7 +306,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET apps/:name/logs":
       return Array.from({ length: 40 }, (_, i) => logLine(b!, Date.now() - (40 - i) * 7000, i, query.get("previous") === "true")).join("\n");
     case "GET apps/:name/usage":
-      return usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2);
+      return reach(usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2));
     case "GET nodes":
       return c.nodes;
     case "GET health":

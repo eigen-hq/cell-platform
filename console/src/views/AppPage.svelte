@@ -27,6 +27,7 @@
   import Spans from "../lib/ui/Spans.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import UsageChart from "../lib/ui/UsageChart.svelte";
+  import ReachCharts from "../lib/ui/ReachCharts.svelte";
   import { roof, series, spanMs, type Span, type Usage } from "../lib/usage";
   import Composer from "./Composer.svelte";
   import ContainerPanel from "./ContainerPanel.svelte";
@@ -642,6 +643,7 @@
           <div class="history">
             <UsageChart label="Processor, all containers" points={cpu} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(cpu)} format={(v) => `${cores(v)} cores`} />
             <UsageChart label="Memory, all containers" points={memory} step={history.usage.step} end={history.end} span={spanMs(span)} max={roof(memory)} format={mb} />
+            <ReachCharts usage={history.usage} end={history.end} span={spanMs(span)} />
           </div>
         {:else if history?.failed}
           <p class="quiet-note">No history: {history.failed}</p>

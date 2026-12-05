@@ -188,6 +188,9 @@ func run() error {
 	if err := mgr.Add(&controller.Summary{Client: mgr.GetClient(), Reader: mgr.GetAPIReader(), Recipients: admins}); err != nil {
 		return err
 	}
+	if err := mgr.Add(&controller.ProbeTargets{Client: mgr.GetClient()}); err != nil {
+		return err
+	}
 	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
 		return err
 	}

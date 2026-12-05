@@ -50,7 +50,7 @@ source "$here/versions.env"
 export BRIDGE_IMAGE=${BRIDGE_IMAGE:-}
 case $CELL_DOMAIN in *.localhost | localhost) [ -n "$BRIDGE_IMAGE" ] || die "BRIDGE_IMAGE must be set for *.localhost cells" ;; esac
 export CELL_JOIN_SERVER=${CELL_JOIN_SERVER:-}
-export CELL_DOMAIN KEYCLOAK_VERSION OAUTH2_PROXY_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION BARMAN_PLUGIN_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION STALWART_VERSION MAIL_IMAGE VICTORIAMETRICS_VERSION VALKEY_VERSION GARAGE_VERSION SPEECH_VERSION TTS_VERSION ZOT_VERSION BUILDKIT_VERSION RAILPACK_VERSION LLAMA_CPP_VERSION
+export CELL_DOMAIN KEYCLOAK_VERSION OAUTH2_PROXY_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION BARMAN_PLUGIN_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION STALWART_VERSION MAIL_IMAGE VICTORIAMETRICS_VERSION BLACKBOX_VERSION VALKEY_VERSION GARAGE_VERSION SPEECH_VERSION TTS_VERSION ZOT_VERSION BUILDKIT_VERSION RAILPACK_VERSION LLAMA_CPP_VERSION
 export CELL_TLS=${CELL_TLS:-selfsigned}
 export CELL_ACME_EMAIL=${CELL_ACME_EMAIL:-}
 export CELL_ACME_SERVER=${CELL_ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
@@ -187,6 +187,8 @@ if [ "$CELL_INGRESS_IP" != 127.0.0.1 ]; then
   apply ingress-address.yaml
   ingress_on() { [ "$(kubectl -n kube-system get svc traefik -o jsonpath='{.spec.externalIPs[0]}')" = "$CELL_INGRESS_IP" ]; }
   retry ingress_on
+else
+  apply ingress-metrics.yaml
 fi
 
 case $CELL_TLS in
@@ -241,6 +243,9 @@ if [ "$CELL_TLS" = selfsigned ]; then
   ca_ready() { secret_value cert-manager cell-ca ca.crt >"$ca" && [ -s "$ca" ]; }
   retry ca_ready
   cacert=(--cacert "$ca")
+  # The mesh and the probes trust it (E-310), loopback cells too.
+  kubectl -n cell-system create configmap cell-ca --from-file=ca.crt="$ca" --dry-run=client -o yaml |
+    kubectl apply -f - >/dev/null
 fi
 if [ "$CELL_TLS" = selfsigned ]; then
   progress "waiting for the login page"
@@ -407,6 +412,7 @@ step "Metrics (VictoriaMetrics $VICTORIAMETRICS_VERSION)"
 apply metrics.yaml
 kubectl -n cell-system rollout status deployment/cell-metrics --timeout=5m >/dev/null
 kubectl -n cell-system rollout status ds/cell-metrics-collector --timeout=5m >/dev/null
+kubectl -n cell-system rollout status deployment/cell-probes --timeout=5m >/dev/null
 
 step "Platform database"
 retry apply cell-db.yaml
@@ -445,10 +451,6 @@ fi
 
 if [ "$CELL_INGRESS_IP" != 127.0.0.1 ]; then
   step "Mesh (Headscale $HEADSCALE_VERSION)"
-  if [ "$CELL_TLS" = selfsigned ]; then
-    kubectl -n cell-system create configmap cell-ca --from-file=ca.crt="$ca" --dry-run=client -o yaml |
-      kubectl apply -f - >/dev/null
-  fi
   export HEADSCALE_VERSION TAILSCALE_VERSION
   out=$(render mesh.yaml | kubectl apply -f -)
   # Headscale reads its configuration (relay address, policy) only at start.

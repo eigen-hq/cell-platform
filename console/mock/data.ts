@@ -888,3 +888,26 @@ export function usage(now: number, range: string, cores: number, bytes: number):
   });
   return { step, points };
 }
+
+/** What the probes and the ingress saw of an app (E-310): reached all the
+ * time but for one dip at the public address, slower and busier by day. */
+export function reach(u: S["Usage"]): S["Usage"] {
+  const n = u.points.length;
+  return {
+    ...u,
+    points: u.points.map((p, i) => {
+      const day = 0.5 + 0.5 * Math.sin((Date.parse(p.at) / DAY) * 2 * Math.PI);
+      const dip = Math.abs(i - Math.round(n * 0.62)) <= 1;
+      return {
+        ...p,
+        available: dip ? 0.75 : 1,
+        availableInside: 1,
+        responseTime: +(0.18 + 0.12 * day + 0.02 * Math.sin(i * 2.3)).toFixed(3),
+        responseTimeInside: +(0.04 + 0.03 * day).toFixed(3),
+        requests: +(0.2 + 1.4 * day).toFixed(3),
+        errors: dip ? 0.08 : i % 17 === 0 ? 0.01 : 0,
+        requestTime: +(0.06 + 0.05 * day).toFixed(3),
+      };
+    }),
+  };
+}
