@@ -206,6 +206,9 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{RequeueAfter: 10 * time.Second}, r.askAgent(ctx, &app, act)
 	}
 	app.Status.PausedBy = ""
+	if err := r.restoreCopy(ctx, &app); err != nil {
+		return ctrl.Result{}, err
+	}
 	target, err := appTarget(ctx, r, app.Name, r.now())
 	if err != nil {
 		return ctrl.Result{}, err
@@ -422,7 +425,11 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	}
 	secrets := map[string]any{}
 	for _, name := range app.Spec.Needs.Secrets {
-		if _, err := r.ensureSecret(ctx, ns, "secret-"+name, corev1.SecretTypeOpaque, map[string]string{"password": token()}); err != nil {
+		value, err := r.generated(ctx, app, "secret-"+name)
+		if err != nil {
+			return false, "", err
+		}
+		if _, err := r.ensureSecret(ctx, ns, "secret-"+name, corev1.SecretTypeOpaque, map[string]string{"password": value}); err != nil {
 			return false, "", err
 		}
 		secrets[name] = "secret-" + name
@@ -651,7 +658,7 @@ func (r *AppReconciler) ensureDatabase(ctx context.Context, app *cellv1.App, tar
 	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: dbCluster}, cluster)
 	if apierrors.IsNotFound(err) {
 		archive := ""
-		if target != nil {
+		if target != nil && app.Backed() {
 			archive = newServerName(r.now())
 		}
 		if err := r.Create(ctx, database(app, archive)); err != nil && !apierrors.IsAlreadyExists(err) {
@@ -667,7 +674,7 @@ func (r *AppReconciler) ensureDatabase(ctx context.Context, app *cellv1.App, tar
 		patch["metadata"] = map[string]any{"annotations": map[string]any{hibernateKey: nil}}
 	}
 	spec := map[string]any{}
-	if target != nil && serverName(cluster) == "" {
+	if target != nil && app.Backed() && serverName(cluster) == "" {
 		spec["plugins"] = []any{archiverPlugin(newServerName(r.now()))}
 	}
 	if roles, _, _ := unstructured.NestedSlice(cluster.Object, "spec", "managed", "roles"); len(roles) == 0 {
@@ -1373,7 +1380,8 @@ func findKind(objs []*unstructured.Unstructured, kind string) *unstructured.Unst
 // ponytail: a corrected value reaches the app at its next reconcile.
 func (r *AppReconciler) ensureCredentials(ctx context.Context, app *cellv1.App) (version, missing string, err error) {
 	var store corev1.Secret
-	err = r.Get(ctx, client.ObjectKey{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(app.Name, app.Spec.Owner)}, &store)
+	// A copy reads what people entered for its original (E-318).
+	err = r.Get(ctx, client.ObjectKey{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(app.BackupApp(), app.Spec.Owner)}, &store)
 	if client.IgnoreNotFound(err) != nil {
 		return "", "", err
 	}
@@ -1517,6 +1525,43 @@ func (r *AppReconciler) ensureSecret(ctx context.Context, ns, name string, typ c
 		out[k] = []byte(v)
 	}
 	return out, nil
+}
+
+// restoreCopy starts, once, the restore that fills a copy with the backup
+// of its original it names (E-318). The restore waits until the copy is
+// set up; it goes with the copy.
+func (r *AppReconciler) restoreCopy(ctx context.Context, app *cellv1.App) error {
+	if app.Spec.CopyOf == nil {
+		return nil
+	}
+	name := app.Name + "-" + string(app.UID)[:8]
+	var rs cellv1.Restore
+	if err := r.Get(ctx, client.ObjectKey{Name: name}, &rs); !apierrors.IsNotFound(err) {
+		return err
+	}
+	rs = cellv1.Restore{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{cellv1.LabelApp: app.Name}},
+		Spec:       cellv1.RestoreSpec{App: app.Name, Backup: app.Spec.CopyOf.Backup},
+	}
+	if err := controllerutil.SetOwnerReference(app, &rs, r.Scheme()); err != nil {
+		return err
+	}
+	return client.IgnoreAlreadyExists(r.Create(ctx, &rs))
+}
+
+// generated is the value a generated secret of the app starts with: a new
+// one, or for a copy its original's (E-318), whose data may need it (a key
+// that encrypts what the database holds).
+func (r *AppReconciler) generated(ctx context.Context, app *cellv1.App, name string) (string, error) {
+	if app.Spec.CopyOf == nil {
+		return token(), nil
+	}
+	var s corev1.Secret
+	err := r.Get(ctx, client.ObjectKey{Namespace: Namespace(app.BackupApp()), Name: name}, &s)
+	if apierrors.IsNotFound(err) || err == nil && len(s.Data["password"]) == 0 {
+		return token(), nil
+	}
+	return string(s.Data["password"]), err
 }
 
 func token() string {

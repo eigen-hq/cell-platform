@@ -48,7 +48,7 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | See before approval which data and permissions an app gets | from the manifest built (E-222); open: data it reads from other apps | Data access per app |
 | Improve changes, preview, undo with one call | open | |
 | Four-eyes principle | open | O-12 |
-| Try on a copy: before it proposes a risky change, an agent applies it to a restored copy of the app and runs the checks there | open | Restore as a copy, checks on a change |
+| Try on a copy: before it proposes a risky change, an agent applies it to a restored copy of the app and runs the checks there | open | |
 | Approval policy: what the platform can undo applies itself, a person decides the rest (E-95) | built (E-205, E-221, E-237) | |
 | Update policy: a time window, an opt-out per app, no update when the backup before it fails. Learned from: Cloudron | open | O-09 |
 | Roles in the console: managers approve for their department, auditors read only | built | E-119 |
@@ -136,14 +136,14 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 |---|---|---|
 | Backups per app, trigger a backup now | running | |
 | Restore over the current state | running | |
-| Restore as a copy, at an address of its own next to the original. Learned from: Cloudron (clone) | open | |
+| Sign-in to a copy of an app that signs in by OIDC: its server reaches the identity only through the ingress, which a copy may not reach (it would reach every app, E-318) | open | |
 | Set and change the backup target (console, API) | running | |
 | Backup retention by count and per app; the cell's retention in days runs (E-174). Learned from: Cloudron, Velero, Coolify | open | |
 | Keep a single backup beyond retention (Cloudron). To solve first: a keep confirmed on the old target after a target switch (E-60), and keeps a replacement cell inherits from the bucket but cannot list or release | open | |
 | Retention for database archives a restore retired: barman prunes only the archive the database writes to now, so base backups and WAL of earlier archives stay in the bucket (E-174) | open | |
 | Backup of the whole cell or selected apps at once | open | |
 | Include app-own backups (hooks in the manifest: app export, maintenance mode): before and after, fail or continue on error, a timeout, the result kept on the backup. Learned from: Velero (backup hooks) | open | E-52 |
-| Restore test: the latest backup restored on a schedule as a copy, checked and removed again. Learned from: Cloudron | open | Restore as a copy |
+| Restore test: the latest backup restored on a schedule as a copy, checked and removed again. Learned from: Cloudron | open | |
 | Export of all data and move to own infrastructure | open | |
 
 ### Audit and security

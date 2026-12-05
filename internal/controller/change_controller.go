@@ -372,7 +372,7 @@ func (r *ChangeReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	// 1. Rollback point.
 	if cr.Status.Backup == "" {
 		cr.Status.Backup = "none"
-		if app.HasData() && app.Spec.Owner == "" {
+		if app.Backed() {
 			cr.Status.Backup = cr.Name + "-pre"
 		}
 		return ctrl.Result{RequeueAfter: time.Second}, r.Status().Update(ctx, &cr)

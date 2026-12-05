@@ -153,17 +153,22 @@ func (t *backupTarget) appSecret(app string) string {
 const resticRepository = "s3:" + gatewayURL + "/volumes"
 
 // backupResources are the per-app credentials and, for apps with a
-// database, the barman object store.
+// database, the barman object store. A copy gets its original's keys for
+// reading (E-318): the gateway serves a key id ending in ".read" read-only.
 func backupResources(app *cellv1.App, t *backupTarget) []client.Object {
+	volumes, db := app.BackupApp(), app.BackupApp()+".db"
+	if app.Spec.CopyOf != nil {
+		volumes, db = volumes+".read", db+".read"
+	}
 	objs := []client.Object{
 		&corev1.Secret{
 			ObjectMeta: meta(app, backupSecret),
 			StringData: map[string]string{
 				// barman-cloud and restic name the same things differently
 				"REGION":            gatewayRegion,
-				"AWS_ACCESS_KEY_ID": app.Name, "AWS_SECRET_ACCESS_KEY": t.appSecret(app.Name), "AWS_DEFAULT_REGION": gatewayRegion,
+				"AWS_ACCESS_KEY_ID": volumes, "AWS_SECRET_ACCESS_KEY": t.appSecret(volumes), "AWS_DEFAULT_REGION": gatewayRegion,
 				"RESTIC_PASSWORD":     t.Password,
-				"CRYPT_ACCESS_KEY_ID": app.Name + ".db", "CRYPT_ACCESS_SECRET_KEY": t.appSecret(app.Name + ".db"),
+				"CRYPT_ACCESS_KEY_ID": db, "CRYPT_ACCESS_SECRET_KEY": t.appSecret(db),
 			},
 		},
 	}
@@ -235,7 +240,7 @@ func jobName(prefix, name string) string {
 const resticPrelude = `set -eu
 child=
 trap '[ -z "$child" ] || { kill -TERM "$child" 2>/dev/null; wait "$child" || :; }; exit 143' TERM
-restic() { command restic "$@" & child=$!; wait "$child"; }
+restic() { command restic ${NO_LOCK:-} "$@" & child=$!; wait "$child"; }
 `
 
 // resticJob runs a restic script in the app namespace with the given
@@ -253,12 +258,16 @@ func resticJob(app *cellv1.App, image, name, script string, claims []string, rea
 		Env: append([]corev1.EnvVar{
 			{Name: "RESTIC_REPOSITORY", Value: resticRepository},
 			{Name: "RESTIC_CACHE_DIR", Value: "/tmp/restic-cache"},
-			{Name: "APP", Value: app.Name},
+			{Name: "APP", Value: app.BackupApp()},
 			secret("AWS_ACCESS_KEY_ID"), secret("AWS_SECRET_ACCESS_KEY"), secret("AWS_DEFAULT_REGION"), secret("RESTIC_PASSWORD"),
 		}, env...),
 		VolumeMounts: []corev1.VolumeMount{{Name: "cell", MountPath: resticDataRoot + "/.cell"}},
 		// restic's error is on stderr: a failed job reports its log tail.
 		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
+	}
+	if app.Spec.CopyOf != nil {
+		// A copy's key only reads (E-318): restic must not write a lock.
+		container.Env = append(container.Env, corev1.EnvVar{Name: "NO_LOCK", Value: "--no-lock"})
 	}
 	volumes := []corev1.Volume{{Name: "cell", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	for i, c := range claims {
@@ -268,13 +277,14 @@ func resticJob(app *cellv1.App, image, name, script string, claims []string, rea
 		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{Name: v, MountPath: resticDataRoot + "/" + c, ReadOnly: readOnly})
 	}
 	l := labels(app)
+	pod := runLabels(l, componentLabel, backupClient)
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: Namespace(app.Name), Labels: l},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            ptr(int32(1)),
 			TTLSecondsAfterFinished: ptr(int32(7 * 24 * 3600)),
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: l},
+				ObjectMeta: metav1.ObjectMeta{Labels: pod},
 				Spec:       corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{container}, Volumes: volumes},
 			},
 		},
@@ -291,13 +301,14 @@ func baseBackupJob(app *cellv1.App, image, name string, d *cellv1.DatabaseBackup
 			LocalObjectReference: corev1.LocalObjectReference{Name: backupSecret}, Key: key}}}
 	}
 	l := labels(app)
+	pod := runLabels(l, componentLabel, backupClient)
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: Namespace(app.Name), Labels: l},
 		Spec: batchv1.JobSpec{
 			BackoffLimit:            ptr(int32(1)),
 			TTLSecondsAfterFinished: ptr(int32(7 * 24 * 3600)),
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: l},
+				ObjectMeta: metav1.ObjectMeta{Labels: pod},
 				Spec: corev1.PodSpec{RestartPolicy: corev1.RestartPolicyNever, Containers: []corev1.Container{{
 					Name:    "barman",
 					Image:   image,

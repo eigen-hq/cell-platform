@@ -45,8 +45,10 @@ const (
 	authMiddle    = "login"
 	loginProxy    = "login-proxy"
 	loginPort     = 4180
-	// componentLabel marks the login proxy's pods.
+	// componentLabel marks the login proxy's pods and those of the jobs
+	// that reach the backup gateway (backupClient).
 	componentLabel = "app.kubernetes.io/component"
+	backupClient   = "cell-backup"
 	hibernateKey   = "cnpg.io/hibernation"
 	helmDeployer   = "helm-deployer"
 	appNetwork     = "cell-ingress"
@@ -107,10 +109,12 @@ func namespaceObj(app *cellv1.App, retained bool) *corev1.Namespace {
 // app's pods (all but its database's) reach out only to its namespace,
 // DNS, the ingress (the cell's hosts resolve to it), public addresses on
 // 80 and 443 and, with a bucket, the object storage's S3 port: nothing
-// else of the cell (E-191, A-24, E-303).
+// else of the cell (E-191, A-24, E-303). A copy's pods reach less (E-318):
+// only its namespace, DNS and its bucket; its backup jobs the gateway.
 func network(app *cellv1.App) []client.Object {
 	objs := []client.Object{ingressPolicy(app)}
-	if app.Spec.Owner == "" {
+	copied := app.Spec.CopyOf != nil
+	if app.Spec.Owner == "" && !copied {
 		return objs
 	}
 	kube := func(key, value string) networkingv1.NetworkPolicyPeer {
@@ -138,6 +142,27 @@ func network(app *cellv1.App) []client.Object {
 			},
 		})
 	}
+	egress := []networkingv1.NetworkPolicyEgressRule{
+		{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}, kube("k8s-app", "kube-dns"), kube("app.kubernetes.io/name", "traefik")}},
+		{To: []networkingv1.NetworkPolicyPeer{public}, Ports: []networkingv1.NetworkPolicyPort{{Port: ptr(intstr.FromInt32(443))}, {Port: ptr(intstr.FromInt32(80))}}},
+	}
+	if copied {
+		egress = []networkingv1.NetworkPolicyEgressRule{{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}, kube("k8s-app", "kube-dns")}}}
+		objs = append(objs, &networkingv1.NetworkPolicy{
+			ObjectMeta: meta(app, backupClient),
+			Spec: networkingv1.NetworkPolicySpec{
+				PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{componentLabel: backupClient}},
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+				Egress: []networkingv1.NetworkPolicyEgressRule{{
+					To: []networkingv1.NetworkPolicyPeer{{
+						NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: cell.SystemNamespace}},
+						PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": "backup-gateway"}},
+					}},
+					Ports: []networkingv1.NetworkPolicyPort{{Port: ptr(intstr.FromInt32(8080))}},
+				}},
+			},
+		})
+	}
 	return append(objs, &networkingv1.NetworkPolicy{
 		ObjectMeta: meta(app, appEgress),
 		Spec: networkingv1.NetworkPolicySpec{
@@ -148,10 +173,7 @@ func network(app *cellv1.App) []client.Object {
 			PodSelector: metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{
 				{Key: "cnpg.io/cluster", Operator: metav1.LabelSelectorOpDoesNotExist}}},
 			PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
-			Egress: append([]networkingv1.NetworkPolicyEgressRule{
-				{To: []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{}}, kube("k8s-app", "kube-dns"), kube("app.kubernetes.io/name", "traefik")}},
-				{To: []networkingv1.NetworkPolicyPeer{public}, Ports: []networkingv1.NetworkPolicyPort{{Port: ptr(intstr.FromInt32(443))}, {Port: ptr(intstr.FromInt32(80))}}},
-			}, bucketEgress(app)...),
+			Egress:      append(egress, bucketEgress(app)...),
 		},
 	})
 }
@@ -196,7 +218,9 @@ func caBundle(app *cellv1.App, cellCA, systemCAs []byte) *corev1.ConfigMap {
 	}
 }
 
-func dbName(app *cellv1.App) string { return strings.ReplaceAll(app.Name, "-", "_") }
+// dbName names the app's database and its owner. A copy keeps its
+// original's (E-318): its database is the original's, recovered.
+func dbName(app *cellv1.App) string { return strings.ReplaceAll(app.BackupApp(), "-", "_") }
 
 // database is the app's single-instance CloudNativePG cluster as created.
 // The owner role is managed, so its password always follows the
@@ -679,6 +703,11 @@ func helmWorkload(app *cellv1.App, src cellv1.HelmSource, credentials string) ([
 			"chart": src.Chart, "version": src.Version,
 			"sourceRef": map[string]any{"kind": "HelmRepository", "name": name},
 		}}
+	}
+	if app.Spec.CopyOf != nil {
+		// The chart names the copy's volumes as its original's, so the
+		// backup's volumes find theirs (E-318).
+		release["releaseName"] = app.BackupApp()
 	}
 	deployer := &corev1.ServiceAccount{ObjectMeta: meta(app, helmDeployer)}
 	binding := &rbacv1.RoleBinding{

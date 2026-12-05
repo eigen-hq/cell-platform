@@ -173,6 +173,7 @@ type appView struct {
 	Phase          string              `json:"phase"`
 	URL            string              `json:"url,omitempty"`
 	Owner          string              `json:"owner,omitempty"`
+	CopyOf         *cellv1.CopyOf      `json:"copyOf,omitempty"`
 	ExpiresAt      *time.Time          `json:"expiresAt,omitempty"`
 	Groups         []string            `json:"groups"`
 	LastBackup     *lastBackup         `json:"lastBackup"`
@@ -208,6 +209,7 @@ func viewApp(a *cellv1.App) (appView, error) {
 		v.LastBackup = &lastBackup{Name: b.Name, At: b.At.Time}
 	}
 	v.Owner = a.Spec.Owner
+	v.CopyOf = a.Spec.CopyOf
 	v.Data = a.Status.Data
 	if e := a.Status.ExpiresAt; e != nil {
 		v.ExpiresAt = &e.Time
@@ -698,6 +700,9 @@ func (s *Server) installApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if spec.Owner != "" {
 		return errorf(http.StatusBadRequest, "owner: personal apps come from a deploy (POST /v0/deploys)")
 	}
+	if spec.CopyOf != nil {
+		return errorf(http.StatusBadRequest, "copyOf: a copy comes from POST /v0/apps/{name}/copy")
+	}
 	if len(spec.Needs.Credentials) > 0 {
 		return errorf(http.StatusBadRequest, "needs.credentials: people enter them on a deploy (POST /v0/deploys)")
 	}
@@ -936,6 +941,9 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if app.Spec.Owner != "" {
 		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-189)", app.Name)
 	}
+	if app.Spec.CopyOf != nil {
+		return errorf(http.StatusConflict, "app %s is a copy of %s and has no backups of its own: remove it and copy another backup (E-318)", app.Name, app.Spec.CopyOf.App)
+	}
 	var req restoreRequest
 	if err := readJSON(r, &req); err != nil {
 		return err
@@ -960,6 +968,77 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 		req.Reason = "restore backup " + req.Backup
 	}
 	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: app.Name, Action: "restore", Reason: req.Reason, Risk: "high", Backup: req.Backup})
+}
+
+type copyRequest struct {
+	Backup string `json:"backup"`
+	Reason string `json:"reason"`
+}
+
+// copyApp proposes a copy of an app restored from one of its backups, at
+// an address of its own next to it (E-318): an install change of app
+// <name>-copy, for a person to approve. The copy's spec is the original's
+// without what only the original may hold (its extra hosts and ports, its
+// MCP tools, a second copy, a public bucket). Only this sets copyOf.
+func (s *Server) copyApp(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	app, err := s.app(r.Context(), r.PathValue("name"))
+	if err != nil {
+		return err
+	}
+	switch {
+	case app.Spec.Owner != "":
+		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-189)", app.Name)
+	case app.Spec.CopyOf != nil:
+		return errorf(http.StatusConflict, "app %s is a copy: copy its original %s", app.Name, app.Spec.CopyOf.App)
+	case !app.HasData():
+		return errorf(http.StatusConflict, "app %s keeps no data: install it again instead", app.Name)
+	}
+	var req copyRequest
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	name := app.Name + "-copy"
+	if !appName.MatchString(name) {
+		return errorf(http.StatusBadRequest, "app name %s is too long for a copy: its copy %s would have more than 40 characters", app.Name, name)
+	}
+	// One copy per app: the next replaces it once a person removed it.
+	if _, err := s.app(r.Context(), name); err == nil {
+		return errorf(http.StatusConflict, "app %s exists: remove it before another copy of %s", name, app.Name)
+	}
+	if req.Backup == "" || req.Backup == "latest" {
+		backups, err := s.backupsOf(r.Context(), app.Name)
+		if err != nil {
+			return err
+		}
+		req.Backup = ""
+		for _, b := range backups {
+			if b.Phase == string(cellv1.RunCompleted) {
+				req.Backup = b.Name
+				break
+			}
+		}
+		if req.Backup == "" {
+			return errorf(http.StatusBadRequest, "app %s has no completed backup in this cell; name one from the bucket", app.Name)
+		}
+	}
+	spec := app.Spec.DeepCopy()
+	spec.CopyOf = &cellv1.CopyOf{App: app.Name, Backup: req.Backup}
+	spec.Title = cmp.Or(spec.Title, app.Name) + " (copy)"
+	spec.Access.Subdomain = cmp.Or(spec.Access.Subdomain, app.Name) + "-copy"
+	spec.Access.Ports, spec.Access.Hosts = nil, nil
+	spec.MCP, spec.SecondCopy, spec.Needs.BucketPublic = nil, false, false
+	if err := s.subdomainFree(r.Context(), name, spec.Access.Subdomains()...); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	if req.Reason == "" {
+		req.Reason = "restore backup " + req.Backup + " of " + app.Name + " as a copy"
+	}
+	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: name, Action: "install", Reason: req.Reason, Risk: "low",
+		Patch: &apiextensionsv1.JSON{Raw: raw}})
 }
 
 // restartApp rolls out new pods of the app as a change: spec and data stay,
@@ -1111,7 +1190,7 @@ func (s *Server) listBackupGaps(w http.ResponseWriter, r *http.Request, c *Calle
 	out := []backupGap{}
 	for i := range apps.Items {
 		a := &apps.Items[i]
-		if only != "" && a.Name != only || !a.HasData() || a.Spec.Owner != "" || !a.DeletionTimestamp.IsZero() {
+		if only != "" && a.Name != only || !a.Backed() || !a.DeletionTimestamp.IsZero() {
 			continue
 		}
 		h := cellv1.BackupHealthOf(a, backups.Items, now)
@@ -1149,6 +1228,9 @@ func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, c *Caller)
 	}
 	if app.Spec.Owner != "" {
 		return errorf(http.StatusConflict, "app %s is personal: the platform keeps no backups of it (E-189)", app.Name)
+	}
+	if app.Spec.CopyOf != nil {
+		return errorf(http.StatusConflict, "app %s is a copy of %s: the platform keeps no backups of it (E-318)", app.Name, app.Spec.CopyOf.App)
 	}
 	b := &cellv1.Backup{
 		ObjectMeta: metav1.ObjectMeta{
@@ -1221,7 +1303,7 @@ func rollbackOf(cr *cellv1.ChangeRequest, app *cellv1.App) *rollbackView {
 	if (cr.Spec.Action != "" && cr.Spec.Action != "update") || app == nil {
 		return &rollbackView{Kind: "none"}
 	}
-	if !app.HasData() || app.Spec.Owner != "" || cr.Spec.Approval.By == cellv1.PolicyAutonomy {
+	if !app.Backed() || cr.Spec.Approval.By == cellv1.PolicyAutonomy {
 		return &rollbackView{Kind: "spec"}
 	}
 	v := &rollbackView{Kind: "restore", Loses: []string{}}

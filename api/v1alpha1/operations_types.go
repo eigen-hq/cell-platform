@@ -318,6 +318,22 @@ func (a *App) HasData() bool {
 	return a.Spec.Needs.Database != nil || len(a.Spec.Needs.Volumes) > 0 || a.Spec.Needs.Bucket || a.Spec.Source.Helm != nil
 }
 
+// Backed tells whether the platform backs the app up: an app with data
+// that is neither personal (E-189) nor a copy (E-318). A copy reads its
+// original's backups and writes none.
+func (a *App) Backed() bool {
+	return a.HasData() && a.Spec.Owner == "" && a.Spec.CopyOf == nil
+}
+
+// BackupApp is the app whose backups the app's restores read: its original
+// for a copy, else itself.
+func (a *App) BackupApp() string {
+	if a.Spec.CopyOf != nil {
+		return a.Spec.CopyOf.App
+	}
+	return a.Name
+}
+
 // NeedsPerson reports whether a person decides on a change that applies
 // itself by its kind (E-205), as the app, as it is or after the change's
 // merge patch (nil for none), may end up where no rollback brings it back

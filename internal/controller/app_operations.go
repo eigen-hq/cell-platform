@@ -340,7 +340,7 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 		app.Status.LastBackup = &cellv1.LastBackup{Name: lastDone.Name, At: *lastDone.Status.CompletedAt}
 	}
 	interval := cellv1.BackupInterval(app.Spec.Backup.Schedule)
-	if !healthy || target == nil || !app.HasData() || interval == 0 {
+	if !healthy || target == nil || !app.Backed() || interval == 0 {
 		return nil
 	}
 	reason := "scheduled"

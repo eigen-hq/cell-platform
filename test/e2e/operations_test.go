@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -39,11 +40,13 @@ func kubectl(t *testing.T, args ...string) string {
 type marker struct {
 	t   *testing.T
 	app string
+	// database, if set: a copy's database keeps its original's name.
+	database string
 }
 
 func (m marker) ns() string { return "app-" + m.app }
 
-func (m marker) db() string { return strings.ReplaceAll(m.app, "-", "_") }
+func (m marker) db() string { return cmp.Or(m.database, strings.ReplaceAll(m.app, "-", "_")) }
 
 func (m marker) sql(query string) string {
 	return kubectl(m.t, "-n", m.ns(), "exec", "db-1", "-c", "postgres", "--",

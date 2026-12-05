@@ -312,7 +312,9 @@ func agentDeployment(name, image string, paused bool, owner metav1.OwnerReferenc
 // for longer than the manifest allows (the same, when they failed already
 // as such a change ended).
 func (r *AppReconciler) askAgent(ctx context.Context, app *cellv1.App, act activity) error {
-	if app.Status.Phase != cellv1.PhaseNeedsAttention {
+	// A copy that fails shows what its original's data does (E-318): a
+	// result to read, nothing for an agent to repair.
+	if app.Status.Phase != cellv1.PhaseNeedsAttention || app.Spec.CopyOf != nil {
 		return nil
 	}
 	var seen []string

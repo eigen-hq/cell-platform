@@ -23,19 +23,32 @@ data:
   # an empty one is gone on a new target or after a gateway restart. A
   # combine remote serves it as a fixed directory; nothing is written
   # before the key is checked.
+  # A key id ending in ".read" reads the same backups and writes nothing
+  # (E-318): a union whose upstreams are all read-only refuses every write
+  # and delete (a union takes two: the second is empty). A copy of an app
+  # restores its original's backups with it.
   proxy: |
     #!/bin/sh
     set -eu
     user=$(tr -d '\n' | sed -n 's/.*"user" *: *"\([^"]*\)".*/\1/p')
-    app=${user%.db}
+    id=${user%.read}
+    app=${id%.db}
     case "$app" in '' | *[!a-z0-9-]* | -* | *-) echo "bad access key id" >&2; exit 1 ;; esac
     # A JSON string value: backslash and quote escaped.
     json() { printf %s "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+    # One entry of a space-separated upstream list, quoted as a whole with
+    # its double quotes doubled.
+    quote() { printf '"%s"' "$(printf %s "$1" | sed 's/"/""/g')"; }
     key=$(cat /target/gatewayKey)
     root=$(cat /target/root)
+    # The secret is of the whole key id: a read key is no write key.
     secret=$(printf '%s:%s' "$key" "$user" | sha256sum | cut -c1-64)
-    if [ "$user" = "$app" ]; then
+    if [ "$id" = "$app" ] && [ "$user" = "$id" ]; then
       printf '{"type":"alias","remote":"target:%s/apps/%s","_root":"","_secret_access_key":"%s"}\n' "$(json "$root")" "$app" "$secret"
+      exit
+    fi
+    if [ "$id" = "$app" ]; then
+      printf '{"type":"union","upstreams":"%s","_root":"","_secret_access_key":"%s"}\n' "$(json "$(quote "target:$root/apps/$app:ro") :memory::ro")" "$secret"
       exit
     fi
     password=$(cat /target/password)
@@ -48,9 +61,12 @@ data:
     pass=$(rclone obscure "$pass")
     salt=$(rclone obscure "$salt")
     qroot=$(printf %s "$root" | sed "s/'/''/g")
-    upstream="postgres=:crypt,remote='target:$qroot/apps/$app/crypt',password='$pass',password2='$salt':postgres"
-    upstream=\"$(printf %s "$upstream" | sed 's/"/""/g')\"
-    printf '{"type":"combine","upstreams":"%s","_root":"","_secret_access_key":"%s"}\n' "$(json "$upstream")" "$secret"
+    crypt=":crypt,remote='target:$qroot/apps/$app/crypt',password='$pass',password2='$salt'"
+    if [ "$user" != "$id" ]; then
+      printf '{"type":"union","upstreams":"%s","_root":"","_secret_access_key":"%s"}\n' "$(json "$(quote "$crypt::ro") :memory::ro")" "$secret"
+      exit
+    fi
+    printf '{"type":"combine","upstreams":"%s","_root":"","_secret_access_key":"%s"}\n' "$(json "$(quote "postgres=$crypt:postgres")")" "$secret"
 ---
 apiVersion: apps/v1
 kind: Deployment

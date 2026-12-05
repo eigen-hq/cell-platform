@@ -112,6 +112,10 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 			// Its database archives nothing, so a backup would wait forever.
 			return fail("app " + app.Name + " is personal: the platform keeps no backups of it (E-189)")
 		}
+		if app.Spec.CopyOf != nil {
+			// Its key only reads its original's backups.
+			return fail("app " + app.Name + " is a copy of " + app.Spec.CopyOf.App + ": the platform keeps no backups of it (E-318)")
+		}
 		// A backup does not run alongside a restore or change of the app:
 		// it would copy data being replaced. A change's own backup runs
 		// under that change's hold.

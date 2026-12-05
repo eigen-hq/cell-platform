@@ -312,6 +312,25 @@ spec:
                 required:
                 - path
                 type: object
+              copyOf:
+                description: |-
+                  CopyOf makes the app a copy of another app, restored from one of its
+                  backups at an address of its own (E-318): the original's data and
+                  generated secrets, read-only access to its backups, none of its own,
+                  and no way out of its namespace. Set at install, never changed; only
+                  the API's copy sets it.
+                properties:
+                  app:
+                    pattern: ^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$
+                    type: string
+                  backup:
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - app
+                - backup
+                type: object
               digests:
                 additionalProperties:
                   description: Digest is a sha256 digest of an image index.
@@ -1145,6 +1164,15 @@ spec:
             - message: owner is set once, at install, and never changes
               rule: has(self.owner) == has(oldSelf.owner) && (!has(self.owner) ||
                 self.owner == oldSelf.owner)
+            - message: copyOf is set once, at install, and never changes
+              rule: has(self.copyOf) == has(oldSelf.copyOf) && (!has(self.copyOf)
+                || self.copyOf == oldSelf.copyOf)
+            - message: a copy (copyOf set) is no personal app and has no MCP, second
+                copy, ports, hosts of its own or public bucket
+              rule: '!has(self.copyOf) || (!has(self.owner) && !has(self.mcp) && (!has(self.secondCopy)
+                || !self.secondCopy) && (!has(self.access.ports) || size(self.access.ports)
+                == 0) && (!has(self.access.hosts) || size(self.access.hosts) == 0)
+                && (!has(self.needs) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic))'
             - message: a personal app (owner set) runs an image behind the cell login
                 (auth proxy), without MCP, access groups, model access or writing
                 to the context index

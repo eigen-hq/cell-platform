@@ -735,6 +735,8 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return r.fail(d, "The manifest does not read: "+err.Error())
 	}
+	// Only the API's copy makes a copy of an app (E-318).
+	spec.CopyOf = nil
 	// The person's setup goes into the found manifest and the packer's,
 	// not into one a person wrote by hand, and before the personal profile
 	// (E-255).

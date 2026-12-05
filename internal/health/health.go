@@ -551,7 +551,7 @@ func checkBackups(ctx context.Context, rd client.Reader, now time.Time) []Result
 	for i := range apps.Items {
 		a := &apps.Items[i]
 		interval := cellv1.BackupInterval(a.Spec.Backup.Schedule)
-		if interval == 0 || !a.HasData() || a.Spec.Owner != "" || !a.DeletionTimestamp.IsZero() {
+		if interval == 0 || !a.Backed() || !a.DeletionTimestamp.IsZero() {
 			continue
 		}
 		h := cellv1.BackupHealthOf(a, backups.Items, now)

@@ -269,6 +269,29 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
+  /v0/apps/{name}/copy:
+    parameters: [{$ref: "#/components/parameters/name"}]
+    post:
+      operationId: copyApp
+      description: >-
+        Proposes a copy of the app restored from one of its backups (the
+        newest completed one if none is named) at an address of its own:
+        an install of app <name>-copy for a person to approve (E-318). The
+        copy keeps the original's data, generated secrets and sign-in; it
+        reads the original's backups and writes none, reaches nothing
+        outside its namespace, and leaves out the original's extra hosts,
+        ports, MCP tools, second copy and public bucket. One copy per app.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/RestoreRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {$ref: "#/components/responses/Change"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/apps/{name}/restart:
     parameters: [{$ref: "#/components/parameters/name"}]
     post:
@@ -2872,6 +2895,13 @@ components:
           description: Empty right after the app was created.
         url: {type: string}
         owner: {type: string, description: "The person a personal app belongs to; absent for a company app (E-189)."}
+        copyOf:
+          type: object
+          description: "For a copy: the app it copies and the backup it was restored from (E-318). A copy has no backups of its own and reaches nothing outside its namespace."
+          required: [app, backup]
+          properties:
+            app: {type: string}
+            backup: {type: string}
         expiresAt: {type: string, format: date-time, description: "When the cell removes a personal app its owner has not opened; opening it moves the date (E-192)."}
         groups: {type: array, items: {type: string}, description: Groups who may use the app; empty means everyone.}
         lastBackup:

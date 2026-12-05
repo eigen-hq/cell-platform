@@ -446,3 +446,48 @@ func TestPlacement(t *testing.T) {
 		t.Errorf("database affinity: %v", na)
 	}
 }
+
+// A copy reads its original's backups with keys that only read, writes
+// no WAL archive, keeps the original's database and release names, and
+// reaches only its namespace, DNS and, for its backup jobs, the gateway
+// (E-318).
+func TestCopyResources(t *testing.T) {
+	app := &cellv1.App{Spec: cellv1.AppSpec{CopyOf: &cellv1.CopyOf{App: "notes", Backup: "b1"},
+		Needs: cellv1.Needs{Database: &cellv1.Database{Engine: "postgres"}}}}
+	app.Name = "notes-copy"
+	sec := backupResources(app, &backupTarget{Password: "p", GatewayKey: "k"})[0].(*corev1.Secret)
+	if sec.StringData["AWS_ACCESS_KEY_ID"] != "notes.read" || sec.StringData["CRYPT_ACCESS_KEY_ID"] != "notes.db.read" ||
+		sec.StringData["AWS_SECRET_ACCESS_KEY"] == (&backupTarget{GatewayKey: "k"}).appSecret("notes") {
+		t.Errorf("copy's keys: %v", sec.StringData)
+	}
+	if dbName(app) != "notes" || !app.HasData() || app.Backed() {
+		t.Errorf("database %s, backed %v", dbName(app), app.Backed())
+	}
+	job := resticJob(app, "restic", "j", "true", nil, true)
+	env := map[string]string{}
+	for _, e := range job.Spec.Template.Spec.Containers[0].Env {
+		env[e.Name] = e.Value
+	}
+	if env["APP"] != "notes" || env["NO_LOCK"] != "--no-lock" || job.Spec.Template.Labels[componentLabel] != backupClient {
+		t.Errorf("restic job: %v %v", env, job.Spec.Template.Labels)
+	}
+	if plugins := recoveryDatabase(app, cellv1.DatabaseBackup{ServerName: "s", BackupID: "b"}, "", "u").Object["spec"].(map[string]any)["plugins"]; plugins != nil {
+		t.Errorf("a copy's database archives: %v", plugins)
+	}
+	objs, err := helmWorkload(app, cellv1.HelmSource{Repo: "https://charts.example", Chart: "x", Version: "1"}, "7")
+	if err != nil || objs[3].(*unstructured.Unstructured).Object["spec"].(map[string]any)["releaseName"] != "notes" {
+		t.Errorf("release: %v %v", err, objs[3])
+	}
+
+	objs = network(app)
+	if len(objs) != 3 {
+		t.Fatalf("copy: %d policies", len(objs))
+	}
+	backup, egress := objs[1].(*networkingv1.NetworkPolicy), objs[2].(*networkingv1.NetworkPolicy)
+	if backup.Spec.PodSelector.MatchLabels[componentLabel] != backupClient || backup.Spec.Egress[0].To[0].PodSelector.MatchLabels["app.kubernetes.io/name"] != "backup-gateway" {
+		t.Errorf("backup jobs: %+v", backup.Spec)
+	}
+	if len(egress.Spec.Egress) != 1 || len(egress.Spec.Egress[0].To) != 2 || egress.Spec.Egress[0].Ports != nil {
+		t.Errorf("copy reaches more than its namespace and DNS: %+v", egress.Spec.Egress)
+	}
+}
