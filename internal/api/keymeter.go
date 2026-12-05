@@ -67,7 +67,7 @@ func (s *Server) meterKeys(ctx context.Context, last map[series]sums) (map[serie
 func keysGrown(last, now map[series]sums) []store.GatewayUsage {
 	var out []store.GatewayUsage
 	for k, t := range now {
-		if !strings.HasPrefix(k.account, cell.ClientPrefix) {
+		if !strings.HasPrefix(k.account, cell.ClientPrefix) && !strings.HasPrefix(k.account, cell.AppAccountPrefix) {
 			continue
 		}
 		if l, ok := last[k]; ok && t.input >= l.input && t.output >= l.output {
@@ -108,13 +108,19 @@ func (s *Server) stopKeys(ctx context.Context, b Budget) error {
 			stop = append(stop, name)
 		}
 	}
-	want := strings.Join(stop, " ")
-	if cm.Annotations[cell.ModelKeysStopped] == want {
+	want := map[string]string{cell.ModelKeysStopped: strings.Join(stop, " "), cell.ModelAppsStopped: strings.Join(sp.AppsReached, " ")}
+	patch := map[string]any{}
+	for k, v := range want {
+		switch {
+		case cm.Annotations[k] == v:
+		case v == "":
+			patch[k] = nil
+		default:
+			patch[k] = v
+		}
+	}
+	if len(patch) == 0 {
 		return nil
 	}
-	var v any = want
-	if want == "" {
-		v = nil
-	}
-	return s.patchModelKeys(ctx, map[string]any{"metadata": map[string]any{"annotations": map[string]any{cell.ModelKeysStopped: v}}})
+	return s.patchModelKeys(ctx, map[string]any{"metadata": map[string]any{"annotations": patch}})
 }

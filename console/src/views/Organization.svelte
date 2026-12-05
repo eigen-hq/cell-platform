@@ -12,7 +12,7 @@
   import { plural } from "../lib/text";
   import { newest, STALE, turns } from "../lib/newest";
   import { replaced } from "../lib/draft";
-  import { bytes } from "../lib/change";
+  import { bytes, obj } from "../lib/change";
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
@@ -238,7 +238,7 @@
     }
   }
   const money = (n: number) => n.toLocaleString("en", { style: "currency", currency: budget?.currency || "USD" });
-  let bounded = $derived(!!budget && (budget.monthly > 0 || Object.keys(budget.agents).length > 0 || Object.keys(budget.keys).length > 0));
+  let bounded = $derived(!!budget && (budget.monthly > 0 || Object.keys(budget.agents).length > 0 || Object.keys(budget.keys).length > 0 || Object.keys(budget.apps).length > 0));
   let allReached = $derived(!!budget?.spent.reached);
   // At 80 percent the admins get a mail (E-176); the screen says it too.
   let allNearly = $derived(!!budget?.spent.nearly && !allReached);
@@ -255,18 +255,19 @@
       return { name, spent, cap, share: Math.min(1, spent / (cap || b.monthly || most)), reached: b.spent.agentsReached.includes(name), nearly: b.spent.agentsNearly.includes(name) && !b.spent.agentsReached.includes(name) };
     });
   });
-  // Each key from outside with a budget or spend this month (E-232).
-  let keyRows = $derived.by(() => {
-    if (!budget) return [];
-    const b = budget;
-    const names = [...new Set([...Object.keys(b.keys), ...Object.keys(b.spent.keys)])].sort();
-    const most = Math.max(0.01, ...Object.values(b.spent.keys));
+  // Each key from outside (E-232) or app (E-283) with a budget or spend
+  // this month, as the gateway metered it.
+  const meteredRows = (caps: Record<string, number>, spentBy: Record<string, number>, reached: string[], near: string[]) => {
+    const names = [...new Set([...Object.keys(caps), ...Object.keys(spentBy)])].sort();
+    const most = Math.max(0.01, ...Object.values(spentBy));
     return names.map((name) => {
-      const spent = b.spent.keys[name] ?? 0;
-      const cap = b.keys[name] ?? 0;
-      return { name, spent, cap, share: Math.min(1, spent / (cap || most)), reached: b.spent.keysReached.includes(name), nearly: b.spent.keysNearly.includes(name) && !b.spent.keysReached.includes(name) };
+      const spent = spentBy[name] ?? 0;
+      const cap = caps[name] ?? 0;
+      return { name, spent, cap, share: Math.min(1, spent / (cap || most)), reached: reached.includes(name), nearly: near.includes(name) && !reached.includes(name) };
     });
-  });
+  };
+  let keyRows = $derived(budget ? meteredRows(budget.keys, budget.spent.keys, budget.spent.keysReached, budget.spent.keysNearly) : []);
+  let appRows = $derived(budget ? meteredRows(budget.apps, budget.spent.apps, budget.spent.appsReached, budget.spent.appsNearly) : []);
   let price = $derived(budget && models?.model ? budget.prices[bare(models.model)] : undefined);
 
   $effect(() => {
@@ -786,8 +787,9 @@
   type PriceField = { input: number | null; output: number | null };
   let editingBudget = $state(false);
   let budgetAgents = $state<string[]>([]);
-  let budgetForm = $state({ currency: "USD", monthly: null as number | null, agents: {} as Record<string, number | null>, keys: {} as Record<string, number | null>, prices: {} as Record<string, PriceField> });
+  let budgetForm = $state({ currency: "USD", monthly: null as number | null, agents: {} as Record<string, number | null>, keys: {} as Record<string, number | null>, apps: {} as Record<string, number | null>, prices: {} as Record<string, PriceField> });
   let budgetKeys = $state<string[]>([]);
+  let budgetApps = $state<string[]>([]);
   // Each agent's own model, empty for the cell's (E-201): an agent of the
   // roster the form bounds needs a price for the model it calls, as the API
   // checks it; a kept cap of a deleted agent needs none.
@@ -825,9 +827,11 @@
     for (const m of [...chain(), bare(models?.longContext?.model ?? ""), ...Object.keys(b?.prices ?? {}), ...(b?.spent.unpriced ?? [])].filter((m) => m && !m.startsWith("cell-"))) {
       prices[m] = { input: b?.prices[m]?.input ?? null, output: b?.prices[m]?.output ?? null };
     }
-    budgetForm = { currency: b?.currency ?? "USD", monthly: b?.monthly || null, agents: { ...(b?.agents ?? {}) }, keys: { ...(b?.keys ?? {}) }, prices };
+    budgetForm = { currency: b?.currency ?? "USD", monthly: b?.monthly || null, agents: { ...(b?.agents ?? {}) }, keys: { ...(b?.keys ?? {}) }, apps: { ...(b?.apps ?? {}) }, prices };
     budgetAgents = Object.keys(budgetForm.agents).sort();
     budgetKeys = [...new Set([...Object.keys(budgetForm.keys), ...(modelKeys ?? []).map((k) => k.name)])].sort();
+    // Apps that call models with a key of their own (needs.models).
+    budgetApps = [...new Set([...Object.keys(budgetForm.apps), ...apps.filter((a) => obj(a.spec.needs).models).map((a) => a.name)])].sort();
     budgetNote = null;
     newModel = "";
     prefilled = [];
@@ -859,14 +863,16 @@
       for (const [name, v] of Object.entries(f.agents)) if (v) agents[name] = v;
       const keys: Record<string, number> = {};
       for (const [name, v] of Object.entries(f.keys)) if (v) keys[name] = v;
+      const appCaps: Record<string, number> = {};
+      for (const [name, v] of Object.entries(f.apps)) if (v) appCaps[name] = v;
       const prices: Record<string, { input: number; output: number }> = {};
       for (const [m, p] of Object.entries(f.prices)) if (p.input != null && p.output != null) prices[m] = { input: p.input, output: p.output };
-      budget = must(await api.PUT("/v0/models/budget", { body: { currency: f.currency.trim().toUpperCase(), monthly: f.monthly || 0, agents, keys, prices } }));
+      budget = must(await api.PUT("/v0/models/budget", { body: { currency: f.currency.trim().toUpperCase(), monthly: f.monthly || 0, agents, keys, apps: appCaps, prices } }));
       // A guarded reload: a poll started before the save cannot bring the old budget back.
       loadBudget();
       loadModelKeys();
       editingBudget = false;
-      budgetNote = { text: "Saved. Agents keep to it from their next model call, keys from outside within a minute." };
+      budgetNote = { text: "Saved. Agents keep to it from their next model call, apps and keys from outside within a minute." };
     } catch (err) {
       budgetNote = { text: msg(err), bad: true };
     } finally {
@@ -1542,7 +1548,7 @@
   <section class="sec" aria-labelledby="h-budget">
     <div class="sec-head">
       <h2 id="h-budget">Budget</h2>
-      <span>what agents and keys from outside may spend on models each month</span>
+      <span>what agents, apps and keys from outside may spend on models each month</span>
       <!-- Only from a loaded budget: an empty form would replace it. -->
       {#if budget}<span class="end"><Button kind="outline" size="sm" onclick={editBudget} disabled={savingBudget}>{bounded ? "Change" : "Set up"}</Button></span>{/if}
     </div>
@@ -1569,6 +1575,17 @@
                 <span class="acct">{r.name} agent</span>
                 <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached || r.nearly} style:width="{r.share * 100}%"></span></span>
                 <small class="mono" class:over={r.reached || r.nearly}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", reached" : r.nearly ? ", nearly used" : ""}</small>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+        {#if appRows.length}
+          <ul class="usage" aria-label="Spend per app this month">
+            {#each appRows as r (r.name)}
+              <li>
+                <span class="acct">{r.name} app</span>
+                <span class="bar" aria-hidden="true"><span class="spend" class:reached={r.reached || r.nearly} style:width="{r.share * 100}%"></span></span>
+                <small class="mono" class:over={r.reached || r.nearly}>{money(r.spent)}{r.cap ? ` of ${money(r.cap)}` : ""}{r.reached ? ", stopped" : r.nearly ? ", nearly used" : ""}</small>
               </li>
             {/each}
           </ul>
@@ -1812,13 +1829,16 @@
   {/if}
 
   {#if editingBudget}
-    <Drawer title="Budget" subtitle="Per calendar month (UTC). An agent that reaches its budget, or the one of all, ends its task; new tasks wait. A key from outside at its budget is refused within a minute." onclose={() => { editingBudget = false; budgetNote = null; }}>
+    <Drawer title="Budget" subtitle="Per calendar month (UTC). An agent that reaches its budget, or the one of all, ends its task; new tasks wait. An app or a key from outside at its budget is refused within a minute." onclose={() => { editingBudget = false; budgetNote = null; }}>
       <form class="form" onsubmit={saveBudget}>
         {#if budgetNote?.bad}<p class="fail" role="alert">{budgetNote.text}</p>{/if}
         <label class="field">Currency<input bind:value={budgetForm.currency} required minlength="3" maxlength="3" autocomplete="off" /></label>
         <label class="field">All agents together<input type="number" min="0" step="0.01" bind:value={budgetForm.monthly} placeholder="no bound" /><small>a month; the agents' own budgets share it</small></label>
         {#each budgetAgents as name (name)}
           <label class="field">{name} agent<input type="number" min="0" step="0.01" bind:value={budgetForm.agents[name]} placeholder="no budget of its own" /></label>
+        {/each}
+        {#each budgetApps as name (name)}
+          <label class="field">{name} app<input type="number" min="0" step="0.01" bind:value={budgetForm.apps[name]} placeholder="no budget" /><small>a month for its own model calls, apart from the agents' budget</small></label>
         {/each}
         {#each budgetKeys as name (name)}
           <label class="field">{name} key<input type="number" min="0" step="0.01" bind:value={budgetForm.keys[name]} placeholder="no budget" /><small>a month, apart from the agents' budget</small></label>

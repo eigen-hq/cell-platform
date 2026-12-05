@@ -344,6 +344,30 @@ func TestModelsAppWithoutGrant(t *testing.T) {
 	}
 }
 
+// An app at its model budget stays out of the gateway, which refuses its
+// key; the others still get in (E-283).
+func TestModelsAppStopped(t *testing.T) {
+	ctx := context.Background()
+	ops := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"}}
+	c := fakeClient(k8s.Scheme(), ops,
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-ops", OwnerReferences: ownedBy(ops)}, Data: map[string][]byte{"modelKey": []byte("agent")}},
+		&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: cell.ModelAlias}}},
+		&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wiki"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: cell.ModelAlias}}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-notes", Name: "cell-models"}, Data: map[string][]byte{"apiKey": []byte("notes")}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-wiki", Name: "cell-models"}, Data: map[string][]byte{"apiKey": []byte("wiki")}},
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.ModelKeys, Annotations: map[string]string{cell.ModelAppsStopped: "notes"}}})
+	if _, err := (&ModelsReconciler{Client: c}).Reconcile(ctx, ctrl.Request{}); err != nil {
+		t.Fatal(err)
+	}
+	var s corev1.Secret
+	if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-models"}, &s); err != nil {
+		t.Fatal(err)
+	}
+	if conf := string(s.Data["config.yaml"]); !strings.Contains(conf, "app-wiki") || strings.Contains(conf, "app-notes") {
+		t.Errorf("config:\n%s", conf)
+	}
+}
+
 // A provider of type cell runs the open model (E-211): the operator starts
 // it, agents get it once it runs, and it stops when no provider names it.
 func TestOpenModel(t *testing.T) {

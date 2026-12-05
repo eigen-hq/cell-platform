@@ -53,6 +53,9 @@ type Budget struct {
 	// Keys bound each named key from outside (E-232), apart from Monthly,
 	// which is the agents'.
 	Keys map[string]float64 `json:"keys"`
+	// Apps bound each named app's calls with its own key (E-283), apart
+	// from Monthly, as Keys.
+	Apps map[string]float64 `json:"apps"`
 	// Prices are per million tokens, by model.
 	Prices map[string]Price `json:"prices"`
 }
@@ -92,8 +95,10 @@ type Spent struct {
 	// Unpriced are the models agents or keys used without a price: their
 	// tokens are not in.
 	Unpriced []string `json:"unpriced"`
-	// Keys is what each key from outside spent (E-232).
+	// Keys is what each key from outside spent (E-232), Apps each app
+	// (E-283).
 	Keys map[string]float64 `json:"keys"`
+	Apps map[string]float64 `json:"apps"`
 	// Reached tells whether all agents together reached their budget;
 	// AgentsReached are the agents that reached their own.
 	Reached       bool     `json:"reached"`
@@ -107,10 +112,13 @@ type Spent struct {
 	// keys at softShare of theirs, the ones that reached it included.
 	KeysReached []string `json:"keysReached"`
 	KeysNearly  []string `json:"keysNearly"`
+	// AppsReached and AppsNearly are the same for apps (E-283).
+	AppsReached []string `json:"appsReached"`
+	AppsNearly  []string `json:"appsNearly"`
 	// agentsUnpriced are the unpriced models agents used, unpricedOf the
-	// same by agent, keysUnpriced by key.
-	agentsUnpriced           []string
-	unpricedOf, keysUnpriced map[string][]string
+	// same by agent, keysUnpriced by key, appsUnpriced by app.
+	agentsUnpriced                         []string
+	unpricedOf, keysUnpriced, appsUnpriced map[string][]string
 }
 
 type budgetView struct {
@@ -153,6 +161,11 @@ func (b Budget) check(models ...string) error {
 	for name, v := range b.Keys {
 		if v <= 0 {
 			return fmt.Errorf("keys.%s: more than 0; leave the key out for no budget of its own", name)
+		}
+	}
+	for name, v := range b.Apps {
+		if v <= 0 {
+			return fmt.Errorf("apps.%s: more than 0; leave the app out for no budget of its own", name)
 		}
 	}
 	for m, p := range b.Prices {
@@ -246,8 +259,9 @@ func (b Budget) price(model string) (Price, bool) {
 // spent is what the agents spent of b this month.
 func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 	now := s.now().UTC()
-	sp := Spent{Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Agents: map[string]float64{}, Unpriced: []string{}, Keys: map[string]float64{},
-		AgentsReached: []string{}, AgentsNearly: []string{}, KeysReached: []string{}, KeysNearly: []string{}, unpricedOf: map[string][]string{}, keysUnpriced: map[string][]string{}}
+	sp := Spent{Since: time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC), Agents: map[string]float64{}, Unpriced: []string{}, Keys: map[string]float64{}, Apps: map[string]float64{},
+		AgentsReached: []string{}, AgentsNearly: []string{}, KeysReached: []string{}, KeysNearly: []string{}, AppsReached: []string{}, AppsNearly: []string{},
+		unpricedOf: map[string][]string{}, keysUnpriced: map[string][]string{}, appsUnpriced: map[string][]string{}}
 	if s.Usage == nil {
 		return sp, nil
 	}
@@ -278,38 +292,52 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 		sp.Agents[r.Agent] += cost
 		sp.All += cost
 	}
+	// What the gateway metered: keys from outside (E-232) and apps (E-283).
+	metered := []struct {
+		prefix                 string
+		caps, spent            map[string]float64
+		unpricedBy             map[string][]string
+		reached, nearlyReached *[]string
+	}{
+		{cell.ClientPrefix, b.Keys, sp.Keys, sp.keysUnpriced, &sp.KeysReached, &sp.KeysNearly},
+		{cell.AppAccountPrefix, b.Apps, sp.Apps, sp.appsUnpriced, &sp.AppsReached, &sp.AppsNearly},
+	}
 	for _, r := range keyRows {
-		name, ok := strings.CutPrefix(r.Account, cell.ClientPrefix)
-		if !ok {
-			continue
-		}
-		p, ok := b.price(r.Model)
-		if !ok {
-			// Listed only where it stops a key: a key without a budget
-			// spends what it likes.
-			if _, bounded := b.Keys[name]; bounded {
-				unpriced(&sp.Unpriced, r.Model)
+		for _, m := range metered {
+			name, ok := strings.CutPrefix(r.Account, m.prefix)
+			if !ok {
+				continue
 			}
-			l := sp.keysUnpriced[name]
-			unpriced(&l, r.Model)
-			sp.keysUnpriced[name] = l
-			continue
+			p, ok := b.price(r.Model)
+			if !ok {
+				// Listed only where it stops one: without a budget it
+				// spends what it likes.
+				if _, bounded := m.caps[name]; bounded {
+					unpriced(&sp.Unpriced, r.Model)
+				}
+				l := m.unpricedBy[name]
+				unpriced(&l, r.Model)
+				m.unpricedBy[name] = l
+				continue
+			}
+			m.spent[name] += p.cost(r.Input, r.Output)
 		}
-		sp.Keys[name] += p.cost(r.Input, r.Output)
 	}
 	sp.Reached, sp.Nearly = over(sp.All, b.Monthly), nearly(sp.All, b.Monthly)
-	// A bounded key that used a model without a price spends blind: it
-	// stops, as a bounded agent waits.
-	for name, own := range b.Keys {
-		if over(sp.Keys[name], own) || len(sp.keysUnpriced[name]) > 0 {
-			sp.KeysReached = append(sp.KeysReached, name)
+	// A bounded key or app that used a model without a price spends blind:
+	// it stops, as a bounded agent waits.
+	for _, m := range metered {
+		for name, own := range m.caps {
+			if over(m.spent[name], own) || len(m.unpricedBy[name]) > 0 {
+				*m.reached = append(*m.reached, name)
+			}
+			if nearly(m.spent[name], own) {
+				*m.nearlyReached = append(*m.nearlyReached, name)
+			}
 		}
-		if nearly(sp.Keys[name], own) {
-			sp.KeysNearly = append(sp.KeysNearly, name)
-		}
+		slices.Sort(*m.reached)
+		slices.Sort(*m.nearlyReached)
 	}
-	slices.Sort(sp.KeysReached)
-	slices.Sort(sp.KeysNearly)
 	for name, own := range b.Agents {
 		if over(sp.Agents[name], own) {
 			sp.AgentsReached = append(sp.AgentsReached, name)
@@ -392,6 +420,9 @@ func (s *Server) writeBudget(w http.ResponseWriter, ctx context.Context, b Budge
 	if b.Keys == nil {
 		b.Keys = map[string]float64{}
 	}
+	if b.Apps == nil {
+		b.Apps = map[string]float64{}
+	}
 	writeJSON(w, http.StatusOK, budgetView{Budget: b, Spent: sp})
 	return nil
 }
@@ -435,6 +466,16 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	for name := range b.Keys {
 		if _, ok := keys[name]; !ok {
 			return errorf(http.StatusBadRequest, "keys.%s: the cell has no key from outside of the name", name)
+		}
+	}
+	// An app's cap needs an app that calls models, or one kept as it was.
+	var apps cellv1.AppList
+	if err := s.Kube.List(r.Context(), &apps); err != nil {
+		return err
+	}
+	for name, v := range b.Apps {
+		if !slices.ContainsFunc(apps.Items, func(a cellv1.App) bool { return a.Name == name && a.Spec.Needs.Models != "" }) && before.Apps[name] != v {
+			return errorf(http.StatusBadRequest, "apps.%s: the cell has no app of the name that calls models (needs.models)", name)
 		}
 	}
 	if err := s.saveBudget(r.Context(), b); err != nil {
@@ -488,7 +529,7 @@ func (s *Server) warnBudget(ctx context.Context) error {
 	defer s.warnMu.Unlock()
 	s.warnWaits.Store(false)
 	b, err := s.budget(ctx)
-	if err != nil || b.Monthly == 0 && len(b.Agents) == 0 && len(b.Keys) == 0 {
+	if err != nil || b.Monthly == 0 && len(b.Agents) == 0 && len(b.Keys) == 0 && len(b.Apps) == 0 {
 		return err
 	}
 	sp, err := s.spent(ctx, b)
@@ -514,6 +555,9 @@ func (s *Server) warnBudget(ctx context.Context) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.Keys)) {
 		add("key/"+name, "The key from outside "+name, sp.Keys[name], b.Keys[name])
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.Apps)) {
+		add("app/"+name, "The app "+name, sp.Apps[name], b.Apps[name])
 	}
 	if len(nearBy) == 0 {
 		return nil

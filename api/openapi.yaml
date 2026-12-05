@@ -4195,6 +4195,10 @@ components:
           type: object
           description: "What each named key from outside may spend per month, apart from monthly; at it the gateway refuses the key."
           additionalProperties: {type: number, minimum: 0, exclusiveMinimum: true}
+        apps:
+          type: object
+          description: "What each named app that calls models (needs.models) may spend per month with its own key, apart from monthly (E-283); at it the gateway refuses the app's key until next month or a higher budget."
+          additionalProperties: {type: number, minimum: 0, exclusiveMinimum: true}
         prices: {$ref: "#/components/schemas/ModelPrices"}
     ModelPrices:
       type: object
@@ -4230,22 +4234,24 @@ components:
     ModelsBudgetView:
       type: object
       additionalProperties: false
-      required: [currency, monthly, agents, keys, prices, spent]
+      required: [currency, monthly, agents, keys, apps, prices, spent]
       properties:
         currency: {type: string}
         monthly: {type: number}
         agents: {type: object, additionalProperties: {type: number}}
         keys: {type: object, additionalProperties: {type: number}}
+        apps: {type: object, additionalProperties: {type: number}}
         prices: {$ref: "#/components/schemas/ModelPrices"}
         spent:
           type: object
           additionalProperties: false
-          required: [since, all, agents, keys, unpriced, reached, agentsReached, nearly, agentsNearly, keysReached, keysNearly]
+          required: [since, all, agents, keys, apps, unpriced, reached, agentsReached, nearly, agentsNearly, keysReached, keysNearly, appsReached, appsNearly]
           properties:
             since: {type: string, format: date-time, description: The start of this month.}
             all: {type: number}
             agents: {type: object, additionalProperties: {type: number}}
             keys: {type: object, additionalProperties: {type: number}, description: "What each key from outside spent, as the gateway counted it."}
+            apps: {type: object, additionalProperties: {type: number}, description: "What each app spent with its own key, as the gateway counted it (E-283)."}
             unpriced: {type: array, items: {type: string}, description: "Models agents, or keys with a budget, used this month without a price; their tokens are not in the sums."}
             reached: {type: boolean, description: All agents together reached the monthly budget.}
             agentsReached: {type: array, items: {type: string}, description: The agents that reached their own budget.}
@@ -4253,6 +4259,8 @@ components:
             agentsNearly: {type: array, items: {type: string}, description: The agents at 80 percent or more of their own budget; those that reached it are in too.}
             keysReached: {type: array, items: {type: string}, description: "The keys at their budget, or with a budget and use of a model without a price: the gateway refuses them."}
             keysNearly: {type: array, items: {type: string}, description: The keys at 80 percent or more of their budget; those that reached it are in too.}
+            appsReached: {type: array, items: {type: string}, description: "The apps at their budget, or with a budget and use of a model without a price: the gateway refuses their key (E-283)."}
+            appsNearly: {type: array, items: {type: string}, description: The apps at 80 percent or more of their budget; those that reached it are in too.}
     ModelsUsage:
       type: object
       additionalProperties: false
