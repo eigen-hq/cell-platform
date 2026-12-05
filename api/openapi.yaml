@@ -3599,6 +3599,7 @@ components:
         outcome: {type: string, enum: [succeeded, accepted, failed, rolledBack], description: "Accepted is a proposed change that waits for an approval. Absent while it runs, or if the API stopped before it ended."}
         startedAt: {type: string, format: date-time}
         endedAt: {type: string, format: date-time}
+        security: {type: string, description: "What the action means for the cell's security (an admin role granted or revoked, a second factor reset); the admins are mailed of it once, which the record shows as an action warnAdmins (E-261)."}
     ActionPage:
       type: object
       additionalProperties: false

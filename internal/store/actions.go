@@ -49,6 +49,9 @@ type Action struct {
 	Outcome   string     `json:"outcome,omitempty"`
 	StartedAt time.Time  `json:"startedAt"`
 	EndedAt   *time.Time `json:"endedAt,omitempty"`
+	// Security says what the action means for the cell's security; the
+	// API sets it, it is not stored (E-261).
+	Security string `json:"security,omitempty"`
 }
 
 // ActionFilter picks actions by when they started; Before is the id of the
