@@ -470,7 +470,7 @@
         personNote = { text: `${who} is locked: no sign-in, and their sessions, app passwords and open invite ended.${mailLater(locked.mailRevoking)}` };
       } else if (what === "unlock") {
         must(await api.POST("/v0/users/{name}/unlock", path));
-        personNote = { text: `${who} can sign in again. Their old app passwords stay revoked.` };
+        personNote = { text: `${who} ${u.deleteAt ? "is restored and can" : "can"} sign in again. Their old app passwords stay revoked.` };
       } else if (what === "sessions") {
         must(await api.DELETE("/v0/users/{name}/sessions", path));
         personNote = { text: `${who} is signed out of the cell. Apps keep their own sessions until those run out.` };
@@ -499,26 +499,39 @@
     invite(u);
   }
 
-  // Removing a person asks once more in their row; it cannot be undone.
+  // Removing a person asks once more in their row. It locks them at once;
+  // the platform deletes them 20 days later, and Restore brings them back
+  // until then (E-271). Delete now asks once more too, and cannot be undone.
   let removing = $state<string | null>(null);
-  async function remove(u: User) {
+  let deletingNow = $state<string | null>(null);
+  const day = (at: string) => new Date(at).toLocaleDateString("en", { month: "long", day: "numeric" });
+  async function remove(u: User, now = false) {
     if (minting) return;
     minting = true;
     token = null;
     tokenError = "";
     personNote = null;
     about = u.username;
+    const who = u.name || u.username;
     try {
-      const gone = must(await api.DELETE("/v0/users/{name}", { params: { path: { name: u.username } } }));
+      const gone = must(await api.DELETE("/v0/users/{name}", { params: { path: { name: u.username }, query: now ? { now: true } : {} } }));
       removing = null;
-      about = null;
-      personNote = { text: `${u.name || u.username} is removed: their account, sessions and app passwords are gone.${hasBox(u.username) ? " Their mailbox and its mail stay under Mailboxes until you remove them." : ""}${mailLater(gone?.mailRevoking)}` };
+      deletingNow = null;
+      const box = hasBox(u.username) ? " Their mailbox and its mail stay under Mailboxes until you remove them." : "";
+      if (now) {
+        about = null;
+        personNote = { text: `${who} is deleted: their account, sessions and app passwords are gone.${box}${mailLater(gone?.mailRevoking)}` };
+      } else {
+        const at = gone && "deleteAt" in gone ? gone.deleteAt : undefined;
+        personNote = { text: `${who} is removed: locked at once, and deleted on ${at ? day(at) : "the 20th day"}. Until then Restore brings them back, in their groups.${box}${mailLater(gone?.mailRevoking)}` };
+      }
       if (admin) loadWaiting();
       await load();
     } catch (err) {
       // A failed removal may also leave a name waiting.
       if (admin) loadWaiting();
       removing = null;
+      deletingNow = null;
       tokenError = `${u.username}: ${msg(err)}`;
     } finally {
       minting = false;
@@ -1083,12 +1096,19 @@
           <div class="person row">
             <Avatar name={u.name || u.username} size={30} />
             <span class="who"><strong>{u.name || u.username}</strong><small>{u.username}{u.email ? `, ${u.email}` : ""}</small></span>
-            <span class="in">{#if u.machine}<Tag>Machine</Tag>{/if}{#if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
+            <span class="in">{#if u.machine}<Tag>Machine</Tag>{/if}{#if u.deleteAt}<Tag tone="warn">Removed, deleted on {day(u.deleteAt)}</Tag>{:else if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
             <span class="acts">
               {#if admin && removing === u.username}
-                <small>Remove {u.name || u.username} for good?</small>
+                <small>Remove {u.name || u.username}? Locked now, deleted in 20 days.</small>
                 <Button kind="warn" size="sm" disabled={minting} onclick={() => remove(u)}>Remove</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = null)}>Keep</Button>
+              {:else if admin && deletingNow === u.username}
+                <small>Delete {u.name || u.username} for good? No undo.</small>
+                <Button kind="warn" size="sm" disabled={minting} onclick={() => remove(u, true)}>Delete now</Button>
+                <Button kind="plain" size="sm" disabled={minting} onclick={() => (deletingNow = null)}>Keep</Button>
+              {:else if admin && u.deleteAt}
+                <Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "unlock")}>Restore</Button>
+                <Button kind="plain" size="sm" disabled={minting} onclick={() => (deletingNow = u.username)}>Delete now</Button>
               {:else if admin}
                 <Button kind="plain" size="sm" onclick={() => editPerson(u)}>Edit</Button>
                 {#if u.machine}
@@ -1502,6 +1522,8 @@
             <li><span><strong>Signed in somewhere else</strong><small>Ends every session and app token the cell gave out. App passwords stay.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "sessions")}>Sign out everywhere</Button></li>
             {#if u.active}
               <li><span><strong>Left or not to be trusted</strong><small>Stops every sign-in until an admin unlocks the account.</small></span><Button kind="warn" size="sm" disabled={minting} onclick={() => (confirming = "lock")}>Lock</Button></li>
+            {:else if u.deleteAt}
+              <li><span><strong>Removed</strong><small>Locked, and deleted on {day(u.deleteAt)}. Restore lets them sign in again, in their groups; their old passwords stay revoked.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "unlock")}>Restore</Button></li>
             {:else}
               <li><span><strong>Locked</strong><small>Cannot sign in. Unlock to let them back in; send an invite after.</small></span><Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "unlock")}>Unlock</Button></li>
             {/if}

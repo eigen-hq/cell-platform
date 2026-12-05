@@ -212,14 +212,14 @@ func TestMailboxes(t *testing.T) {
 		t.Fatal(err)
 	}
 	mail.revokeErr = errors.New("mail server down")
-	if code, _ := h.do("DELETE", "/v0/users/alice", "admin", nil); code != 502 {
+	if code, _ := h.do("DELETE", "/v0/users/alice?now=true", "admin", nil); code != 502 {
 		t.Errorf("remove with the mail server running and not answering: %d", code)
 	}
 	if code, _ := h.do("GET", "/v0/mailboxes", "admin", nil); code != 200 {
 		t.Fatal(code)
 	}
 	mail.revokeErr = nil
-	if code, _ := h.do("DELETE", "/v0/users/alice", "admin", nil); code != 204 {
+	if code, _ := h.do("DELETE", "/v0/users/alice?now=true", "admin", nil); code != 204 {
 		t.Errorf("remove: %d", code)
 	}
 	_, body = h.do("GET", "/v0/mailboxes", "admin", nil)
@@ -414,7 +414,7 @@ func TestMailNotHeldWhenRefused(t *testing.T) {
 	u.Superuser = true
 	ids.users["dave"] = u
 	ids.mu.Unlock()
-	for _, call := range [][2]string{{"POST", "/v0/users/dave/lock"}, {"DELETE", "/v0/users/dave/authenticators"}, {"DELETE", "/v0/users/dave"}} {
+	for _, call := range [][2]string{{"POST", "/v0/users/dave/lock"}, {"DELETE", "/v0/users/dave/authenticators"}, {"DELETE", "/v0/users/dave"}, {"DELETE", "/v0/users/dave?now=true"}} {
 		if code, body := h.do(call[0], call[1], "admin", nil); code != 403 {
 			t.Errorf("%s %s of a superuser: %d %v", call[0], call[1], code, body)
 		}
@@ -719,7 +719,7 @@ func TestMailHoldFails(t *testing.T) {
 		h.server.Mailboxes = &fakeMailboxes{boxes: map[string]*stalwart.Mailbox{}}
 		h.do("POST", "/v0/users", "admin", map[string]any{"username": "bob", "name": "bob"})
 		h.server.Identity = noChange{Identity: h.server.Identity, t: t}
-		for _, op := range [][2]string{{"POST", "/v0/users/bob/lock"}, {"DELETE", "/v0/users/bob/authenticators"}, {"DELETE", "/v0/users/bob"}} {
+		for _, op := range [][2]string{{"POST", "/v0/users/bob/lock"}, {"DELETE", "/v0/users/bob/authenticators"}, {"DELETE", "/v0/users/bob"}, {"DELETE", "/v0/users/bob?now=true"}} {
 			if code, body := h.do(op[0], op[1], "admin", nil); code != 502 {
 				t.Errorf("%s %s with no hold (stall %v): %d %v", op[0], op[1], stall, code, body)
 			}
@@ -773,6 +773,11 @@ func (n noChange) LockUser(context.Context, string) (keycloak.User, error) {
 func (n noChange) ResetSecondFactor(context.Context, string) (int, error) {
 	n.t.Error("second factor reset without a hold")
 	return 0, nil
+}
+
+func (n noChange) RemoveLater(context.Context, string, time.Time) (keycloak.User, error) {
+	n.t.Error("removed without a hold")
+	return keycloak.User{}, nil
 }
 
 func (n noChange) RemoveUser(context.Context, string) error {

@@ -311,6 +311,41 @@ func TestLive(t *testing.T) {
 	if inv.Mailed || inv.Password == "" || inv.Link != c.ConsoleURL {
 		t.Fatalf("invite %+v", inv)
 	}
+
+	// Remove later, keep the first time, restore by unlocking (E-271).
+	t0 := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	removed := func(want *time.Time, active bool) {
+		t.Helper()
+		users, err := c.ListUsers(ctx)
+		must(err)
+		i := slices.IndexFunc(users, func(u User) bool { return u.Username == p })
+		if i < 0 || users[i].Active != active || (want == nil) != (users[i].Removed == nil) || (want != nil && !users[i].Removed.Equal(*want)) {
+			t.Fatalf("after removal: %+v, want removed %v, active %v", users, want, active)
+		}
+	}
+	_, err = c.RemoveLater(ctx, p, t0)
+	must(err)
+	removed(&t0, false)
+	_, err = c.RemoveLater(ctx, p, t0.Add(time.Hour))
+	must(err)
+	removed(&t0, false)
+	_, err = c.UnlockUser(ctx, p)
+	must(err)
+	removed(nil, true)
+	u, err := c.user(ctx, p)
+	must(err)
+	if _, ok := u.Attributes[removedAttr]; ok {
+		t.Fatalf("a restored person keeps the mark: %v", u.Attributes)
+	}
+	// Enabled in the identity itself, a later lock is no removal.
+	_, err = c.RemoveLater(ctx, p, t0)
+	must(err)
+	must(c.update(ctx, u.ID, func(rep map[string]any) { rep["enabled"] = true }))
+	_, err = c.LockUser(ctx, p)
+	must(err)
+	removed(nil, false)
+	_, err = c.UnlockUser(ctx, p)
+	must(err)
 }
 
 func grant(t *testing.T, base, username, password string) int {

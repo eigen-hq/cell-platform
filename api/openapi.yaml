@@ -584,18 +584,28 @@ paths:
     delete:
       operationId: removeUser
       description: |
-        Removes a person from the cell: their account, sessions, app
-        passwords, mail passwords and an open invite end. Their mailbox
-        stays, with its mail, until `DELETE /v0/users/{name}/mailbox`. A token already checked keeps
+        Removes a person from the cell. At once they are locked: their
+        sessions, app passwords and mail passwords end, and they sign in
+        nowhere; an open invite is refused while they are removed. They stay listed with `deleteAt`, 20 days
+        later, when the platform deletes their account; until then
+        `POST /v0/users/{name}/unlock` restores them (without the passwords
+        that ended), and their username cannot be taken. A second removal
+        keeps the first date. With `now=true` the account is deleted at once.
+        Their mailbox stays, with its mail, until
+        `DELETE /v0/users/{name}/mailbox`. A token already checked keeps
         working until the API's short cache of it runs out. Admins cannot
         remove themselves (another admin can), superusers (managed in the
         identity itself) or an agent's account (it goes with its agent).
         With no mail server running, the mail passwords end only once one
-        answers; the answer is then 200 with `mailRevoking`.
+        answers; the answer then carries `mailRevoking`.
+      parameters:
+        - {name: now, in: query, description: "Delete the account at once instead of after 20 days.", schema: {type: boolean, default: false}}
       responses:
         default: {$ref: "#/components/responses/Error"}
-        "200": {description: "Removed, but the mail passwords are not revoked yet.", content: {application/json: {schema: {$ref: "#/components/schemas/MailLater"}}}}
-        "204": {description: Removed.}
+        "200":
+          description: "Removed: the person as they wait for deletion; or, with now=true, deleted but the mail passwords not revoked yet."
+          content: {application/json: {schema: {oneOf: [{$ref: "#/components/schemas/User"}, {$ref: "#/components/schemas/MailLater"}]}}}
+        "204": {description: Deleted at once (now=true).}
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
@@ -682,7 +692,7 @@ paths:
     parameters: [{$ref: "#/components/parameters/name"}]
     post:
       operationId: unlockUser
-      description: Lets a locked person sign in again. App passwords stay revoked.
+      description: Lets a locked person sign in again, and restores a removed one before their deletion (they keep their groups). App passwords and mail passwords stay revoked.
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: Unlocked., content: {application/json: {schema: {$ref: "#/components/schemas/User"}}}}
@@ -3203,6 +3213,7 @@ components:
         lastLogin: {type: string, format: date-time, description: Left out if the person never signed in.}
         mailRevoking: {type: boolean, description: "Only in the answer to a lock, and only true: see MailLater."}
         machine: {type: boolean, description: "Only true: an account of a script or an agent, signing in with an app password and no second factor."}
+        deleteAt: {type: string, format: date-time, description: "A removed person: locked, and deleted at this time unless an unlock restores them first."}
     Ended:
       type: object
       additionalProperties: false

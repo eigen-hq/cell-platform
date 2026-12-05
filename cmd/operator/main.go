@@ -150,7 +150,8 @@ func run() error {
 		users, err := identity.ListUsers(ctx)
 		var to []string
 		for _, u := range users {
-			if u.Email != "" && slices.Contains(u.Groups, cell.AdminGroup) {
+			// A locked or removed admin gets no warnings (E-271).
+			if u.Active && u.Email != "" && slices.Contains(u.Groups, cell.AdminGroup) {
 				to = append(to, u.Email)
 			}
 		}
