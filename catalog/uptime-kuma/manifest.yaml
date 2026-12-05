@@ -1,10 +1,11 @@
 # Uptime Kuma (uptime monitoring, MIT): one Node container, MariaDB from the
 # platform (2.x keeps its monitors there; its own setup wizard is skipped by
 # the env), the volume for its settings and uploads. It has no sign-in with
-# outside accounts, so it sits behind the cell's login; the first person to
-# open it creates its own account (Uptime Kuma has one), which may then turn
-# its login off (Settings, Security), the cell's staying in front. Status
-# pages are behind the cell's login too.
+# outside accounts, so it sits behind the cell's login, open to the cell's
+# admins only: the first person to open it creates its one account, which
+# may then turn its own login off (Settings, Security), the cell's staying
+# in front. An admin can open it to more groups. Status pages are behind the
+# cell's login too.
 apiVersion: cell.internal/v1alpha1
 kind: App
 metadata:
@@ -54,6 +55,8 @@ spec:
     port: 3001
     auth:
       mode: proxy
+    groups:
+      - cell-admins
   health:
     path: /api/entry-page
     timeoutSeconds: 300

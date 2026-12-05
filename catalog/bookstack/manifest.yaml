@@ -73,8 +73,11 @@ spec:
           value: "true"
         - name: OIDC_GROUPS_CLAIM
           value: groups
+        # Roles follow the token's groups at every sign-in (BookStack puts
+        # the default role back after the sync): leaving cell-admins ends
+        # the Admin role too.
         - name: OIDC_REMOVE_FROM_GROUPS
-          value: "false"
+          value: "true"
       files:
         - path: /custom-cont-init.d/50-cell-roles.sh
           executable: true
