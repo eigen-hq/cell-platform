@@ -143,11 +143,11 @@ spec:
                       - subdomain
                       type: object
                       x-kubernetes-validations:
-                      - message: subdomains auth, api, mcp, models, console and turn
-                          belong to the cell (identity, platform API, MCP gateway,
-                          model gateway, console and TURN server)
+                      - message: subdomains auth, api, mcp, models, console, turn
+                          and s3 belong to the cell (identity, platform API, MCP gateway,
+                          model gateway, console, TURN server and object storage)
                         rule: '!(self.subdomain in [''auth'', ''api'', ''mcp'', ''models'',
-                          ''console'', ''turn''])'
+                          ''console'', ''turn'', ''s3''])'
                     maxItems: 4
                     type: array
                     x-kubernetes-list-map-keys:
@@ -251,11 +251,11 @@ spec:
                 - message: groups need a login (auth mode oidc or proxy)
                   rule: '!has(self.groups) || size(self.groups) == 0 || self.auth.mode
                     != ''none'''
-                - message: subdomains auth, api, mcp, models, console and turn belong
-                    to the cell (identity, platform API, MCP gateway, model gateway,
-                    console and TURN server)
+                - message: subdomains auth, api, mcp, models, console, turn and s3
+                    belong to the cell (identity, platform API, MCP gateway, model
+                    gateway, console, TURN server and object storage)
                   rule: '!(self.subdomain in [''auth'', ''api'', ''mcp'', ''models'',
-                    ''console'', ''turn''])'
+                    ''console'', ''turn'', ''s3''])'
                 - message: each host has a subdomain of its own, not the app's
                   rule: '!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain
                     && self.hosts.exists_one(g, g.subdomain == h.subdomain))'
@@ -358,7 +358,16 @@ spec:
                       see {{ .bucket.url }} (the S3 endpoint, path-style), {{ .bucket.host }},
                       {{ .bucket.port }}, {{ .bucket.name }}, {{ .bucket.region }} and
                       {{ .bucket.secretName }} (keys "accessKeyId" and "secretAccessKey").
-                      Its objects are part of the app's backups. Not for personal apps yet.
+                      Its objects are part of the app's backups and go with its data
+                      (E-303).
+                    type: boolean
+                  bucketPublic:
+                    description: |-
+                      BucketPublic also opens the bucket to browsers at
+                      https://s3.<cell domain> (E-305): signed links only, for presigned
+                      downloads and direct uploads from the app's own pages (CORS allows
+                      its hosts). Templates see {{ .bucket.publicUrl }}. Company apps only:
+                      an admin approves what opens to the internet.
                     type: boolean
                   cache:
                     description: |-
@@ -504,6 +513,10 @@ spec:
                     - name
                     x-kubernetes-list-type: map
                 type: object
+                x-kubernetes-validations:
+                - message: bucketPublic needs bucket
+                  rule: '!has(self.bucketPublic) || !self.bucketPublic || (has(self.bucket)
+                    && self.bucket)'
               owner:
                 description: |-
                   Owner makes the app personal (E-189): the identity username of the one
@@ -1139,6 +1152,9 @@ spec:
                 && (!has(self.access.groups) || size(self.access.groups) == 0) &&
                 !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode
                 == ''proxy'')'
+            - message: 'a personal app''s bucket stays inside the cell: opening it
+                to the internet needs an admin''s approval'
+              rule: '!has(self.owner) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic'
             - message: 'a personal app opens no ports: only its owner reaches it,
                 through the cell login; start it for the company'
               rule: '!has(self.owner) || !has(self.access.ports) || size(self.access.ports)

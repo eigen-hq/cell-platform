@@ -7,10 +7,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -71,10 +73,14 @@ func (c *Client) call(ctx context.Context, token, op string, query url.Values, b
 // is refused. The key gets no other bucket
 // and may create none; it is not the bucket's owner (no CORS, website or
 // deletion). The caller keeps the key: a key Garage deleted never comes
-// back under its id.
-func (c *Client) EnsureBucket(ctx context.Context, token, bucket, keyID, secret string) error {
+// back under its id. Browsers on origins may reach the bucket (CORS);
+// none means no CORS rule.
+func (c *Client) EnsureBucket(ctx context.Context, token, bucket, keyID, secret string, origins []string) error {
 	var info struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		CORS []struct {
+			Origins []string `json:"AllowedOrigin"`
+		} `json:"corsRules"`
 	}
 	code, err := c.call(ctx, token, "GetBucketInfo", url.Values{"globalAlias": {bucket}}, nil, &info)
 	if code == http.StatusNotFound {
@@ -98,11 +104,64 @@ func (c *Client) EnsureBucket(ctx context.Context, token, bucket, keyID, secret 
 	if key.Name != bucket {
 		return fmt.Errorf("object storage: key %s belongs to %q, not to bucket %s", keyID, key.Name, bucket)
 	}
-	_, err = c.call(ctx, token, "AllowBucketKey", nil, map[string]any{
+	if _, err = c.call(ctx, token, "AllowBucketKey", nil, map[string]any{
 		"bucketId": info.ID, "accessKeyId": keyID,
 		"permissions": map[string]bool{"read": true, "write": true, "owner": false},
-	}, nil)
-	return err
+	}, nil); err != nil {
+		return err
+	}
+	var have []string
+	for _, r := range info.CORS {
+		have = append(have, r.Origins...)
+	}
+	want := slices.Sorted(slices.Values(origins))
+	if slices.Equal(slices.Sorted(slices.Values(have)), want) {
+		return nil
+	}
+	return c.setCORS(ctx, token, bucket, info.ID, want)
+}
+
+// setCORS writes the bucket's one CORS rule (none without origins) with a
+// key that owns the bucket for this call only; the app's key never owns
+// it. It is named after the bucket, so a dropped bucket takes a key left
+// by a failed call along.
+func (c *Client) setCORS(ctx context.Context, token, bucket, id string, origins []string) (err error) {
+	var key struct {
+		AccessKeyID     string `json:"accessKeyId"`
+		SecretAccessKey string `json:"secretAccessKey"`
+	}
+	if _, err := c.call(ctx, token, "CreateKey", nil, map[string]any{"name": bucket}, &key); err != nil {
+		return err
+	}
+	defer func() {
+		if _, derr := c.call(ctx, token, "DeleteKey", url.Values{"id": {key.AccessKeyID}}, map[string]any{}, nil); err == nil {
+			err = derr
+		}
+	}()
+	if _, err := c.call(ctx, token, "AllowBucketKey", nil, map[string]any{
+		"bucketId": id, "accessKeyId": key.AccessKeyID,
+		"permissions": map[string]bool{"read": false, "write": false, "owner": true},
+	}, nil); err != nil {
+		return err
+	}
+	if len(origins) == 0 {
+		return c.s3(ctx, http.MethodDelete, bucket, url.Values{"cors": {""}}, nil, key.AccessKeyID, key.SecretAccessKey, nil)
+	}
+	type rule struct {
+		Origins []string `xml:"AllowedOrigin"`
+		Methods []string `xml:"AllowedMethod"`
+		Headers []string `xml:"AllowedHeader"`
+		Expose  []string `xml:"ExposeHeader"`
+		MaxAge  int      `xml:"MaxAgeSeconds"`
+	}
+	body, err := xml.Marshal(struct {
+		XMLName xml.Name `xml:"CORSConfiguration"`
+		Rules   []rule   `xml:"CORSRule"`
+	}{Rules: []rule{{Origins: origins, Methods: []string{"GET", "HEAD", "PUT", "POST"}, Headers: []string{"*"}, Expose: []string{"ETag"}, MaxAge: 3600}}})
+	if err != nil {
+		return err
+	}
+	return c.s3(ctx, http.MethodPut, bucket, url.Values{"cors": {""}}, body, key.AccessKeyID, key.SecretAccessKey, nil)
 }
 
 // Snapshot copies the metadata database of every node next to it, the
@@ -142,6 +201,10 @@ func (c *Client) DropBucket(ctx context.Context, token, bucket string) (bool, er
 		Keys []struct {
 			AccessKeyID string `json:"accessKeyId"`
 			Name        string `json:"name"`
+			Permissions struct {
+				Read  bool `json:"read"`
+				Write bool `json:"write"`
+			} `json:"permissions"`
 		} `json:"keys"`
 	}
 	code, err := c.call(ctx, token, "GetBucketInfo", url.Values{"globalAlias": {bucket}}, nil, &info)
@@ -152,19 +215,23 @@ func (c *Client) DropBucket(ctx context.Context, token, bucket string) (bool, er
 		return false, err
 	}
 	var ids []string
+	use := ""
 	for _, k := range info.Keys {
 		if k.Name == bucket {
 			ids = append(ids, k.AccessKeyID)
+			if use == "" && k.Permissions.Read && k.Permissions.Write {
+				use = k.AccessKeyID
+			}
 		}
 	}
-	// A key that reaches the bucket: the app's, or a new one when an
-	// earlier pass deleted it before the bucket.
+	// A key that reads and writes the bucket: the app's, or a new one when
+	// an earlier pass deleted it before the bucket.
 	var key struct {
 		AccessKeyID     string `json:"accessKeyId"`
 		SecretAccessKey string `json:"secretAccessKey"`
 	}
-	if len(ids) > 0 {
-		_, err = c.call(ctx, token, "GetKeyInfo", url.Values{"id": {ids[0]}, "showSecretKey": {"true"}}, nil, &key)
+	if use != "" {
+		_, err = c.call(ctx, token, "GetKeyInfo", url.Values{"id": {use}, "showSecretKey": {"true"}}, nil, &key)
 	} else if _, err = c.call(ctx, token, "CreateKey", nil, map[string]any{"name": bucket}, &key); err == nil {
 		ids = append(ids, key.AccessKeyID)
 		_, err = c.call(ctx, token, "AllowBucketKey", nil, map[string]any{

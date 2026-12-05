@@ -213,7 +213,7 @@ func TestPersonalAppForeignNamespace(t *testing.T) {
 	if err := k8s.Create(ctx, block); err != nil && !apierrors.IsAlreadyExists(err) {
 		t.Fatal(err)
 	}
-	if err := store.EnsureBucket(ctx, "t", "app-leftover-bbbbbb", "GKleft", strings.Repeat("s", 64)); err != nil {
+	if err := store.EnsureBucket(ctx, "t", "app-leftover-bbbbbb", "GKleft", strings.Repeat("s", 64), nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := k8s.Delete(ctx, app); err != nil {

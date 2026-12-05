@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -69,7 +70,7 @@ func TestEnsureBucket(t *testing.T) {
 	c := &Client{URL: srv.URL}
 	ctx := context.Background()
 	for range 2 { // the second pass finds everything and changes nothing
-		if err := c.EnsureBucket(ctx, "tok", "app-x-abc", "GKkey", "secret"); err != nil {
+		if err := c.EnsureBucket(ctx, "tok", "app-x-abc", "GKkey", "secret", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -77,13 +78,13 @@ func TestEnsureBucket(t *testing.T) {
 		t.Errorf("buckets %v, keys %v, allowed %v", buckets, keys, allowed)
 	}
 	// Another app's key never gets this bucket.
-	if err := c.EnsureBucket(ctx, "tok", "app-y-def", "GKkey", "secret"); err == nil || !strings.Contains(err.Error(), "belongs to") {
+	if err := c.EnsureBucket(ctx, "tok", "app-y-def", "GKkey", "secret", nil); err == nil || !strings.Contains(err.Error(), "belongs to") {
 		t.Errorf("a key of another bucket was allowed: %v", err)
 	}
 	if len(allowed) != 2 {
 		t.Errorf("allowed %v", allowed)
 	}
-	if err := c.EnsureBucket(ctx, "wrong", "app-y", "GKy", "s"); err == nil || !strings.Contains(err.Error(), "401") {
+	if err := c.EnsureBucket(ctx, "wrong", "app-y", "GKy", "s", nil); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("a refused token went unnoticed: %v", err)
 	}
 }
@@ -120,7 +121,7 @@ func TestDropBucket(t *testing.T) {
 				http.Error(w, "{}", http.StatusNotFound)
 				return
 			}
-			_, _ = w.Write([]byte(`{"id":"b1","keys":[{"accessKeyId":"GKapp","name":"app-x-abc123"},{"accessKeyId":"GKother","name":"else"}]}`))
+			_, _ = w.Write([]byte(`{"id":"b1","keys":[{"accessKeyId":"GKcors","name":"app-x-abc123","permissions":{"owner":true}},{"accessKeyId":"GKapp","name":"app-x-abc123","permissions":{"read":true,"write":true}},{"accessKeyId":"GKother","name":"else","permissions":{"read":true,"write":true}}]}`))
 		case r.URL.Path == "/v2/GetKeyInfo":
 			if r.URL.Query().Get("showSecretKey") != "true" {
 				t.Error("no secret asked for")
@@ -167,10 +168,78 @@ func TestDropBucket(t *testing.T) {
 			t.Fatalf("pass %d: done %v, err %v", i, done, err)
 		}
 	}
-	if len(objects) != 0 || !gone["GKapp"] || gone["GKother"] || !gone["b1"] {
+	if len(objects) != 0 || !gone["GKapp"] || !gone["GKcors"] || gone["GKother"] || !gone["b1"] {
 		t.Errorf("objects %v, gone %v", objects, gone)
 	}
 	if done, err := c.DropBucket(ctx, "tok", "app-x-abc123"); !done || err != nil {
 		t.Errorf("a dropped bucket: done %v, err %v", done, err)
+	}
+}
+
+// A bucket's CORS rule follows the origins, set with a key that owns the
+// bucket only for that call; an unchanged rule is left alone.
+func TestBucketCORS(t *testing.T) {
+	cors := []string{}
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.Path+"?"+r.URL.RawQuery)
+		switch r.URL.Path {
+		case "/v2/GetBucketInfo":
+			rules, _ := json.Marshal([]map[string]any{{"AllowedOrigin": cors, "AllowedMethod": []string{"GET"}}})
+			if len(cors) == 0 {
+				rules = []byte("[]")
+			}
+			_, _ = fmt.Fprintf(w, `{"id":"b1","corsRules":%s}`, rules)
+		case "/v2/GetKeyInfo":
+			_, _ = w.Write([]byte(`{"accessKeyId":"GKapp","name":"app-x-abc123"}`))
+		case "/v2/CreateKey":
+			_, _ = w.Write([]byte(`{"accessKeyId":"GKowner","secretAccessKey":"s"}`))
+		case "/v2/AllowBucketKey", "/v2/DeleteKey":
+			_, _ = w.Write([]byte(`{}`))
+		case "/app-x-abc123":
+			if !strings.Contains(r.Header.Get("Authorization"), "Credential=GKowner/") {
+				t.Errorf("CORS set with %s", r.Header.Get("Authorization"))
+			}
+			if r.Method == http.MethodDelete {
+				cors = []string{}
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			var c struct {
+				Origins []string `xml:"CORSRule>AllowedOrigin"`
+			}
+			raw, _ := io.ReadAll(r.Body)
+			if err := xml.Unmarshal(raw, &c); err != nil {
+				t.Error(err)
+			}
+			cors = c.Origins
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{URL: srv.URL, S3URL: srv.URL, Region: "us-east-1"}
+	ctx := context.Background()
+	ensure := func(origins ...string) {
+		t.Helper()
+		calls = nil
+		if err := c.EnsureBucket(ctx, "tok", "app-x-abc123", "GKapp", "secret", origins); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ensure("https://b.cell.test", "https://a.cell.test")
+	if strings.Join(cors, ",") != "https://b.cell.test,https://a.cell.test" && strings.Join(cors, ",") != "https://a.cell.test,https://b.cell.test" {
+		t.Errorf("cors %v", cors)
+	}
+	if !slices.Contains(calls, "POST /v2/DeleteKey?id=GKowner") {
+		t.Errorf("the owner key stayed: %v", calls)
+	}
+	ensure("https://a.cell.test", "https://b.cell.test")
+	if slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "CreateKey") }) {
+		t.Errorf("an unchanged rule was written again: %v", calls)
+	}
+	ensure()
+	if len(cors) != 0 {
+		t.Errorf("cors left %v", cors)
 	}
 }
