@@ -1,0 +1,128 @@
+# Forgejo (Git hosting, GPL-3.0-or-later, E-302): official Helm chart,
+# Postgres and a bucket from the platform, login via OIDC with automatic
+# sign-up. Repositories stay on the volume; attachments, LFS, packages,
+# avatars and archives go into the bucket.
+apiVersion: cell.internal/v1alpha1
+kind: App
+metadata:
+  name: forgejo
+spec:
+  title: Forgejo
+  version: "15.0.12"
+  # Digest of the multi-arch index of <version>-rootless, verified 2026-12-05.
+  # A new version needs a new entry, or it runs by tag.
+  digests:
+    "15.0.12": sha256:b670d7724274e1d5c7801b76017b7267e6e5432aa4fe8bed49f781d09476b9dd
+  source:
+    helm:
+      repo: oci://code.forgejo.org/forgejo-helm
+      chart: forgejo
+      version: "17.3.3"
+      values:
+        fullnameOverride: "{{ .app.name }}"
+        image:
+          tag: "{{ .app.version }}"
+          digest: "{{ .app.digest }}"
+        # The chart's test pod (helm test only) pulls busybox:latest.
+        test:
+          enabled: false
+        strategy:
+          type: Recreate
+        persistence:
+          enabled: true
+          size: 5Gi
+        # Trust the cell CA for the backchannel to the identity (Go reads
+        # every file in /etc/ssl/certs).
+        extraVolumes:
+          - name: cell-ca
+            configMap:
+              name: "{{ .cell.caConfigMap }}"
+        extraContainerVolumeMounts:
+          - name: cell-ca
+            mountPath: /etc/ssl/certs/cell-ca.crt
+            subPath: ca.crt
+            readOnly: true
+        extraInitVolumeMounts:
+          - name: cell-ca
+            mountPath: /etc/ssl/certs/cell-ca.crt
+            subPath: ca.crt
+            readOnly: true
+        gitea:
+          admin:
+            username: ""
+          oauth:
+            - name: cell
+              provider: openidConnect
+              existingSecret: "{{ .auth.secretName }}"
+              autoDiscoverUrl: "{{ .auth.discoveryUrl }}"
+          additionalConfigFromEnvs:
+            - name: FORGEJO__DATABASE__PASSWD
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .database.secretName }}"
+                  key: password
+            - name: FORGEJO__STORAGE__MINIO_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .bucket.secretName }}"
+                  key: accessKeyId
+            - name: FORGEJO__STORAGE__MINIO_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: "{{ .bucket.secretName }}"
+                  key: secretAccessKey
+          config:
+            database:
+              DB_TYPE: postgres
+              HOST: "{{ .database.host }}:{{ .database.port }}"
+              NAME: "{{ .database.name }}"
+              USER: "{{ .database.user }}"
+              SSL_MODE: require
+            server:
+              DOMAIN: "{{ .access.host }}"
+              ROOT_URL: "{{ .access.url }}/"
+              DISABLE_SSH: true
+            service:
+              DISABLE_REGISTRATION: false
+              ALLOW_ONLY_EXTERNAL_REGISTRATION: true
+              SHOW_REGISTRATION_BUTTON: false
+            oauth2_client:
+              ENABLE_AUTO_REGISTRATION: true
+              ACCOUNT_LINKING: auto
+              USERNAME: preferred_username
+              OPENID_CONNECT_SCOPES: "openid email profile"
+            openid:
+              ENABLE_OPENID_SIGNIN: false
+            # Every subsystem with objects uses the bucket; Forgejo serves
+            # them itself (SERVE_DIRECT off), so the store stays inside.
+            storage:
+              STORAGE_TYPE: minio
+              MINIO_ENDPOINT: "{{ .bucket.host }}:{{ .bucket.port }}"
+              MINIO_BUCKET: "{{ .bucket.name }}"
+              MINIO_LOCATION: "{{ .bucket.region }}"
+              MINIO_BUCKET_LOOKUP: path
+              MINIO_USE_SSL: false
+              SERVE_DIRECT: false
+            session:
+              # Sessions in the database survive pod restarts (chart default: memory).
+              PROVIDER: db
+              COOKIE_SECURE: true
+  needs:
+    database:
+      engine: postgres
+      size: 2Gi
+    bucket: true
+  access:
+    subdomain: git
+    port: 3000
+    service: "{{ .app.name }}-http"
+    auth:
+      mode: oidc
+      redirectPaths:
+        - /user/oauth2/cell/callback
+      secretKeys:
+        clientId: key
+        clientSecret: secret
+  health:
+    path: /api/healthz
+    timeoutSeconds: 600
