@@ -87,6 +87,7 @@ export function cell(now: number, domain: string): Cell {
     conditions: ready,
     ports: [],
     hosts: [],
+    clients: [],
     data: { size: "8Gi", volumes: 2, copied: 0, secondCopy: "Off" },
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
     ...more,
@@ -136,6 +137,11 @@ export function cell(now: number, domain: string): Cell {
       spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com" } },
       data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On" },
       domain: { name: "files.example.com", state: "Live", record: { type: "A", name: "files.example.com", value: "203.0.113.7" } },
+      // Its phone and desktop apps sign in with clients of their own (E-331).
+      clients: [
+        { name: "mobile", clientId: "nextcloud_mobile", issuer: `https://auth.${domain}/realms/cell` },
+        { name: "desktop", clientId: "nextcloud_desktop", issuer: `https://auth.${domain}/realms/cell` },
+      ],
     }),
     app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }, [], {
       restoreTest: { at: at(26 * HOUR), backup: "memos-nightly-1", passed: false, message: "the copy was not healthy within 1h0m0s: NeedsAttention, migration 0042 failed" },

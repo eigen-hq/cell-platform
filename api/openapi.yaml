@@ -2953,7 +2953,7 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, spec]
+      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, clients, spec]
       properties:
         name: {type: string}
         uid: {type: string, description: "Tells this app from an earlier one of the name."}
@@ -3019,6 +3019,17 @@ components:
             properties:
               name: {type: string}
               address: {type: string}
+        clients:
+          type: array
+          description: "The login clients of the app's own clients on people's devices (access.clients, E-331): public, code with PKCE, their tokens meant for the app; who may sign in follows the app's groups. Empty until the operator wrote them for the app's current spec."
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, clientId, issuer]
+            properties:
+              name: {type: string}
+              clientId: {type: string}
+              issuer: {type: string, description: "The OpenID Connect issuer the client signs people in at."}
         domain:
           type: object
           additionalProperties: false
