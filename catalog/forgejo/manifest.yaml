@@ -179,10 +179,14 @@ spec:
                                     uuid: $(cat /token/uuid)
                                     token_url: file:/token/token
                               EOF
-                              # one-job asks once: ask again until a job came.
-                              while :; do
-                                /runner/forgejo-runner one-job --config /tmp/config.yaml 2>&1 | tee /tmp/one-job.log
-                                grep -q "no task received" /tmp/one-job.log || exit 0
+                              # one-job asks once and ends 0 after a job (passed or
+                              # failed), 2 when none was waiting, 1 on an error (Forgejo
+                              # away, or this runner gone): ask again, errors for up to
+                              # 5 minutes, so a dead runner does not hold the next one.
+                              errors=0
+                              until /runner/forgejo-runner one-job --config /tmp/config.yaml; do
+                                if [ $? = 2 ]; then errors=0; else errors=$((errors + 1)); fi
+                                [ "$errors" -lt 60 ] || exit 1
                                 sleep 5
                               done
                           env:
