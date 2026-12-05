@@ -357,6 +357,22 @@ export function cell(now: number, domain: string): Cell {
         at: at(4 * MIN),
       },
     }),
+    // Ops proposes a model the cell runs for an app; an admin approves it (E-282).
+    task("ask-wiki-model-m8qe", "ask", "wiki", "WaitingForInput", 3 * MIN, {
+      input: "Wiki should summarize pages with a model of our own, not a provider's.",
+      result: "I propose to run Qwen3 8B in the cell as cell-qwen8, 7 GiB a copy, two copies so two summaries run at once. Wiki then names cell-qwen8 in needs.models.",
+      steps: [
+        { at: at(3 * MIN), call: "GET /v0/models/room" },
+        { at: at(2 * MIN), call: "PUT /v0/models/cell/qwen8" },
+      ],
+      proposal: {
+        operation: "setCellModel",
+        values: { name: "qwen8", file: "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b9ef8fc5a2fe/Qwen3-8B-Q4_K_M.gguf", memory: "7Gi", replicas: 2 },
+        credentials: [],
+        step: 2,
+        at: at(2 * MIN),
+      },
+    }),
     // Ops proposes a call of a tool not marked read-only; it goes once (E-203).
     task("ask-wiki-edit-r2dn", "ask", "", "WaitingForInput", 9 * MIN, {
       input: "Put the new on-call rota on the wiki page On call.",

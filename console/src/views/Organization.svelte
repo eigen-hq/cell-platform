@@ -725,7 +725,7 @@
     cellNote = null;
     try {
       const f = cellForm;
-      const m = must(await api.PUT("/v0/models/cell/{name}", { params: { path: { name: f.name.trim() } }, body: { file: f.file.trim(), memory: f.memory.trim(), replicas: f.replicas ?? undefined, storage: f.storage.trim() || undefined } }));
+      const m = applied(await api.PUT("/v0/models/cell/{name}", { params: { path: { name: f.name.trim() } }, body: { file: f.file.trim(), memory: f.memory.trim(), replicas: f.replicas ?? undefined, storage: f.storage.trim() || undefined } }));
       cellForm = null;
       cellNote = { text: `${f.known ? "Changed" : "Added"} ${m.model}. Apps and agents reach it by that name; a first start downloads its file.` };
       loadCellModels();
