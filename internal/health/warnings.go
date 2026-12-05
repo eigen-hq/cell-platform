@@ -200,7 +200,9 @@ func checkMemory(ctx context.Context, pods []corev1.Pod, query Query, now time.T
 		measured[key(s)] = true
 		m, limit := s.Metric, limits[key(s)]
 		_, used, ok := cell.Sample(s.Value)
-		if !ok || limit == 0 || used < memoryHold*float64(limit) {
+		// A window with a gap neither raises nor clears: it keeps an
+		// open warning, whatever its reading.
+		if !ok || limit == 0 || complete[key(s)] && used < memoryHold*float64(limit) {
 			continue
 		}
 		near.add(m["namespace"], fmt.Sprintf("%s/%s at %s of %s", m["pod"], m["container"], Bytes(int64(used)), Bytes(limit)),

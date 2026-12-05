@@ -293,14 +293,13 @@ func (h *HealthChecker) warn(ctx context.Context, st *health.Status, cfg cell.Co
 				return marked, errors.Join(append(errs, err)...)
 			}
 			at := map[string]string{WarningAnnotation: f.ID, WarningAtAnnotation: now.UTC().Format(time.RFC3339)}
-			task, err := h.incidentOf(ctx, tasks, f.Component, now)
+			task, cause, err := h.incidentOf(ctx, tasks, *f, now)
 			if err != nil {
 				errs = append(errs, err)
 				continue
 			}
 			if task == nil {
-				cause := fmt.Sprintf("%s, found %s", headline(f.Result), f.Since.UTC().Format(time.RFC3339))
-				task = diagnoseTask(f.Component, cause, f.Detail, "")
+				task = diagnoseTask(f.Component, cause, headline(f.Result)+": "+f.Detail, "")
 				maps.Copy(task.Annotations, at)
 				if err := createTask(ctx, h.Client, task); err != nil {
 					errs = append(errs, err)
@@ -337,23 +336,27 @@ const (
 // the task's mail is decided, its mark follows after ": ".
 const joined = "with the diagnose task "
 
-// incidentOf is the diagnose task of app's current incident: while the
-// app's health fails, any the operator opened since (or 2 minutes before,
-// the checks look in either order), else diagnoseOf.
-func (h *HealthChecker) incidentOf(ctx context.Context, tasks *cellv1.TaskList, app string, now time.Time) (*cellv1.Task, error) {
+// incidentOf is the diagnose task of app's current incident, and the cause
+// a new one gets. While the app's health fails, it is the task the app's
+// own health opens for the outage (the same name, so the two never make
+// two) or any other of the operator from that outage (or 2 minutes
+// before it showed: the checks look in either order), never one of an
+// earlier outage. Otherwise it is diagnoseOf, and the cause the warning's.
+func (h *HealthChecker) incidentOf(ctx context.Context, tasks *cellv1.TaskList, f health.Finding, now time.Time) (*cellv1.Task, string, error) {
 	var a cellv1.App
-	if err := h.Get(ctx, client.ObjectKey{Name: app}, &a); client.IgnoreNotFound(err) != nil {
-		return nil, err
+	if err := h.Get(ctx, client.ObjectKey{Name: f.Component}, &a); client.IgnoreNotFound(err) != nil {
+		return nil, "", err
 	}
 	if c := apimeta.FindStatusCondition(a.Status.Conditions, condReady); c != nil && c.Status == metav1.ConditionFalse {
 		for i, t := range tasks.Items {
-			if t.Spec.Kind == "diagnose" && t.Spec.App == app && t.Spec.Requester.Kind == "Operator" &&
+			if t.Spec.Kind == "diagnose" && t.Spec.App == f.Component && t.Spec.Requester.Kind == "Operator" &&
 				!t.CreationTimestamp.Time.Before(c.LastTransitionTime.Add(-2*time.Minute)) {
-				return &tasks.Items[i], nil
+				return &tasks.Items[i], "", nil
 			}
 		}
+		return nil, healthCause(c.LastTransitionTime.Time), nil
 	}
-	return diagnoseOf(tasks, app, now), nil
+	return diagnoseOf(tasks, f.Component, now), fmt.Sprintf("%s, found %s", headline(f.Result), f.Since.UTC().Format(time.RFC3339)), nil
 }
 
 // diagnoseOf is a diagnose task the operator opened for app within the

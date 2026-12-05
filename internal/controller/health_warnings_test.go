@@ -209,4 +209,23 @@ func TestWarningJoinsTheOutagesTask(t *testing.T) {
 	if len(tasks.Items) != 1 || tasks.Items[0].Annotations[WarningAnnotation] != "oom/app-a" {
 		t.Fatalf("tasks: %+v", tasks.Items)
 	}
+	// Without a task of the outage yet, the warning opens the one the
+	// app's health would: the same name, never two.
+	if err := c.Delete(ctx, &tasks.Items[0]); err != nil {
+		t.Fatal(err)
+	}
+	h2 := &HealthChecker{Client: c, Reader: c}
+	if err := c.Delete(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: health.ConfigMap}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h2.Check(ctx, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.List(ctx, &tasks); err != nil {
+		t.Fatal(err)
+	}
+	want := diagnoseTask("a", healthCause(t0.Add(-5*time.Minute)), "", "").Name
+	if len(tasks.Items) != 1 || tasks.Items[0].Name != want {
+		t.Fatalf("tasks: %+v, want %s", tasks.Items, want)
+	}
 }
