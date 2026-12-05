@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -10,7 +11,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
@@ -135,5 +138,30 @@ func TestPublicAddresses(t *testing.T) {
 	defer inside.Close()
 	if _, err := publicClient().Get(inside.URL); err == nil || !strings.Contains(err.Error(), "no public address") {
 		t.Errorf("a page on 127.0.0.1: %v", err)
+	}
+}
+
+// An address in the person's request is read as written, not a shorter
+// one: a prefix could name another page or another site.
+func TestWebRequestAddresses(t *testing.T) {
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer page.Close()
+	h := newHarness(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.WebAccess}, Data: map[string]string{"enabled": "true"}})
+	h.server.Fetch = page.Client()
+	var task cellv1.Task
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: agentWork}, &task); err != nil {
+		t.Fatal(err)
+	}
+	task.Spec.Input = "Please read " + page.URL + "/install. Thanks"
+	if err := h.kube.Update(context.Background(), &task); err != nil {
+		t.Fatal(err)
+	}
+	for u, want := range map[string]int{page.URL + "/install": 200, page.URL + "/install/": 200, page.URL + "/inst": 403, page.URL: 403} {
+		if code, _ := h.do("GET", "/v0/web/page?url="+url.QueryEscape(u), "agent", nil); code != want {
+			t.Errorf("%s: %d, want %d", u, code, want)
+		}
 	}
 }

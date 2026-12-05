@@ -85,7 +85,7 @@ func (s *Server) mayRead(ctx context.Context, raw string) (bool, error) {
 	if v, ok := s.webSeen.Load(ref.Name); ok {
 		k := v.(*seen)
 		k.mu.Lock()
-		hit := k.urls[raw] || k.urls[strings.TrimSuffix(raw, "/")] || k.urls[raw+"/"]
+		hit := has(k.urls, raw)
 		k.mu.Unlock()
 		if hit {
 			return true, nil
@@ -99,11 +99,20 @@ func (s *Server) mayRead(ctx context.Context, raw string) (bool, error) {
 			return false, client.IgnoreNotFound(err)
 		}
 		if t.Spec.Parent == "" {
-			return strings.Contains(t.Spec.Input, raw), nil
+			asked := map[string]bool{}
+			for _, u := range linkPattern.FindAllString(t.Spec.Input, -1) {
+				asked[strings.TrimRight(u, ".,;:!?")] = true
+			}
+			return has(asked, raw), nil
 		}
 		name = t.Spec.Parent
 	}
 	return false, nil
+}
+
+// has says whether urls holds raw, with or without a closing slash.
+func has(urls map[string]bool, raw string) bool {
+	return urls[raw] || urls[strings.TrimSuffix(raw, "/")] || urls[raw+"/"]
 }
 
 var errWebOff = errorf(http.StatusConflict, "web access is off: an admin turns it on in the console (Agents, Web access)")
