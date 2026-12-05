@@ -280,14 +280,18 @@ func (s *Server) setOwnMail(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return identityError(err)
 	}
+	// The cell's own domain is the server being switched on, which says
+	// nothing about reaching others (E-274).
+	own := strings.ToLower(o.domain)
 	var domains []string
 	for _, u := range users {
-		if _, d, ok := strings.Cut(u.Email, "@"); ok && !slices.Contains(domains, strings.ToLower(d)) {
+		if _, d, ok := strings.Cut(u.Email, "@"); ok && strings.ToLower(d) != own && !slices.Contains(domains, strings.ToLower(d)) {
 			domains = append(domains, strings.ToLower(d))
 		}
 	}
+	needAddress := "give a person a real mail address outside " + o.domain + " first: the check tries to reach the mail server of a person's address on port 25"
 	if len(domains) == 0 {
-		return errorf(http.StatusBadRequest, "give a person a mail address first: the check tries to reach their mail server")
+		return errorf(http.StatusBadRequest, "%s", needAddress)
 	}
 	reach := s.CheckDelivery
 	if reach == nil {
@@ -295,11 +299,16 @@ func (s *Server) setOwnMail(w http.ResponseWriter, r *http.Request) error {
 			return checkDelivery(ctx, s.resolver(), (&net.Dialer{}).DialContext, domains)
 		}
 	}
-	if err := reach(r.Context(), domains); err != nil {
+	if err := reach(r.Context(), domains); errors.Is(err, errNoMailServer) {
+		return errorf(http.StatusBadRequest, "%v; %s", err, needAddress)
+	} else if err != nil {
 		return errorf(http.StatusBadRequest, "the cell cannot deliver mail: %v", err)
 	}
 	return s.saveMail(w, r, m)
 }
+
+// errNoMailServer: none of the domains has a mail server to try.
+var errNoMailServer = errors.New("no mail server takes mail")
 
 // checkDelivery connects to port 25 of the domains' mail servers, in their
 // order, and reads a greeting; it sends nothing. A domain without MX
@@ -330,7 +339,7 @@ func checkDelivery(ctx context.Context, dns Resolver, dial func(ctx context.Cont
 		}
 	}
 	if len(tried) == 0 {
-		return fmt.Errorf("no mail server found for %s", strings.Join(domains, ", "))
+		return fmt.Errorf("%w for %s", errNoMailServer, strings.Join(domains, ", "))
 	}
 	return fmt.Errorf("port 25 of %s is not reachable from the cell; many hosting providers block it until asked", strings.Join(tried, ", "))
 }
