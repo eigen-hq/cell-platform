@@ -484,6 +484,26 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       c.ssoClients = c.ssoClients.filter((x) => x.name !== b);
       return undefined;
     }
+    case "GET channels":
+      return c.channels;
+    case "PUT channels/:name": {
+      const url = String((body as { url?: unknown }).url ?? "").trim();
+      if (!/^[a-z]([a-z0-9-]{0,38}[a-z0-9])?$/.test(b)) throw new Refused(400, "name: a lowercase name of at most 40 characters");
+      if (!url || url.startsWith("http://")) throw new Refused(400, "url: an https webhook URL or a service URL such as telegram://TOKEN@telegram?chats=@channel");
+      if (url.includes("fail")) throw new Refused(400, `test message to ${b} failed: sending message: got unexpected HTTP status: 404 Not Found`);
+      const host = url.startsWith("https://") ? new URL(url).host : "";
+      const service = host === "hooks.slack.com" ? "slack" : host.endsWith("discord.com") ? "discord" : host === "chat.googleapis.com" ? "googlechat"
+        : host.endsWith(".powerplatform.com") ? "teams" : host === "ntfy.sh" ? "ntfy" : host ? "generic" : url.split(":")[0].split("+")[0];
+      const ch = { name: b, service };
+      c.channels = [...c.channels.filter((x) => x.name !== b), ch].sort((x, y) => x.name.localeCompare(y.name));
+      return ch;
+    }
+    case "DELETE channels/:name":
+      c.channels = c.channels.filter((x) => x.name !== b);
+      return undefined;
+    case "POST channels/:name/test":
+      if (!c.channels.some((x) => x.name === b)) throw new Refused(404, `no channel ${b}`);
+      return undefined;
     case "GET models/keys":
       return c.modelKeys;
     case "POST models/keys": {

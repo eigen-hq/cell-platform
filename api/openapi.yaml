@@ -967,6 +967,73 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/channels:
+    get:
+      operationId: listChannels
+      description: |
+        The channels the cell's warnings go to besides mail (E-267): chat,
+        push and incident services. Never their URLs, which hold the
+        service's token.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The channels by name., content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/Channel"}}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/channels/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    put:
+      operationId: setChannel
+      description: |
+        Adds a channel or replaces its URL. The cell first sends it a test
+        message; only if that arrives is it saved. Every warning the admins
+        get by mail then also goes there: an app or the cell that needs
+        attention, a machine's watchdog, security events.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  maxLength: 4096
+                  description: |
+                    The webhook URL Slack, Discord, Google Chat, Teams (a workflow) or
+                    ntfy.sh gives; any other https URL, which gets the title and message
+                    as JSON; or a service URL such as telegram://TOKEN@telegram?chats=@channel,
+                    ntfy://HOST/TOPIC, matrix://USER:PASSWORD@HOST?rooms=ROOM,
+                    gotify://HOST/TOKEN, pushover://shoutrrr:TOKEN@USER/,
+                    mattermost://HOST/TOKEN, pagerduty:///INTEGRATION_KEY.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Saved., content: {application/json: {schema: {$ref: "#/components/schemas/Channel"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+    delete:
+      operationId: removeChannel
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: Removed.}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+  /v0/channels/{name}/test:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    post:
+      operationId: testChannel
+      description: Sends a test message to the channel.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "204": {description: It arrived.}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /v0/mail/revoking:
     get:
       operationId: getMailRevoking
@@ -4193,6 +4260,12 @@ components:
         link: {type: string, description: "Only if not mailed: the console's address, where the person signs in."}
         password: {type: string, description: "Only if not mailed: the one-time password to hand over; it is a credential."}
         expires: {type: string, format: date-time, description: "Only if mailed: when the link stops working."}
+    Channel:
+      type: object
+      required: [name, service]
+      properties:
+        name: {type: string}
+        service: {type: string, description: "The service, such as slack, teams, telegram, ntfy or generic (a webhook)."}
     Mail:
       type: object
       additionalProperties: false
