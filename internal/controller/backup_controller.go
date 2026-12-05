@@ -139,7 +139,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 	ns := Namespace(app.Name)
 
-	if app.Spec.Needs.Database != nil && (b.Status.Database == nil || b.Status.Database.BackupID == "") {
+	if app.Postgres() && (b.Status.Database == nil || b.Status.Database.BackupID == "") {
 		cluster := &unstructured.Unstructured{}
 		cluster.SetGroupVersionKind(gvkCluster)
 		if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: dbCluster}, cluster); err != nil {
@@ -224,6 +224,9 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if app.Spec.Needs.Bucket && app.Spec.Owner == "" {
 		withBucket(job, r.RcloneImage, false)
 	}
+	if app.MySQL() {
+		withDump(job, &app, false)
+	}
 	onNode(&job.Spec.Template.Spec, node)
 	job.Labels = runLabels(job.Labels, labelBackup, b.Name)
 	if ok, err := ensureChild(ctx, r, job, string(b.UID)); err != nil || !ok {
@@ -258,7 +261,11 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	b.Status.VolumesSnapshot, b.Status.Claims = snap.ID, snap.tags("claim")
 	b.Status.ClaimsRecorded = snap.tag("claims") == "recorded"
 	b.Status.Bucket = snap.tag("bucket") == "recorded"
+	b.Status.Dump = snap.tag("dump")
 	msg := fmt.Sprintf("%d volumes", len(b.Status.Claims))
+	if b.Status.Dump != "" {
+		msg += ", the database"
+	}
 	if b.Status.Bucket {
 		msg += " and the bucket"
 	}

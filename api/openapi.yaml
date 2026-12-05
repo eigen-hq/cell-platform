@@ -846,6 +846,27 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
         "503": {$ref: "#/components/responses/Error"}
+  /v0/actions/{id}/impact:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, pattern: "^[1-9][0-9]{0,17}$"}}]
+    get:
+      operationId: actionImpact
+      description: |
+        The impact of an action on every chart it touched (E-311): for an
+        app or a machine among its targets, the key figures over 1 hour, 1
+        day and 1 week before it started and after it ended, from the cell's
+        metrics store, with the other actions on that app or machine in each
+        window. Computed by rule, no model. A target that is gone or has no
+        chart (a person, a group, the cell's settings) is left out.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200":
+          description: The action and its impact per target.
+          content: {application/json: {schema: {$ref: "#/components/schemas/ActionImpact"}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "503": {$ref: "#/components/responses/Error"}
   /v0/login-policy:
     get:
       operationId: getLoginPolicy
@@ -3600,6 +3621,43 @@ components:
         startedAt: {type: string, format: date-time}
         endedAt: {type: string, format: date-time}
         security: {type: string, description: "What the action means for the cell's security (an admin role granted or revoked, a second factor reset); the admins are mailed of it once, which the record shows as an action warnAdmins (E-261)."}
+    ImpactFigures:
+      type: object
+      additionalProperties: false
+      description: "Means over the window; a figure the store has no samples of is absent. cpu in cores, memory in bytes, available a share, responseTime in seconds, errors per second."
+      properties:
+        cpu: {type: number}
+        memory: {type: number}
+        available: {type: number}
+        responseTime: {type: number}
+        errors: {type: number}
+    ActionImpact:
+      type: object
+      additionalProperties: false
+      required: [action, targets]
+      properties:
+        action: {$ref: "#/components/schemas/Action"}
+        targets:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [target, windows]
+            properties:
+              target: {type: string, description: "app/<name> or node/<name>."}
+              windows:
+                type: array
+                description: 1 hour, 1 day and 1 week.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [span, before, after, measured, others]
+                  properties:
+                    span: {type: string, enum: [1h, 1d, 1w]}
+                    before: {$ref: "#/components/schemas/ImpactFigures"}
+                    after: {$ref: "#/components/schemas/ImpactFigures"}
+                    measured: {type: integer, description: "Seconds of the window after the action that have passed; below the window's length while it lasts, 0 while the action runs. Under a minute, after is empty."}
+                    others: {type: array, items: {$ref: "#/components/schemas/Action"}, description: "The other actions on the target that started in the window around the action, oldest first."}
     ActionPage:
       type: object
       additionalProperties: false
@@ -3857,6 +3915,10 @@ components:
       required: [step, points]
       properties:
         step: {type: integer, description: Seconds per point; each point averages its step.}
+        actions:
+          type: array
+          items: {$ref: "#/components/schemas/Action"}
+          description: "Only for those who read the action record (admins and auditors): the actions on the app or machine that started in the span, oldest first, at most the newest 200; each a marker on the charts (E-311)."
         points:
           type: array
           description: Oldest first. A point lacks a figure that was not measured then.

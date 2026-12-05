@@ -411,6 +411,10 @@ spec:
                     required:
                     - serverName
                     type: object
+                  dump:
+                    description: 'Dump: the engine of the database whose dump the
+                      snapshot holds.'
+                    type: string
                   volumesSnapshot:
                     type: string
                 required:

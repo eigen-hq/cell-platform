@@ -407,10 +407,21 @@ func movedClaims(rs *cellv1.Restore) (restored, empty []string) {
 }
 
 // movedMessage says what a move brought back and what starts empty.
-func movedMessage(rs *cellv1.Restore) string {
+func movedMessage(rs *cellv1.Restore, app *cellv1.App) string {
 	restored, empty := movedClaims(rs)
 	if rs.Status.LostDatabase {
 		restored = append(restored, "the database")
+	}
+	// A MariaDB or MySQL comes back from its dump (E-301); the volume of
+	// one the app no longer has starts empty, whatever a backup holds.
+	var unused string
+	if i := slices.Index(empty, mysqlName); i >= 0 && slices.ContainsFunc(rs.Status.Lost, isMySQLClaim) {
+		empty = slices.Delete(empty, i, i+1)
+		if lostMySQL(rs, app) && rs.Status.Resolved != nil && rs.Status.Resolved.Dump == app.Spec.Needs.Database.Engine {
+			restored = append(restored, "the database")
+		} else {
+			unused = "; " + mysqlName + ", the volume of a database the app no longer has, started empty"
+		}
 	}
 	msg := "moved off " + rs.Spec.Machine
 	if len(restored) > 0 {
@@ -419,7 +430,7 @@ func movedMessage(rs *cellv1.Restore) string {
 	if len(empty) > 0 {
 		msg += "; " + strings.Join(empty, ", ") + " had no backup and started empty"
 	}
-	return msg
+	return msg + unused
 }
 
 // moveWaiting names the machine an app waits to move off, if any: a move

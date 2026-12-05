@@ -19,6 +19,8 @@
   import Spans from "../lib/ui/Spans.svelte";
   import Tile from "../lib/ui/Tile.svelte";
   import UsageChart from "../lib/ui/UsageChart.svelte";
+  import ChartActions from "./ChartActions.svelte";
+  import { marksOf } from "../lib/audit";
   import { series, spanMs, type Span, type Usage } from "../lib/usage";
 
   type App = components["schemas"]["App"];
@@ -254,9 +256,10 @@
               {@const h = history.get(m.name)!}
               {#if h.usage}
                 <div class="history">
-                  <UsageChart label="Processor" points={series(h.usage, "cpu")} step={h.usage.step} end={h.end} span={spanMs(span)} max={m.cpu} format={(v) => `${num(v)} cores`} />
-                  <UsageChart label="Memory" points={series(h.usage, "memory")} step={h.usage.step} end={h.end} span={spanMs(span)} max={m.memory} format={gb} />
+                  <UsageChart label="Processor" points={series(h.usage, "cpu")} step={h.usage.step} end={h.end} span={spanMs(span)} max={m.cpu} format={(v) => `${num(v)} cores`} marks={marksOf(h.usage.actions)} />
+                  <UsageChart label="Memory" points={series(h.usage, "memory")} step={h.usage.step} end={h.end} span={spanMs(span)} max={m.memory} format={gb} marks={marksOf(h.usage.actions)} />
                 </div>
+                <ChartActions actions={h.usage.actions ?? []} target="node/{m.name}" opens={admin} />
               {:else}
                 <p class="quiet-note">No history: {h.failed}</p>
               {/if}

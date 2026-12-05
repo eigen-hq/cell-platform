@@ -5,7 +5,7 @@
   import { onMount } from "svelte";
   import { api, must } from "../lib/api/client";
   import type { components } from "../lib/api/schema";
-  import { auditCsv, fits, type Filter } from "../lib/audit";
+  import { auditCsv, fits, said, who, type Filter } from "../lib/audit";
   import { download } from "../lib/csv";
   import { newest, STALE } from "../lib/newest";
   import { itemPath } from "../lib/route";
@@ -85,10 +85,6 @@
 
   let shown = $derived((rows ?? []).filter((a) => fits(a, filter)));
 
-  // createUser reads "Create user"; what the operator ran (update) and an
-  // unnamed call (POST /v0/...) stay as they are.
-  const said = (action: string) => (/^[a-z][A-Za-z]*$/.test(action) ? action.replace(/[A-Z]/g, (x) => ` ${x.toLowerCase()}`).replace(/^./, (x) => x.toUpperCase()) : action);
-  const who = (a: Action) => (a.actorKind === "operator" ? "Operator" : a.actor);
   const ends = {
     succeeded: ["ok", "Done"],
     accepted: ["neutral", "Accepted"],

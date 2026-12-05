@@ -108,6 +108,12 @@ func run() error {
 	if controller.BucketImage = os.Getenv("GARAGE_IMAGE"); controller.BucketImage == "" {
 		return fmt.Errorf("GARAGE_IMAGE is not set")
 	}
+	if controller.MariaDBImage = os.Getenv("MARIADB_IMAGE"); controller.MariaDBImage == "" {
+		return fmt.Errorf("MARIADB_IMAGE is not set")
+	}
+	if controller.MySQLImage = os.Getenv("MYSQL_IMAGE"); controller.MySQLImage == "" {
+		return fmt.Errorf("MYSQL_IMAGE is not set")
+	}
 	rclone := os.Getenv("RCLONE_IMAGE")
 	if rclone == "" {
 		return fmt.Errorf("RCLONE_IMAGE is not set")

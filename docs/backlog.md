@@ -81,14 +81,15 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 
 ### Building blocks (E-230)
 
-Infrastructure the cell runs for apps, agents and outside clients, so nobody operates it themselves: one contract per block (credentials per client, health, update with rollback, backup when it holds data, change log); a new block is installed when its first client needs it. The platform limits nothing: a block serves one app or many and runs once or several times; it shows what a block needs and how full the machines are. Postgres per app, the cache and a bucket per app are built; models are under Models. New blocks come in the order apps need them.
+Infrastructure the cell runs for apps, agents and outside clients, so nobody operates it themselves: one contract per block (credentials per client, health, update with rollback, backup when it holds data, change log); a new block is installed when its first client needs it. The platform limits nothing: a block serves one app or many and runs once or several times; it shows what a block needs and how full the machines are. Postgres, MariaDB or MySQL per app, the cache and a bucket per app are built; models are under Models. New blocks come in the order apps need them.
 
 | Feature | Status | Depends on |
 |---|---|---|
 | Outside clients for a block: another server, a laptop or a BI tool reaches a database or a queue on a port of the cell's address (E-214) with credentials of its own, over TLS, in the mesh by default, public only when a person approves | open; models: built (E-231) | |
 | Shared services from outside in one place: one console view lists every service of the cell a client outside can use (models, mail, login, databases, queues), each closed until an admin opens it, with its credentials per client, its address and its use; order: models (built, E-231) and login first, then mail clients, databases last and read only by default | open | Outside clients for a block |
 | Blocks of the cell on their own: a database (later a queue) without an app, with its own backups, updates and change log; any number of apps bind it by name in `needs` (two apps share one database), outside clients by their credentials | open | Outside clients for a block |
-| Further databases for apps (MariaDB, MySQL) | open | |
+| Further databases for apps (MariaDB, MySQL) | built, unit-tested (E-301); waits for the test on the cell | |
+| An app's MariaDB or MySQL: memory per app in `needs.database`, and a test of the move off a machine declared gone (E-301) | open | Further databases for apps |
 | Object storage for apps (S3, a bucket of their own) | built, unit-tested (E-300); waits for the test on the cell | |
 | A bucket for personal apps: their egress reaches the object storage, and the bucket goes with the app (E-300) | open | Object storage for apps |
 | Buckets reached from outside the cell: the S3 port on a public address, so apps can hand browsers presigned links and direct uploads (E-300) | open | Outside clients for a block |
@@ -128,7 +129,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Diagnosis by the ops agent | running | |
 | Metrics: CPU, RAM, disk per app and cell, history | CPU and memory per container and machine, now and over 1 h, 24 h or 7 d, running (E-87); disk history open | Metrics component |
 | Action record: every action in the cell (changes, restores, restarts, rollbacks, machines joining or leaving, cell settings), by people, agents or the operator, with actor, start and end, targets, what it affected, outcome and task; in the platform database | built (E-118): every changing API call, refusals of known callers, the operator's runs and machines joining or leaving; not yet verified on a cell | Platform database |
-| Impact of every change: every action record (by people, agents or the operator) is a marker on every chart it touches; each shows the key figures of what it affected 1 hour, 1 day and 1 week before and after, with the other actions in the same window; computed by the API, no model | open | Action record, metrics, availability and response times per app |
 | Trends: what shifted in the cell over a period, next to the changes around it | open | Impact of every change |
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |

@@ -184,6 +184,45 @@ function logLine(app: string, t: number, i: number, previous: boolean): string {
 // A usage span ends at end, or now.
 const end = (q: URLSearchParams) => (q.get("end") ? Date.parse(q.get("end")!) : Date.now());
 
+// As the API (E-311): an admin's chart carries the actions on its target
+// that started in the span, oldest first.
+function marked(c: Cell, u: S["Usage"], target: string, q: URLSearchParams): S["Usage"] {
+  if (role !== "admin") return u;
+  const to = end(q);
+  const from = to - ({ "1h": 36e5, "7d": 6048e5 }[q.get("range") ?? ""] ?? 864e5);
+  const actions = c.actions
+    .filter((a) => a.targets.includes(target) && Date.parse(a.startedAt) >= from && Date.parse(a.startedAt) < to)
+    .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+  return { ...u, actions };
+}
+
+// A made-up impact: an app ran lighter and faster after the action, a
+// machine a little busier.
+function impact(c: Cell, id: string): S["ActionImpact"] {
+  const a = c.actions.find((x) => x.id === id);
+  if (!a) throw new Refused(404, `no action ${id}`);
+  const ended = a.endedAt ? Date.parse(a.endedAt) : undefined;
+  const windows = [["1h", 36e5], ["1d", 864e5], ["1w", 6048e5]] as const;
+  const targets = a.targets
+    .filter((t) => /^(app|node)\//.test(t))
+    .map((t) => {
+      const app = t.startsWith("app/");
+      return {
+        target: t,
+        windows: windows.map(([span, ms], i) => {
+          const measured = ended === undefined ? 0 : Math.round(Math.min(ms, Date.now() - ended) / 1000);
+          const before = app ? { cpu: 0.42 - i * 0.03, memory: (480 - i * 12) * 1024 ** 2, available: 0.996 + i * 0.001, responseTime: 0.31 - i * 0.02, errors: 0.004 } : { cpu: 1.1, memory: 5.2 * 1024 ** 3 };
+          const after = measured < 60 ? {} : app ? { cpu: 0.31, memory: 395 * 1024 ** 2, available: 1, responseTime: 0.22, errors: 0.0005 } : { cpu: 1.4, memory: 5.9 * 1024 ** 3 };
+          const others = c.actions
+            .filter((o) => o.id !== a.id && o.targets.includes(t) && Math.abs(Date.parse(o.startedAt) - Date.parse(a.startedAt)) < ms)
+            .sort((x, y) => Date.parse(x.startedAt) - Date.parse(y.startedAt));
+          return { span, before, after, measured, others };
+        }),
+      };
+    });
+  return { action: a, targets };
+}
+
 // As the API (E-209): the files a message names, each kept and no other
 // task's; they then belong to task.
 function sent(c: Cell, ids: unknown, task: string): S["TaskAttachment"][] {
@@ -306,7 +345,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET apps/:name/logs":
       return Array.from({ length: 40 }, (_, i) => logLine(b!, Date.now() - (40 - i) * 7000, i, query.get("previous") === "true")).join("\n");
     case "GET apps/:name/usage":
-      return reach(usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2));
+      return marked(c, reach(usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2)), `app/${b}`, query);
     case "GET nodes":
       return c.nodes;
     case "GET health":
@@ -319,7 +358,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     }
     case "GET nodes/:name/usage": {
       const n = find(c.nodes, b!, "machine");
-      return usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0);
+      return marked(c, usage(end(query), query.get("range") ?? "24h", n.cpuUsed ?? 1, n.memoryUsed ?? 0), `node/${b}`, query);
     }
     case "GET changes":
       return c.changes.filter((x) => !query.get("app") || x.app === query.get("app"));
@@ -436,6 +475,8 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.loginPolicy;
     case "GET actions":
       return { actions: c.actions };
+    case "GET actions/:name/impact":
+      return impact(c, b!);
     case "GET deploys":
       return c.deploys;
     case "GET deploys/:name":

@@ -468,7 +468,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	}
 	data["volumes"] = volumes
 
-	if app.Spec.Needs.Database != nil {
+	if app.Postgres() {
 		ready, msg, err := r.ensureDatabase(ctx, app, target)
 		if err != nil || !ready {
 			r.condition(app, condDatabase, false, "Waiting", msg)
@@ -477,8 +477,15 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		r.condition(app, condDatabase, true, "Ready", "")
 		data["database"] = map[string]any{
 			"host": dbCluster + "-rw." + ns + ".svc.cluster.local", "port": "5432",
-			"name": dbName(app), "user": dbName(app), "secretName": dbCredentials,
+			"name": dbName(app), "user": dbName(app), "secretName": dbCredentials, "scheme": "postgresql",
 		}
+	}
+	if db, wait, err := r.ensureMySQL(ctx, app); err != nil || wait != "" {
+		r.condition(app, condDatabase, false, "Waiting", wait)
+		return false, "database: " + wait, err
+	} else if db != nil {
+		r.condition(app, condDatabase, true, "Ready", "")
+		data["database"] = db
 	}
 	if ready, msg, err := r.ensureCache(ctx, app); err != nil || !ready {
 		return false, "cache: " + msg, err
@@ -1257,7 +1264,12 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	if err := r.dropTurn(ctx, ns, app, apiReader(r.Reader, r)); err != nil {
 		return ctrl.Result{}, err
 	}
-	if app.Spec.Needs.Database != nil {
+	// A MariaDB or MySQL server goes; its volume and credentials stay with
+	// the namespace, like a hibernated Postgres.
+	if err := r.dropMySQL(ctx, ns); err != nil {
+		return ctrl.Result{}, err
+	}
+	if app.Postgres() {
 		cluster := &unstructured.Unstructured{}
 		cluster.SetGroupVersionKind(gvkCluster)
 		cluster.SetNamespace(ns)

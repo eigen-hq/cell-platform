@@ -167,7 +167,7 @@ func backupResources(app *cellv1.App, t *backupTarget) []client.Object {
 			},
 		},
 	}
-	if app.Spec.Needs.Database == nil {
+	if !app.Postgres() {
 		return objs
 	}
 	return append(objs, &unstructured.Unstructured{Object: map[string]any{
@@ -334,6 +334,7 @@ claims=""
 for c in $CLAIMS; do claims="$claims --tag claim=$c"; done
 copy=0
 [ -z "${BUCKET:-}" ] || claims="$claims --tag bucket=recorded"
+[ -z "${DUMP:-}" ] || claims="$claims --tag dump=$DUMP"
 restic backup --host "$APP" --tag "backup=$BACKUP" --tag "db-server=$DB_SERVER" --tag "db-backup=$DB_BACKUP" --tag claims=recorded $claims /data 2> /tmp/backup.err || copy=$?
 if [ "$copy" -ne 0 ]; then
   printf 'backup failed: exit %s: %s\n' "$copy" "$(tail -c 500 /tmp/backup.err)" >> /dev/termination-log
@@ -355,6 +356,7 @@ fi`
   restic restore "$SNAPSHOT:/data/$claim" --target "/data/$claim" --delete
 done
 [ -z "${BUCKET:-}" ] || restic restore "$SNAPSHOT:/data/.bucket" --target /data/.bucket
+[ -z "${DUMP:-}" ] || restic restore "$SNAPSHOT:/data/.database" --target /data/.database
 echo '[]' > /dev/termination-log`
 )
 
@@ -466,7 +468,7 @@ func parseSnapshot(message string) (snapshot, error) {
 }
 
 // dataClaims lists the volumes of an app that restic covers (databases are
-// backed up by barman).
+// backed up by barman, or as a dump, E-301).
 func dataClaims(ctx context.Context, c client.Client, app *cellv1.App) ([]string, error) {
 	var pvcs corev1.PersistentVolumeClaimList
 	if err := c.List(ctx, &pvcs, client.InNamespace(Namespace(app.Name))); err != nil {
@@ -474,7 +476,8 @@ func dataClaims(ctx context.Context, c client.Client, app *cellv1.App) ([]string
 	}
 	var claims []string
 	for _, p := range pvcs.Items {
-		if _, isDB := p.Labels["cnpg.io/cluster"]; !isDB {
+		_, isDB := p.Labels["cnpg.io/cluster"]
+		if _, dumped := p.Labels[labelDatabase]; !isDB && !dumped {
 			claims = append(claims, p.Name)
 		}
 	}

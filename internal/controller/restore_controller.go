@@ -306,7 +306,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			}
 			// What is gone without a backup is gone: the volumes start
 			// empty. A database cannot start empty in place.
-			if name == "" && rs.Status.LostDatabase {
+			if name == "" && (rs.Status.LostDatabase || lostMySQL(&rs, &app)) {
 				return fail("the database was lost with " + rs.Spec.Machine + " and no backup has it")
 			}
 			if name == "" {
@@ -326,9 +326,12 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 				return wait, nil
 			}
 		}
-		database := app.Spec.Needs.Database != nil && (!move || rs.Status.LostDatabase)
+		database := app.Postgres() && (!move || rs.Status.LostDatabase)
 		if database && (resolved.Database == nil || resolved.Database.BackupID == "") {
 			return fail("backup " + resolved.Backup + " has no database backup")
+		}
+		if engine := app.Spec.Needs.Database; app.MySQL() && (!move || lostMySQL(&rs, &app)) && resolved.Dump != engine.Engine {
+			return fail("backup " + resolved.Backup + " has no dump of a " + engine.Engine + " database")
 		}
 		// Checked before the app is stopped, so it fails without touching it.
 		// A move restores only the lost volumes the backup has.
@@ -422,12 +425,24 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// and the app still uses one; a move leaves it, as the bucket is
 		// not on the lost machine.
 		bucket := rs.Status.Resolved.Bucket && app.Spec.Needs.Bucket && app.Spec.Owner == "" && !move
-		if len(claims) > 0 || bucket {
+		// The dump is loaded into the running database (E-301); a move
+		// loads it only when the database's volume was lost, made again
+		// empty above.
+		dump := app.MySQL() && rs.Status.Resolved.Dump == app.Spec.Needs.Database.Engine && (!move || lostMySQL(&rs, &app))
+		if len(claims) > 0 || bucket || dump {
 			job := resticJob(&app, r.ResticImage, jobName("restore", rs.Name), restoreScript, claims, false,
 				corev1.EnvVar{Name: "SNAPSHOT", Value: rs.Status.Resolved.VolumesSnapshot},
 				corev1.EnvVar{Name: "CLAIMS", Value: strings.Join(claims, " ")})
 			if bucket {
 				withBucket(job, r.RcloneImage, true)
+			}
+			if dump {
+				// The server the dump goes to runs: a rollback may bring the
+				// database back while the app is held, and a move stopped it.
+				if _, err := serverApply(ctx, r.Client, mysqlWorkload(&app)...); err != nil {
+					return ctrl.Result{}, err
+				}
+				withDump(job, &app, true)
 			}
 			job.Labels = runLabels(job.Labels, labelRestore, rs.Name)
 			if ok, err := ensureChild(ctx, r, job, string(rs.UID)); err != nil || !ok {
@@ -479,7 +494,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return next(stepDatabase, "restoring the database")
 
 	case stepDatabase:
-		if app.Spec.Needs.Database != nil && (!move || rs.Status.LostDatabase) {
+		if app.Postgres() && (!move || rs.Status.LostDatabase) {
 			ready, msg, err := r.recoverDatabase(ctx, &rs, &app)
 			if errors.Is(err, errRecoveryFailed) {
 				if move {
@@ -511,7 +526,7 @@ func (r *RestoreReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		// An app being removed is not started again; it keeps the data.
 		rs.Status.Message = "restored from " + rs.Status.Resolved.Backup
 		if move {
-			rs.Status.Message = movedMessage(&rs)
+			rs.Status.Message = movedMessage(&rs, &app)
 		}
 		if removing {
 			rs.Status.Message += "; the app was removed before it started again"
@@ -599,13 +614,14 @@ func (r *RestoreReconciler) lookup(ctx context.Context, rs *cellv1.Restore, app 
 		return nil, true, fmt.Errorf("volume snapshot of backup %q of %s: %w", name, app.Name, err)
 	}
 	resolved := &cellv1.ResolvedBackup{Backup: snap.tag("backup"), VolumesSnapshot: snap.ID,
-		Claims: snap.tags("claim"), ClaimsRecorded: snap.tag("claims") == "recorded", Bucket: snap.tag("bucket") == "recorded"}
+		Claims: snap.tags("claim"), ClaimsRecorded: snap.tag("claims") == "recorded", Bucket: snap.tag("bucket") == "recorded",
+		Dump: snap.tag("dump")}
 	if sn := snap.tag("db-server"); sn != "" {
 		resolved.Database = &cellv1.DatabaseBackup{ServerName: sn, BackupID: snap.tag("db-backup")}
 	}
 	if record != nil {
 		resolved = &cellv1.ResolvedBackup{Backup: record.Name, VolumesSnapshot: record.Status.VolumesSnapshot, Database: record.Status.Database,
-			Claims: record.Status.Claims, ClaimsRecorded: record.Status.ClaimsRecorded, Bucket: record.Status.Bucket}
+			Claims: record.Status.Claims, ClaimsRecorded: record.Status.ClaimsRecorded, Bucket: record.Status.Bucket, Dump: record.Status.Dump}
 	}
 	return resolved, true, nil
 }
@@ -638,7 +654,12 @@ func (r *RestoreReconciler) stop(ctx context.Context, rs *cellv1.Restore, ns str
 			return false, err
 		}
 		for _, d := range deploys.Items {
-			rs.Status.Replicas["Deployment/"+d.Name] = replicas(d.Spec.Replicas)
+			// The app's MariaDB or MySQL keeps running: the restore loads
+			// its dump into it (E-301). A move that lost its volume stops
+			// it, makes the volume again and starts it before the load.
+			if _, dumped := d.Labels[labelDatabase]; !dumped || lostMySQL(rs, &app) {
+				rs.Status.Replicas["Deployment/"+d.Name] = replicas(d.Spec.Replicas)
+			}
 		}
 		var sets appsv1.StatefulSetList
 		if err := r.List(ctx, &sets, client.InNamespace(ns)); err != nil {
@@ -707,7 +728,7 @@ func (r *RestoreReconciler) stop(ctx context.Context, rs *cellv1.Restore, ns str
 		// not, ours too: a running one would wait for it forever, the pods
 		// of a finished one keep its claim from going. With the database
 		// lost, the app's unfinished Jobs go too: one may wait for it.
-		if mountsLost(&j.Spec.Template.Spec, lost) || rs.Status.LostDatabase && !own && !jobFinished(&j) {
+		if mountsLost(&j.Spec.Template.Spec, lost) || (rs.Status.LostDatabase || lostMySQL(rs, &app)) && !own && !jobFinished(&j) {
 			if j.DeletionTimestamp.IsZero() {
 				if err := r.Delete(ctx, &j, client.PropagationPolicy(metav1.DeletePropagationBackground)); client.IgnoreNotFound(err) != nil {
 					return false, err
@@ -730,6 +751,9 @@ func (r *RestoreReconciler) stop(ctx context.Context, rs *cellv1.Restore, ns str
 	}
 	for _, p := range pods.Items {
 		_, isDB := p.Labels["cnpg.io/cluster"]
+		if _, dumped := p.Labels[labelDatabase]; dumped && !lostMySQL(rs, &app) {
+			isDB = true
+		}
 		done := p.Status.Phase == corev1.PodSucceeded || p.Status.Phase == corev1.PodFailed
 		if !isDB && !done && !ours[p.Labels["job-name"]] {
 			rs.Status.Message = "waiting for " + p.Name + " to stop"

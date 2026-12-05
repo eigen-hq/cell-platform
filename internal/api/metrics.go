@@ -9,14 +9,16 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
 // The cell's metrics store (E-87): the collector on every machine sends the
@@ -137,44 +139,76 @@ func reach(app string, routers []string) func(time.Duration) []figure {
 }
 
 // nodeHistory is what one machine used over a span.
-func (s *Server) nodeHistory(w http.ResponseWriter, r *http.Request, _ *Caller) error {
-	var n corev1.Node
-	if err := s.Kube.Get(r.Context(), client.ObjectKey{Name: r.PathValue("name")}, &n); err != nil {
-		if apierrors.IsNotFound(err) {
-			return errorf(http.StatusNotFound, "no machine %q", r.PathValue("name"))
-		}
+func (s *Server) nodeHistory(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	figs, err := s.chartOf(r.Context(), "node/"+r.PathValue("name"))
+	if err != nil {
 		return err
 	}
-	// max: a machine that changed its address has two series for a while.
-	return s.history(w, r, usage("max", "node", fmt.Sprintf(`{node=%q}`, n.Name)))
+	if figs == nil {
+		return errorf(http.StatusNotFound, "no machine %q", r.PathValue("name"))
+	}
+	return s.history(w, r, c, "node/"+r.PathValue("name"), figs)
 }
 
 // appUsage is what all containers of one app used over a span, and how
 // well people and the cell reached it.
-func (s *Server) appUsage(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+func (s *Server) appUsage(w http.ResponseWriter, r *http.Request, c *Caller) error {
 	app, err := s.app(r.Context(), r.PathValue("name"))
 	if err != nil {
 		return err
 	}
-	// The app's routes as the ingress names them, which the operator writes
-	// with the probe targets.
-	var targets corev1.ConfigMap
-	if err := s.Kube.Get(r.Context(), client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ProbeTargetsConfigMap}, &targets); client.IgnoreNotFound(err) != nil {
+	figs, err := s.chartOf(r.Context(), "app/"+app.Name)
+	if err != nil {
 		return err
 	}
-	var routers map[string][]string
-	if v := targets.Data[cell.IngressRoutersKey]; v != "" {
-		if err := json.Unmarshal([]byte(v), &routers); err != nil {
-			return fmt.Errorf("%s: %w", cell.ProbeTargetsConfigMap, err)
-		}
-	}
-	cpuMemory, probes := usage("sum", "container", fmt.Sprintf(`{namespace=%q}`, "app-"+app.Name)), reach(app.Name, routers[app.Name])
-	return s.history(w, r, func(step time.Duration) []figure { return append(cpuMemory(step), probes(step)...) })
+	return s.history(w, r, c, "app/"+app.Name, figs)
 }
 
+// chartOf is the figures of the charts of target (app/<name> or
+// node/<name>), or nil when it has none: another kind, or an object that is
+// not there (E-311). Only the name of an object the API read enters a query.
+func (s *Server) chartOf(ctx context.Context, target string) (func(time.Duration) []figure, error) {
+	kind, name, _ := strings.Cut(target, "/")
+	switch kind {
+	case "node":
+		var n corev1.Node
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &n); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		// max: a machine that changed its address has two series for a while.
+		return usage("max", "node", fmt.Sprintf(`{node=%q}`, n.Name)), nil
+	case "app":
+		var app cellv1.App
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &app); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		// The app's routes as the ingress names them, which the operator
+		// writes with the probe targets.
+		var targets corev1.ConfigMap
+		if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ProbeTargetsConfigMap}, &targets); client.IgnoreNotFound(err) != nil {
+			return nil, err
+		}
+		var routers map[string][]string
+		if v := targets.Data[cell.IngressRoutersKey]; v != "" {
+			if err := json.Unmarshal([]byte(v), &routers); err != nil {
+				return nil, fmt.Errorf("%s: %w", cell.ProbeTargetsConfigMap, err)
+			}
+		}
+		cpuMemory, probes := usage("sum", "container", fmt.Sprintf(`{namespace=%q}`, "app-"+app.Name)), reach(app.Name, routers[app.Name])
+		return func(step time.Duration) []figure { return append(cpuMemory(step), probes(step)...) }, nil
+	}
+	return nil, nil
+}
+
+// readsActions says whether c may read the action record (E-119): admins
+// and auditors. Charts show others no markers.
+func readsActions(c *Caller) bool { return c != nil && (c.Role == RoleAdmin || c.Role == RoleAuditor) }
+
 // history answers {step, points} of the figures over a span in 120 steps;
-// a point holds the figures measured at its time.
-func (s *Server) history(w http.ResponseWriter, r *http.Request, figures func(time.Duration) []figure) error {
+// a point holds the figures measured at its time. For those who read the
+// action record it adds the actions on target that started in the span,
+// each a marker on the charts (E-311).
+func (s *Server) history(w http.ResponseWriter, r *http.Request, c *Caller, target string, figures func(time.Duration) []figure) error {
 	name := r.URL.Query().Get("range")
 	if name == "" {
 		name = "24h"
@@ -240,6 +274,18 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, figures func(ti
 		points = append(points, p)
 	}
 	slices.SortFunc(points, func(a, b map[string]any) int { return a["at"].(time.Time).Compare(b["at"].(time.Time)) })
-	writeJSON(w, http.StatusOK, map[string]any{"step": int(step.Seconds()), "points": points})
+	out := map[string]any{"step": int(step.Seconds()), "points": points}
+	if readsActions(c) && s.Actions != nil {
+		marks, err := s.Actions.Actions(ctx, store.ActionFilter{Target: target, Since: end.Add(-span), Until: end, Limit: maxMarks})
+		if err != nil {
+			return errorf(http.StatusServiceUnavailable, "action record: %v", err)
+		}
+		slices.Reverse(marks)
+		out["actions"] = marks
+	}
+	writeJSON(w, http.StatusOK, out)
 	return nil
 }
+
+// maxMarks is the most actions a chart marks, the newest.
+const maxMarks = 200
