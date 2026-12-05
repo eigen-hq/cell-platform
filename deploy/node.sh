@@ -80,6 +80,10 @@ if [ "${#missing[@]}" -gt 0 ]; then
   apt-get update -q
   apt-get install -yq "${missing[@]}"
 fi
+# nfs-common pulls in rpcbind, which answers on port 111 from the internet.
+# Longhorn mounts NFSv4 only, which needs no rpcbind: the cell runs no
+# service it does not use.
+! dpkg -s rpcbind >/dev/null 2>&1 || systemctl -q mask --now rpcbind.socket rpcbind.service
 if [ "$CELL_STORAGE" = longhorn ]; then
   # Longhorn needs iSCSI; multipathd must not grab its block devices.
   systemctl enable --now iscsid >/dev/null 2>&1
