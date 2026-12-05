@@ -89,6 +89,12 @@ func detect(files map[string]string) (kind, file string) {
 			return "compose", f
 		}
 	}
+	return detectBuild(files)
+}
+
+// detectBuild says what the platform builds of a folder: its Dockerfile,
+// or an app Railpack knows.
+func detectBuild(files map[string]string) (kind, file string) {
 	if has(files, "Dockerfile") {
 		return "dockerfile", "Dockerfile"
 	}
@@ -423,6 +429,14 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		return s.File == file && s.Build == "."
 	}):
 		kind, file = "dockerfile", "Dockerfile"
+	// A Compose file of only what the cell gives (a database to develop
+	// with): the app is the folder's build.
+	case kind == "compose" && !slices.ContainsFunc(scan.Services, func(s cellv1.ScanService) bool {
+		return s.File == file && (s.Build != "" || !provided(s.Image))
+	}):
+		if k, f := detectBuild(files); k != "unknown" {
+			kind, file = k, f
+		}
 	// Nothing in the folder: the shallowest Compose file below it, else
 	// the shallowest Dockerfile, built in its own folder.
 	case kind == "unknown":

@@ -336,6 +336,7 @@ func TestDetectDeep(t *testing.T) {
 		{map[string]string{"README.md": "x", "server/Dockerfile": "FROM x\nEXPOSE 8080\n"}, "dockerfile", "server/Dockerfile"},
 		{map[string]string{"compose.yaml": "services:\n  web:\n    build: .\n  db:\n    image: postgres\n", "Dockerfile": "FROM x\nEXPOSE 80\n"}, "dockerfile", "Dockerfile"},
 		{map[string]string{"compose.yaml": "services:\n  web:\n    image: nginx\n", "Dockerfile": "FROM x\n"}, "compose", "compose.yaml"},
+		{map[string]string{"docker-compose.yml": "services:\n  mysql:\n    image: mysql:9\n  postgres:\n    image: postgres:17\n", "pom.xml": "<project/>"}, "language", "pom.xml"},
 	} {
 		reg, artifact := sourceRegistry(t, "sources/deploy-d", tc.files)
 		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-d"}, Spec: cellv1.DeploySpec{
