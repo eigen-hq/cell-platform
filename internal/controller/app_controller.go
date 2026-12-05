@@ -546,11 +546,12 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		return false, "", err
 	}
 
-	// Sign-ins return to the domain as soon as the spec names it, so its
-	// first one works the moment it goes live.
+	// Sign-ins return to the domain once it is live: before, nothing has
+	// proven the name leads here. Going live rewrites the client before
+	// the route serves it (loginCurrent compares the launch address).
 	hosts := []string{host}
-	if domain != "" {
-		hosts = append(hosts, domain)
+	if live != "" {
+		hosts = append(hosts, live)
 	}
 	if err := r.ensureLogin(ctx, app, cfg, hosts, addr, data); err != nil {
 		r.condition(app, condLogin, false, "Error", err.Error())
@@ -822,13 +823,17 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 			return err
 		}
 		// The app's own clients on people's devices (E-331): public, their
-		// tokens for the app.
+		// tokens for the app; each restricted to the app's groups at once.
 		for _, c := range app.Spec.Access.Clients {
+			id := nativeClient(app, c.Name)
 			if err := r.Identity.EnsureOIDC(ctx, keycloak.OIDC{
-				Slug: nativeClient(app, c.Name), Title: cmp.Or(app.Spec.Title, app.Name) + " (" + c.Name + ")",
+				Slug: id, Title: cmp.Or(app.Spec.Title, app.Name) + " (" + c.Name + ")",
 				Public: true, RedirectURIs: clientRedirects(c, hosts), Audience: app.Name,
 			}); err != nil {
 				return err
+			}
+			if err := r.Identity.EnsureAccess(ctx, id, app.Spec.Access.Groups, app.Spec.Owner); err != nil {
+				return fmt.Errorf("access groups of client %s: %w", c.Name, err)
 			}
 		}
 	case "proxy":
@@ -854,12 +859,6 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 	if mode != "none" {
 		if err := r.Identity.EnsureAccess(ctx, app.Name, app.Spec.Access.Groups, app.Spec.Owner); err != nil {
 			return fmt.Errorf("access groups: %w", err)
-		}
-		// Who may sign in to its own clients follows the app.
-		for _, c := range app.Spec.Access.Clients {
-			if err := r.Identity.EnsureAccess(ctx, nativeClient(app, c.Name), app.Spec.Access.Groups, app.Spec.Owner); err != nil {
-				return fmt.Errorf("access groups of client %s: %w", c.Name, err)
-			}
 		}
 		// The gateway opens a restricted app's tools by the access role in
 		// the person's token.
