@@ -65,6 +65,10 @@ spec:
             - -kubernetesCollector
             # Only the apps' logs: the checks count nothing else.
             - -kubernetesCollector.excludeFilter=not kubernetes.pod_namespace:~"^app-"
+            # A line's time is when the machine wrote it, never a field of
+            # an app's JSON line, which may be skewed or lack a zone: a
+            # check's span must hold the lines written in it.
+            - -kubernetesCollector.timeField=cell.runtime-time-only
             - -remoteWrite.url=http://cell-logs.cell-system.svc.cluster.local:9428/insert/native
             # Read offsets and lines the store has not taken yet stay on the
             # machine across restarts.
