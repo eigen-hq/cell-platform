@@ -67,6 +67,8 @@ func securityEvent(a store.Action) string {
 		return fmt.Sprintf("Password of %s set by %s", users(), who)
 	case a.Action == "impersonate":
 		return fmt.Sprintf("%s impersonated by %s", users(), who)
+	case a.Action == "auditOn":
+		return "Recording of changes in the identity was found off and turned on again"
 	}
 	return ""
 }
@@ -87,6 +89,9 @@ func (s *Server) importIdentityChanges(ctx context.Context, since time.Time) err
 	for _, ch := range changes {
 		a := store.Action{Key: "identity/" + ch.ID + "/", ActorKind: store.ByPerson, Actor: cmp.Or(ch.By, "an admin of the identity"),
 			Targets: []string{"user/" + ch.User}, Detail: outside, Outcome: store.Succeeded, StartedAt: ch.At, EndedAt: &ch.At}
+		if ch.Group != "" {
+			a.Targets = []string{"group/" + ch.Group}
+		}
 		roles := strings.Join(ch.Roles, ", ")
 		switch ch.Kind {
 		case keycloak.AdminJoined, keycloak.AdminLeft:
@@ -106,6 +111,10 @@ func (s *Server) importIdentityChanges(ctx context.Context, since time.Time) err
 			a.Action = "setPassword"
 		case keycloak.Impersonated:
 			a.Action = "impersonate"
+		case keycloak.AuditOff:
+			// Who turned it off is in no record the cell reads.
+			a.ActorKind, a.Actor, a.Action, a.Targets = store.ByOperator, operator, "auditOn", []string{"cell"}
+			a.Detail = "the identity recorded no admin changes; switched back on"
 		default:
 			continue
 		}

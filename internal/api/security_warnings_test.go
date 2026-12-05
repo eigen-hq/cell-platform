@@ -72,6 +72,7 @@ func TestSecurityWarnings(t *testing.T) {
 		{ID: "ev1", At: now.Add(-time.Minute), By: "root", Kind: keycloak.AdminJoined, User: "bob"},
 		{ID: "ev2", At: now.Add(-time.Minute), By: "", Kind: keycloak.RightsGranted, User: "bob", Roles: []string{"realm-admin"}},
 		{ID: "ev3", At: now.Add(-time.Minute), By: "root", Kind: keycloak.SecondFactorRemoved, User: "ann"},
+		{ID: "audit-off-1", At: now.Add(-time.Minute), Kind: keycloak.AuditOff},
 	}
 	for range 2 {
 		if err := h.server.warnSecurity(ctx); err != nil {
@@ -79,7 +80,7 @@ func TestSecurityWarnings(t *testing.T) {
 		}
 	}
 	all := strings.Join(sent, "\n")
-	if len(sent) != 3 || !strings.Contains(all, "Admin role changed by a person (added bob, in the identity's own admin console)") ||
+	if len(sent) != 4 || !strings.Contains(all, "Recording of changes in the identity was found off and turned on again") || !strings.Contains(all, "Admin role changed by a person (added bob, in the identity's own admin console)") ||
 		!strings.Contains(all, "Rights to administer the identity granted to bob by a person") || !strings.Contains(all, "Who: an admin of the identity (person)") ||
 		!strings.Contains(all, "Second factor of ann reset by a person") {
 		t.Fatalf("mails of the identity's changes: %q", sent)

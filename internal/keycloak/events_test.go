@@ -33,9 +33,12 @@ func TestAdminChangeOf(t *testing.T) {
 		{ev("11", "USER", "DELETE", "users/u1/credentials/x", ""), CredentialRemoved, "bob", nil},
 		{ev("12", "USER", "UPDATE", "users/u1", `{"firstName":"B"}`), "", "", nil},
 		{ev("13", "CLIENT", "CREATE", "clients/c2", ""), "", "", nil},
+		{ev("14", "CLIENT_ROLE_MAPPING", "CREATE", "groups/g2/role-mappings/clients/c1", `[{"name":"manage-users"}]`), RightsGranted, "", []string{"manage-users"}},
+		{ev("15", "GROUP_MEMBERSHIP", "CREATE", "groups/g2", ""), "", "", nil},
 	} {
 		ch, ok := adminChangeOf(tc.e, names, paths)
-		if ok != (tc.kind != "") || ok && (ch.Kind != tc.kind || ch.User != tc.user || ch.By != "root" || ch.ID != tc.e.ID || !slices.Equal(ch.Roles, tc.roles)) {
+		if ok != (tc.kind != "") || ok && (ch.Kind != tc.kind || ch.User != tc.user || ch.By != "root" || ch.ID != tc.e.ID || !slices.Equal(ch.Roles, tc.roles)) ||
+			tc.e.ID == "14" && ch.Group != "finance" {
 			t.Errorf("%s: %v %+v", tc.e.ID, ok, ch)
 		}
 	}
