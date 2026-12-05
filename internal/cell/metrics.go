@@ -27,6 +27,11 @@ func QueryMetrics(ctx context.Context, base, path string, params url.Values) ([]
 	if base == "" {
 		base = MetricsURL
 	}
+	return queryStore(ctx, "metrics", base, path, params)
+}
+
+// queryStore asks a store that answers like the Prometheus query API.
+func queryStore(ctx context.Context, store, base, path string, params url.Values) ([]Series, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path+"?"+params.Encode(), nil)
 	if err != nil {
 		return nil, err
@@ -44,10 +49,10 @@ func QueryMetrics(ctx context.Context, base, path string, params url.Values) ([]
 		} `json:"data"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("the metrics store answered %d: %w", res.StatusCode, err)
+		return nil, fmt.Errorf("the %s store answered %d: %w", store, res.StatusCode, err)
 	}
 	if out.Status != "success" {
-		return nil, fmt.Errorf("the metrics store answered %d: %s", res.StatusCode, out.Error)
+		return nil, fmt.Errorf("the %s store answered %d: %s", store, res.StatusCode, out.Error)
 	}
 	return out.Data.Result, nil
 }
