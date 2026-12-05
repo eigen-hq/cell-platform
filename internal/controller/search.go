@@ -100,7 +100,8 @@ func (r *SearchReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 
 // searchPod runs SearXNG as its own user on a read-only root. Its secret
 // key signs nothing the cell keeps (no image proxy, no sessions), so each
-// start makes a new one instead of a Secret.
+// start makes a new one instead of a Secret ($$ keeps Kubernetes from
+// reading $( as a variable).
 func searchPod(image string) corev1.PodSpec {
 	return corev1.PodSpec{
 		EnableServiceLinks:           ptr(false),
@@ -110,7 +111,7 @@ func searchPod(image string) corev1.PodSpec {
 		Containers: []corev1.Container{{
 			Name:    "searxng",
 			Image:   image,
-			Command: []string{"/bin/sh", "-c", `export SEARXNG_SECRET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"; exec /usr/local/searxng/entrypoint.sh`},
+			Command: []string{"/bin/sh", "-c", `export SEARXNG_SECRET="$$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"; exec /usr/local/searxng/entrypoint.sh`},
 			Env: []corev1.EnvVar{
 				{Name: "GRANIAN_HOST", Value: "0.0.0.0"},
 				{Name: "FORCE_OWNERSHIP", Value: "false"},

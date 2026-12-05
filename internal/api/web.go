@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -26,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
@@ -41,6 +44,67 @@ const (
 	// pageMax is the most of a page the API downloads.
 	pageMax = 4 << 20
 )
+
+// seen holds, per agent task, the addresses its searches answered and the
+// pages it read linked to: an agent reads only those and the ones in the
+// person's request (E-359). An address the model made up, which could carry
+// what it read in the cell to someone else's server, is refused.
+// ponytail: in memory, kept until the API restarts (then the agent searches
+// again); a store of its own when tasks outgrow memory.
+type seen struct {
+	mu   sync.Mutex
+	urls map[string]bool
+}
+
+var linkPattern = regexp.MustCompile(`https?://[^\s<>"'()\[\]{}|\\^` + "`" + `]+`)
+
+func (s *Server) saw(task string, urls ...string) {
+	if task == "" {
+		return
+	}
+	v, _ := s.webSeen.LoadOrStore(task, &seen{urls: map[string]bool{}})
+	k := v.(*seen)
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	for _, u := range urls {
+		if len(k.urls) >= 5000 {
+			return
+		}
+		k.urls[strings.TrimRight(u, ".,;:!?")] = true
+	}
+}
+
+// mayRead says whether the agent's task came across raw: in its searches,
+// the pages it read or the request of the person the task (or the task
+// that asked for it) works for. People read any public page.
+func (s *Server) mayRead(ctx context.Context, raw string) (bool, error) {
+	ref := taskOf(ctx)
+	if ref.Name == "" {
+		return true, nil
+	}
+	if v, ok := s.webSeen.Load(ref.Name); ok {
+		k := v.(*seen)
+		k.mu.Lock()
+		hit := k.urls[raw] || k.urls[strings.TrimSuffix(raw, "/")] || k.urls[raw+"/"]
+		k.mu.Unlock()
+		if hit {
+			return true, nil
+		}
+	}
+	// A child task's input is the asking agent's words: the person's
+	// request is the first task's.
+	for name := ref.Name; name != ""; {
+		var t cellv1.Task
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: name}, &t); err != nil {
+			return false, client.IgnoreNotFound(err)
+		}
+		if t.Spec.Parent == "" {
+			return strings.Contains(t.Spec.Input, raw), nil
+		}
+		name = t.Spec.Parent
+	}
+	return false, nil
+}
 
 var errWebOff = errorf(http.StatusConflict, "web access is off: an admin turns it on in the console (Agents, Web access)")
 
@@ -147,6 +211,7 @@ func (s *Server) webSearch(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		}
 		res.Content = cut(res.Content, 400)
 		out.Results = append(out.Results, res)
+		s.saw(taskOf(r.Context()).Name, res.URL)
 	}
 	for _, e := range got.Unresponsive {
 		if len(e) > 0 {
@@ -181,6 +246,13 @@ func (s *Server) readWebPage(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || len(raw) > 2000 {
 		return errorf(http.StatusBadRequest, "url: an http or https address of a page, at most 2000 characters")
+	}
+	ok, err := s.mayRead(r.Context(), raw)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errorf(http.StatusForbidden, "%s came up in no search, page or request of this task: an agent reads only addresses it found, search for it first", raw)
 	}
 	offset := 0
 	if v := r.URL.Query().Get("offset"); v != "" {
@@ -227,6 +299,7 @@ func (s *Server) readWebPage(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		return errorf(http.StatusUnsupportedMediaType, "%s is a %s file: only pages and text are read", page.URL, kind)
 	}
 	text = strings.ToValidUTF8(text, "")
+	s.saw(taskOf(r.Context()).Name, append(linkPattern.FindAllString(text, -1), page.URL)...)
 	page.Length = len(text)
 	if offset > len(text) {
 		return errorf(http.StatusBadRequest, "offset: the text has %d characters", len(text))

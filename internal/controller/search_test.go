@@ -8,7 +8,6 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -20,7 +19,7 @@ func TestSearchEngine(t *testing.T) {
 	ctx := context.Background()
 	web := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.WebAccess}}
 	cfg := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: "cell-config"}, Data: map[string]string{"domain": "example.org"}}
-	c := fakeClient(scheme.Scheme, web, cfg)
+	c := fakeClient(k8s.Scheme(), web, cfg)
 	r := &SearchReconciler{Client: c, Image: "searxng/searxng:1"}
 	reconcile := func() {
 		t.Helper()
@@ -63,5 +62,13 @@ func TestSearchEngine(t *testing.T) {
 	reconcile()
 	if err := c.Get(ctx, key, &d); err != nil || *d.Spec.Replicas != 0 {
 		t.Errorf("off: %v %+v", err, d.Spec.Replicas)
+	}
+	web.Data["enabled"] = "true"
+	if err := c.Update(ctx, web); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	if err := c.Get(ctx, key, &d); err != nil || *d.Spec.Replicas != 1 {
+		t.Errorf("on again: %v %+v", err, d.Spec.Replicas)
 	}
 }

@@ -175,6 +175,8 @@ type Server struct {
 	// reaches public addresses only.
 	SearchURL string
 	Fetch     *http.Client
+	// webSeen keeps the addresses each agent task may read (E-359).
+	webSeen sync.Map
 	// ModelsHost is where clients outside the cell reach its model gateway
 	// (E-231); empty leaves the addresses out of a new key's answer.
 	ModelsHost string

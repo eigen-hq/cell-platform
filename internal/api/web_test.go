@@ -17,13 +17,6 @@ import (
 // Web access is off until an admin turns it on; then agents search through
 // the cell's search engine and read pages as Markdown (E-359).
 func TestWebAccess(t *testing.T) {
-	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/search" || r.URL.Query().Get("format") != "json" || r.URL.Query().Get("q") != "nextcloud apps" {
-			t.Errorf("search engine asked %s", r.URL)
-		}
-		_, _ = w.Write([]byte(`{"results":[{"title":"Install","url":"https://nextcloud.com/install/","content":"` + strings.Repeat("x", 500) + `","engines":["duckduckgo"]},{"title":"Two","url":"https://b.example/","content":"b"}],"unresponsive_engines":[["google","CAPTCHA"]]}`))
-	}))
-	defer search.Close()
 	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(`<html><head><title>Install Nextcloud</title></head><body><nav>Home | Pricing | Login</nav><article><h1>Desktop apps</h1>` +
@@ -31,6 +24,13 @@ func TestWebAccess(t *testing.T) {
 			`<a href="/download">Download</a></article><footer>Imprint</footer></body></html>`))
 	}))
 	defer page.Close()
+	search := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/search" || r.URL.Query().Get("format") != "json" || r.URL.Query().Get("q") != "nextcloud apps" {
+			t.Errorf("search engine asked %s", r.URL)
+		}
+		_, _ = w.Write([]byte(`{"results":[{"title":"Install","url":"` + page.URL + `/install","content":"` + strings.Repeat("x", 500) + `","engines":["duckduckgo"]},{"title":"Two","url":"https://b.example/","content":"b"}],"unresponsive_engines":[["google","CAPTCHA"]]}`))
+	}))
+	defer search.Close()
 
 	h := newHarness(t, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.WebAccess}})
 	h.server.SearchURL = search.URL
@@ -57,18 +57,32 @@ func TestWebAccess(t *testing.T) {
 
 	code, body := h.do("GET", "/v0/web/search?q=nextcloud+apps&count=1", "agent", nil)
 	results, _ := field(body, "results").([]any)
-	if code != 200 || len(results) != 1 || field(results[0], "url") != "https://nextcloud.com/install/" || len(field(results[0], "content").(string)) != 400 {
+	if code != 200 || len(results) != 1 || field(results[0], "url") != page.URL+"/install" || len(field(results[0], "content").(string)) != 400 {
 		t.Errorf("search: %d %v", code, body)
 	}
 	if got := jsonOf(field(body, "unanswered")); got != `["google"]` {
 		t.Errorf("unanswered: %s", got)
 	}
 
+	// An agent reads what it found, and what those pages link to; an
+	// address it made up could carry what it read in the cell away.
+	if code, _ := h.do("GET", "/v0/web/page?url="+url.QueryEscape(page.URL+"/elsewhere"), "agent", nil); code != 403 {
+		t.Errorf("an address the agent made up: %d", code)
+	}
 	code, body = h.do("GET", "/v0/web/page?url="+url.QueryEscape(page.URL+"/install"), "agent", nil)
 	text, _ := field(body, "text").(string)
 	if code != 200 || field(body, "title") != "Install Nextcloud" || !strings.Contains(text, "# Desktop apps") || strings.Contains(text, "Pricing") ||
 		!strings.Contains(text, "("+page.URL+"/download)") || field(body, "next") != nil {
 		t.Errorf("page: %d %v", code, body)
+	}
+	if code, _ := h.do("GET", "/v0/web/page?url="+url.QueryEscape(page.URL+"/download"), "agent", nil); code != 200 {
+		t.Errorf("a link on a page it read: %d", code)
+	}
+	if code, _ := h.do("GET", "/v0/web/page?url="+url.QueryEscape(page.URL+"/download?d=secret"), "agent", nil); code != 403 {
+		t.Errorf("a link with something added: %d", code)
+	}
+	if code, _ := h.do("GET", "/v0/web/page?url="+url.QueryEscape(page.URL+"/elsewhere"), "admin", nil); code != 200 {
+		t.Errorf("a person reads any page: %d", code)
 	}
 	for _, bad := range []string{"ftp://example.com/", "https://user:pw@example.com/", "/install"} {
 		if code, _ := h.do("GET", "/v0/web/page?url="+url.QueryEscape(bad), "agent", nil); code != 400 {
@@ -88,7 +102,7 @@ func TestWebPageParts(t *testing.T) {
 	h.server.Fetch = page.Client()
 	var all string
 	for offset := 0.0; ; {
-		code, body := h.do("GET", "/v0/web/page?url="+url.QueryEscape(page.URL)+"&offset="+jsonOf(offset), "agent", nil)
+		code, body := h.do("GET", "/v0/web/page?url="+url.QueryEscape(page.URL)+"&offset="+jsonOf(offset), "admin", nil)
 		if code != 200 {
 			t.Fatalf("offset %v: %d %v", offset, code, body)
 		}
