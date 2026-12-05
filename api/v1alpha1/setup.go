@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"cmp"
 	"fmt"
 	"regexp"
 	"slices"
@@ -19,14 +20,21 @@ import (
 // has; a list entry adds to the manifest's or replaces its entry of the same
 // key, and one marked remove takes it away.
 type DeploySetup struct {
-	// Database is the cell's PostgreSQL for the app; Env names the variable
-	// that gets its URL (default DATABASE_URL).
+	// Database is a database of the app's own, PostgreSQL unless Engine
+	// names mariadb or mysql (E-301); Env names the variable that gets its
+	// URL (default DATABASE_URL).
 	// +optional
 	Database *SetupBlock `json:"database,omitempty"`
 	// Cache is a Valkey (Redis protocol) of the app's own; Env names the
 	// variable that gets its URL (default REDIS_URL).
 	// +optional
 	Cache *SetupBlock `json:"cache,omitempty"`
+	// Bucket is an S3 bucket of the app's own (E-300): Env names the
+	// variable that gets its endpoint (default AWS_ENDPOINT_URL); the
+	// bucket's name goes to S3_BUCKET, the region to AWS_REGION and the key
+	// to AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+	// +optional
+	Bucket *SetupBlock `json:"bucket,omitempty"`
 	// Turn is the cell's TURN server for calls (E-252): Env gets the STUN
 	// and TURN servers as a JSON list of RTCIceServer (default
 	// TURN_ICE_SERVERS), KeyEnv the shared secret for time-limited
@@ -65,6 +73,10 @@ type DeploySetup struct {
 // the app reads it from.
 type SetupBlock struct {
 	Use bool `json:"use"`
+	// Engine of the database block: postgres (default), mariadb or mysql.
+	// +kubebuilder:validation:Enum=postgres;mariadb;mysql
+	// +optional
+	Engine string `json:"engine,omitempty"`
 	// +kubebuilder:validation:Pattern=`^[A-Za-z_][A-Za-z0-9_]*$`
 	// +kubebuilder:validation:MaxLength=63
 	// +optional
@@ -147,6 +159,7 @@ type SetupSecret struct {
 const (
 	DefaultDatabaseEnv = "DATABASE_URL"
 	DefaultCacheEnv    = "REDIS_URL"
+	DefaultBucketEnv   = "AWS_ENDPOINT_URL"
 	DefaultTurnEnv     = "TURN_ICE_SERVERS"
 	DefaultTurnKeyEnv  = "TURN_SECRET"
 	DefaultModelsEnv   = "OPENAI_BASE_URL"
@@ -178,6 +191,14 @@ func blockEnv(block string, b *SetupBlock) []corev1.EnvVar {
 		return []corev1.EnvVar{
 			secretRef("CELL_CACHE_PASSWORD", "{{ .cache.secretName }}", "password"),
 			{Name: or(b.Env, DefaultCacheEnv), Value: "redis://:$(CELL_CACHE_PASSWORD)@{{ .cache.host }}:{{ .cache.port }}"},
+		}
+	case "bucket":
+		return []corev1.EnvVar{
+			{Name: or(b.Env, DefaultBucketEnv), Value: "{{ .bucket.url }}"},
+			{Name: "S3_BUCKET", Value: "{{ .bucket.name }}"},
+			{Name: "AWS_REGION", Value: "{{ .bucket.region }}"},
+			secretRef("AWS_ACCESS_KEY_ID", "{{ .bucket.secretName }}", "accessKeyId"),
+			secretRef("AWS_SECRET_ACCESS_KEY", "{{ .bucket.secretName }}", "secretAccessKey"),
 		}
 	case "turn":
 		return []corev1.EnvVar{
@@ -231,12 +252,16 @@ func (s *DeploySetup) Apply(spec *AppSpec) {
 		}
 	}
 	wire("database", s.Database, func(on bool) {
-		if !on {
+		switch {
+		case !on:
 			spec.Needs.Database = nil
-		} else if spec.Needs.Database == nil {
-			spec.Needs.Database = &Database{Engine: "postgres"}
+		case spec.Needs.Database == nil:
+			spec.Needs.Database = &Database{Engine: cmp.Or(s.Database.Engine, "postgres")}
+		case s.Database.Engine != "":
+			spec.Needs.Database.Engine = s.Database.Engine
 		}
 	})
+	wire("bucket", s.Bucket, func(on bool) { spec.Needs.Bucket = on })
 	wire("cache", s.Cache, func(on bool) {
 		if !on {
 			spec.Needs.Cache = nil
@@ -361,9 +386,13 @@ func SetupOf(spec *AppSpec) *DeploySetup {
 	s := &DeploySetup{
 		Database: &SetupBlock{Use: spec.Needs.Database != nil},
 		Cache:    &SetupBlock{Use: spec.Needs.Cache != nil},
+		Bucket:   &SetupBlock{Use: spec.Needs.Bucket},
 		Turn:     &SetupBlock{Use: spec.Needs.Turn},
 		Models:   &SetupBlock{Use: spec.Needs.Models != ""},
 		Login:    spec.Access.Auth.Mode,
+	}
+	if db := spec.Needs.Database; db != nil {
+		s.Database.Engine = db.Engine
 	}
 	for _, p := range spec.Access.Ports {
 		s.Ports = append(s.Ports, SetupPort{Port: p.Port, Protocol: p.Protocol, Description: p.Description})

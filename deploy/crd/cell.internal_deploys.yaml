@@ -230,11 +230,47 @@ spec:
                   setup:
                     description: Setup is what the person chose for the app (E-255).
                     properties:
+                      bucket:
+                        description: |-
+                          Bucket is an S3 bucket of the app's own (E-300): Env names the
+                          variable that gets its endpoint (default AWS_ENDPOINT_URL); the
+                          bucket's name goes to S3_BUCKET, the region to AWS_REGION and the key
+                          to AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.
+                        properties:
+                          engine:
+                            description: 'Engine of the database block: postgres (default),
+                              mariadb or mysql.'
+                            enum:
+                            - postgres
+                            - mariadb
+                            - mysql
+                            type: string
+                          env:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          keyEnv:
+                            maxLength: 63
+                            pattern: ^[A-Za-z_][A-Za-z0-9_]*$
+                            type: string
+                          use:
+                            type: boolean
+                        required:
+                        - use
+                        type: object
                       cache:
                         description: |-
                           Cache is a Valkey (Redis protocol) of the app's own; Env names the
                           variable that gets its URL (default REDIS_URL).
                         properties:
+                          engine:
+                            description: 'Engine of the database block: postgres (default),
+                              mariadb or mysql.'
+                            enum:
+                            - postgres
+                            - mariadb
+                            - mysql
+                            type: string
                           env:
                             maxLength: 63
                             pattern: ^[A-Za-z_][A-Za-z0-9_]*$
@@ -250,9 +286,18 @@ spec:
                         type: object
                       database:
                         description: |-
-                          Database is the cell's PostgreSQL for the app; Env names the variable
-                          that gets its URL (default DATABASE_URL).
+                          Database is a database of the app's own, PostgreSQL unless Engine
+                          names mariadb or mysql (E-301); Env names the variable that gets its
+                          URL (default DATABASE_URL).
                         properties:
+                          engine:
+                            description: 'Engine of the database block: postgres (default),
+                              mariadb or mysql.'
+                            enum:
+                            - postgres
+                            - mariadb
+                            - mysql
+                            type: string
                           env:
                             maxLength: 63
                             pattern: ^[A-Za-z_][A-Za-z0-9_]*$
@@ -309,6 +354,14 @@ spec:
                           gets its OpenAI-compatible URL (default OPENAI_BASE_URL), KeyEnv the
                           key (default OPENAI_API_KEY).
                         properties:
+                          engine:
+                            description: 'Engine of the database block: postgres (default),
+                              mariadb or mysql.'
+                            enum:
+                            - postgres
+                            - mariadb
+                            - mysql
+                            type: string
                           env:
                             maxLength: 63
                             pattern: ^[A-Za-z_][A-Za-z0-9_]*$
@@ -419,6 +472,14 @@ spec:
                           TURN_ICE_SERVERS), KeyEnv the shared secret for time-limited
                           credentials (default TURN_SECRET).
                         properties:
+                          engine:
+                            description: 'Engine of the database block: postgres (default),
+                              mariadb or mysql.'
+                            enum:
+                            - postgres
+                            - mariadb
+                            - mysql
+                            type: string
                           env:
                             maxLength: 63
                             pattern: ^[A-Za-z_][A-Za-z0-9_]*$

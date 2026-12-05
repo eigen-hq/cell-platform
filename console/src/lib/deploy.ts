@@ -119,15 +119,23 @@ export const fileKind = (text: string): "manifest" | "compose" => {
 // switches, sign-in, ways in, storage, settings and secrets. The page edits
 // a draft; only what differs from what the platform found goes to the API.
 export type Setup = components["schemas"]["DeploySetup"];
-export type BlockKey = "database" | "cache" | "turn" | "models";
+export type BlockKey = "database" | "cache" | "bucket" | "turn" | "models";
+export type Engine = NonNullable<NonNullable<Setup["database"]>["engine"]>;
 export type Login = NonNullable<Setup["login"]>;
 
 /** The building blocks in a person's words, with the variables the app reads them from by default. */
 export const BLOCKS: { key: BlockKey; title: string; text: string; env: string; keyEnv?: string; icon: IconName }[] = [
-  { key: "database", title: "Database", text: "A PostgreSQL database of its own.", env: "DATABASE_URL", icon: "database" },
+  { key: "database", title: "Database", text: "A database of its own: PostgreSQL, MariaDB or MySQL.", env: "DATABASE_URL", icon: "database" },
   { key: "cache", title: "Cache", text: "A Redis-compatible cache of its own.", env: "REDIS_URL", icon: "bolt" },
+  { key: "bucket", title: "Bucket", text: "An S3 bucket of its own; its name goes to S3_BUCKET, its key to AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY.", env: "AWS_ENDPOINT_URL", icon: "box" },
   { key: "turn", title: "Calls", text: "The cell's TURN server, so audio and video get through firewalls.", env: "TURN_ICE_SERVERS", keyEnv: "TURN_SECRET", icon: "phone" },
   { key: "models", title: "AI models", text: "The cell's models through an OpenAI-compatible API, with a key of its own.", env: "OPENAI_BASE_URL", keyEnv: "OPENAI_API_KEY", icon: "spark" },
+];
+
+export const ENGINES: readonly (readonly [Engine, string])[] = [
+  ["postgres", "PostgreSQL"],
+  ["mariadb", "MariaDB"],
+  ["mysql", "MySQL"],
 ];
 
 export const LOGINS: readonly (readonly [Login, string])[] = [
@@ -138,6 +146,7 @@ export const LOGINS: readonly (readonly [Login, string])[] = [
 
 export type Draft = {
   blocks: Record<BlockKey, { use: boolean; env: string; keyEnv: string }>;
+  engine: Engine;
   login: Login;
   ports: { port: string; protocol: "TCP" | "UDP"; description: string }[];
   hosts: { subdomain: string; kind: "http" | "tcp"; port: string }[];
@@ -159,6 +168,7 @@ export function draftOf(found?: Setup): Draft {
   const block = (b: (typeof BLOCKS)[number]) => ({ use: !!found?.[b.key]?.use, env: b.env, keyEnv: b.keyEnv ?? "" });
   return {
     blocks: Object.fromEntries(BLOCKS.map((b) => [b.key, block(b)])) as Draft["blocks"],
+    engine: found?.database?.engine || "postgres",
     login: found?.login || "proxy",
     ports: (found?.ports ?? []).map((p) => ({ port: String(p.port), protocol: p.protocol ?? "TCP", description: p.description ?? "" })),
     hosts: (found?.hosts ?? []).map((h) => ({ subdomain: h.subdomain, kind: h.kind ?? "http", port: h.port ? String(h.port) : "" })),
@@ -213,8 +223,14 @@ export function setupFrom(found: Setup | undefined, d: Draft, personal: boolean)
     const x = d.blocks[b.key];
     const was = !!found?.[b.key]?.use;
     const named = x.use && (x.env !== b.env || (b.keyEnv ?? "") !== x.keyEnv);
-    if (x.use !== was || named) {
-      out[b.key] = { use: x.use, ...(x.use && x.env !== b.env ? { env: x.env } : {}), ...(x.use && b.keyEnv && x.keyEnv !== b.keyEnv ? { keyEnv: x.keyEnv } : {}) };
+    const engine = b.key === "database" && x.use && d.engine !== (found?.database?.engine || "postgres");
+    if (x.use !== was || named || engine) {
+      out[b.key] = {
+        use: x.use,
+        ...(x.use && x.env !== b.env ? { env: x.env } : {}),
+        ...(x.use && b.keyEnv && x.keyEnv !== b.keyEnv ? { keyEnv: x.keyEnv } : {}),
+        ...(b.key === "database" && x.use && d.engine !== "postgres" ? { engine: d.engine } : {}),
+      };
     }
   }
   if (!personal && d.login !== (found?.login || "proxy")) out.login = d.login;
@@ -307,7 +323,9 @@ export function receipt(found: Setup | undefined, d: Draft, personal: boolean): 
     const x = d.blocks[b.key];
     const was = !!found?.[b.key]?.use;
     if (personal && b.key === "models") continue;
-    if (x.use) out.push({ icon: b.icon, text: b.title, detail: [x.env, b.keyEnv && x.keyEnv].filter(Boolean).join(", "), mark: was ? "" : "+" });
+    const engine = b.key === "database" ? ENGINES.find(([k]) => k === d.engine)?.[1] : "";
+    const changed = b.key === "database" && d.engine !== (found?.database?.engine || "postgres");
+    if (x.use) out.push({ icon: b.icon, text: engine ? `${b.title}, ${engine}` : b.title, detail: [x.env, b.keyEnv && x.keyEnv].filter(Boolean).join(", "), mark: was && !changed ? "" : "+" });
     else if (was) out.push({ icon: b.icon, text: b.title, mark: "-" });
   }
   const list = <F, T>(was: F[] | undefined, now: T[], key: (x: F | T) => string, line: (x: F | T) => Omit<ReceiptLine, "mark">) => {

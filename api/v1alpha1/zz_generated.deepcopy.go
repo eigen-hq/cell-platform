@@ -949,6 +949,11 @@ func (in *DeploySetup) DeepCopyInto(out *DeploySetup) {
 		*out = new(SetupBlock)
 		**out = **in
 	}
+	if in.Bucket != nil {
+		in, out := &in.Bucket, &out.Bucket
+		*out = new(SetupBlock)
+		**out = **in
+	}
 	if in.Turn != nil {
 		in, out := &in.Turn, &out.Turn
 		*out = new(SetupBlock)

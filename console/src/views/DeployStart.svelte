@@ -5,7 +5,7 @@
   // it gets, what the person adds (+) and takes away (-). Only what differs
   // from what the platform found goes to the API.
   import type { components } from "../lib/api/schema";
-  import { BLOCKS, LOGINS, draftOf, draftProblems, parseEnv, receipt, secretName, setupFrom, type Deploy, type Draft } from "../lib/deploy";
+  import { BLOCKS, ENGINES, LOGINS, draftOf, draftProblems, parseEnv, receipt, secretName, setupFrom, type Deploy, type Draft } from "../lib/deploy";
   import { NAME } from "../lib/package";
   import Button from "../lib/ui/Button.svelte";
   import Icon from "../lib/ui/Icon.svelte";
@@ -37,7 +37,7 @@
   const domain = location.hostname.startsWith("console.") ? location.hostname.slice("console.".length) : "";
   const brings = $derived(
     d.detected?.kind === "compose" && d.detected.services?.length
-      ? `The Compose file brings its own services: ${d.detected.services.join(", ")}. Packer makes a Postgres or Redis among them the cell's; switch on what it still lacks.`
+      ? `The Compose file brings its own services: ${d.detected.services.join(", ")}. Packer makes a Postgres, MariaDB, MySQL, Redis or MinIO among them the cell's; switch on what it still lacks.`
       : d.found
         ? "This is what the platform found. Switch on what the app still needs, off what it does not use."
         : "Switch on what the app needs. The platform adds what its files ask for anyway.",
@@ -100,6 +100,9 @@
               </button>
               {#if x.use && !off}
                 <div class="wire">
+                  {#if b.key === "database"}
+                    <label><span>Engine</span><select class="input" bind:value={draft.engine} aria-label="Database engine">{#each ENGINES as [k, t] (k)}<option value={k}>{t}</option>{/each}</select></label>
+                  {/if}
                   <label><span>The app reads it from</span><input class="input mono" bind:value={x.env} spellcheck="false" autocomplete="off" aria-label="{b.title}: variable" /></label>
                   {#if b.keyEnv}<label><span>and its key from</span><input class="input mono" bind:value={x.keyEnv} spellcheck="false" autocomplete="off" aria-label="{b.title}: key variable" /></label>{/if}
                 </div>
