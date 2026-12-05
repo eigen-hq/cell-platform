@@ -39,4 +39,19 @@ func TestAppDomain(t *testing.T) {
 	if code := use("x.cell.localhost"); code != 409 {
 		t.Errorf("a name of the cell's domain: %d", code)
 	}
+	// A move keeps the old name; a name another app moved from stays its.
+	taken.Spec.Access.FormerDomains = []string{"older.example.com"}
+	if err := h.kube.Update(t.Context(), taken); err != nil {
+		t.Fatal(err)
+	}
+	move := func(former ...string) int {
+		code, _ := h.do("PATCH", "/v0/apps/notes", "admin", map[string]any{"patch": map[string]any{"access": map[string]any{"domain": "new.example.com", "formerDomains": former}}})
+		return code
+	}
+	if code := move("old.example.com"); code != 202 {
+		t.Errorf("move: %d", code)
+	}
+	if code := move("older.example.com"); code != 409 {
+		t.Errorf("another app's former name: %d", code)
+	}
 }

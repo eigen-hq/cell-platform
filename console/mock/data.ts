@@ -89,6 +89,7 @@ export function cell(now: number, domain: string): Cell {
     ports: [],
     hosts: [],
     clients: [],
+    formerDomains: [],
     data: { size: "8Gi", volumes: 2, copied: 0, secondCopy: "Off" },
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
     ...more,
@@ -135,10 +136,11 @@ export function cell(now: number, domain: string): Cell {
     // On the company's own domain (E-330): live, issuing, waiting for DNS.
     app("nextcloud", "Nextcloud", "33.0.2", nextcloudSource, [], {
       url: "https://files.example.com",
-      spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com" } },
+      spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com", formerDomains: ["cloud.example.com"] } },
       // Its copies in two sites (E-350).
       data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On", machines: ["m2", "m3"] },
       domain: { name: "files.example.com", state: "Live", record: { type: "A", name: "files.example.com", value: "203.0.113.7" } },
+      formerDomains: [{ name: "cloud.example.com", state: "Live", record: { type: "A", name: "cloud.example.com", value: "203.0.113.7" } }],
       // Its phone and desktop apps sign in with clients of their own (E-331).
       clients: [
         { name: "mobile", clientId: "nextcloud_mobile", issuer: `https://auth.${domain}/realms/cell` },

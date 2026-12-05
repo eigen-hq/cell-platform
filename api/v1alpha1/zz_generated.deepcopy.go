@@ -30,6 +30,11 @@ func (in *Access) DeepCopyInto(out *Access) {
 		*out = make([]Host, len(*in))
 		copy(*out, *in)
 	}
+	if in.FormerDomains != nil {
+		in, out := &in.FormerDomains, &out.FormerDomains
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Clients != nil {
 		in, out := &in.Clients, &out.Clients
 		*out = make([]Client, len(*in))
@@ -302,6 +307,13 @@ func (in *AppStatus) DeepCopyInto(out *AppStatus) {
 		in, out := &in.Domain, &out.Domain
 		*out = new(DomainStatus)
 		(*in).DeepCopyInto(*out)
+	}
+	if in.FormerDomains != nil {
+		in, out := &in.FormerDomains, &out.FormerDomains
+		*out = make([]DomainStatus, len(*in))
+		for i := range *in {
+			(*in)[i].DeepCopyInto(&(*out)[i])
+		}
 	}
 	if in.Clients != nil {
 		in, out := &in.Clients, &out.Clients

@@ -36,7 +36,7 @@ type App struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups, model access or writing to the context index"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic",message="a personal app's bucket stays inside the cell: opening it to the internet needs an admin's approval"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
-// +kubebuilder:validation:XValidation:rule="!(has(self.owner) || has(self.copyOf)) || !has(self.access.domain)",message="a personal app or a copy has no domain of its own: it stays on the cell's address"
+// +kubebuilder:validation:XValidation:rule="!(has(self.owner) || has(self.copyOf)) || (!has(self.access.domain) && (!has(self.access.formerDomains) || size(self.access.formerDomains) == 0))",message="a personal app or a copy has no domain of its own: it stays on the cell's address"
 // +kubebuilder:validation:XValidation:rule="!has(self.contextCheck) || (has(self.needs) && has(self.needs.context) && self.needs.context && self.access.auth.mode != 'none')",message="contextCheck needs needs.context and a login with the cell's accounts (auth oidc or proxy)"
 type AppSpec struct {
 	// Owner makes the app personal (E-189): the identity username of the one
@@ -380,6 +380,7 @@ type Volume struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain && self.hosts.exists_one(g, g.subdomain == h.subdomain))",message="each host has a subdomain of its own, not the app's"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || size(self.hosts) == 0 || self.auth.mode != 'proxy'",message="an app behind the cell login (auth proxy) serves only its subdomain: another host would skip the login"
 // +kubebuilder:validation:XValidation:rule="!has(self.clients) || size(self.clients) == 0 || self.auth.mode == 'oidc'",message="own clients need the app's own login (auth oidc): the app checks their tokens, the cell login takes none"
+// +kubebuilder:validation:XValidation:rule="!has(self.domain) || !has(self.formerDomains) || !(self.domain in self.formerDomains)",message="the domain is not one of the former domains"
 type Access struct {
 	// Subdomain of the cell domain the app is reachable at.
 	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]*[a-z0-9])?$`
@@ -417,6 +418,14 @@ type Access struct {
 	// +kubebuilder:validation:MaxLength=240
 	// +kubebuilder:validation:Pattern=`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`
 	Domain string `json:"domain,omitempty"`
+	// FormerDomains are names the app moved away from (E-330): each sends
+	// people on to the app's address (308), so links keep working. No
+	// sign-in returns to them.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=4
+	// +kubebuilder:validation:items:MaxLength=240
+	// +kubebuilder:validation:items:Pattern=`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`
+	FormerDomains []string `json:"formerDomains,omitempty"`
 	// Clients are the app's own clients on people's devices (E-331): a
 	// phone or desktop app, a CLI. Each signs people in with their cell
 	// account through a login client of its own, public (code with PKCE,
@@ -605,6 +614,9 @@ type AppStatus struct {
 	Hosts []HostStatus `json:"hosts,omitempty"`
 	// Domain says how far the app's own domain is (E-330).
 	Domain *DomainStatus `json:"domain,omitempty"`
+	// FormerDomains say how far each name the app moved from is: Live
+	// once it sends people on.
+	FormerDomains []DomainStatus `json:"formerDomains,omitempty"`
 	// Clients are the login clients of the app's own clients (E-331), as
 	// the identity has them.
 	// +listType=map

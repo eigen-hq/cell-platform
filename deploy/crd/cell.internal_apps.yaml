@@ -139,6 +139,18 @@ spec:
                     maxLength: 240
                     pattern: ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$
                     type: string
+                  formerDomains:
+                    description: |-
+                      FormerDomains are names the app moved away from (E-330): each sends
+                      people on to the app's address (308), so links keep working. No
+                      sign-in returns to them.
+                    items:
+                      maxLength: 240
+                      pattern: ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$
+                      type: string
+                    maxItems: 4
+                    type: array
+                    x-kubernetes-list-type: set
                   groups:
                     description: |-
                       Groups of the identity whose members may use the app; empty means
@@ -317,6 +329,9 @@ spec:
                     app checks their tokens, the cell login takes none'
                   rule: '!has(self.clients) || size(self.clients) == 0 || self.auth.mode
                     == ''oidc'''
+                - message: the domain is not one of the former domains
+                  rule: '!has(self.domain) || !has(self.formerDomains) || !(self.domain
+                    in self.formerDomains)'
               architectures:
                 description: |-
                   Architectures are the CPU architectures the app's images run on; its
@@ -1281,7 +1296,9 @@ spec:
                 == 0'
             - message: 'a personal app or a copy has no domain of its own: it stays
                 on the cell''s address'
-              rule: '!(has(self.owner) || has(self.copyOf)) || !has(self.access.domain)'
+              rule: '!(has(self.owner) || has(self.copyOf)) || (!has(self.access.domain)
+                && (!has(self.access.formerDomains) || size(self.access.formerDomains)
+                == 0))'
             - message: contextCheck needs needs.context and a login with the cell's
                 accounts (auth oidc or proxy)
               rule: '!has(self.contextCheck) || (has(self.needs) && has(self.needs.context)
@@ -1470,6 +1487,46 @@ spec:
                 description: ExpiryWarned is the expiresAt the owner was warned of.
                 format: date-time
                 type: string
+              formerDomains:
+                description: |-
+                  FormerDomains say how far each name the app moved from is: Live
+                  once it sends people on.
+                items:
+                  description: |-
+                    DomainStatus is the app's own domain: the DNS record that points it at
+                    the cell, and how far it is.
+                  properties:
+                    message:
+                      type: string
+                    name:
+                      type: string
+                    record:
+                      description: |-
+                        Record is the DNS record to set at the domain's provider; empty on a
+                        cell that cannot serve the domain.
+                      properties:
+                        name:
+                          type: string
+                        type:
+                          type: string
+                        value:
+                          type: string
+                      required:
+                      - name
+                      - type
+                      - value
+                      type: object
+                    state:
+                      enum:
+                      - Waiting
+                      - Issuing
+                      - Live
+                      type: string
+                  required:
+                  - name
+                  - state
+                  type: object
+                type: array
               hosts:
                 description: Hosts says where each host of access.hosts is served,
                   once it is.

@@ -3128,7 +3128,7 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, clients, spec]
+      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, clients, formerDomains, spec]
       properties:
         name: {type: string}
         uid: {type: string, description: "Tells this app from an earlier one of the name."}
@@ -3205,24 +3205,13 @@ components:
               name: {type: string}
               clientId: {type: string}
               issuer: {type: string, description: "The OpenID Connect issuer the client signs people in at."}
+        formerDomains:
+          type: array
+          description: "Names the app moved away from (access.formerDomains, E-330), each as domain is: Live once it sends people on to the app's address."
+          items: {$ref: "#/components/schemas/DomainState"}
         domain:
-          type: object
-          additionalProperties: false
-          description: "The app's own domain (access.domain, E-330): Waiting for DNS to point it at the cell (or for the cell to serve it at all: message says why), Issuing its certificate, Live as the app's address (url). Absent without one, or until the operator has seen the app's current spec."
-          required: [name, state]
-          properties:
-            name: {type: string}
-            state: {type: string, enum: [Waiting, Issuing, Live]}
-            message: {type: string}
-            record:
-              type: object
-              additionalProperties: false
-              description: The record to set at the domain's DNS provider; it must stay set.
-              required: [type, name, value]
-              properties:
-                type: {type: string, enum: [A, AAAA]}
-                name: {type: string}
-                value: {type: string}
+          allOf: [{$ref: "#/components/schemas/DomainState"}]
+          description: "The app's own domain (access.domain, E-330), Live as the app's address (url). Absent without one, or until the operator has seen the app's current spec."
         data:
           type: object
           additionalProperties: false
@@ -3238,6 +3227,24 @@ components:
               description: "Off: one copy. Copying: the second copy is being made. On: every volume has a copy on two machines. Waiting: for a second machine the app can run on."
             machines: {type: array, items: {type: string}, description: "The machines holding a healthy copy of the app's volumes (E-350)."}
         spec: {type: object, additionalProperties: true, description: The app manifest (App spec).}
+    DomainState:
+      type: object
+      additionalProperties: false
+      description: "One of an app's own names (E-330): Waiting for DNS to point it at the cell (or for the cell to serve it at all: message says why), Issuing its certificate, Live."
+      required: [name, state]
+      properties:
+        name: {type: string}
+        state: {type: string, enum: [Waiting, Issuing, Live]}
+        message: {type: string}
+        record:
+          type: object
+          additionalProperties: false
+          description: The record to set at the domain's DNS provider; it must stay set.
+          required: [type, name, value]
+          properties:
+            type: {type: string, enum: [A, AAAA]}
+            name: {type: string}
+            value: {type: string}
     InstallRequest:
       type: object
       additionalProperties: false
