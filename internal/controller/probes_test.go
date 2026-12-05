@@ -37,7 +37,7 @@ func TestProbeTargets(t *testing.T) {
 			Paths: []networkingv1.HTTPIngressPath{{Path: "/oauth2", Backend: networkingv1.IngressBackend{
 				Service: &networkingv1.IngressServiceBackend{Name: "login-proxy", Port: networkingv1.ServiceBackendPort{Number: 4180}}}}}}}}}}}
 	c := fakeClient(k8s.Scheme(), app("notes", "https://notes.example.com"), app("installing", ""), ing, login,
-		pod("cell-system", "cell-probes", "server"),
+		pod("cell-system", "cell-probes", "server"), pod("cell-system", "cell-probes-inside", "server"),
 		pod("kube-system", "traefik", "server", corev1.ContainerPort{Name: "web", ContainerPort: 8000}, corev1.ContainerPort{Name: "metrics", ContainerPort: 9100}))
 	p := &ProbeTargets{Client: c}
 	var services string
@@ -62,7 +62,7 @@ func TestProbeTargets(t *testing.T) {
 		t.Fatalf("targets: %+v", got)
 	}
 	public, inside, ingress := got[0], got[1], got[2]
-	if public.Targets[0] != prober || public.Labels["__param_target"] != "https://notes.example.com/" || public.Labels["__param_module"] != "public" ||
+	if public.Targets[0] != "cell-probes.cell-system.svc.cluster.local:9115" || inside.Targets[0] != "cell-probes-inside.cell-system.svc.cluster.local:9115" || public.Labels["__param_target"] != "https://notes.example.com/" || public.Labels["__param_module"] != "public" ||
 		public.Labels["app"] != "notes" || public.Labels["probe"] != "public" || public.Labels["__node"] != "server" {
 		t.Errorf("public probe: %+v", public)
 	}

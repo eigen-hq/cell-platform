@@ -108,12 +108,17 @@ func reach(app string, routers []string) func(time.Duration) []figure {
 		secs := int(max(step, time.Minute).Seconds())
 		w := fmt.Sprintf("[%ds]", secs)
 		public, inside := cell.ProbeSelector(app, cell.ProbePublic), cell.ProbeSelector(app, cell.ProbeInside)
+		// Each probe counts once, so a series that splits (a prober at a
+		// new address) does not weigh its few samples like the rest.
+		share := func(series string) string {
+			return "sum(sum_over_time(" + series + ")) / sum(count_over_time(" + series + "))"
+		}
 		passed := func(sel string) string {
-			return fmt.Sprintf("avg(avg_over_time((probe_duration_seconds%s and probe_success%s == 1)[%ds:30s]))", sel, sel, secs)
+			return share(fmt.Sprintf("(probe_duration_seconds%s and probe_success%s == 1)[%ds:30s]", sel, sel, secs))
 		}
 		figs := []figure{
-			{name: "available", query: "avg(avg_over_time(probe_success" + public + w + "))"},
-			{name: "availableInside", query: "avg(avg_over_time(probe_success" + inside + w + "))"},
+			{name: "available", query: share("probe_success" + public + w)},
+			{name: "availableInside", query: share("probe_success" + inside + w)},
 			{name: "responseTime", query: passed(public)},
 			{name: "responseTimeInside", query: passed(inside)},
 		}
