@@ -26,7 +26,14 @@ func (c *Client) LockUser(ctx context.Context, username string) (User, error) {
 	if err != nil {
 		return User{}, err
 	}
-	if err := c.update(ctx, u.ID, func(rep map[string]any) { rep["enabled"] = false }); err != nil {
+	if err := c.update(ctx, u.ID, func(rep map[string]any) {
+		// A mark on an account someone enabled in the identity itself is
+		// stale: this lock is no removal (E-271).
+		if attrs, _ := rep["attributes"].(map[string]any); attrs != nil && rep["enabled"] != false {
+			delete(attrs, removedAttr)
+		}
+		rep["enabled"] = false
+	}); err != nil {
 		return User{}, err
 	}
 	if err := c.signOut(ctx, u.ID, true); err != nil {
@@ -35,13 +42,53 @@ func (c *Client) LockUser(ctx context.Context, username string) (User, error) {
 	return c.one(ctx, u.ID)
 }
 
-// UnlockUser lets a locked person sign in again.
+// RemoveLater locks a person as LockUser does and marks them removed at at,
+// in one write, so no account is marked and active. A person removed
+// already keeps the first time (E-271).
+func (c *Client) RemoveLater(ctx context.Context, username string, at time.Time) (User, error) {
+	u, err := c.person(ctx, username)
+	if err != nil {
+		return User{}, err
+	}
+	if err := c.update(ctx, u.ID, func(rep map[string]any) {
+		attrs, _ := rep["attributes"].(map[string]any)
+		if attrs == nil {
+			attrs = map[string]any{}
+		}
+		if _, marked := attrs[removedAttr]; !marked || rep["enabled"] != false {
+			attrs[removedAttr] = []string{at.UTC().Format(time.RFC3339)}
+		}
+		rep["attributes"], rep["enabled"] = attrs, false
+	}); err != nil {
+		return User{}, err
+	}
+	if err := c.signOut(ctx, u.ID, true); err != nil {
+		return User{}, err
+	}
+	return c.one(ctx, u.ID)
+}
+
+// UnlockUser lets a locked person sign in again; a removed person is
+// restored, in the same write (E-271). An invite from before works as it
+// would after an unlock; a new one replaces it.
 func (c *Client) UnlockUser(ctx context.Context, username string) (User, error) {
 	u, err := c.person(ctx, username)
 	if err != nil {
 		return User{}, err
 	}
-	if err := c.update(ctx, u.ID, func(rep map[string]any) { rep["enabled"] = true }); err != nil {
+	if len(u.Attributes[removedAttr]) > 0 {
+		// A removal whose sign-out failed left sessions: they end before
+		// the account opens again.
+		if err := c.signOut(ctx, u.ID, true); err != nil {
+			return User{}, err
+		}
+	}
+	if err := c.update(ctx, u.ID, func(rep map[string]any) {
+		if attrs, _ := rep["attributes"].(map[string]any); attrs != nil {
+			delete(attrs, removedAttr)
+		}
+		rep["enabled"] = true
+	}); err != nil {
 		return User{}, err
 	}
 	return c.one(ctx, u.ID)

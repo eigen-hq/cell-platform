@@ -113,6 +113,7 @@ type Identity interface {
 	UpdateUser(ctx context.Context, username string, name, email *string) (keycloak.User, error)
 	CheckPerson(ctx context.Context, username string) error
 	LockUser(ctx context.Context, username string) (keycloak.User, error)
+	RemoveLater(ctx context.Context, username string, at time.Time) (keycloak.User, error)
 	UnlockUser(ctx context.Context, username string) (keycloak.User, error)
 	EndSessions(ctx context.Context, username string) (int, error)
 	ResetSecondFactor(ctx context.Context, username string) (int, error)

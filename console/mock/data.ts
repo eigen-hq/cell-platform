@@ -563,7 +563,7 @@ export function cell(now: number, domain: string): Cell {
     { username: "anna", name: "Anna Weber", email: "anna@example.com", groups: ["cell-admins", "engineering"], active: true, lastLogin: at(2 * HOUR) },
     { username: "jonas", name: "Jonas Keller", email: "jonas@example.com", groups: ["cell-admins", "finance"], active: true, lastLogin: at(DAY) },
     { username: "mira", name: "Mira Schulz", email: "mira@example.com", groups: ["engineering"], active: true, lastLogin: at(3 * HOUR) },
-    { username: "tom", name: "Tom Brandt", email: "tom@example.com", groups: ["engineering"], active: false, lastLogin: at(40 * DAY) },
+    { username: "tom", name: "Tom Brandt", email: "tom@example.com", groups: ["engineering"], active: false, lastLogin: at(40 * DAY), deleteAt: at(-12 * DAY) },
     { username: "lea", name: "Lea Hoffmann", email: "lea@example.com", groups: ["finance"], active: true, lastLogin: at(5 * HOUR) },
     { username: "paul", name: "Paul Richter", groups: ["cell-viewers"], active: true },
   ];

@@ -196,7 +196,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Departments and teams as structure of the identity service (E-117) | built, not yet verified on a cell | |
 | Invite a person: a mail with a link, the person sets password and second factor; no credentials sent by hand | built, not yet verified on a cell | System mail |
 | Remove a person (admins; not themselves, superusers or service accounts) | built, not yet verified on a cell | |
-| Removing a person locks them at once and deletes them after 20 days; until then one click restores them. Learned from: Google Workspace | open | Remove a person |
+| Removing a person locks them at once and deletes them after 20 days; until then one click restores them. Learned from: Google Workspace (E-271) | built, not yet verified on a cell | Remove a person |
 | Change a person's name and mail address (admins, console and API; not superusers or service accounts) | built, not yet verified on a cell | |
 | Single sign-on for the company's other tools: an admin registers an outside SaaS as a client of the cell's identity service (OIDC; SAML is O-45), so people log in there with their cell account and lose access when they are locked or removed (E-270) | built, not yet verified on a cell | |
 | Person changes with approval | open | |
