@@ -287,7 +287,6 @@ One cluster across all machines, WireGuard in between (E-42); network for people
 | Cell across two servers without a private network (node traffic over public addresses, firewall per server) | running, not yet verified (E-61) | Add machine |
 | Machines of mixed CPU architecture: place apps only where their images run | built: `architectures` in the manifest (E-112); found out from the image itself open | |
 | Update of the platform to a release tag | running (E-59) | |
-| Install and join check free disk, memory and the OS before they start; today they check only ports and architecture | open | |
 | Short install address `get.eigen-platform.com` | running (E-59) | |
 
 ### The platform's own development on a cell

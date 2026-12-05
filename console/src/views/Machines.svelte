@@ -386,7 +386,7 @@
   <Drawer title="Add a machine" subtitle="More room for apps, on a machine you choose." onclose={() => (join = null)}>
     <ol class="steps">
       <li>
-        <p>Run this as root on an Ubuntu machine that can reach {server ? short(server.name) : "the cell's server"}. It joins, links up and shows up on this page.</p>
+        <p>Run this as root on an Ubuntu machine (at least 2 GB of memory and 15 GB of free disk) that can reach {server ? short(server.name) : "the cell's server"}. It joins, links up and shows up on this page.</p>
         {@render copybox(join.command, "the command")}
       </li>
       <li>
