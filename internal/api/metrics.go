@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -139,7 +140,7 @@ func (s *Server) nodeHistory(w http.ResponseWriter, r *http.Request, c *Caller) 
 	if figs == nil {
 		return errorf(http.StatusNotFound, "no machine %q", r.PathValue("name"))
 	}
-	return s.history(w, r, c, "node/"+r.PathValue("name"), figs)
+	return s.history(w, r, c, "node/"+r.PathValue("name"), figs, nil)
 }
 
 // appUsage is what all containers of one app used over a span, and how
@@ -153,7 +154,66 @@ func (s *Server) appUsage(w http.ResponseWriter, r *http.Request, c *Caller) err
 	if err != nil {
 		return err
 	}
-	return s.history(w, r, c, "app/"+app.Name, figs)
+	pods, _, err := s.pods(r)
+	if err != nil {
+		return err
+	}
+	return s.history(w, r, c, "app/"+app.Name, figs, reservations(pods))
+}
+
+// reservations sums the requests and limits of the containers of the running
+// pods, the ones the usage series cover (E-353): memory in bytes, processor
+// in cores. A request is the sum of those set; a limit is left out when any
+// container has none, as the app then has no overall limit.
+func reservations(pods []corev1.Pod) map[string]any {
+	type sum struct {
+		req, lim  float64
+		unlimited bool
+	}
+	var mem, cpu sum
+	n := 0
+	for i := range pods {
+		if pods[i].Status.Phase != corev1.PodRunning || pods[i].DeletionTimestamp != nil {
+			continue
+		}
+		for _, ct := range pods[i].Spec.Containers {
+			n++
+			for _, x := range []struct {
+				t    *sum
+				name corev1.ResourceName
+			}{{&mem, corev1.ResourceMemory}, {&cpu, corev1.ResourceCPU}} {
+				x.t.req += qty(ct.Resources.Requests, x.name)
+				if _, ok := ct.Resources.Limits[x.name]; ok {
+					x.t.lim += qty(ct.Resources.Limits, x.name)
+				} else {
+					x.t.unlimited = true
+				}
+			}
+		}
+	}
+	out := map[string]any{}
+	if n == 0 {
+		return out
+	}
+	if mem.req > 0 {
+		out["memoryRequest"] = int64(mem.req)
+	}
+	if !mem.unlimited && mem.lim > 0 {
+		out["memoryLimit"] = int64(mem.lim)
+	}
+	if cpu.req > 0 {
+		out["cpuRequest"] = cpu.req
+	}
+	if !cpu.unlimited && cpu.lim > 0 {
+		out["cpuLimit"] = cpu.lim
+	}
+	return out
+}
+
+// qty is a resource as a plain number: bytes or cores.
+func qty(l corev1.ResourceList, name corev1.ResourceName) float64 {
+	q := l[name]
+	return q.AsApproximateFloat64()
 }
 
 // share is the mean of the probes in series, combined by agg. Each probe
@@ -228,7 +288,7 @@ func readsActions(c *Caller) bool { return c != nil && (c.Role == RoleAdmin || c
 // a point holds the figures measured at its time. For those who read the
 // action record it adds the actions on target that started in the span,
 // each a marker on the charts (E-311).
-func (s *Server) history(w http.ResponseWriter, r *http.Request, c *Caller, target string, figures func(time.Duration) []figure) error {
+func (s *Server) history(w http.ResponseWriter, r *http.Request, c *Caller, target string, figures func(time.Duration) []figure, extra map[string]any) error {
 	name := r.URL.Query().Get("range")
 	if name == "" {
 		name = "24h"
@@ -295,6 +355,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, c *Caller, targ
 	}
 	slices.SortFunc(points, func(a, b map[string]any) int { return a["at"].(time.Time).Compare(b["at"].(time.Time)) })
 	out := map[string]any{"step": int(step.Seconds()), "points": points}
+	maps.Copy(out, extra)
 	if readsActions(c) && s.Actions != nil {
 		marks, err := s.Actions.Actions(ctx, store.ActionFilter{Target: target, Since: end.Add(-span), Until: end, Limit: maxMarks})
 		if err != nil {

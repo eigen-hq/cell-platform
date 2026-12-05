@@ -4251,6 +4251,10 @@ components:
           type: array
           items: {$ref: "#/components/schemas/Action"}
           description: "Only for those who read the action record (admins and auditors): the actions on the app or machine that started in the span, oldest first, at most the newest 200; each a marker on the charts (E-311)."
+        memoryRequest: {type: integer, format: int64, description: "Apps only (E-353): bytes of memory the cell reserves for the app, summed over the containers of its running pods. Left out when none sets a request."}
+        memoryLimit: {type: integer, format: int64, description: "Apps only: bytes of memory the app may use, summed over the containers of its running pods; a container above it is killed. Left out when any container has no limit: the app then has none overall."}
+        cpuRequest: {type: number, description: "Apps only: cores the cell reserves for the app. Left out when none sets a request."}
+        cpuLimit: {type: number, description: "Apps only: cores the app may use at most (it is slowed, not killed). Left out when any container has no limit."}
         points:
           type: array
           description: Oldest first. A point lacks a figure that was not measured then.
