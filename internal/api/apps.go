@@ -265,9 +265,10 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 
 // viewChangeFor is a change as the caller sees it. One the caller may decide
 // now they see whole, as they must to decide; once decided, as a viewer.
-func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, app *cellv1.App, mine bool) changeView {
+func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, app *cellv1.App, mine bool, changes []cellv1.ChangeRequest) changeView {
 	v := changeForAgent(c, viewChange(cr))
 	v.Rollback = rollbackOf(cr, app)
+	v.Tried = triedOn(cr, changes)
 	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
 	if v.MayDecide {
 		v.Revision = revisionOf(app)
@@ -285,6 +286,12 @@ func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, app *cellv1.App, mine bo
 	// A check's message names pods and containers; viewers see the verdict.
 	for i := range v.Checks {
 		v.Checks[i].Message = ""
+	}
+	if v.Tried != nil {
+		v.Tried.Message = ""
+		for i := range v.Tried.Checks {
+			v.Tried.Checks[i].Message = ""
+		}
 	}
 	if v.Requester.Kind == "Agent" {
 		v.Reason = ""
@@ -349,10 +356,12 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 	spec.Requester = cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}
 	spec.Approval = cellv1.Approval{Required: true}
 	if c.Role == RoleAgent {
-		// An agent proposes changes only for the app its task is about.
+		// An agent proposes changes only for the app its task is about,
+		// and for that app's copy (E-319).
 		task := taskOf(ctx)
-		if spec.App != task.App {
-			return errorf(http.StatusForbidden, "task %s is about app %s, not %s", task.Name, task.App, spec.App)
+		target, err := s.changeTarget(ctx, spec, task)
+		if err != nil {
+			return err
 		}
 		// Under its Agent's name; the task names the account.
 		spec.Requester = cellv1.Requester{Kind: "Agent", Name: agentOf(ctx).Name}
@@ -402,7 +411,10 @@ func (s *Server) record(ctx context.Context, c *Caller, w http.ResponseWriter, s
 		// proposes the next (a diagnosis of that failure would repeat it).
 		relapse := last != nil && last.Spec.Approval.By == cellv1.PolicyAutonomy &&
 			(last.Status.Phase == cellv1.RunFailed || last.Status.Phase == cellv1.RunRolledBack)
-		if n == 0 && !open && !rejected && !relapse && spec.AppliesItself() {
+		// A change of a copy applies itself also after another failed:
+		// trying is what the copy is for (E-319).
+		tries := target != nil && target.Spec.CopyOf != nil
+		if (n == 0 && !open && !rejected && !relapse || tries) && spec.AppliesItselfOn(target) {
 			ask, err := s.asksFirst(ctx, agentOf(ctx), task.Ancestors, spec.Action)
 			if err != nil {
 				return err
@@ -498,6 +510,8 @@ func (s *Server) asksFirst(ctx context.Context, agent *cellv1.Agent, ancestors [
 // admin (E-91), not through their assistant.
 func (s *Server) appliesItself(ctx context.Context, spec cellv1.ChangeRequestSpec, task taskRef, a *cellv1.App) (bool, error) {
 	if spec.Action == "install" {
+		// A copy reads another app's data and backups: a person decides
+		// (E-318), and the catalog has none.
 		if ok, err := s.fromCatalog(spec.Patch); err != nil || !ok {
 			return false, err
 		}
@@ -972,6 +986,45 @@ func (s *Server) restoreApp(w http.ResponseWriter, r *http.Request, c *Caller) e
 	return s.record(r.Context(), c, w, cellv1.ChangeRequestSpec{App: app.Name, Action: "restore", Reason: req.Reason, Risk: "high", Backup: req.Backup})
 }
 
+// copyName is the name of an app's copy: one per app (E-318).
+func copyName(app string) string { return app + "-copy" }
+
+// changeTarget is the app an agent's change in task is for (nil for an
+// install): the task's app, or its copy (E-319). Anything else is refused.
+func (s *Server) changeTarget(ctx context.Context, spec cellv1.ChangeRequestSpec, task taskRef) (*cellv1.App, error) {
+	refuse := errorf(http.StatusForbidden, "task %s is about app %s, not %s", task.Name, task.App, spec.App)
+	if spec.App != task.App && spec.App != copyName(task.App) {
+		return nil, refuse
+	}
+	var app cellv1.App
+	err := s.Kube.Get(ctx, client.ObjectKey{Name: spec.App}, &app)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, err
+	}
+	if spec.App == task.App {
+		if err != nil {
+			return nil, nil
+		}
+		return &app, nil
+	}
+	// The copy: as installed, or as the install makes it.
+	of := app.Spec.CopyOf
+	if apierrors.IsNotFound(err) {
+		var next cellv1.AppSpec
+		if spec.Action != "install" || spec.Patch == nil || json.Unmarshal(spec.Patch.Raw, &next) != nil {
+			return nil, refuse
+		}
+		of = next.CopyOf
+	}
+	if of == nil || of.App != task.App {
+		return nil, refuse
+	}
+	if err != nil {
+		return nil, nil
+	}
+	return &app, nil
+}
+
 type copyRequest struct {
 	Backup string `json:"backup"`
 	Reason string `json:"reason"`
@@ -999,7 +1052,7 @@ func (s *Server) copyApp(w http.ResponseWriter, r *http.Request, c *Caller) erro
 	if err := readJSON(r, &req); err != nil {
 		return err
 	}
-	name := app.Name + "-copy"
+	name := copyName(app.Name)
 	if !appName.MatchString(name) {
 		return errorf(http.StatusBadRequest, "app name %s is too long for a copy: its copy %s would have more than 40 characters", app.Name, name)
 	}
@@ -1280,6 +1333,35 @@ type changeView struct {
 	// Rollback is what a rollback of the change brings back and what it
 	// loses, shown before approval (E-314).
 	Rollback *rollbackView `json:"rollback,omitempty"`
+	// Tried is how the same task's change of the app's copy went (E-319):
+	// the agent tried it there first.
+	Tried *triedView `json:"tried,omitempty"`
+}
+
+type triedView struct {
+	Change  string      `json:"change"`
+	Phase   string      `json:"phase"`
+	Message string      `json:"message,omitempty"`
+	Checks  []checkView `json:"checks"`
+}
+
+// triedOn is the newest update or restart of app's copy that the task of
+// cr proposed before it, of changes (E-319); nil for none.
+func triedOn(cr *cellv1.ChangeRequest, changes []cellv1.ChangeRequest) *triedView {
+	var last *cellv1.ChangeRequest
+	for i := range changes {
+		t := &changes[i]
+		if cr.Spec.Task != "" && t.Spec.Task == cr.Spec.Task && t.Spec.App == copyName(cr.Spec.App) &&
+			(t.Spec.Action == "update" || t.Spec.Action == "restart") && !cr.CreationTimestamp.Before(&t.CreationTimestamp) &&
+			(last == nil || last.CreationTimestamp.Before(&t.CreationTimestamp)) {
+			last = t
+		}
+	}
+	if last == nil {
+		return nil
+	}
+	v := viewChange(last)
+	return &triedView{Change: v.Name, Phase: v.Phase, Message: v.Message, Checks: v.Checks}
 }
 
 type rollbackView struct {
@@ -1412,7 +1494,7 @@ func (s *Server) listChanges(w http.ResponseWriter, r *http.Request, c *Caller) 
 			continue
 		}
 		a := apps[cr.Spec.App]
-		out = append(out, viewChangeFor(c, cr, a, mine(cr, a)))
+		out = append(out, viewChangeFor(c, cr, a, mine(cr, a), list.Items))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	writeJSON(w, http.StatusOK, out)
@@ -1453,9 +1535,13 @@ func (s *Server) getChange(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err != nil {
 		return err
 	}
+	// An agent reads the changes of its task, also of the app's copy
+	// (E-319), and of the app its task is about.
 	app := cr.Spec.App
-	if err := agentApp(r.Context(), c, &app); err != nil {
-		return err
+	if task := taskOf(r.Context()); c.Role != RoleAgent || task.Name == "" || cr.Spec.Task != task.Name {
+		if err := agentApp(r.Context(), c, &app); err != nil {
+			return err
+		}
 	}
 	mine, _, err := s.decider(r.Context(), c)
 	if err != nil {
@@ -1465,7 +1551,11 @@ func (s *Server) getChange(w http.ResponseWriter, r *http.Request, c *Caller) er
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, viewChangeFor(c, cr, a, mine(cr, a)))
+	var all cellv1.ChangeRequestList
+	if err := s.Kube.List(r.Context(), &all); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, viewChangeFor(c, cr, a, mine(cr, a), all.Items))
 	return nil
 }
 

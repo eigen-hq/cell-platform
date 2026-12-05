@@ -985,11 +985,19 @@ func (r *ChangeReconciler) restart(ctx context.Context, cr *cellv1.ChangeRequest
 // personal app, and a person's only on their own; an expiry only removes
 // one; an agent's change only if it applies itself, and on a personal app,
 // which has no backups, only a restart.
+// installed is app, or nil while it is not installed.
+func installed(app *cellv1.App, gone bool) *cellv1.App {
+	if gone {
+		return nil
+	}
+	return app
+}
+
 func byPolicy(cr *cellv1.ChangeRequest, gone bool, app *cellv1.App, now time.Time) string {
 	by := cr.Spec.Approval.By
 	if by == cellv1.PolicyAutonomy {
 		switch {
-		case cr.Spec.Requester.Kind != "Agent" || cr.Labels[cellv1.LabelDeploy] != "" || !cr.Spec.AppliesItself():
+		case cr.Spec.Requester.Kind != "Agent" || cr.Labels[cellv1.LabelDeploy] != "" || !cr.Spec.AppliesItselfOn(installed(app, gone)):
 			return "decided by " + by + ", but the change does not apply itself: a person decides"
 		case !gone && app.Spec.Owner != "" && cr.Spec.Action != actionRestart:
 			return "decided by " + by + ", but app " + cr.Spec.App + " is personal and has no backups: a person decides"

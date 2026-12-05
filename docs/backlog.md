@@ -48,7 +48,6 @@ What the console shows comes from the API. Without an endpoint there is no UI, n
 | See before approval which data and permissions an app gets | from the manifest built (E-222); open: data it reads from other apps | Data access per app |
 | Improve changes, preview, undo with one call | open | |
 | Four-eyes principle | open | O-12 |
-| Try on a copy: before it proposes a risky change, an agent applies it to a restored copy of the app and runs the checks there | open | |
 | Approval policy: what the platform can undo applies itself, a person decides the rest (E-95) | built (E-205, E-221, E-237) | |
 | Update policy: a time window, an opt-out per app, no update when the backup before it fails. Learned from: Cloudron | open | O-09 |
 | Roles in the console: managers approve for their department, auditors read only | built | E-119 |
