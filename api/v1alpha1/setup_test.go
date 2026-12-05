@@ -118,7 +118,7 @@ func TestSetupBucketAndEngine(t *testing.T) {
 	}
 }
 
-// A scan switches on only what it is sure of (E-319): one engine and a URL
+// A scan switches on only what it is sure of (E-355): one engine and a URL
 // variable an example sets; never two engines, a variable only code reads,
 // or the login.
 func TestScanSetup(t *testing.T) {

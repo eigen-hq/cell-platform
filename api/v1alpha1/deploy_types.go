@@ -90,7 +90,7 @@ type DeployInput struct {
 	// +kubebuilder:validation:MaxLength=100
 	Source string `json:"source,omitempty"`
 	// From is the deploy whose upload this one reads again: a start
-	// adjusted after the person looked at what it prepared (E-319).
+	// adjusted after the person looked at what it prepared (E-355).
 	// +kubebuilder:validation:MaxLength=63
 	// +optional
 	From string `json:"from,omitempty"`
@@ -309,7 +309,7 @@ func (s *DeployStart) Settle(spec *AppSpec) {
 	if s.Owner != "" {
 		// Only its owner reaches it, through the cell login: no ports, no
 		// other names, no models of its own (E-189).
-		spec.Access.Groups, spec.Access.Ports, spec.Access.Hosts, spec.Needs.Models = nil, nil, nil, ""
+		spec.Access.Groups, spec.Access.Ports, spec.Access.Hosts, spec.Access.Domain, spec.Needs.Models = nil, nil, nil, "", ""
 		spec.Access.Auth.Mode = "proxy"
 	}
 }

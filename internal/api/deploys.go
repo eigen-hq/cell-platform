@@ -117,7 +117,7 @@ func viewDeploy(d *cellv1.Deploy) deployView {
 	}
 	v.Found = foundSetup(v.Manifest)
 	// A build has no manifest before its start: what its scan says for
-	// sure is what the rules will give it (E-319).
+	// sure is what the rules will give it (E-355).
 	if det := d.Status.Detected; v.Found == nil && det != nil && (det.Kind == "dockerfile" || det.Kind == "language") {
 		v.Found = det.Scan.Setup()
 	}
@@ -995,7 +995,7 @@ func newStart(c *Caller, req *startRequest, now time.Time) *cellv1.DeployStart {
 }
 
 // adjustDeploy starts what deploy name prepared again with another name,
-// mode or setup (E-319): the person looked at what it would install and
+// mode or setup (E-355): the person looked at what it would install and
 // changed it. A new deploy of the same input runs with the new start, and
 // this one ends, its waiting change with it. An install only: an update
 // runs again from the app's page.

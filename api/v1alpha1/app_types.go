@@ -35,6 +35,7 @@ type App struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups, model access or writing to the context index"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic",message="a personal app's bucket stays inside the cell: opening it to the internet needs an admin's approval"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
+// +kubebuilder:validation:XValidation:rule="!(has(self.owner) || has(self.copyOf)) || !has(self.access.domain)",message="a personal app or a copy has no domain of its own: it stays on the cell's address"
 // +kubebuilder:validation:XValidation:rule="!has(self.contextCheck) || (has(self.needs) && has(self.needs.context) && self.needs.context && self.access.auth.mode != 'none')",message="contextCheck needs needs.context and a login with the cell's accounts (auth oidc or proxy)"
 type AppSpec struct {
 	// Owner makes the app personal (E-189): the identity username of the one
@@ -362,6 +363,7 @@ type Volume struct {
 // +kubebuilder:validation:XValidation:rule="!(self.subdomain in ['auth', 'api', 'mcp', 'models', 'console', 'turn', 's3'])",message="subdomains auth, api, mcp, models, console, turn and s3 belong to the cell (identity, platform API, MCP gateway, model gateway, console, TURN server and object storage)"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || self.hosts.all(h, h.subdomain != self.subdomain && self.hosts.exists_one(g, g.subdomain == h.subdomain))",message="each host has a subdomain of its own, not the app's"
 // +kubebuilder:validation:XValidation:rule="!has(self.hosts) || size(self.hosts) == 0 || self.auth.mode != 'proxy'",message="an app behind the cell login (auth proxy) serves only its subdomain: another host would skip the login"
+// +kubebuilder:validation:XValidation:rule="!has(self.clients) || size(self.clients) == 0 || self.auth.mode == 'oidc'",message="own clients need the app's own login (auth oidc): the app checks their tokens, the cell login takes none"
 type Access struct {
 	// Subdomain of the cell domain the app is reachable at.
 	// +kubebuilder:validation:Pattern=`^[a-z]([a-z0-9-]*[a-z0-9])?$`
@@ -392,6 +394,41 @@ type Access struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=4
 	Hosts []Host `json:"hosts,omitempty"`
+	// Domain is a name of the company's own, outside the cell's domain,
+	// the app is reached at (E-330): wiki.example.com. Once DNS points it
+	// at the cell and its certificate is issued, it is the app's address
+	// (templates read it as {{ .access.host }}); the cell address stays.
+	// +kubebuilder:validation:MaxLength=240
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`
+	Domain string `json:"domain,omitempty"`
+	// Clients are the app's own clients on people's devices (E-331): a
+	// phone or desktop app, a CLI. Each signs people in with their cell
+	// account through a login client of its own, public (code with PKCE,
+	// no secret), whose tokens are meant for the app; who may sign in
+	// follows access.groups. Templates read each one's client ID as
+	// {{ .clients.<name>.clientId }}.
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=4
+	Clients []Client `json:"clients,omitempty"`
+}
+
+// Client is one of an app's own clients on people's devices.
+type Client struct {
+	// Name of the client in templates: letters and digits only.
+	// +kubebuilder:validation:Pattern=`^[a-z][a-z0-9]{0,14}$`
+	Name string `json:"name"`
+	// RedirectURIs are where the client receives the sign-in: a path on
+	// the app's addresses (/app/callback: its cell address and its own
+	// domain, for links that open the phone app), a loopback address with
+	// any port (http://127.0.0.1/callback, for a desktop app or a CLI), or
+	// a scheme of the client's own (com.example.office:/callback). No
+	// other site: a sign-in sent there would hand it the person's tokens.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=8
+	// +kubebuilder:validation:items:MaxLength=200
+	// +kubebuilder:validation:items:Pattern=`^(/[^\s*#]*|http://(127\.0\.0\.1|localhost|\[::1\])(/[^\s*#]*)?|[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+:/[^\s*#]*)$`
+	RedirectURIs []string `json:"redirectUris"`
 }
 
 // Host is one more name of the cell's domain that leads to the app, with
@@ -550,6 +587,13 @@ type AppStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Hosts []HostStatus `json:"hosts,omitempty"`
+	// Domain says how far the app's own domain is (E-330).
+	Domain *DomainStatus `json:"domain,omitempty"`
+	// Clients are the login clients of the app's own clients (E-331), as
+	// the identity has them.
+	// +listType=map
+	// +listMapKey=name
+	Clients []ClientStatus `json:"clients,omitempty"`
 	// Data is what the app keeps on its volumes; set on cells with
 	// Longhorn storage.
 	Data *DataStatus `json:"data,omitempty"`
@@ -601,6 +645,40 @@ type PortStatus struct {
 type HostStatus struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
+}
+
+// How far an app's own domain is (E-330).
+const (
+	DomainWaiting = "Waiting" // for DNS to point the name at the cell
+	DomainIssuing = "Issuing" // its certificate
+	DomainLive    = "Live"    // the app's address
+)
+
+// DomainStatus is the app's own domain: the DNS record that points it at
+// the cell, and how far it is.
+type DomainStatus struct {
+	Name string `json:"name"`
+	// +kubebuilder:validation:Enum=Waiting;Issuing;Live
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+	// Record is the DNS record to set at the domain's provider; empty on a
+	// cell that cannot serve the domain.
+	Record *DNSRecord `json:"record,omitempty"`
+}
+
+// ClientStatus is the login client of one of the app's own clients.
+type ClientStatus struct {
+	Name     string `json:"name"`
+	ClientID string `json:"clientId"`
+	// Issuer is where the client signs people in (OpenID Connect).
+	Issuer string `json:"issuer"`
+}
+
+// DNSRecord is one record to set in DNS.
+type DNSRecord struct {
+	Type  string `json:"type"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 type LastBackup struct {

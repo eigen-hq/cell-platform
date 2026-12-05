@@ -50,7 +50,7 @@
         const file = archive;
         d = must(await api.POST("/v0/deploys/upload", { params: { query: { file: file.name, path } }, body: "", bodySerializer: () => file, headers: { "Content-Type": "application/octet-stream" } }));
       } else if (what === "link" && kind === "name") {
-        // A name (E-319): the catalog's app of that name, else Ops finds it
+        // A name (E-355): the catalog's app of that name, else Ops finds it
         // and proposes its deploy for the person to approve.
         const wanted = link.trim();
         const hit = must(await api.GET("/v0/catalog")).find((e) => [e.name, e.title].some((x) => x?.toLowerCase() === wanted.toLowerCase()));

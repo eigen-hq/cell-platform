@@ -129,7 +129,7 @@ func (r *DeployReconciler) dropCredentials(ctx context.Context, d *cellv1.Deploy
 		return nil
 	}
 	store := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(st.Name, st.Owner)}}
-	// Another deploy of the app under way, as one adjusted (E-319), keeps
+	// Another deploy of the app under way, as one adjusted (E-355), keeps
 	// what was entered.
 	var all cellv1.DeployList
 	if err := r.List(ctx, &all); err != nil {
@@ -629,7 +629,7 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 			return r.fail(d, "Nothing to install.")
 		}
 		// A published image goes by the packer first when an agent runs
-		// (E-319): it knows what the image needs that its config does not
+		// (E-355): it knows what the image needs that its config does not
 		// say. Without one the rules' manifest installs, as before.
 		if d.Spec.Input.Kind == "image" && d.Spec.Start.AppUID == "" {
 			if ok, err := r.agentRuns(ctx); err != nil {
@@ -687,7 +687,7 @@ func (r *DeployReconciler) recordFound(ctx context.Context, d *cellv1.Deploy) (c
 	return r.record(ctx, d, 0, raw)
 }
 
-// packImage opens the packer for a published image (E-319): it adds what
+// packImage opens the packer for a published image (E-355): it adds what
 // the image needs to the rules' manifest, or answers that it knows nothing
 // to add, and the rules' manifest installs.
 func (r *DeployReconciler) packImage(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
@@ -774,7 +774,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	// (E-255).
 	if by := d.Spec.ManifestBy; rev == 0 || by == nil || by.Kind != "Human" {
 		// What the scan says for sure goes into the rules' manifest of a
-		// build's install first, so the person sees and changes it (E-319).
+		// build's install first, so the person sees and changes it (E-355).
 		if rev == 0 && builds(d) && st.AppUID == "" {
 			d.Status.Detected.Scan.Setup().Apply(&spec)
 		}
@@ -1666,7 +1666,7 @@ func (r *DeployReconciler) follow(ctx context.Context, d *cellv1.Deploy) (ctrl.R
 	case "", cellv1.RunPending:
 		r.to(d, cellv1.DeployStartStage, "Change "+cr.Name+" waits to run: "+cmp.Or(cr.Status.Message, "it starts soon")+".")
 	case cellv1.RunWaitingForApproval:
-		// The person's one look (E-319): what the app gets, then Install.
+		// The person's one look (E-355): what the app gets, then Install.
 		r.to(d, cellv1.DeployWaitingForApproval, "App "+cr.Spec.App+" is ready to install: look at what it gets, then install it.")
 	case cellv1.RunRunning:
 		if cr.Status.AppliedAt == nil {
@@ -1821,7 +1821,7 @@ func (r *DeployReconciler) packer(ctx context.Context, d *cellv1.Deploy, cr *cel
 		return ctrl.Result{RequeueAfter: packerWait}, nil
 	case cellv1.RunSucceeded, cellv1.RunFailed, cellv1.RunCompleted:
 		// An image the packer added nothing to installs as the rules
-		// found it (E-319).
+		// found it (E-355).
 		if !news && cr == nil && d.Spec.Input.Kind == "image" && d.Spec.Revision == 0 {
 			return r.recordFound(ctx, d)
 		}

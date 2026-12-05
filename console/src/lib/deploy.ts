@@ -88,13 +88,13 @@ export function madeBy(deploys: Deploy[], uid: string) {
 }
 
 /** What a link in the box is: an https link is a repository, anything else an image. */
-/** The deploy a person's call made: only an agent's call is kept as a proposal (202, E-319). */
+/** The deploy a person's call made: only an agent's call is kept as a proposal (202, E-355). */
 export const made = (x: Deploy | components["schemas"]["TaskProposal"]): Deploy => {
   if ("name" in x) return x;
   throw new Error(`The platform kept a proposal of ${x.operation} instead of making the deploy.`);
 };
 
-/** What a person typed: a repository's link, an image, or an app's name (E-319), which has no slash, colon, dot or @. */
+/** What a person typed: a repository's link, an image, or an app's name (E-355), which has no slash, colon, dot or @. */
 export const linkKind = (s: string): "git" | "image" | "name" => (/^https?:\/\//i.test(s.trim()) ? "git" : /[/:.@]/.test(s.trim()) ? "image" : "name");
 
 /** What is wrong with a file for the upload, or nothing: the API takes these archives up to 100 MB. */

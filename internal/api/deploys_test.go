@@ -761,7 +761,7 @@ func mustJSON(v any) []byte {
 }
 
 // Adjust starts what a deploy prepared again with the person's change
-// (E-319): a new deploy of the same input, the setup chosen before kept
+// (E-355): a new deploy of the same input, the setup chosen before kept
 // under the new one, an upload read from the first deploy's files; the
 // first one ends.
 func TestAdjustDeploy(t *testing.T) {
@@ -797,7 +797,7 @@ func TestAdjustDeploy(t *testing.T) {
 }
 
 // An agent's deploy is a proposal of an image, a repository or a catalog
-// app, nothing pasted (E-319).
+// app, nothing pasted (E-355).
 func TestProposeDeploy(t *testing.T) {
 	for body, ok := range map[string]bool{
 		`{"kind":"image","url":"mattermost/mattermost-team-edition:10.5"}`: true,

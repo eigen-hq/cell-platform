@@ -13,7 +13,7 @@
 
   type Start = components["schemas"]["DeployStartRequest"];
   // verb names the button: a start prepares the app, an adjusted one
-  // prepares it again (E-319).
+  // prepares it again (E-355).
   let { d, busy, onstart, verb }: { d: Deploy; busy: boolean; onstart: (body: Start) => void; verb?: string } = $props();
 
   let appName = $state("");

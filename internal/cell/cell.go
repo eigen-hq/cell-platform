@@ -146,6 +146,33 @@ func LoadConfig(ctx context.Context, c client.Reader) (Config, error) {
 // Host returns the full hostname of a subdomain in this cell.
 func (c Config) Host(subdomain string) string { return subdomain + "." + c.Domain }
 
+// DomainProblem says why this cell cannot serve name as an app's own
+// domain (E-330); "" when it can. A name under the cell's domain is a
+// subdomain, reserved like one; the cell's own apex is free. Only a cell
+// with certificates from Let's Encrypt over HTTP gets one for any name
+// (O-50).
+func (c Config) DomainProblem(name string) string {
+	switch {
+	case strings.HasSuffix(name, "."+c.Domain):
+		return name + " is a name of the cell's domain: give the app that subdomain instead"
+	case c.TLS != "acme":
+		return "own domains need a cell with certificates from Let's Encrypt; this one has " + map[string]string{"selfsigned": "self-signed ones", "names": "them through the naming service"}[c.TLS]
+	case c.PublicAddress == "":
+		return "own domains need a cell with a public address"
+	}
+	return ""
+}
+
+// DomainRecord is the record that points name at the cell: A or AAAA to
+// its public address.
+func (c Config) DomainRecord(name string) *cellv1.DNSRecord {
+	r := &cellv1.DNSRecord{Type: "A", Name: name, Value: c.PublicAddress}
+	if strings.Contains(c.PublicAddress, ":") {
+		r.Type = "AAAA"
+	}
+	return r
+}
+
 // LoadCA returns the cell root CA (PEM) for self-signed cells, nil otherwise.
 func LoadCA(ctx context.Context, c client.Reader, cfg Config) ([]byte, error) {
 	if cfg.TLS != "selfsigned" {

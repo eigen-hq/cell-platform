@@ -27,6 +27,8 @@ Afterwards, as needed: [system mail](#set-up-system-mail), [mailboxes](#mailboxe
 | Email address | For the Let's Encrypt certificates |
 | Backup target | An S3 bucket outside the server, for example Hetzner Object Storage. You set it up in the console after the installation. |
 
+The installation and the join command check the memory, the free disk and the system before they start and say in plain words what is missing. A joining machine needs at least 2 GB of memory and 15 GB of free disk. A system other than Ubuntu 24.04 or 26.04 gets a warning.
+
 > **Other systems:** Ubuntu 22.04 LTS and Debian 12 or 13 should also work, but are not tested yet. Older versions no longer receive security updates and are not supported.
 
 ## 1. Prepare the server

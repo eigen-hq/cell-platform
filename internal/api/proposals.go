@@ -57,7 +57,7 @@ var proposable = map[string]settingProposal{
 		}},
 	// A model the cell runs (E-282): setLocalModel keeps it, checked.
 	"PUT /v0/models/cell/{name}": {op: "setCellModel", request: cellModelApproval, done: cellModelDone},
-	// An app a person asked for by name (E-319): the deploy is theirs once
+	// An app a person asked for by name (E-355): the deploy is theirs once
 	// they approve it, and they install what it prepared with one look.
 	"POST /v0/deploys": {op: "createDeploy", check: proposeDeploy, done: deployDone},
 	// A call of an outside tool not marked read-only (E-203).

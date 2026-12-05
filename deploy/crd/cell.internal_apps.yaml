@@ -89,6 +89,56 @@ spec:
                     - message: changing the login mode is not supported; remove and
                         reinstall the app
                       rule: self.mode == oldSelf.mode
+                  clients:
+                    description: |-
+                      Clients are the app's own clients on people's devices (E-331): a
+                      phone or desktop app, a CLI. Each signs people in with their cell
+                      account through a login client of its own, public (code with PKCE,
+                      no secret), whose tokens are meant for the app; who may sign in
+                      follows access.groups. Templates read each one's client ID as
+                      {{ .clients.<name>.clientId }}.
+                    items:
+                      description: Client is one of an app's own clients on people's
+                        devices.
+                      properties:
+                        name:
+                          description: 'Name of the client in templates: letters and
+                            digits only.'
+                          pattern: ^[a-z][a-z0-9]{0,14}$
+                          type: string
+                        redirectUris:
+                          description: |-
+                            RedirectURIs are where the client receives the sign-in: a path on
+                            the app's addresses (/app/callback: its cell address and its own
+                            domain, for links that open the phone app), a loopback address with
+                            any port (http://127.0.0.1/callback, for a desktop app or a CLI), or
+                            a scheme of the client's own (com.example.office:/callback). No
+                            other site: a sign-in sent there would hand it the person's tokens.
+                          items:
+                            maxLength: 200
+                            pattern: ^(/[^\s*#]*|http://(127\.0\.0\.1|localhost|\[::1\])(/[^\s*#]*)?|[a-z][a-z0-9+-]*(\.[a-z0-9+-]+)+:/[^\s*#]*)$
+                            type: string
+                          maxItems: 8
+                          minItems: 1
+                          type: array
+                      required:
+                      - name
+                      - redirectUris
+                      type: object
+                    maxItems: 4
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                  domain:
+                    description: |-
+                      Domain is a name of the company's own, outside the cell's domain,
+                      the app is reached at (E-330): wiki.example.com. Once DNS points it
+                      at the cell and its certificate is issued, it is the app's address
+                      (templates read it as {{ .access.host }}); the cell address stays.
+                    maxLength: 240
+                    pattern: ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$
+                    type: string
                   groups:
                     description: |-
                       Groups of the identity whose members may use the app; empty means
@@ -263,6 +313,10 @@ spec:
                     its subdomain: another host would skip the login'
                   rule: '!has(self.hosts) || size(self.hosts) == 0 || self.auth.mode
                     != ''proxy'''
+                - message: 'own clients need the app''s own login (auth oidc): the
+                    app checks their tokens, the cell login takes none'
+                  rule: '!has(self.clients) || size(self.clients) == 0 || self.auth.mode
+                    == ''oidc'''
               architectures:
                 description: |-
                   Architectures are the CPU architectures the app's images run on; its
@@ -1204,6 +1258,9 @@ spec:
                 through the cell login; start it for the company'
               rule: '!has(self.owner) || !has(self.access.ports) || size(self.access.ports)
                 == 0'
+            - message: 'a personal app or a copy has no domain of its own: it stays
+                on the cell''s address'
+              rule: '!(has(self.owner) || has(self.copyOf)) || !has(self.access.domain)'
             - message: contextCheck needs needs.context and a login with the cell's
                 accounts (auth oidc or proxy)
               rule: '!has(self.contextCheck) || (has(self.needs) && has(self.needs.context)
@@ -1229,6 +1286,31 @@ spec:
                   - since
                   type: object
                 type: array
+              clients:
+                description: |-
+                  Clients are the login clients of the app's own clients (E-331), as
+                  the identity has them.
+                items:
+                  description: ClientStatus is the login client of one of the app's
+                    own clients.
+                  properties:
+                    clientId:
+                      type: string
+                    issuer:
+                      description: Issuer is where the client signs people in (OpenID
+                        Connect).
+                      type: string
+                    name:
+                      type: string
+                  required:
+                  - clientId
+                  - issuer
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
@@ -1317,6 +1399,39 @@ spec:
                 - secondCopy
                 - size
                 - volumes
+                type: object
+              domain:
+                description: Domain says how far the app's own domain is (E-330).
+                properties:
+                  message:
+                    type: string
+                  name:
+                    type: string
+                  record:
+                    description: |-
+                      Record is the DNS record to set at the domain's provider; empty on a
+                      cell that cannot serve the domain.
+                    properties:
+                      name:
+                        type: string
+                      type:
+                        type: string
+                      value:
+                        type: string
+                    required:
+                    - name
+                    - type
+                    - value
+                    type: object
+                  state:
+                    enum:
+                    - Waiting
+                    - Issuing
+                    - Live
+                    type: string
+                required:
+                - name
+                - state
                 type: object
               expiresAt:
                 description: |-

@@ -63,7 +63,7 @@
     }
   }
 
-  // Agent first (E-319): a person's own deploy, freshly read, prepares by
+  // Agent first (E-355): a person's own deploy, freshly read, prepares by
   // itself for the company under the proposed name; Install is their one
   // look at what it prepared. One that does not start (a name taken, no
   // port found) shows the setup instead.
@@ -413,7 +413,7 @@
     border-radius: var(--radius-panel);
     border: 1px solid var(--color-line);
   }
-  /* The one look before an install (E-319): what the app gets, then Install. */
+  /* The one look before an install (E-355): what the app gets, then Install. */
   .ready {
     max-width: 720px;
     gap: 18px;

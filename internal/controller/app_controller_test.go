@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -45,6 +46,7 @@ var (
 	agentIdent = &fakeAgentIdentity{accounts: map[string][]string{}}
 	ident      = &fakeIdentity{oidc: map[string]keycloak.OIDC{}, access: map[string][]string{}}
 	healthy    sync.Map // app name -> bool
+	dns        sync.Map // own domain -> []string, what DNS answers
 	skew       atomic.Int64
 )
 
@@ -135,6 +137,12 @@ func TestMain(m *testing.M) {
 				}
 			}
 			return errors.New("connection refused")
+		},
+		LookupHost: func(_ context.Context, host string) ([]string, error) {
+			if addrs, ok := dns.Load(host); ok {
+				return addrs.([]string), nil
+			}
+			return nil, &net.DNSError{Err: "no such host", Name: host, IsNotFound: true}
 		},
 		Now: func() time.Time { return time.Now().Add(time.Duration(skew.Load())) },
 	}

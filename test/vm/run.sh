@@ -35,7 +35,7 @@ docker save "$image" -o "$root/.cell/operator.tar"
 log "two fresh VMs: Ubuntu 24.04"
 start=$(date +%s)
 vmstart() { "$limactl" start --name="$1" --tty=false --cpus="$2" --memory="$3" --disk=40 --mount-none --network=lima:user-v2 template:ubuntu-24.04 >/dev/null; }
-vmstart "$vm1" 4 5 &
+vmstart "$vm1" 4 6 &
 p1=$!
 vmstart "$vm2" 2 3 &
 p2=$!

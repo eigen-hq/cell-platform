@@ -423,7 +423,7 @@ func SetupOf(spec *AppSpec) *DeploySetup {
 var scanURLVar = regexp.MustCompile(`(^|_)(URL|URI|DSN)$`)
 
 // Setup is what a scan says for sure an app built from its source needs
-// (E-319): a database only when the source names one engine and an example
+// (E-355): a database only when the source names one engine and an example
 // or Compose file sets a URL variable of the database, a cache likewise.
 // Never the login: a source that can sign in with OpenID Connect still runs
 // behind the cell's login until the packer or a person wires it.
@@ -469,7 +469,7 @@ func (s *DeployScan) Setup() *DeploySetup {
 	return &out
 }
 
-// Merged is s with over on top (E-319): a block or the login over names
+// Merged is s with over on top (E-355): a block or the login over names
 // replaces s's, and a list entry over names replaces s's of the same port,
 // subdomain, path or name. An adjusted start keeps what was chosen before.
 func (s *DeploySetup) Merged(over *DeploySetup) *DeploySetup {

@@ -4,6 +4,7 @@
 package controller
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -97,7 +98,10 @@ type AppReconciler struct {
 	RcloneImage string
 	// Probe checks an app's health endpoint; nil means HTTP GET.
 	Probe func(ctx context.Context, url, host string) error
-	Now   func() time.Time
+	// LookupHost resolves an app's own domain; nil means the system's
+	// resolver.
+	LookupHost func(ctx context.Context, host string) ([]string, error)
+	Now        func() time.Time
 }
 
 func (r *AppReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -375,7 +379,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	// A changed spec shows its hosts once their routes and certificate are
 	// ready: a host whose backend changes keeps its name and address.
 	if app.Status.ObservedGeneration != app.Generation {
-		app.Status.Hosts = nil
+		app.Status.Hosts, app.Status.Domain = nil, nil
 	}
 	cfg, err := cell.LoadConfig(ctx, r)
 	if err != nil {
@@ -393,7 +397,15 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if wait != "" {
 		return false, wait, nil
 	}
-	if wait, err := r.claimHost(ctx, app, host, extra); err != nil || wait != "" {
+	// The app's own domain is claimed like its hosts once the cell can
+	// serve it (E-330).
+	domain, problem := app.Spec.Access.Domain, ""
+	if domain != "" {
+		if problem = cfg.DomainProblem(domain); problem != "" {
+			domain = ""
+		}
+	}
+	if wait, err := r.claimHost(ctx, app, host, extra, domain); err != nil || wait != "" {
 		return false, wait, err
 	}
 	cellCA, err := cell.LoadCA(ctx, r, cfg)
@@ -418,6 +430,13 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if _, err := r.apply(ctx, append(network(app), caBundle(app, cellCA, r.SystemCAs))...); err != nil {
 		return false, "", err
 	}
+	live, err := r.ensureDomain(ctx, app, cfg, problem)
+	if err != nil {
+		return false, "", err
+	}
+	// The app's address: its own domain once that is served, else the
+	// cell's. Apps that build links from it restart once when it moves.
+	addr := cmp.Or(live, host)
 	if target != nil && app.HasData() {
 		if _, err := r.apply(ctx, backupResources(app, target)...); err != nil {
 			return false, "", err
@@ -427,7 +446,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	data := map[string]any{
 		"app":    map[string]any{"name": app.Name, "version": app.Spec.Version, "digest": versionDigest(app), "namespace": ns},
 		"cell":   map[string]any{"domain": cfg.Domain, "caConfigMap": caConfigMap, "address": cfg.PublicAddress},
-		"access": map[string]any{"host": host, "url": "https://" + host, "hosts": hostNames(extra)},
+		"access": map[string]any{"host": addr, "url": "https://" + addr, "cellHost": host, "hosts": hostNames(extra)},
 	}
 	secrets := map[string]any{}
 	for _, name := range app.Spec.Needs.Secrets {
@@ -508,6 +527,9 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	}
 	if app.Spec.Needs.Bucket {
 		origins := []string{"https://" + host}
+		if live != "" {
+			origins = append(origins, "https://"+live)
+		}
 		for _, h := range extra {
 			if h.Kind != "tcp" {
 				origins = append(origins, "https://"+h.FQDN)
@@ -524,7 +546,13 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		return false, "", err
 	}
 
-	if err := r.ensureLogin(ctx, app, cfg, host, data); err != nil {
+	// Sign-ins return to the domain as soon as the spec names it, so its
+	// first one works the moment it goes live.
+	hosts := []string{host}
+	if domain != "" {
+		hosts = append(hosts, domain)
+	}
+	if err := r.ensureLogin(ctx, app, cfg, hosts, addr, data); err != nil {
 		r.condition(app, condLogin, false, "Error", err.Error())
 		return false, "login: " + err.Error(), err
 	}
@@ -552,6 +580,9 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 		return false, "", err
 	}
 	keep := []string{"host-" + app.Spec.Access.Subdomain}
+	if domain != "" {
+		keep = append(keep, "domain-"+domain)
+	}
 	var own networkingv1.IngressList
 	if err := r.List(ctx, &own, client.InNamespace(ns)); err != nil {
 		return false, "", err
@@ -601,9 +632,9 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 			}
 		}
 	}
-	objs := ingress(app, host, svc, extra)
+	objs := ingress(app, host, svc, extra, live)
 	if app.Spec.Access.Auth.Mode == "proxy" {
-		objs = append(objs, loginProxyObjects(app, host, cfg.Host("auth"))...)
+		objs = append(objs, loginProxyObjects(app, host, live, cfg.Host("auth"))...)
 	}
 	published, err := r.apply(ctx, objs...)
 	if err != nil {
@@ -619,7 +650,7 @@ func (r *AppReconciler) install(ctx context.Context, app *cellv1.App, target *ba
 	if err := r.release(ctx, hostLabel, app.Name, keep...); err != nil {
 		return false, "", err
 	}
-	app.Status.URL = "https://" + host
+	app.Status.URL = "https://" + addr
 	if ok, msg, err := readyCondition(findKind(published, "Certificate")); err != nil || !ok {
 		return false, "certificate: " + msg, err
 	}
@@ -744,7 +775,9 @@ func rolledOut(d *appsv1.Deployment) bool {
 }
 
 // ensureLogin registers the app with the identity once per spec generation.
-func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg cell.Config, host string, data map[string]any) error {
+// hosts are the names people sign in at, the cell's first; launch is the
+// app's address.
+func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg cell.Config, hosts []string, launch string, data map[string]any) error {
 	ns := Namespace(app.Name)
 	authURL := "https://" + cfg.Host("auth")
 	issuer := keycloak.Issuer(authURL)
@@ -768,18 +801,35 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 			"issuer": issuer, "discoveryUrl": issuer + "/.well-known/openid-configuration",
 			"clientId": clientID, "secretName": oidcSecret,
 		}
-		if r.loginCurrent(app) {
+		clients := map[string]any{}
+		for _, c := range app.Spec.Access.Clients {
+			clients[c.Name] = map[string]any{"clientId": nativeClient(app, c.Name)}
+		}
+		data["clients"] = clients
+		if r.loginCurrent(app, launch) {
 			return nil
 		}
 		var redirects []string
-		for _, p := range app.Spec.Access.Auth.RedirectPaths {
-			redirects = append(redirects, "https://"+host+p)
+		for _, h := range hosts {
+			for _, p := range app.Spec.Access.Auth.RedirectPaths {
+				redirects = append(redirects, "https://"+h+p)
+			}
 		}
 		if err := r.Identity.EnsureOIDC(ctx, keycloak.OIDC{
-			Slug: app.Name, Title: app.Spec.Title, LaunchURL: "https://" + host,
+			Slug: app.Name, Title: app.Spec.Title, LaunchURL: "https://" + launch, Origins: origins(hosts),
 			ClientSecret: clientSecret, RedirectURIs: redirects,
 		}); err != nil {
 			return err
+		}
+		// The app's own clients on people's devices (E-331): public, their
+		// tokens for the app.
+		for _, c := range app.Spec.Access.Clients {
+			if err := r.Identity.EnsureOIDC(ctx, keycloak.OIDC{
+				Slug: nativeClient(app, c.Name), Title: cmp.Or(app.Spec.Title, app.Name) + " (" + c.Name + ")",
+				Public: true, RedirectURIs: clientRedirects(c, hosts), Audience: app.Name,
+			}); err != nil {
+				return err
+			}
 		}
 	case "proxy":
 		creds, err := r.ensureSecret(ctx, ns, loginProxy, corev1.SecretTypeOpaque,
@@ -787,12 +837,16 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 		if err != nil {
 			return err
 		}
-		if r.loginCurrent(app) {
+		if r.loginCurrent(app, launch) {
 			return nil
 		}
+		var redirects []string
+		for _, h := range hosts {
+			redirects = append(redirects, "https://"+h+"/oauth2/callback")
+		}
 		if err := r.Identity.EnsureOIDC(ctx, keycloak.OIDC{
-			Slug: app.Name, Title: app.Spec.Title, LaunchURL: "https://" + host,
-			ClientSecret: string(creds["client-secret"]), RedirectURIs: []string{"https://" + host + "/oauth2/callback"},
+			Slug: app.Name, Title: app.Spec.Title, LaunchURL: "https://" + launch, Origins: origins(hosts),
+			ClientSecret: string(creds["client-secret"]), RedirectURIs: redirects,
 		}); err != nil {
 			return err
 		}
@@ -800,6 +854,12 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 	if mode != "none" {
 		if err := r.Identity.EnsureAccess(ctx, app.Name, app.Spec.Access.Groups, app.Spec.Owner); err != nil {
 			return fmt.Errorf("access groups: %w", err)
+		}
+		// Who may sign in to its own clients follows the app.
+		for _, c := range app.Spec.Access.Clients {
+			if err := r.Identity.EnsureAccess(ctx, nativeClient(app, c.Name), app.Spec.Access.Groups, app.Spec.Owner); err != nil {
+				return fmt.Errorf("access groups of client %s: %w", c.Name, err)
+			}
 		}
 		// The gateway opens a restricted app's tools by the access role in
 		// the person's token.
@@ -809,7 +869,20 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 			}
 		}
 	}
-	r.loginSynced.Store(app.Name, loginSync{generation: app.Generation, at: r.now()})
+	// Clients the app no longer declares go.
+	var own []cellv1.ClientStatus
+	for _, c := range app.Spec.Access.Clients {
+		own = append(own, cellv1.ClientStatus{Name: c.Name, ClientID: nativeClient(app, c.Name), Issuer: issuer})
+	}
+	for _, c := range app.Status.Clients {
+		if !slices.ContainsFunc(own, func(o cellv1.ClientStatus) bool { return o.ClientID == c.ClientID }) {
+			if err := r.Identity.Delete(ctx, c.ClientID); err != nil {
+				return fmt.Errorf("client %s: %w", c.Name, err)
+			}
+		}
+	}
+	app.Status.Clients = own
+	r.loginSynced.Store(app.Name, loginSync{generation: app.Generation, launch: launch, at: r.now()})
 	r.condition(app, condLogin, true, "Ready", mode)
 	return nil
 }
@@ -832,19 +905,31 @@ func secretKeyNames(app *cellv1.App) (id, secret string, err error) {
 
 type loginSync struct {
 	generation int64
-	at         time.Time
+	// launch is the address the client was written with: the app's own
+	// domain going live rewrites it.
+	launch string
+	at     time.Time
+}
+
+// origins are the https addresses of hosts.
+func origins(hosts []string) []string {
+	out := make([]string, len(hosts))
+	for i, h := range hosts {
+		out[i] = "https://" + h
+	}
+	return out
 }
 
 // loginResync is how often a login client is rewritten without spec changes.
 const loginResync = 10 * time.Minute
 
-func (r *AppReconciler) loginCurrent(app *cellv1.App) bool {
+func (r *AppReconciler) loginCurrent(app *cellv1.App, launch string) bool {
 	v, ok := r.loginSynced.Load(app.Name)
 	if !ok {
 		return false
 	}
 	s := v.(loginSync)
-	return s.generation == app.Generation && r.now().Sub(s.at) < loginResync
+	return s.generation == app.Generation && s.launch == launch && r.now().Sub(s.at) < loginResync
 }
 
 func (r *AppReconciler) ensureWorkload(ctx context.Context, app *cellv1.App, cfg cell.Config, data map[string]any) (bool, string, error) {
@@ -1019,10 +1104,13 @@ const hostLabel = "cell.internal/host-of"
 // reservations, a route added by hand) stays with it. An app keeps its
 // hosts until its routes left them. wait says why the app has to wait for
 // a host.
-func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host string, extra []extraHost) (wait string, err error) {
+func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host string, extra []extraHost, domain string) (wait string, err error) {
 	subs := map[string]string{host: app.Spec.Access.Subdomain}
 	for _, h := range extra {
 		subs[h.FQDN] = h.Subdomain
+	}
+	if domain != "" {
+		subs[domain] = "" // reserved by its full name below
 	}
 	var ings networkingv1.IngressList
 	if err := r.List(ctx, &ings); err != nil {
@@ -1053,9 +1141,15 @@ func (r *AppReconciler) claimHost(ctx context.Context, app *cellv1.App, host str
 		}
 	}
 	for _, sub := range slices.Sorted(maps.Values(subs)) {
+		if sub == "" {
+			continue
+		}
 		if wait, err := r.reserve(ctx, app, "host-"+sub, hostLabel, "subdomain "+sub); err != nil || wait != "" {
 			return wait, err
 		}
+	}
+	if domain != "" {
+		return r.reserve(ctx, app, "domain-"+domain, hostLabel, "domain "+domain)
 	}
 	return "", nil
 }
@@ -1194,6 +1288,16 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	if err := r.Identity.Delete(ctx, app.Name); err != nil {
 		return ctrl.Result{}, err
 	}
+	for _, c := range app.Status.Clients {
+		if err := r.Identity.Delete(ctx, c.ClientID); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	for _, c := range app.Spec.Access.Clients {
+		if err := r.Identity.Delete(ctx, nativeClient(app, c.Name)); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	// What people entered goes with the app, not to a later one of its name.
 	store := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.CredentialsNamespace, Name: cell.CredentialStore(app.Name, app.Spec.Owner)}}
 	if err := r.Delete(ctx, store); client.IgnoreNotFound(err) != nil {
@@ -1269,6 +1373,8 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		// the Secret when the Certificate goes.
 		obj(gvkCertificate, ns, app.Name+"-tls"),
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: app.Name + "-tls"}},
+		obj(gvkCertificate, ns, domainCert(app)),
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: domainCert(app)}},
 		obj(gvkMiddleware, ns, authMiddle),
 		&networkingv1.Ingress{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: loginProxy}},
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: loginProxy}},

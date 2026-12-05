@@ -125,11 +125,18 @@ type OIDC struct {
 	// Slug is the clientId and the name EnsureAccess, LastUse and Delete
 	// know the client by.
 	Slug, Title, LaunchURL string
-	ClientSecret           string
-	RedirectURIs           []string
-	Public                 bool
+	// Origins are the addresses the client is reached at (an app's cell
+	// address and its own domain): a sign-out may return to each. Empty:
+	// LaunchURL.
+	Origins      []string
+	ClientSecret string
+	RedirectURIs []string
+	Public       bool
 	// API: the platform API takes the client's tokens (the console).
 	API bool
+	// Audience: the client's tokens are meant for this client too, an
+	// app's own client on people's devices (E-331) for its app.
+	Audience string
 }
 
 // EnsureOIDC creates or updates the login client of an app. Its issuer is
@@ -139,23 +146,34 @@ func (c *Client) EnsureOIDC(ctx context.Context, o OIDC) error {
 	if o.Public {
 		attrs["pkce.code.challenge.method"] = "S256"
 	}
-	if o.LaunchURL != "" {
-		attrs["post.logout.redirect.uris"] = strings.TrimSuffix(o.LaunchURL, "/") + "/*"
+	if len(o.Origins) == 0 && o.LaunchURL != "" {
+		o.Origins = []string{o.LaunchURL}
+	}
+	if len(o.Origins) > 0 {
+		var after []string
+		for _, u := range o.Origins {
+			after = append(after, strings.TrimSuffix(u, "/")+"/*")
+		}
+		// Keycloak keeps several in one attribute, joined by "##".
+		attrs["post.logout.redirect.uris"] = strings.Join(after, "##")
 	}
 	rep := map[string]any{
 		"clientId": o.Slug, "name": o.Title, "rootUrl": o.LaunchURL, "baseUrl": o.LaunchURL,
 		"publicClient": o.Public, "standardFlowEnabled": true, "directAccessGrantsEnabled": false,
 		"implicitFlowEnabled": false, "serviceAccountsEnabled": false,
-		"redirectUris": nonNil(o.RedirectURIs), "webOrigins": []string{}, "attributes": attrs,
+		// "+": a browser may call the identity from each redirect's origin,
+		// so web origins follow the app's domain with its redirects.
+		"redirectUris": nonNil(o.RedirectURIs), "webOrigins": []string{"+"}, "attributes": attrs,
 	}
-	if o.Public {
-		rep["webOrigins"] = []string{"+"}
-	} else {
+	if !o.Public {
 		rep["secret"] = o.ClientSecret
 	}
 	mappers := []map[string]any{groupsMapper}
 	if o.API {
 		mappers = append(mappers, audienceMapper("platform audience", PlatformClient))
+	}
+	if o.Audience != "" {
+		mappers = append(mappers, audienceMapper("app audience", o.Audience))
 	}
 	return c.ensureClient(ctx, rep, mappers...)
 }

@@ -355,7 +355,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET apps/:name/logs":
       return Array.from({ length: 40 }, (_, i) => logLine(b!, Date.now() - (40 - i) * 7000, i, query.get("previous") === "true")).join("\n");
     case "GET apps/:name/usage":
-      return marked(c, reach(usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2)), `app/${b}`, query);
+      return marked(c, { ...reach(usage(end(query), query.get("range") ?? "24h", b === "nextcloud" ? 0.5 : 0.08, (b === "nextcloud" ? 470 : 180) * 1024 ** 2)), ...(b === "nextcloud" ? { memoryRequest: 512 * 1024 ** 2, memoryLimit: 1024 ** 3, cpuRequest: 0.5, cpuLimit: 2 } : { memoryRequest: 128 * 1024 ** 2 }) }, `app/${b}`, query);
     case "GET nodes":
       return c.nodes;
     case "GET health":
@@ -612,7 +612,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       }
       deploy.start = { by: me.username, at: now, name: appName, mode, ...(mode === "personal" ? { owner: me.username } : {}), ...(setup ? { setup } : {}) };
       // The mock prepares at once: what the platform found, the person's
-      // setup on top, and the install waiting for their one look (E-319).
+      // setup on top, and the install waiting for their one look (E-355).
       deploy.found = { login: setup?.login ?? "proxy", database: setup?.database ?? { use: true, engine: "postgres" }, storage: setup?.storage ?? [{ path: "/data", size: "5Gi" }] };
       if (mode === "company") {
         const change = { ...c.changes[0], name: `${deploy.name}-r0`, app: appName, action: "install", phase: "WaitingForApproval", revision: "", reason: `Deploy ${deploy.name}`, requester: { kind: "Human" as const, name: me.username }, approval: { required: true }, task: undefined, createdAt: now, startedAt: null, finishedAt: null } as S["ChangeRequest"];

@@ -88,7 +88,7 @@ spec:
                   from:
                     description: |-
                       From is the deploy whose upload this one reads again: a start
-                      adjusted after the person looked at what it prepared (E-319).
+                      adjusted after the person looked at what it prepared (E-355).
                     maxLength: 63
                     type: string
                   kind:

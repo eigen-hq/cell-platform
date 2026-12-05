@@ -15,6 +15,16 @@ A platform that runs any self-hostable software per customer in a "cell" of its 
 - Speed beats polish. Ship the working slice, then the next feature.
 - This changes once there are paying customers. Until then, do not slow down for robustness nobody needs yet.
 
+## Customer value first, technology second
+
+The platform is deep technical work, and that makes it easy to ship mechanisms instead of value. Every feature starts from the people who use it.
+
+- Before you build, name the real use cases from their side: an IT admin at a small company who is often not technical, staff in the office UI, an agent acting through the API. Write them into the feature's E-xx entry.
+- Cut the feature by those use cases, not by the mechanism. People choose what they want in their own words ("keep this app's data in Germany", "run it only on machines we trust"). The mechanism (node selectors, drains, ingress routes, DNS records) stays underneath, at most one click deeper.
+- The test: someone without IT knowledge (from HR, from marketing, a teacher) reaches the goal with the console and the agents, without help. A working mechanism alone is not done.
+- When the technology and the person's experience pull apart, the person wins unless a guardrail forbids it.
+- Speed still beats polish: a small slice that serves a real use case beats a complete mechanism nobody asked for.
+
 ## Docs (read on demand, not up front)
 
 Read a doc when the task needs it, and only the part you need. Never read all of them at the start.
