@@ -165,24 +165,25 @@ type condition struct {
 }
 
 type appView struct {
-	Name           string              `json:"name"`
-	UID            string              `json:"uid"`
-	Title          string              `json:"title,omitempty"`
-	Version        string              `json:"version"`
-	RunningVersion string              `json:"runningVersion,omitempty"`
-	Phase          string              `json:"phase"`
-	URL            string              `json:"url,omitempty"`
-	Owner          string              `json:"owner,omitempty"`
-	CopyOf         *cellv1.CopyOf      `json:"copyOf,omitempty"`
-	ExpiresAt      *time.Time          `json:"expiresAt,omitempty"`
-	Groups         []string            `json:"groups"`
-	LastBackup     *lastBackup         `json:"lastBackup"`
-	RestoreTest    *cellv1.RestoreTest `json:"restoreTest,omitempty"`
-	Conditions     []condition         `json:"conditions"`
-	Ports          []cellv1.PortStatus `json:"ports"`
-	Hosts          []cellv1.HostStatus `json:"hosts"`
-	Data           *cellv1.DataStatus  `json:"data,omitempty"`
-	Spec           json.RawMessage     `json:"spec"`
+	Name           string               `json:"name"`
+	UID            string               `json:"uid"`
+	Title          string               `json:"title,omitempty"`
+	Version        string               `json:"version"`
+	RunningVersion string               `json:"runningVersion,omitempty"`
+	Phase          string               `json:"phase"`
+	URL            string               `json:"url,omitempty"`
+	Owner          string               `json:"owner,omitempty"`
+	CopyOf         *cellv1.CopyOf       `json:"copyOf,omitempty"`
+	ExpiresAt      *time.Time           `json:"expiresAt,omitempty"`
+	Groups         []string             `json:"groups"`
+	LastBackup     *lastBackup          `json:"lastBackup"`
+	RestoreTest    *cellv1.RestoreTest  `json:"restoreTest,omitempty"`
+	Conditions     []condition          `json:"conditions"`
+	Ports          []cellv1.PortStatus  `json:"ports"`
+	Hosts          []cellv1.HostStatus  `json:"hosts"`
+	Domain         *cellv1.DomainStatus `json:"domain,omitempty"`
+	Data           *cellv1.DataStatus   `json:"data,omitempty"`
+	Spec           json.RawMessage      `json:"spec"`
 }
 
 type lastBackup struct {
@@ -199,6 +200,7 @@ func viewApp(a *cellv1.App) (appView, error) {
 	if a.Status.ObservedGeneration == a.Generation {
 		v.Ports = append(v.Ports, a.Status.Ports...)
 		v.Hosts = append(v.Hosts, a.Status.Hosts...)
+		v.Domain = a.Status.Domain
 	}
 	if v.Groups == nil {
 		v.Groups = []string{}
@@ -776,6 +778,28 @@ func (s *Server) subdomainFree(ctx context.Context, app string, subs ...string) 
 	return nil
 }
 
+// domainFree refuses an own domain (E-330) the cell cannot serve or
+// another app has, before anyone approves it; the operator waits for DNS.
+func (s *Server) domainFree(ctx context.Context, app, domain string) error {
+	cfg, err := cell.LoadConfig(ctx, s.Kube)
+	if err != nil {
+		return err
+	}
+	if p := cfg.DomainProblem(domain); p != "" {
+		return errorf(http.StatusConflict, "domain %s: %s", domain, p)
+	}
+	var apps cellv1.AppList
+	if err := s.Kube.List(ctx, &apps); err != nil {
+		return err
+	}
+	for _, a := range apps.Items {
+		if a.Name != app && a.Spec.Access.Domain == domain {
+			return errorf(http.StatusConflict, "domain %s is taken by app %s", domain, a.Name)
+		}
+	}
+	return nil
+}
+
 type updateRequest struct {
 	Patch  json.RawMessage `json:"patch"`
 	Reason string          `json:"reason"`
@@ -838,6 +862,11 @@ func (s *Server) updateApp(w http.ResponseWriter, r *http.Request, c *Caller) er
 		return errorf(http.StatusBadRequest, "manifest: %v", err)
 	} else if err != nil {
 		return err
+	}
+	if d := spec.Access.Domain; d != "" && d != app.Spec.Access.Domain {
+		if err := s.domainFree(r.Context(), app.Name, d); err != nil {
+			return err
+		}
 	}
 	if subs := spec.Access.Subdomains(); !slices.Equal(subs, app.Spec.Access.Subdomains()) {
 		if err := s.subdomainFree(r.Context(), app.Name, subs...); err != nil {

@@ -3019,6 +3019,24 @@ components:
             properties:
               name: {type: string}
               address: {type: string}
+        domain:
+          type: object
+          additionalProperties: false
+          description: "The app's own domain (access.domain, E-330): Waiting for DNS to point it at the cell (or for the cell to serve it at all: message says why), Issuing its certificate, Live as the app's address (url). Absent without one, or until the operator has seen the app's current spec."
+          required: [name, state]
+          properties:
+            name: {type: string}
+            state: {type: string, enum: [Waiting, Issuing, Live]}
+            message: {type: string}
+            record:
+              type: object
+              additionalProperties: false
+              description: The record to set at the domain's DNS provider; it must stay set.
+              required: [type, name, value]
+              properties:
+                type: {type: string, enum: [A, AAAA]}
+                name: {type: string}
+                value: {type: string}
         data:
           type: object
           additionalProperties: false

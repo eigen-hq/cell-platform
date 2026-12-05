@@ -32,6 +32,7 @@
   import ChartActions from "./ChartActions.svelte";
   import { marksOf } from "../lib/audit";
   import { roof, series, spanMs, type Span, type Usage } from "../lib/usage";
+  import AppDomain from "./AppDomain.svelte";
   import Composer from "./Composer.svelte";
   import ContainerPanel from "./ContainerPanel.svelte";
   import Slip from "./Slip.svelte";
@@ -517,6 +518,8 @@
     </ul>
   </section>
 {/if}
+
+<AppDomain {app} {admin} {changes} ask={(patch, reason) => act(async () => outcome(must(await api.PATCH("/v0/apps/{name}", { ...path, body: { patch, reason } }))))} />
 
 {#if app.hosts.length}
   <section class="sec" aria-labelledby="h-hosts">

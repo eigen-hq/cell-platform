@@ -89,6 +89,15 @@ spec:
                     - message: changing the login mode is not supported; remove and
                         reinstall the app
                       rule: self.mode == oldSelf.mode
+                  domain:
+                    description: |-
+                      Domain is a name of the company's own, outside the cell's domain,
+                      the app is reached at (E-330): wiki.example.com. Once DNS points it
+                      at the cell and its certificate is issued, it is the app's address
+                      (templates read it as {{ .access.host }}); the cell address stays.
+                    maxLength: 240
+                    pattern: ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$
+                    type: string
                   groups:
                     description: |-
                       Groups of the identity whose members may use the app; empty means
@@ -1204,6 +1213,9 @@ spec:
                 through the cell login; start it for the company'
               rule: '!has(self.owner) || !has(self.access.ports) || size(self.access.ports)
                 == 0'
+            - message: 'a personal app or a copy has no domain of its own: it stays
+                on the cell''s address'
+              rule: '!(has(self.owner) || has(self.copyOf)) || !has(self.access.domain)'
             - message: contextCheck needs needs.context and a login with the cell's
                 accounts (auth oidc or proxy)
               rule: '!has(self.contextCheck) || (has(self.needs) && has(self.needs.context)
@@ -1317,6 +1329,39 @@ spec:
                 - secondCopy
                 - size
                 - volumes
+                type: object
+              domain:
+                description: Domain says how far the app's own domain is (E-330).
+                properties:
+                  message:
+                    type: string
+                  name:
+                    type: string
+                  record:
+                    description: |-
+                      Record is the DNS record to set at the domain's provider; empty on a
+                      cell that cannot serve the domain.
+                    properties:
+                      name:
+                        type: string
+                      type:
+                        type: string
+                      value:
+                        type: string
+                    required:
+                    - name
+                    - type
+                    - value
+                    type: object
+                  state:
+                    enum:
+                    - Waiting
+                    - Issuing
+                    - Live
+                    type: string
+                required:
+                - name
+                - state
                 type: object
               expiresAt:
                 description: |-

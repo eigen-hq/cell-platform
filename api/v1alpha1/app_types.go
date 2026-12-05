@@ -35,6 +35,7 @@ type App struct {
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || (has(self.source.image) && !has(self.mcp) && (!has(self.access.groups) || size(self.access.groups) == 0) && !has(self.needs.models) && !has(self.needs.context) && self.access.auth.mode == 'proxy')",message="a personal app (owner set) runs an image behind the cell login (auth proxy), without MCP, access groups, model access or writing to the context index"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.needs.bucketPublic) || !self.needs.bucketPublic",message="a personal app's bucket stays inside the cell: opening it to the internet needs an admin's approval"
 // +kubebuilder:validation:XValidation:rule="!has(self.owner) || !has(self.access.ports) || size(self.access.ports) == 0",message="a personal app opens no ports: only its owner reaches it, through the cell login; start it for the company"
+// +kubebuilder:validation:XValidation:rule="!(has(self.owner) || has(self.copyOf)) || !has(self.access.domain)",message="a personal app or a copy has no domain of its own: it stays on the cell's address"
 // +kubebuilder:validation:XValidation:rule="!has(self.contextCheck) || (has(self.needs) && has(self.needs.context) && self.needs.context && self.access.auth.mode != 'none')",message="contextCheck needs needs.context and a login with the cell's accounts (auth oidc or proxy)"
 type AppSpec struct {
 	// Owner makes the app personal (E-189): the identity username of the one
@@ -392,6 +393,13 @@ type Access struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=4
 	Hosts []Host `json:"hosts,omitempty"`
+	// Domain is a name of the company's own, outside the cell's domain,
+	// the app is reached at (E-330): wiki.example.com. Once DNS points it
+	// at the cell and its certificate is issued, it is the app's address
+	// (templates read it as {{ .access.host }}); the cell address stays.
+	// +kubebuilder:validation:MaxLength=240
+	// +kubebuilder:validation:Pattern=`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`
+	Domain string `json:"domain,omitempty"`
 }
 
 // Host is one more name of the cell's domain that leads to the app, with
@@ -550,6 +558,8 @@ type AppStatus struct {
 	// +listType=map
 	// +listMapKey=name
 	Hosts []HostStatus `json:"hosts,omitempty"`
+	// Domain says how far the app's own domain is (E-330).
+	Domain *DomainStatus `json:"domain,omitempty"`
 	// Data is what the app keeps on its volumes; set on cells with
 	// Longhorn storage.
 	Data *DataStatus `json:"data,omitempty"`
@@ -601,6 +611,32 @@ type PortStatus struct {
 type HostStatus struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
+}
+
+// How far an app's own domain is (E-330).
+const (
+	DomainWaiting = "Waiting" // for DNS to point the name at the cell
+	DomainIssuing = "Issuing" // its certificate
+	DomainLive    = "Live"    // the app's address
+)
+
+// DomainStatus is the app's own domain: the DNS record that points it at
+// the cell, and how far it is.
+type DomainStatus struct {
+	Name string `json:"name"`
+	// +kubebuilder:validation:Enum=Waiting;Issuing;Live
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+	// Record is the DNS record to set at the domain's provider; empty on a
+	// cell that cannot serve the domain.
+	Record *DNSRecord `json:"record,omitempty"`
+}
+
+// DNSRecord is one record to set in DNS.
+type DNSRecord struct {
+	Type  string `json:"type"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
 }
 
 type LastBackup struct {
