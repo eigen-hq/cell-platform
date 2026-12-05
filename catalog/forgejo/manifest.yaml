@@ -8,6 +8,9 @@ apiVersion: cell.internal/v1alpha1
 kind: App
 metadata:
   name: forgejo
+  annotations:
+    cell.internal/description: Keep code in Git repositories, review changes together and run automated builds.
+    cell.internal/category: Development
 spec:
   title: Forgejo
   version: "15.0.12"

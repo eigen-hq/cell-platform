@@ -60,6 +60,13 @@ func (e *Error) Error() string {
 // Issuer is the realm's issuer under base, e.g. https://auth.example.com/realms/cell.
 func Issuer(base string) string { return strings.TrimSuffix(base, "/") + "/realms/" + Realm }
 
+// Endpoints are the realm's OAuth 2.0 endpoints under its issuer, for apps
+// that take them one by one instead of reading the discovery document.
+func Endpoints(issuer string) (authorize, token, userinfo string) {
+	p := strings.TrimSuffix(issuer, "/") + "/protocol/openid-connect/"
+	return p + "auth", p + "token", p + "userinfo"
+}
+
 // accessToken returns the platform's token, fetched anew 30 seconds before
 // the old one expires.
 func (c *Client) accessToken(ctx context.Context) (string, error) {

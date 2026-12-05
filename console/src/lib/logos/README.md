@@ -10,7 +10,9 @@ software, and stay under their projects' terms:
 |---|---|---|
 | forgejo.svg | Forgejo | codeberg.org/forgejo/governance (CC BY-SA 4.0) |
 | nextcloud.svg | Nextcloud | nextcloud.com/brand (trademark of Nextcloud GmbH) |
+| bookstack.svg, etherpad.svg, hedgedoc.svg, memos.svg, uptimekuma.svg, vikunja.svg | the project of the name | github.com/homarr-labs/dashboard-icons, `svg/<name>.svg` (the drawings Apache-2.0, the marks their projects'), fetched 2026-12-05 |
 
-Changed here: inline `style` attributes became presentation attributes
-(`fill`, `stroke`), so the console's CSP (`style-src 'self'`) has nothing to
-refuse. The drawing is unchanged.
+Changed here: inline `style` attributes and `<style>` class rules became
+presentation attributes (`fill`, `stroke`), and CSS variables without an
+attribute form were dropped, so the console's CSP (`style-src 'self'`) has
+nothing to refuse. The drawing is unchanged.

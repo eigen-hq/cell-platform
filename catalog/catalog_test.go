@@ -28,5 +28,8 @@ func TestManifests(t *testing.T) {
 		if app.Name != path.Dir(f) || app.Spec.Digests[app.Spec.Version] == "" {
 			t.Errorf("%s: name %q, version %q without a digest", f, app.Name, app.Spec.Version)
 		}
+		if app.Annotations[cellv1.AnnotationDescription] == "" || app.Annotations[cellv1.AnnotationCategory] == "" {
+			t.Errorf("%s: the catalog shows a description and a category", f)
+		}
 	}
 }

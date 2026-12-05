@@ -1,0 +1,115 @@
+# BookStack (wiki, MIT): BookStack ships no image of its own; its docs point
+# to LinuxServer.io's, used here (amd64 and arm64). MariaDB from the
+# platform, the volume for uploads and settings, sign-in with cell accounts
+# only (OpenID Connect, groups from the token). A start hook makes every new
+# account an editor and the cell's admins (cell-admins) BookStack admins;
+# the default admin@admin.com cannot sign in with OIDC on. The app key is
+# derived from a generated secret before the image's init starts.
+apiVersion: cell.internal/v1alpha1
+kind: App
+metadata:
+  name: bookstack
+  annotations:
+    cell.internal/description: A wiki for your team, with shelves, books and pages that everyone can read and edit.
+    cell.internal/category: Writing and knowledge
+spec:
+  title: BookStack
+  version: "26.09.3"
+  # Digest of the multi-arch index of the image for this version (LinuxServer
+  # build v26.09.3-ls302), verified 2026-12-05. A new version needs a new
+  # entry, or it runs by tag.
+  digests:
+    "26.09.3": sha256:b78cfdc9035b4edc0195901fdf655591ddfce7245ebd5e282af5fdbef2fe1220
+  source:
+    image:
+      repository: ghcr.io/linuxserver/bookstack
+      # Laravel takes a raw key of 32 characters; the image's init stops
+      # without one. $$ keeps Kubernetes from reading $( as a variable; exec
+      # keeps /init (s6) process 1.
+      command: ["/bin/sh", "-c", "export APP_KEY=\"$$(printf %s \"$APP_KEY_SEED\" | cut -c1-32)\"; exec /init"]
+      env:
+        - name: APP_KEY_SEED
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .secrets.appkey }}"
+              key: password
+        - name: APP_URL
+          value: "{{ .access.url }}"
+        - name: APP_PROXIES
+          value: "*"
+        - name: DB_HOST
+          value: "{{ .database.host }}"
+        - name: DB_PORT
+          value: "{{ .database.port }}"
+        - name: DB_DATABASE
+          value: "{{ .database.name }}"
+        - name: DB_USERNAME
+          value: "{{ .database.user }}"
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .database.secretName }}"
+              key: password
+        - name: AUTH_METHOD
+          value: oidc
+        - name: AUTH_AUTO_INITIATE
+          value: "true"
+        - name: OIDC_NAME
+          value: Cell account
+        - name: OIDC_DISPLAY_NAME_CLAIMS
+          value: name
+        - name: OIDC_ISSUER
+          value: "{{ .auth.issuer }}"
+        - name: OIDC_ISSUER_DISCOVER
+          value: "true"
+        - name: OIDC_CLIENT_ID
+          value: "{{ .auth.clientId }}"
+        - name: OIDC_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .auth.secretName }}"
+              key: clientSecret
+        - name: OIDC_USER_TO_GROUPS
+          value: "true"
+        - name: OIDC_GROUPS_CLAIM
+          value: groups
+        - name: OIDC_REMOVE_FROM_GROUPS
+          value: "false"
+      files:
+        - path: /custom-cont-init.d/50-cell-roles.sh
+          executable: true
+          content: |
+            #!/usr/bin/with-contenv bash
+            # Runs after the image's migrations, at every start; idempotent.
+            # New accounts get the Editor role; the cell's admins (group
+            # cell-admins in the token) get the Admin role.
+            set -eu
+            mariadb -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USERNAME" -p"$DB_PASSWORD" "$DB_DATABASE" <<'SQL'
+            INSERT INTO settings (setting_key, value, type, created_at, updated_at)
+              SELECT 'registration-role', id, 'string', NOW(), NOW() FROM roles WHERE display_name = 'Editor' LIMIT 1
+              ON DUPLICATE KEY UPDATE value = VALUES(value);
+            UPDATE roles SET external_auth_id = 'cell-admins' WHERE system_name = 'admin';
+            SQL
+      resources:
+        requests: {memory: 128Mi}
+        limits: {memory: 768Mi}
+  needs:
+    database:
+      engine: mariadb
+      size: 2Gi
+    volumes:
+      - name: config
+        size: 2Gi
+        mountPath: /config
+    secrets:
+      - appkey
+  access:
+    subdomain: wiki
+    port: 80
+    auth:
+      mode: oidc
+      redirectPaths:
+        - /oidc/callback
+  health:
+    path: /status
+    timeoutSeconds: 600

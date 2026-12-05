@@ -11,7 +11,7 @@ The model is the Cloudron manifest, where database, login and mail are requested
 - The platform fills in the concrete values at install time (placeholders).
 - The customer states only what only the customer can know, for example the desired subdomain.
 
-A catalog manifest (`catalog/<app>/manifest.yaml`) is itself an `App`. Installing means: create this object, possibly with a changed subdomain.
+A catalog manifest (`catalog/<app>/manifest.yaml`) is itself an `App`. Installing means: create this object, possibly with a changed subdomain. Its annotations `cell.internal/description` (one plain sentence on what the app is for) and `cell.internal/category` are what the console's catalog shows; they stay in the catalog, not on the installed app.
 
 ## Example
 
@@ -119,6 +119,7 @@ Strings in `source`, `access.service`, `access.ports[].service` and `access.host
 | `.access.host`, `.access.url` | Hostname and `https://` URL of the app |
 | `.database.host`, `.port`, `.name`, `.user`, `.secretName`, `.scheme` | Database (`.scheme` is `postgresql`, or `mysql` for MariaDB and MySQL); the secret has `username` and `password` (MariaDB and MySQL: Secret `cell-mysql`; the root password, which only the platform's dump uses, is in `cell-mysql-root`). Port 5432 for Postgres, 3306 for MariaDB and MySQL |
 | `.auth.issuer`, `.auth.discoveryUrl`, `.auth.clientId`, `.auth.secretName` | OIDC values; the secret has the keys from `secretKeys` |
+| `.auth.authorizeUrl`, `.auth.tokenUrl`, `.auth.userinfoUrl` | The identity's OAuth 2.0 endpoints, for apps that take them one by one instead of discovering them (Memos, HedgeDoc) |
 | `.volumes.<name>.claim` | Name of the PersistentVolumeClaim |
 | `.secrets.<name>` | Name of the generated secret |
 | `.credentials.secretName` | The secret with the entered credentials, one key per name |

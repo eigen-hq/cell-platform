@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -100,20 +101,38 @@ func (s *Server) catalogEntry(name string) (*cellv1.App, error) {
 }
 
 type catalogEntry struct {
-	Name      string          `json:"name"`
-	Title     string          `json:"title"`
-	Version   string          `json:"version"`
-	Source    string          `json:"source"`
-	Auth      string          `json:"auth"`
-	Subdomain string          `json:"subdomain"`
-	Manifest  json.RawMessage `json:"manifest,omitempty"`
+	Name        string `json:"name"`
+	Title       string `json:"title"`
+	Description string `json:"description"`
+	Category    string `json:"category"`
+	Version     string `json:"version"`
+	Source      string `json:"source"`
+	Auth        string `json:"auth"`
+	Subdomain   string `json:"subdomain"`
+	// What the cell gives the app, for a person to read before installing:
+	// its database engine, the size of its volumes, a bucket.
+	Database string          `json:"database,omitempty"`
+	Storage  string          `json:"storage,omitempty"`
+	Bucket   bool            `json:"bucket,omitempty"`
+	Manifest json.RawMessage `json:"manifest,omitempty"`
 }
 
 func viewEntry(a *cellv1.App, full bool) (catalogEntry, error) {
 	e := catalogEntry{Name: a.Name, Title: a.Spec.Title, Version: a.Spec.Version, Source: "image",
-		Auth: a.Spec.Access.Auth.Mode, Subdomain: a.Spec.Access.Subdomain}
+		Description: a.Annotations[cellv1.AnnotationDescription], Category: a.Annotations[cellv1.AnnotationCategory],
+		Auth: a.Spec.Access.Auth.Mode, Subdomain: a.Spec.Access.Subdomain, Bucket: a.Spec.Needs.Bucket}
 	if a.Spec.Source.Helm != nil {
 		e.Source = "helm"
+	}
+	if d := a.Spec.Needs.Database; d != nil {
+		e.Database = d.Engine
+	}
+	var size resource.Quantity
+	for _, v := range a.Spec.Needs.Volumes {
+		size.Add(v.Size)
+	}
+	if !size.IsZero() {
+		e.Storage = size.String()
 	}
 	if full {
 		raw, err := json.Marshal(a.Spec)

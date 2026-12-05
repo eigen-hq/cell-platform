@@ -33,9 +33,6 @@
   let deploys = $state<Deploy[]>([]);
   let failed = $state("");
   let adding = $state(false);
-  // An install on its way (the request) or refused (why), by catalog name.
-  // Installs waiting for approval come from the change log instead.
-  let asked = $state<Record<string, { text: string; bad?: boolean }>>({});
 
   const guard = newest();
   async function load() {
@@ -63,30 +60,12 @@
     }
   }
 
-  async function install(e: Entry) {
-    asked[e.name] = { text: "Asking" };
-    try {
-      const ch = must(await api.POST("/v0/apps", { body: { catalog: e.name, reason: "installed from the console" } }));
-      // Only admins add apps here: the one who asks approves at once (E-49,
-      // E-221), so an install from the catalog is one click.
-      asked[e.name] = { text: "Installing" };
-      // An install has no app yet: its revision is "" (E-247).
-      must(await api.POST("/v0/changes/{name}/approve", { params: { path: { name: ch.name } }, body: { revision: "" } }));
-      await load();
-      delete asked[e.name];
-    } catch (err) {
-      asked[e.name] = { text: err instanceof Error ? err.message : String(err), bad: true };
-    }
-  }
-
   const host = (url?: string) => (url ? url.replace(/^https?:\/\//, "").replace(/\/$/, "") : "");
   // The machines with a pod of the app: the API knows it per machine.
   const where = (name: string) => nodes.filter((n) => n.apps.includes(name)).map((n) => n.name).sort();
   const tone = (a: App) => tagTone(appState(a).tone);
 
   let current = $derived(apps?.find((a) => a.name === open));
-  let installed = $derived(new Set(apps?.map((a) => a.name)));
-  let offer = $derived(catalog.filter((e) => !installed.has(e.name)));
   let up = $derived(apps?.filter(isUp).length ?? 0);
   // Deploys under way, and the ones that failed in the last day (their
   // last event is the failure).
@@ -155,7 +134,12 @@
         {/if}
       </p>
     </div>
-    {#if admin}<Button size="lg" onclick={() => (adding = true)}><Icon name="plus" size={15} stroke={2} />Add an app</Button>{/if}
+    {#if admin}
+      <div class="acts">
+        <Button kind="outline" size="lg" href="/catalog">Catalog</Button>
+        <Button size="lg" onclick={() => (adding = true)}><Icon name="plus" size={15} stroke={2} />Add an app</Button>
+      </div>
+    {/if}
   </header>
 
   {#snippet deployRow(d: Deploy)}
@@ -226,28 +210,17 @@
     <Drawer title="Add an app" subtitle="An app from the catalog installs right away. One from a link or its files installs once an admin approves it; a personal app right away." onclose={() => (adding = false)}>
       <section class="part" aria-labelledby="h-catalog">
         <h3 id="h-catalog">From the catalog</h3>
-        {#if offer.length}
-          <ul class="list">
-            {#each offer as e (e.name)}
-              <li class="entry">
-                <Logo app={{ name: e.name, spec: e.manifest }} title={e.title} size={32} />
-                <span class="who">
-                  <strong>{e.title}</strong>
-                  <small>{e.auth === "oidc" ? "Signs in with the cell account" : e.auth === "proxy" ? "Behind the sign-in of the cell" : "Opens without sign-in"}, <span class="mono">{e.version}</span></small>
-                </span>
-                {#if underway.has(e.name)}
-                  <small class="busy">{underway.get(e.name)}</small>
-                {:else if asked[e.name] && !asked[e.name]!.bad}
-                  <small class="busy">{asked[e.name]!.text}</small>
-                {:else}
-                  <Button kind="outline" size="sm" onclick={() => install(e)}>{asked[e.name] ? "Try again" : "Install"}</Button>
-                {/if}
-                {#if asked[e.name]?.bad}<p class="fail" role="alert">{asked[e.name]!.text}</p>{/if}
-              </li>
-            {/each}
-          </ul>
-        {:else if catalog.length}
-          <p class="empty plain">Every app of the catalog is installed.</p>
+        {#if catalog.length}
+          <a class="teaser row" href="/catalog">
+            <span class="marks" aria-hidden="true">
+              {#each catalog.slice(0, 5) as e (e.name)}<Logo app={{ name: e.name }} title={e.title} size={30} />{/each}
+            </span>
+            <span class="who">
+              <strong>Browse {plural(catalog.length, "app")}</strong>
+              <small>Picked and tested by us, each installs with one click</small>
+            </span>
+            <Icon name="right" size={14} stroke={2} />
+          </a>
         {:else}
           <p class="empty plain">The catalog has no apps yet. Add one from anything else below.</p>
         {/if}
@@ -375,23 +348,28 @@
     font-size: 13px;
     color: var(--color-text);
   }
-  .entry {
+  .acts {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
+    gap: 10px;
   }
-  .entry .who {
+  .teaser {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 14px 16px;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-panel);
+    background: var(--color-surface-2);
+    color: var(--color-muted);
+  }
+  .teaser .who {
     flex: 1;
   }
-  .entry .fail {
-    flex-basis: 100%;
-    margin: 0;
+  .marks {
+    display: flex;
   }
-  .busy {
-    font-size: 12.5px;
-    color: var(--color-warn-ink);
+  .marks > :global(* + *) {
+    margin-left: -8px;
   }
   @media (max-width: 860px) {
     .app {

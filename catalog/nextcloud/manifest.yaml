@@ -1,0 +1,108 @@
+# Nextcloud (files, calendars and contacts, AGPL-3.0): the official image
+# (Apache), Postgres and a data volume from the platform, sign-in with cell
+# accounts only through the user_oidc app, set up by an image start hook at
+# every start. Its local admin keeps a generated password that stays in the
+# cell. The version is the one the image project tags stable (34.x), not
+# the newer 35.x. Same as the tests' reference app in test/apps/nextcloud.
+apiVersion: cell.internal/v1alpha1
+kind: App
+metadata:
+  name: nextcloud
+  annotations:
+    cell.internal/description: Store and share files, calendars and contacts, and reach them from every computer and phone.
+    cell.internal/category: Files and documents
+spec:
+  title: Nextcloud
+  version: "34.0.6"
+  # Digest of the multi-arch index of the image for this version, verified
+  # 2026-12-05. A new version needs a new entry, or it runs by tag.
+  digests:
+    "34.0.6": sha256:143c5910670b7364debbbbe99a82924d96dfe0a5fcc00c2c8639b366ffc4916c
+  source:
+    image:
+      repository: nextcloud
+      tag: "{{ .app.version }}-apache"
+      env:
+        - name: POSTGRES_HOST
+          value: "{{ .database.host }}"
+        - name: POSTGRES_DB
+          value: "{{ .database.name }}"
+        - name: POSTGRES_USER
+          value: "{{ .database.user }}"
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .database.secretName }}"
+              key: password
+        - name: NEXTCLOUD_ADMIN_USER
+          value: admin
+        - name: NEXTCLOUD_ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .secrets.admin }}"
+              key: password
+        - name: NEXTCLOUD_TRUSTED_DOMAINS
+          value: "{{ .access.host }}"
+        - name: OVERWRITEPROTOCOL
+          value: https
+        - name: OVERWRITEHOST
+          value: "{{ .access.host }}"
+        - name: OVERWRITECLIURL
+          value: "{{ .access.url }}"
+        - name: TRUSTED_PROXIES
+          value: 10.0.0.0/8
+        - name: OIDC_CLIENT_ID
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .auth.secretName }}"
+              key: clientId
+        - name: OIDC_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .auth.secretName }}"
+              key: clientSecret
+        - name: OIDC_DISCOVERY_URL
+          value: "{{ .auth.discoveryUrl }}"
+      files:
+        - path: /docker-entrypoint-hooks.d/before-starting/50-cell-login.sh
+          executable: true
+          content: |
+            #!/bin/sh
+            # Runs as www-data before every start; every step is idempotent.
+            set -eu
+            occ() { php /var/www/html/occ "$@"; }
+            # The identity is reached inside the cell (private address) and,
+            # in self-signed cells, needs the cell CA.
+            occ config:system:set allow_local_remote_servers --value=true --type=boolean
+            if [ -s /etc/cell/ca.crt ]; then
+              occ security:certificates:import /etc/cell/ca.crt
+            fi
+            occ app:list --output=json | grep -q '"user_oidc"' || occ app:install user_oidc
+            occ app:enable user_oidc
+            occ user_oidc:provider cell \
+              --clientid="$OIDC_CLIENT_ID" --clientsecret="$OIDC_CLIENT_SECRET" \
+              --discoveryuri="$OIDC_DISCOVERY_URL" --scope="openid email profile" \
+              --unique-uid=0 --mapping-uid=preferred_username \
+              --mapping-display-name=name --mapping-email=email
+            # Single sign-on only: the login page goes straight to the identity.
+            occ config:app:set user_oidc allow_multiple_user_backends --value=0
+  needs:
+    database:
+      engine: postgres
+      size: 2Gi
+    volumes:
+      - name: data
+        size: 10Gi
+        mountPath: /var/www/html
+    secrets:
+      - admin
+  access:
+    subdomain: cloud
+    port: 80
+    auth:
+      mode: oidc
+      redirectPaths:
+        - /apps/user_oidc/code
+  health:
+    path: /status.php
+    timeoutSeconds: 900

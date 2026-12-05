@@ -15,6 +15,7 @@
   import Agents from "./views/Agents.svelte";
   import Audit from "./views/Audit.svelte";
   import Apps from "./views/Apps.svelte";
+  import Catalog from "./views/Catalog.svelte";
   import DeployPage from "./views/DeployPage.svelte";
   import Assistants from "./views/Assistants.svelte";
   import RemoteAgents from "./views/RemoteAgents.svelte";
@@ -142,8 +143,8 @@
     })();
   });
 
-  // A deploy belongs to the apps.
-  const current = (href: string) => !runs || (href === "/" ? section === "/" : section === href || (href === "/apps" && section === "/deploys"));
+  // A deploy and the catalog belong to the apps.
+  const current = (href: string) => !runs || (href === "/" ? section === "/" : section === href || (href === "/apps" && (section === "/deploys" || section === "/catalog")));
 
   // On a phone the tabs scroll: the one you are on stays in sight.
   let track = $state<HTMLElement>();
@@ -204,6 +205,8 @@
       <Knowledge {me} seesApps={runs} />
     {:else if section === "/apps"}
       <Apps open={rest} {admin} onnavigate={navigate} />
+    {:else if section === "/catalog" && admin}
+      <Catalog {cell} />
     {:else if section === "/deploys" && admin && rest}
       {#key rest}<DeployPage name={rest} onnavigate={navigate} />{/key}
     {:else if section === "/changes"}

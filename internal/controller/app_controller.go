@@ -764,8 +764,10 @@ func (r *AppReconciler) ensureLogin(ctx context.Context, app *cellv1.App, cfg ce
 		if clientID == "" || clientSecret == "" {
 			return fmt.Errorf("secret %s/%s lacks keys %s and %s", ns, oidcSecret, idKey, secretKey)
 		}
+		authorize, tokenURL, userinfo := keycloak.Endpoints(issuer)
 		data["auth"] = map[string]any{
 			"issuer": issuer, "discoveryUrl": issuer + "/.well-known/openid-configuration",
+			"authorizeUrl": authorize, "tokenUrl": tokenURL, "userinfoUrl": userinfo,
 			"clientId": clientID, "secretName": oidcSecret,
 		}
 		if r.loginCurrent(app) {

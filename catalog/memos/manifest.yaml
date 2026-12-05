@@ -1,0 +1,93 @@
+# Memos (notes, MIT): one Go container, Postgres from the platform, sign-in
+# with cell accounts. The identity provider and "SSO only" come from Memos'
+# declarative configuration (/etc/memos/config, applied at every start). It
+# also declares the admin, so the instance never runs without users: Memos
+# makes the first account created on an empty instance its admin, without
+# sign-in. People who sign in are users; the admin's password stays in the
+# cell (Secret of needs.secrets admin). Attachments stay on the volume.
+apiVersion: cell.internal/v1alpha1
+kind: App
+metadata:
+  name: memos
+  annotations:
+    cell.internal/description: Jot down quick notes, links and to-dos, keep them private or share them with your team.
+    cell.internal/category: Writing and knowledge
+spec:
+  title: Memos
+  version: "26.11.3"
+  # Digest of the multi-arch index of the image for this version, verified
+  # 2026-12-05. A new version needs a new entry, or it runs by tag.
+  digests:
+    "26.11.3": sha256:544d36b5f2a0747addb16e320bd601fddf626e29d71ddcbd371c3443c2636274
+  source:
+    image:
+      repository: neosmemo/memos
+      env:
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .database.secretName }}"
+              key: password
+        - name: MEMOS_DRIVER
+          value: postgres
+        - name: MEMOS_DSN
+          value: "postgres://{{ .database.user }}:$(DB_PASSWORD)@{{ .database.host }}:{{ .database.port }}/{{ .database.name }}?sslmode=require"
+        - name: MEMOS_INSTANCE_URL
+          value: "{{ .access.url }}"
+        - name: ADMIN_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .secrets.admin }}"
+              key: password
+        - name: OIDC_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: "{{ .auth.secretName }}"
+              key: clientSecret
+      files:
+        - path: /etc/memos/config/cell.json
+          content: |
+            {
+              "identityProviders": [{
+                "name": "identity-providers/cell",
+                "type": "OAUTH2",
+                "title": "Cell account",
+                "config": {"oauth2Config": {
+                  "clientId": "{{ .auth.clientId }}",
+                  "clientSecret": "${env:OIDC_CLIENT_SECRET}",
+                  "authUrl": "{{ .auth.authorizeUrl }}",
+                  "tokenUrl": "{{ .auth.tokenUrl }}",
+                  "userInfoUrl": "{{ .auth.userinfoUrl }}",
+                  "scopes": ["openid", "profile", "email"],
+                  "fieldMapping": {"identifier": "preferred_username", "displayName": "name", "email": "email"}
+                }}
+              }],
+              "users": [{"name": "users/admin", "username": "admin", "role": "ADMIN", "password": "${env:ADMIN_PASSWORD}"}],
+              "instanceSettings": [
+                {"name": "instance/settings/GENERAL", "generalSetting": {"disallowPasswordAuth": true}},
+                {"name": "instance/settings/ACCESS", "accessSetting": {"accessMode": "INSTANCE_ACCESS_MODE_PRIVATE"}}
+              ]
+            }
+      resources:
+        requests: {memory: 64Mi}
+        limits: {memory: 512Mi}
+  needs:
+    database:
+      engine: postgres
+      size: 1Gi
+    volumes:
+      - name: data
+        size: 2Gi
+        mountPath: /var/opt/memos
+    secrets:
+      - admin
+  access:
+    subdomain: notes
+    port: 5230
+    auth:
+      mode: oidc
+      redirectPaths:
+        - /auth/callback
+  health:
+    path: /healthz
+    timeoutSeconds: 300

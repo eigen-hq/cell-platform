@@ -1,7 +1,7 @@
 // `npm run mock`: the console without a cell. A Vite plugin answers the
 // platform API (/v0/*) from the made-up cell in data.ts and signs the page in
 // with a token that is no token, so design work needs no cluster. Reads are
-// complete; of the writes only a decision on a change, starting or stopping
+// complete; of the writes only an install from the catalog, a decision on a change, starting or stopping
 // a task, the steps of a deploy, signing out assistants, sharing knowledge,
 // the mailboxes, outside agents and tools, a new backup target and its
 // retention and the files sent with a task or a reply are played, in memory.
@@ -732,6 +732,31 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return undefined;
     }
 
+    case "POST apps": {
+      // An install from the catalog; its approval adds the app as Installing.
+      const entry = find(c.catalog, String(body.catalog ?? ""), "catalog entry");
+      if (c.apps.some((a) => a.name === entry.name)) throw new Refused(409, `app "${entry.name}" is already installed`);
+      const change: S["ChangeRequest"] = {
+        name: `${entry.name}-install-${c.changes.length}`,
+        app: entry.name,
+        action: "install",
+        requester: { kind: "Human", name: me.username },
+        reason: String(body.reason ?? ""),
+        risk: "low",
+        patch: null,
+        approval: { required: true, at: null },
+        phase: "WaitingForApproval",
+        createdAt: now,
+        startedAt: null,
+        finishedAt: null,
+        checks: [],
+        mayDecide: true,
+        checkedFrom: null,
+        rollback: { kind: "none" },
+      };
+      c.changes.unshift(change);
+      return change;
+    }
     case "POST changes/:name/approve":
     case "POST changes/:name/reject": {
       const change = find(c.changes, b!, "change");
@@ -748,6 +773,17 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       change.phase = approved ? "Succeeded" : "Rejected";
       change.startedAt = approved ? now : null;
       change.finishedAt = now;
+      const entry = c.catalog.find((e) => e.name === change.app);
+      if (approved && change.action === "install" && entry) {
+        const app: S["App"] = { ...c.apps[0]!, name: entry.name, uid: `uid-${entry.name}`, title: entry.title, version: entry.version, runningVersion: "", phase: "Installing", url: `https://${entry.subdomain}.${c.mailboxes.domain}`, groups: [], lastBackup: null, conditions: [], ports: [], hosts: [], spec: { title: entry.title, version: entry.version, access: { subdomain: entry.subdomain, auth: { mode: entry.auth } } } };
+        c.apps.push(app);
+        setTimeout(() => {
+          app.phase = "Ready";
+          app.runningVersion = entry.version;
+          app.conditions = [{ type: "Ready", status: "True", reason: "Healthy" }];
+          tell({ type: "MODIFIED", kind: "App", name: app.name, phase: app.phase });
+        }, 20000);
+      }
       tell({ type: "MODIFIED", kind: "ChangeRequest", name: change.name, app: change.app, phase: change.phase });
       return change;
     }

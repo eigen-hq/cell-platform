@@ -21,7 +21,7 @@ A deploy from a repository comes with the platform's scan of it: the files that 
 - `secret`: the app makes it up itself (a session key, a password of its own service): a name in `needs.secrets`, read with `valueFrom.secretKeyRef` (Secret `{{ .secrets.<name> }}`, key `password`).
 - `credential`: another service's key or login: `needs.credentials`, only when the app does not start without it; leave optional ones out and say which.
 - `database`, `cache`, `bucket`: the cell's database, cache or bucket below, wired into the variables the app reads.
-- `login`: OpenID Connect: `auth.mode: oidc` with the app's callback in `redirectPaths`; placeholders `{{ .auth.issuer }}`, `{{ .auth.discoveryUrl }}`, `{{ .auth.clientId }}`, the client secret in Secret `{{ .auth.secretName }}`, key `clientSecret`.
+- `login`: OpenID Connect: `auth.mode: oidc` with the app's callback in `redirectPaths`; placeholders `{{ .auth.issuer }}`, `{{ .auth.discoveryUrl }}` (or `{{ .auth.authorizeUrl }}`, `{{ .auth.tokenUrl }}`, `{{ .auth.userinfoUrl }}` for an app without discovery), `{{ .auth.clientId }}`, the client secret in Secret `{{ .auth.secretName }}`, key `clientSecret`.
 - `mail`: leave it out (see below). `url`, `port`: from the placeholders (`{{ .access.url }}`, `{{ .access.host }}`) and `access.port`. `setting`: set it only when the app's default does not fit.
 
 A built image is the app's own container: keep the `source.image` repository and tag of the manifest the rules made; the platform pins it to the build. Other services of its Compose files run from published images, as below.
