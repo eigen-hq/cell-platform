@@ -26,6 +26,7 @@
   type Target = components["schemas"]["BackupTarget"];
   type Settings = components["schemas"]["BackupSettings"];
   type Gap = components["schemas"]["BackupGap"];
+  type MailBackup = components["schemas"]["MailBackup"];
 
   let { admin }: { admin: boolean } = $props();
   let polled = $state<Target | null>(null);
@@ -109,6 +110,52 @@
     }
   }
 
+  // The own mail server's mailboxes (E-276), for admins: the nightly upload
+  // and the copies an admin restores from. A cell without one has none (409).
+  let mail = $state<MailBackup | null>(null);
+  let failedMail = $state("");
+  async function loadMail() {
+    if (!admin) return;
+    try {
+      const r = await api.GET("/v0/mail/backup");
+      if (r.response.status === 409) return;
+      mail = must(r);
+      failedMail = "";
+    } catch (e) {
+      failedMail = e instanceof Error ? e.message : String(e);
+    }
+  }
+  let restoring = $state(false);
+  let pick = $state("");
+  let restoreWhy = $state("");
+  let restoreBusy = $state(false);
+  let restoreError = $state("");
+  let restored = $state("");
+  function openRestore() {
+    pick = mail?.copies[0]?.name ?? "";
+    restoreWhy = restoreError = "";
+    restoring = true;
+  }
+  // Records the change and approves it: the confirmed form is the admin's decision.
+  async function restore(e: SubmitEvent) {
+    e.preventDefault();
+    if (restoreBusy || !pick) return;
+    restoreBusy = true;
+    restoreError = "";
+    try {
+      const change = must(await api.POST("/v0/mail/restore", { body: { copy: pick, ...(restoreWhy.trim() ? { reason: restoreWhy.trim() } : {}) } }));
+      must(await api.POST("/v0/changes/{name}/approve", { params: { path: { name: change.name } }, body: { revision: change.revision ?? "" } }));
+      restored = change.name;
+      restoring = false;
+    } catch (err) {
+      restoreError = err instanceof Error ? err.message : String(err);
+    } finally {
+      restoreBusy = false;
+    }
+  }
+  const taken = (t: string) => new Date(t).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  let mailOk = $derived(!!mail?.at && !mail.error && Date.now() - Date.parse(mail.at) < 26 * 3600 * 1000);
+
   let target = $derived(shown(polled, asked));
   let busy = $derived(checking(target));
   const running = (b: Backup) => b.phase === "" || b.phase === "Pending" || b.phase === "Running";
@@ -117,6 +164,7 @@
     void loadTarget();
     void loadCopies();
     void loadSettings();
+    void loadMail();
   });
   // Quick while a check or a backup runs, slow otherwise.
   $effect(() => {
@@ -226,6 +274,7 @@
 {#if failed}<p class="fail" role="alert">{failed}</p>{/if}
 {#if failedCopies}<p class="fail" role="alert">{failedCopies}</p>{/if}
 {#if failedSettings}<p class="fail" role="alert">{failedSettings}</p>{/if}
+{#if failedMail}<p class="fail" role="alert">{failedMail}</p>{/if}
 
 {#if target}
   <section class="sec" aria-labelledby="h-target">
@@ -283,6 +332,32 @@
     {#if !admin}
       <p class="note">Admins (cell-admins) set the target and how long copies stay. The cell checks a target before it uses it.</p>
     {/if}
+  </section>
+{/if}
+
+{#if mail}
+  <section class="sec" aria-labelledby="h-mail">
+    <div class="sec-head">
+      <h2 id="h-mail">Mailboxes</h2>
+      <span>The cell's own mail server writes a copy each night; the cell uploads it an hour later.</span>
+    </div>
+    <div class="target mailbox">
+      <div class="where">
+        <Tile icon="mail" tone={mailOk ? "ok" : "warn"} size={40} />
+        <span class="wn">
+          <strong>{mail.at ? `Mail last backed up ${ago(mail.at)}` : "Mail not backed up yet"}</strong>
+          {#if mail.error && mail.tried}
+            <small class="why">The last upload failed {ago(mail.tried)}: {mail.error}</small>
+          {:else if mail.copies.length}
+            <small>{mail.copies.length === 1 ? "1 copy" : `${mail.copies.length} copies`} in the backup target, the oldest from {taken(mail.copies[mail.copies.length - 1]!.taken)}.</small>
+          {:else}
+            <small>The first copy goes up the night after the mail server started.</small>
+          {/if}
+          {#if restored}<small>Restore started: <a href={itemPath("/changes", restored)}>follow it in Changes</a>.</small>{/if}
+        </span>
+        {#if mail.copies.length}<Button kind="outline" size="sm" onclick={openRestore}>Restore a copy</Button>{/if}
+      </div>
+    </div>
   </section>
 {/if}
 
@@ -511,6 +586,29 @@
   </Drawer>
 {/if}
 
+{#if restoring && mail}
+  <Drawer title="Restore the mailboxes" subtitle="Every mailbox goes back to the copy you pick; mail that arrived after it is lost." onclose={() => (restoring = false)}>
+    <form onsubmit={restore}>
+      <fieldset class="choice two">
+        <legend>Copy</legend>
+        {#each mail.copies as k (k.name)}
+          <label class:on={pick === k.name}>
+            <input type="radio" bind:group={pick} value={k.name} />
+            <strong>{taken(k.taken)}</strong><small>{ago(k.taken)}</small>
+          </label>
+        {/each}
+      </fieldset>
+      <label class="field">Why, optional<input bind:value={restoreWhy} maxlength="200" autocomplete="off" /></label>
+      <p class="note">
+        The mail server stops for a few minutes; other servers hold mail for it meanwhile. Mail passwords made after the copy stop working, and those of people locked or removed since are revoked
+        again. Until the server runs on the copy, the cell keeps the mailboxes as they are now and goes back to them if it does not start.
+      </p>
+      {#if restoreError}<p class="fail" role="alert">{restoreError}</p>{/if}
+      <div><Button type="submit" size="lg" kind="warn" disabled={restoreBusy || !pick}>{restoreBusy ? "Starting..." : "Restore this copy"}</Button></div>
+    </form>
+  </Drawer>
+{/if}
+
 {#if editingDays}
   <Drawer title="How long copies stay" subtitle="For every app that keeps none of its own. Older copies are deleted for good: an app's files with its next backups, its database within 30 minutes." onclose={() => (editingDays = false)}>
     <form onsubmit={saveDays}>
@@ -552,6 +650,9 @@
     border: 1px solid var(--color-line);
     background: var(--color-surface);
     overflow: hidden;
+  }
+  .target.mailbox {
+    grid-template-columns: minmax(0, 1fr);
   }
   .where {
     display: flex;

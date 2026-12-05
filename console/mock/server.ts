@@ -413,6 +413,34 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.mail;
     case "GET mail/revoking":
       return { revoking: [] };
+    case "GET mail/backup":
+      return c.mailBackup;
+    case "POST mail/restore": {
+      const copy = String(body.copy ?? "");
+      if (!c.mailBackup.copies.some((k) => k.name === copy)) throw new Refused(404, `the backup target holds no copy ${copy}; GET /v0/mail/backup lists those it holds`);
+      const change: Cell["changes"][number] = {
+        name: `cell-mail-restore-${Math.random().toString(36).slice(2, 7)}`,
+        app: "cell-mail",
+        action: "restore",
+        backup: copy,
+        requester: { kind: "Human", name: me.username },
+        reason: String(body.reason || "bring the mailboxes back"),
+        risk: "high",
+        patch: null,
+        approval: { required: true, at: null },
+        phase: "WaitingForApproval",
+        createdAt: now,
+        startedAt: null,
+        finishedAt: null,
+        checks: [],
+        mayDecide: true,
+        checkedFrom: null,
+        rollback: { kind: "none" },
+      };
+      c.changes.unshift(change);
+      tell({ type: "ADDED", kind: "ChangeRequest", name: change.name, app: change.app, phase: change.phase });
+      return change;
+    }
     case "GET models":
       return c.models;
     case "PUT models": {

@@ -1050,6 +1050,41 @@ paths:
         "200": {description: Who waits., content: {application/json: {schema: {$ref: "#/components/schemas/MailRevoking"}}}}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+  /v0/mail/backup:
+    get:
+      operationId: getMailBackup
+      description: |
+        How the own mail server's mailboxes are backed up (E-276): the last
+        nightly upload into the backup target, and the copies the target
+        holds, newest first (at most 100). 409 on a cell without its own
+        mail server.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The backups., content: {application/json: {schema: {$ref: "#/components/schemas/MailBackup"}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/mail/restore:
+    post:
+      operationId: restoreMail
+      description: |
+        Proposes to bring every mailbox of the own mail server back to one
+        of its copies (E-276), for an admin to approve; mail since the copy
+        is lost. The change stops the server, restores the copy, keeps the
+        store as it was until the server is ready on the copy (else it goes
+        back), and revokes again the mail passwords of people who are not
+        active. It is change app cell-mail, action restore.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/MailRestoreRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "202": {$ref: "#/components/responses/Change"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /v0/models:
     get:
       operationId: getModels
@@ -4358,6 +4393,32 @@ components:
                   name: {type: string, description: "The name, for PTR the address (set at the hosting provider)."}
                   value: {type: string}
                   set: {type: boolean, description: "DNS answers with it now."}
+    MailBackup:
+      type: object
+      additionalProperties: false
+      required: [at, tried, copies]
+      properties:
+        at: {type: string, format: date-time, nullable: true, description: "When the last upload that worked started; null before the first."}
+        copy: {type: string, description: "The copy that upload took."}
+        tried: {type: string, format: date-time, nullable: true, description: "When the last upload started."}
+        error: {type: string, description: "Why the last upload failed."}
+        copies:
+          type: array
+          description: The copies the backup target holds, newest first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, taken]
+            properties:
+              name: {type: string, description: "Such as backup-20261205T023000Z."}
+              taken: {type: string, format: date-time, description: "When the mail server wrote it."}
+    MailRestoreRequest:
+      type: object
+      additionalProperties: false
+      required: [copy]
+      properties:
+        copy: {type: string, description: "A copy GET /v0/mail/backup lists."}
+        reason: {type: string}
     MailRevoking:
       type: object
       additionalProperties: false

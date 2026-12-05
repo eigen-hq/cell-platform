@@ -41,6 +41,7 @@ export type Cell = {
   backupGaps: S["BackupGap"][];
   health: S["CellHealth"];
   backupSettings: S["BackupSettings"];
+  mailBackup: S["MailBackup"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
   actions: S["Action"][];
@@ -962,6 +963,11 @@ export function cell(now: number, domain: string): Cell {
       },
     },
     backupSettings: { retentionDays: 30, keepCopies: 3 },
+    mailBackup: (() => {
+      const night = (d: number) => new Date(Math.floor((now - 3.5 * HOUR) / DAY) * DAY - d * DAY + 2.5 * HOUR);
+      const copies = [0, 1, 2, 3, 4, 5, 6].map((d) => ({ name: `backup-${night(d).toISOString().replace(/[-:]/g, "").slice(0, 15)}Z`, taken: night(d).toISOString() }));
+      return { at: at(now - Date.parse(copies[0]!.taken) - HOUR), copy: copies[0]!.name, tried: at(now - Date.parse(copies[0]!.taken) - HOUR), copies };
+    })(),
     health: {
       state: "degraded",
       checked: at(20_000),

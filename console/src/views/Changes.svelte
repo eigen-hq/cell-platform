@@ -36,7 +36,8 @@
       const [c, a, k] = answer;
       changes = must(c).sort((x, y) => y.createdAt.localeCompare(x.createdAt));
       apps = must(a);
-      titles = new Map([...must(k).map((e) => [e.name, e.title] as const), ...apps.map((x) => [x.name, x.title || x.name] as const)]);
+      // cell-mail is the own mail server, whose store a restore brings back (E-276).
+      titles = new Map([["cell-mail", "Mailboxes"], ...must(k).map((e) => [e.name, e.title] as const), ...apps.map((x) => [x.name, x.title || x.name] as const)]);
       failed = "";
     } catch (e) {
       failed = e instanceof Error ? e.message : String(e);

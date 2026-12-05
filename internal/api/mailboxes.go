@@ -230,6 +230,12 @@ func (s *Server) syncAdminMail(ctx context.Context) error {
 	if err != nil || o == nil {
 		return err
 	}
+	// Read before the list: a restore's check noted later is for a server
+	// that is stopped by then, whose store this list is not (E-276).
+	sec, held, err := s.heldMail(ctx)
+	if err != nil {
+		return err
+	}
 	boxes, err := s.Mailboxes.List(ctx)
 	if err != nil {
 		return err
@@ -242,12 +248,41 @@ func (s *Server) syncAdminMail(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := s.relockMail(ctx, sec, held, boxes, users, owners); err != nil {
+		return err
+	}
 	to := adminMailTo(users, owners, boxes, o.domain)
 	// postmaster first: it may still hold abuse@ as an alias (E-273).
 	if err := s.Mailboxes.SetAdminMail(ctx, stalwart.Postmaster, to.Postmaster); err != nil {
 		return err
 	}
 	return s.Mailboxes.SetAdminMail(ctx, stalwart.Abuse, to.Abuse)
+}
+
+// relockMail answers a restore of the mail server's store (E-276), once
+// the restored server answers: the copy brings back mail passwords revoked
+// since, so every mailbox with passwords whose person is not active
+// (locked, removed or gone) is held, and DrainMail revokes them again. It
+// lets go of the restore's check in the same write, made against the
+// Secret as read before the list (sec): a write meanwhile is a conflict,
+// and the next pass tries again.
+func (s *Server) relockMail(ctx context.Context, sec *corev1.Secret, held []string, boxes []stalwart.Mailbox, users []keycloak.User, owners map[string]string) error {
+	if _, ok := sec.Data[cell.MailRevokeCheck]; !ok {
+		return nil
+	}
+	names := slices.Clone(held)
+	for _, m := range boxes {
+		u, ok := owner(users, owners, m)
+		if len(m.Passwords) > 0 && (!ok || !u.Active) && !slices.Contains(names, m.Name) {
+			names = append(names, m.Name)
+		}
+	}
+	delete(sec.Data, cell.MailRevokeCheck)
+	if err := s.writeHeld(ctx, sec, names); err != nil {
+		return fmt.Errorf("holding the mail passwords the restored store brought back: %w", err)
+	}
+	s.log().Info("mail store restored: mail passwords of people who are not active wait to be revoked again", "names", names)
+	return nil
 }
 
 // KeepAdminMail keeps postmaster@ and abuse@ on the admins: a new admin,
@@ -484,16 +519,20 @@ func (s *Server) heldMail(ctx context.Context) (*corev1.Secret, []string, error)
 	return sec, names, err
 }
 
-// writeHeld writes the names into Secret sec, as heldMail read it.
+// writeHeld writes the names into Secret sec, as heldMail read it; a
+// restore's check beside them stays (E-276).
 func (s *Server) writeHeld(ctx context.Context, sec *corev1.Secret, names []string) error {
-	sec.Data = nil
+	delete(sec.Data, cell.MailRevokeNames)
 	if len(names) > 0 {
 		slices.Sort(names)
 		raw, err := json.Marshal(names)
 		if err != nil {
 			return err
 		}
-		sec.Data = map[string][]byte{cell.MailRevokeNames: raw}
+		if sec.Data == nil {
+			sec.Data = map[string][]byte{}
+		}
+		sec.Data[cell.MailRevokeNames] = raw
 	}
 	if sec.ResourceVersion == "" {
 		return s.Kube.Create(ctx, sec)
@@ -516,8 +555,11 @@ func (s *Server) DrainMail(ctx context.Context) error {
 	rctx, cancel := context.WithTimeout(ctx, drainFor)
 	defer cancel()
 	sec, names, err := s.heldMail(rctx)
-	if err != nil || len(sec.Data) == 0 {
+	if err != nil {
 		return err
+	}
+	if _, ok := sec.Data[cell.MailRevokeNames]; !ok {
+		return nil
 	}
 	failed := s.Mailboxes.RevokePasswords(rctx, names...)
 	left := slices.Sorted(maps.Keys(failed))
