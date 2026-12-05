@@ -106,3 +106,16 @@ spec:
   health:
     path: /status.php
     timeoutSeconds: 900
+  # Nextcloud's own apps, links from nextcloud.com/install (checked
+  # 2026-12-05). They ask for the server's address and sign in through it in
+  # the browser, with the cell account, then keep an app password of their own.
+  downloads:
+    - name: Nextcloud Files
+      platform: desktop
+      url: https://nextcloud.com/install/#desktop-files
+    - name: Nextcloud
+      platform: ios
+      url: https://apps.apple.com/app/nextcloud/id1125420102
+    - name: Nextcloud
+      platform: android
+      url: https://play.google.com/store/apps/details?id=com.nextcloud.client

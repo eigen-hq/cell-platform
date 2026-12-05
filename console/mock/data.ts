@@ -89,6 +89,7 @@ export function cell(now: number, domain: string): Cell {
     ports: [],
     hosts: [],
     clients: [],
+    downloads: [],
     formerDomains: [],
     data: { size: "8Gi", volumes: 2, copied: 0, secondCopy: "Off" },
     spec: { title, version, source, access: { subdomain: name, auth: { mode: "oidc" } } },
@@ -103,6 +104,12 @@ export function cell(now: number, domain: string): Cell {
     { name: "rtc-tcp", description: "Calls where a network blocks UDP", port: 7881, protocol: "TCP" },
     { name: "turns", description: "TURN over TLS for strict networks", port: 5349, protocol: "TCP" },
     { name: "whip", description: "Streams from OBS and other encoders", port: 8085, protocol: "TCP", targetPort: 8080, service: "{{ .app.name }}-ingress" },
+  ];
+  // The vendor's apps, as the catalog's manifests list them (E-358).
+  const nextcloudApps: S["Download"][] = [
+    { name: "Nextcloud Files", platform: "desktop", url: "https://nextcloud.com/install/#desktop-files" },
+    { name: "Nextcloud", platform: "ios", url: "https://apps.apple.com/app/nextcloud/id1125420102" },
+    { name: "Nextcloud", platform: "android", url: "https://play.google.com/store/apps/details?id=com.nextcloud.client" },
   ];
   const nextcloudSource = { helm: { repo: "https://nextcloud.github.io/helm", chart: "nextcloud", version: "9.1.4" } };
   const forgejoSource = { helm: { repo: "oci://code.forgejo.org/forgejo-helm", chart: "forgejo", version: "17.3.2" } };
@@ -136,6 +143,7 @@ export function cell(now: number, domain: string): Cell {
     // On the company's own domain (E-330): live, issuing, waiting for DNS.
     app("nextcloud", "Nextcloud", "33.0.2", nextcloudSource, [], {
       url: "https://files.example.com",
+      downloads: nextcloudApps,
       spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" }, domain: "files.example.com", formerDomains: ["cloud.example.com"] } },
       // Its copies in two sites (E-350).
       data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On", machines: ["m2", "m3"] },
@@ -172,7 +180,7 @@ export function cell(now: number, domain: string): Cell {
   ];
 
   const entry = (name: string, title: string, category: string, description: string, version: string, subdomain: string, more: Partial<S["CatalogEntry"]> = {}): S["CatalogEntry"] => ({
-    name, title, category, description, version, subdomain, source: "image", auth: "oidc", database: "postgres", ...more,
+    name, title, category, description, version, subdomain, source: "image", auth: "oidc", database: "postgres", downloads: [], ...more,
   });
   const catalog: S["CatalogEntry"][] = [
     entry("bookstack", "BookStack", "Writing and knowledge", "A wiki for your team, with shelves, books and pages that everyone can read and edit.", "26.09.3", "wiki", { database: "mariadb", storage: "2Gi" }),
@@ -180,9 +188,9 @@ export function cell(now: number, domain: string): Cell {
     entry("forgejo", "Forgejo", "Development", "Keep code in Git repositories, review changes together and run automated builds.", "15.0.12", "git", { source: "helm", bucket: true }),
     entry("hedgedoc", "HedgeDoc", "Writing and knowledge", "Write notes, agendas and slides together in Markdown and share them with a link.", "1.12.3", "md", { storage: "2Gi" }),
     entry("memos", "Memos", "Writing and knowledge", "Jot down quick notes, links and to-dos, keep them private or share them with your team.", "26.11.3", "notes", { storage: "2Gi" }),
-    entry("nextcloud", "Nextcloud", "Files and documents", "Store and share files, calendars and contacts, and reach them from every computer and phone.", "34.0.6", "cloud", { storage: "10Gi" }),
+    entry("nextcloud", "Nextcloud", "Files and documents", "Store and share files, calendars and contacts, and reach them from every computer and phone.", "34.0.6", "cloud", { storage: "10Gi", downloads: nextcloudApps }),
     entry("uptime-kuma", "Uptime Kuma", "Websites and IT", "Watch your websites and services around the clock and see the moment one goes down.", "2.5.13", "status", { auth: "proxy", database: "mariadb", storage: "1Gi" }),
-    entry("vikunja", "Vikunja", "Teamwork", "Plan work in lists, boards and timelines, and see who does what by when.", "2.8.0", "tasks", { bucket: true }),
+    entry("vikunja", "Vikunja", "Teamwork", "Plan work in lists, boards and timelines, and see who does what by when.", "2.8.0", "tasks", { bucket: true, downloads: [{ name: "Vikunja", platform: "android", url: "https://play.google.com/store/apps/details?id=io.vikunja.app" }] }),
   ];
 
   const change = (name: string, a: string, action: S["ChangeRequest"]["action"], phase: S["ChangeRequest"]["phase"], ago: number, more: Partial<S["ChangeRequest"]> = {}): S["ChangeRequest"] => {

@@ -86,6 +86,27 @@ type AppSpec struct {
 	SecondCopy bool `json:"secondCopy,omitempty"`
 	// Placement says where the app may run, in the admin's words (E-350).
 	Placement Placement `json:"placement,omitempty"`
+	// Downloads are the vendor's apps people install on their computer or
+	// phone to use this app, each with where to get it (E-358). The app's
+	// page shows them with the address to type in; the server stays here.
+	// +kubebuilder:validation:MaxItems=8
+	Downloads []Download `json:"downloads,omitempty"`
+}
+
+// Download is one app of the vendor's for people's devices.
+type Download struct {
+	// Name as the store shows it.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=60
+	Name string `json:"name"`
+	// Platform it runs on: desktop (Windows, macOS, Linux), ios (iPhone and
+	// iPad) or android.
+	// +kubebuilder:validation:Enum=desktop;ios;android
+	Platform string `json:"platform"`
+	// URL of the vendor's download page or store entry; https only.
+	// +kubebuilder:validation:MaxLength=300
+	// +kubebuilder:validation:Pattern=`^https://[^\s/]+(/\S*)?$`
+	URL string `json:"url"`
 }
 
 // Placement is where an app may run: in one site, and for sensitive data

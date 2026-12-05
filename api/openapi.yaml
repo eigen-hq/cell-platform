@@ -3145,7 +3145,7 @@ components:
     CatalogEntry:
       type: object
       additionalProperties: false
-      required: [name, title, description, category, version, source, auth, subdomain]
+      required: [name, title, description, category, version, source, auth, subdomain, downloads]
       properties:
         name: {type: string}
         title: {type: string}
@@ -3158,7 +3158,20 @@ components:
         database: {type: string, enum: [postgres, mariadb, mysql], description: "The engine of the database the cell gives it; absent without one."}
         storage: {type: string, description: "Size of the volumes the cell gives it, such as 10Gi; absent without any."}
         bucket: {type: boolean, description: "It gets a bucket of its own in the cell's object storage."}
+        downloads:
+          type: array
+          description: "The vendor's apps for people's computers and phones (E-358)."
+          items: {$ref: "#/components/schemas/Download"}
         manifest: {type: object, description: The app manifest (App spec)., additionalProperties: true}
+    Download:
+      type: object
+      additionalProperties: false
+      required: [name, platform, url]
+      description: "One of the vendor's apps for people's devices (spec.downloads, E-358)."
+      properties:
+        name: {type: string, description: "Name as the store shows it."}
+        platform: {type: string, enum: [desktop, ios, android], description: "desktop: Windows, macOS and Linux; ios: iPhone and iPad."}
+        url: {type: string, description: "The vendor's download page or store entry, https."}
     Condition:
       type: object
       additionalProperties: false
@@ -3171,7 +3184,7 @@ components:
     App:
       type: object
       additionalProperties: false
-      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, clients, formerDomains, spec]
+      required: [name, uid, version, phase, groups, lastBackup, conditions, ports, hosts, clients, downloads, formerDomains, spec]
       properties:
         name: {type: string}
         uid: {type: string, description: "Tells this app from an earlier one of the name."}
@@ -3248,6 +3261,10 @@ components:
               name: {type: string}
               clientId: {type: string}
               issuer: {type: string, description: "The OpenID Connect issuer the client signs people in at."}
+        downloads:
+          type: array
+          description: "The vendor's apps people install on their computer or phone to use this app (spec.downloads, E-358); they ask for the app's url and sign in as on the web."
+          items: {$ref: "#/components/schemas/Download"}
         formerDomains:
           type: array
           description: "Names the app moved away from (access.formerDomains, E-330), each as domain is: Live once it sends people on to the app's address."

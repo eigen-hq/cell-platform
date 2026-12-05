@@ -924,7 +924,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       change.finishedAt = now;
       const entry = c.catalog.find((e) => e.name === change.app);
       if (approved && change.action === "install" && entry) {
-        const app: S["App"] = { ...c.apps[0]!, name: entry.name, uid: `uid-${entry.name}`, title: entry.title, version: entry.version, runningVersion: "", phase: "Installing", url: `https://${entry.subdomain}.${c.mailboxes.domain}`, groups: [], lastBackup: null, conditions: [], ports: [], hosts: [], spec: { title: entry.title, version: entry.version, access: { subdomain: entry.subdomain, auth: { mode: entry.auth } } } };
+        const app: S["App"] = { ...c.apps[0]!, name: entry.name, uid: `uid-${entry.name}`, title: entry.title, version: entry.version, runningVersion: "", phase: "Installing", downloads: entry.downloads, url: `https://${entry.subdomain}.${c.mailboxes.domain}`, groups: [], lastBackup: null, conditions: [], ports: [], hosts: [], spec: { title: entry.title, version: entry.version, access: { subdomain: entry.subdomain, auth: { mode: entry.auth } } } };
         c.apps.push(app);
         setTimeout(() => {
           app.phase = "Ready";
