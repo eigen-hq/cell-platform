@@ -116,9 +116,16 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	// namespaces are not watched (E-70): a replaced key is picked up by the
 	// next resync.
 	slices.SortFunc(apps.Items, func(a, b cellv1.App) int { return strings.Compare(a.Name, b.Name) })
+	// Keys from outside (E-231): the API keeps only their hashes.
+	var outside corev1.ConfigMap
+	if err := r.Get(ctx, system(cell.ModelKeys), &outside); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	// An app at its budget is left out, so the gateway refuses it (E-283).
+	stoppedApps := strings.Fields(outside.Annotations[cell.ModelAppsStopped])
 	var wait ctrl.Result
 	for _, app := range apps.Items {
-		if app.Spec.Needs.Models == "" || app.DeletionTimestamp != nil {
+		if app.Spec.Needs.Models == "" || app.DeletionTimestamp != nil || slices.Contains(stoppedApps, app.Name) {
 			continue
 		}
 		var s corev1.Secret
@@ -136,11 +143,6 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 			wait.RequeueAfter = time.Minute
 		}
 		keys = append(keys, modelsKey{account: Namespace(app.Name), key: s.Data[cell.AppModelsKey], model: app.Spec.Needs.Models})
-	}
-	// Keys from outside (E-231): the API keeps only their hashes.
-	var outside corev1.ConfigMap
-	if err := r.Get(ctx, system(cell.ModelKeys), &outside); err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, err
 	}
 	// A key at its budget is left out, so the gateway refuses it (E-232).
 	stopped := strings.Fields(outside.Annotations[cell.ModelKeysStopped])

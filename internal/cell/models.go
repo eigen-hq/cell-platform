@@ -15,6 +15,11 @@ import (
 // gateway refuses them. Only the API sets it.
 var ModelKeysStopped = cellv1.GroupVersion.Group + "/stopped"
 
+// ModelAppsStopped is the annotation on ConfigMap ModelKeys with the apps
+// that reached their model budget, space separated (E-283): the gateway
+// refuses their key. Only the API sets it.
+var ModelAppsStopped = cellv1.GroupVersion.Group + "/stopped-apps"
+
 // The model gateway (E-80). Every agent reaches its model through one
 // gateway in the cell; the provider's key stays there. Bootstrap or the API
 // writes the provider into Secret ModelSettings; the operator renders the
@@ -55,8 +60,10 @@ const (
 	// Only the API writes it; the key itself is shown once.
 	ModelKeys = "cell-model-keys"
 	// ClientPrefix starts the gateway account of a key from outside.
-	ClientPrefix    = "client-"
-	ModelsSubdomain = "models"
+	ClientPrefix = "client-"
+	// AppAccountPrefix starts the gateway account of an app (E-81).
+	AppAccountPrefix = "app-"
+	ModelsSubdomain  = "models"
 	// ModelAlias is the model name agents ask for; the gateway sends the
 	// configured model.
 	ModelAlias = "default"

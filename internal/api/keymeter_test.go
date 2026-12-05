@@ -13,6 +13,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
@@ -157,5 +158,69 @@ func TestKeyBudget(t *testing.T) {
 	}
 	if b, err := h.server.budget(ctx); err != nil || len(b.Keys) != 0 {
 		t.Errorf("its budget stays: %+v %v", b, err)
+	}
+}
+
+// An app's model budget: the gateway meters its key, and at the budget the
+// operator leaves it out (E-283).
+func TestAppBudget(t *testing.T) {
+	var metrics string
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(metrics)) }))
+	defer gw.Close()
+	serve := func(in int) {
+		metrics = fmt.Sprintf(`agentgateway_gen_ai_client_token_usage_sum{gen_ai_token_type="input",gen_ai_request_model="m1",gen_ai_response_model="m1",route="r",account="app-wiki"} %d`+"\n", in)
+	}
+	keys := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelKeys}}
+	budget := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.Budget}}
+	h := newHarness(t, keys, budget,
+		&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "wiki"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Models: "default"}}},
+		&cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "plain"}})
+	h.server.ModelsMetrics = gw.URL
+	h.server.Usage = &store.Memory{}
+	ctx := context.Background()
+	var last map[series]sums
+	tick := func() {
+		t.Helper()
+		next, err := h.server.meterKeys(ctx, last)
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = next
+		if err := h.server.stopKeysNow(ctx); err != nil {
+			t.Fatal(err)
+		}
+		h.server.warning.Wait()
+	}
+	stopped := func() string {
+		t.Helper()
+		var cm corev1.ConfigMap
+		if err := h.kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ModelKeys}, &cm); err != nil {
+			t.Fatal(err)
+		}
+		return cm.Annotations[cell.ModelAppsStopped]
+	}
+	prices := map[string]any{"m1": map[string]any{"input": 1, "output": 1}}
+	if code, _ := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "apps": map[string]any{"plain": 1}, "prices": prices}); code != 400 {
+		t.Errorf("an app that calls no model: %d", code)
+	}
+	if code, body := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "apps": map[string]any{"wiki": 1}, "prices": prices}); code != 200 {
+		t.Fatalf("set: %d %v", code, body)
+	}
+	serve(100_000)
+	tick() // the first read only sets the sums
+	serve(600_000)
+	tick()
+	_, body := h.do("GET", "/v0/models/budget", "admin", nil)
+	if v := field(body, "spent", "apps", "wiki"); v != 0.5 || stopped() != "" {
+		t.Fatalf("0.5 spent: %v %q", body, stopped())
+	}
+	serve(1_200_000)
+	tick()
+	if _, body := h.do("GET", "/v0/models/budget", "admin", nil); fmt.Sprint(field(body, "spent", "appsReached")) != "[wiki]" || stopped() != "wiki" {
+		t.Errorf("at the budget: %v %q", body, stopped())
+	}
+	// A higher budget lets it go on.
+	if code, _ := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "apps": map[string]any{"wiki": 5}, "prices": prices}); code != 200 || stopped() != "" {
+		t.Errorf("higher budget: %d %q", code, stopped())
 	}
 }
