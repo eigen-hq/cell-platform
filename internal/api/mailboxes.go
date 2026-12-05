@@ -382,7 +382,7 @@ func (s *Server) KeepAdminMail(ctx context.Context, every time.Duration) {
 
 func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	name := r.PathValue("name")
-	mb, _, err := s.mailServer(r.Context())
+	mb, o, err := s.mailServer(r.Context())
 	if err != nil {
 		return err
 	}
@@ -395,6 +395,17 @@ func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request, _ *Caller
 	u, err := s.person(r.Context(), name)
 	if err != nil {
 		return err
+	}
+	// Another person's address of that name on the mail domain would
+	// land here (E-340).
+	users, err := s.Identity.ListUsers(r.Context())
+	if err != nil {
+		return identityError(err)
+	}
+	for _, x := range users {
+		if l, d, ok := strings.Cut(x.Email, "@"); ok && x.Username != name && strings.ToLower(l) == name && strings.EqualFold(d, o.domain) {
+			return errorf(http.StatusConflict, "%s is the address of %s, whose mail would land in this mailbox: give %s another address first", x.Email, x.Username, x.Username)
+		}
 	}
 	// Once made, the mailbox gets its note or goes again, also when the
 	// caller leaves.

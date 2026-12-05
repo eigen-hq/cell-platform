@@ -56,6 +56,11 @@ type ownServerView struct {
 	// Proven: DNS answers with the DKIM key under the mail domain, which
 	// shows the domain is the company's and lets receivers trust its mail.
 	Proven bool `json:"proven"`
+	// Taken and Missing, before a switch: people whose address is on the
+	// domain but whose mail the cell would put into another person's
+	// mailbox, or bounce for want of one (strayMail).
+	Taken   []string `json:"taken,omitempty"`
+	Missing []string `json:"missing,omitempty"`
 }
 
 type dnsRecord struct {
@@ -205,8 +210,49 @@ func (s *Server) getMailDomain(w http.ResponseWriter, r *http.Request, _ *Caller
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	writeJSON(w, http.StatusOK, o.on(d).view(ctx, s.resolver()))
+	v := o.on(d).view(ctx, s.resolver())
+	if s.Mailboxes != nil && d != o.domain {
+		if v.Taken, v.Missing, err = s.strayMail(r.Context(), d); err != nil {
+			return err
+		}
+	}
+	writeJSON(w, http.StatusOK, v)
 	return nil
+}
+
+// strayMail is who of the people with an address on domain d would lose
+// the mail the cell sends them once it takes d's mail itself (E-340):
+// taken, an address whose mailbox is another person's, where the cell
+// would put their mail, invites aside (inviteUser); missing, an address
+// without a mailbox here, whose mail would bounce.
+func (s *Server) strayMail(ctx context.Context, d string) (taken, missing []string, err error) {
+	users, err := s.Identity.ListUsers(ctx)
+	if err != nil {
+		return nil, nil, identityError(err)
+	}
+	boxes, err := s.Mailboxes.List(ctx)
+	if err != nil {
+		return nil, nil, mailboxError(err)
+	}
+	owners, err := s.mailboxOwners(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, u := range users {
+		l, dom, ok := strings.Cut(u.Email, "@")
+		if !ok || u.Machine || !strings.EqualFold(dom, d) {
+			continue
+		}
+		i := slices.IndexFunc(boxes, func(m stalwart.Mailbox) bool { return m.Name == strings.ToLower(l) })
+		if i < 0 {
+			missing = append(missing, u.Email)
+			continue
+		}
+		if o, ok := owner(users, owners, boxes[i]); !ok || o.Username != u.Username {
+			taken = append(taken, u.Email+" of "+u.Username)
+		}
+	}
+	return taken, missing, nil
 }
 
 // setMailDomain moves the own server's mailboxes, the logins of their mail
@@ -246,6 +292,15 @@ func (s *Server) setMailDomain(w http.ResponseWriter, r *http.Request, _ *Caller
 	// Invites check addresses against the mail domain under this lock.
 	s.mailMu.Lock()
 	defer s.mailMu.Unlock()
+	if d != o.domain {
+		taken, _, err := s.strayMail(ctx, d)
+		if err != nil {
+			return err
+		}
+		if len(taken) > 0 {
+			return errorf(http.StatusConflict, "the cell would put the mail to %s into another person's mailbox: give them another address or their own mailbox first", strings.Join(taken, ", "))
+		}
+	}
 	var val any = d
 	if d == o.cellDomain {
 		val = nil

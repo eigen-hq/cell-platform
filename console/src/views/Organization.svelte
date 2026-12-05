@@ -2099,9 +2099,11 @@
           <p class="line"><Tile icon={p.proven ? "check" : "key"} tone={p.proven ? "ok" : "warn"} size={28} /><span>{p.proven ? `${p.domain} is proven yours: DNS answers with its DKIM key, so receivers trust mail from it.` : `Add the DKIM record below first. It proves ${p.domain} is yours and lets receivers trust mail from it.`}</span></p>
           <p class="line"><Tile icon="mail" tone={missing ? "warn" : "ok"} size={28} /><span>{missing ? `${missing} of ${p.records.length} records still missing. If ${p.domain} has an SPF record already, add the address to it instead of a second one. Set MX last: until then mail to ${p.domain} still goes to its current provider.` : "Every record answers: mail from and to the domain runs through the cell."}</span></p>
           {@render recordList(p.records, true)}
+          {#if p.taken?.length}<p class="line"><Tile icon="alert" tone="warn" size={28} /><span>The cell would put the mail to {p.taken.join(", ")} into another person's mailbox. Give them another address or their own mailbox first.</span></p>{/if}
+          {#if p.missing?.length}<p class="line"><Tile icon="users" tone="warn" size={28} /><span>No mailbox here yet for {p.missing.join(", ")}: once the cell takes {p.domain}, the mail it sends them bounces. Add their mailboxes first.</span></p>{/if}
           {#if p.domain !== cur.domain}
             <p class="ask">Switch to {p.domain}? Every mailbox and the cell's sender move to @{p.domain}. Mail apps then sign in with the new address, and mail to @{cur.domain} is no longer taken.</p>
-            <div class="buttons"><Button disabled={domainBusy || !p.proven} onclick={() => switchDomain(p.domain)}>Switch to {p.domain}</Button></div>
+            <div class="buttons"><Button disabled={domainBusy || !p.proven || !!p.taken?.length} onclick={() => switchDomain(p.domain)}>Switch to {p.domain}</Button></div>
           {/if}
         </section>
       {/if}

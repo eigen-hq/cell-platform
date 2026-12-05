@@ -4654,6 +4654,14 @@ components:
         cellDomain: {type: string}
         host: {type: string, description: "The server's name, on the cell domain whatever the mail domain; mail apps and MX name it."}
         proven: {type: boolean, description: "DNS answers with the DKIM key under the mail domain: the domain is the company's, and receivers can trust its mail."}
+        taken:
+          type: array
+          items: {type: string}
+          description: "Only before a switch (GET /v0/mail/domain): people whose address is on the domain while the mailbox of its name is another person's, as `<address> of <username>`. The switch waits until none is left."
+        missing:
+          type: array
+          items: {type: string}
+          description: "Only before a switch: addresses on the domain without a mailbox here. Once the cell takes the domain, the mail it sends them bounces."
         records:
           type: array
           description: The DNS records receivers check before they take its mail, and MX, which brings mail for the domain to it.
