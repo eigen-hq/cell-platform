@@ -154,6 +154,8 @@ func TestScanStacks(t *testing.T) {
 		"ansible/roles/app/defaults/main.yml": "app_port: 8080\n",
 		"docker/entrypoint.sh":                "#!/bin/sh\nexec app --listen \"$LISTEN_ADDR\" --data ${DATA_PATH:-/data} --home $HOME\n",
 		"Makefile":                            "build:\n\tgo build\n",
+		"whoogle.template.env":                "SENTRY_BASE_URL=https://x\nSENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nAWS_SECRET_KEY=\n",
+		"lib/pkg/README.md":                   "a package",
 		"nginx.conf":                          "server {}\n",
 		"config/database.yml":                 "production:\n  adapter: postgresql\n  url: <%= ENV['RAILS_DB_URL'] %>\n",
 	}), "")
@@ -172,6 +174,16 @@ func TestScanStacks(t *testing.T) {
 		if kinds[p] != want {
 			t.Errorf("%s is %q, want %q", p, kinds[p], want)
 		}
+	}
+	if kinds["whoogle.template.env"] != "env" || kinds["lib/pkg/README.md"] != "" {
+		t.Errorf("kinds %v", kinds)
+	}
+	class := map[string]string{}
+	for _, v := range scan.Variables {
+		class[v.Name] = v.Class
+	}
+	if class["SENTRY_BASE_URL"] != "url" || class["SENTRY_DSN"] != "credential" || class["SENTRY_AUTH_TOKEN"] != "credential" || class["AWS_SECRET_KEY"] != "bucket" {
+		t.Errorf("classes %v", class)
 	}
 	if _, ok := kinds["k8s/notes.yaml"]; ok {
 		t.Error("a YAML file that is no manifest is listed")
