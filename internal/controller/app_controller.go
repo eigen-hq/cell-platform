@@ -1178,12 +1178,14 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 	}
 	r.loginSynced.Delete(app.Name)
 	ns := Namespace(app.Name)
+	nsGone := false
 	if hasNamespace && app.Spec.Owner != "" {
 		var cur corev1.Namespace
 		err := r.Get(ctx, client.ObjectKey{Name: ns}, &cur)
 		if client.IgnoreNotFound(err) != nil {
 			return ctrl.Result{}, err
 		}
+		nsGone = err != nil
 		if err == nil && cur.Annotations[cellv1.AnnotationOwner] == app.Spec.Owner {
 			// A personal app's data is a trial's (E-189): its namespace goes
 			// with it. Once it is gone, the next pass finishes the removal.
@@ -1199,8 +1201,9 @@ func (r *AppReconciler) remove(ctx context.Context, app *cellv1.App, hasNamespac
 		hasNamespace = false
 	}
 	if !hasNamespace {
-		// A personal app's bucket goes with its namespace.
-		if app.Spec.Owner != "" {
+		// A personal app's bucket goes with its namespace, once that is
+		// gone; one that holds another app's data keeps its buckets.
+		if nsGone {
 			done, err := dropBuckets(ctx, apiReader(r.Reader, r), r.buckets(), ns)
 			if err != nil {
 				return ctrl.Result{}, err
