@@ -2,6 +2,7 @@ package health
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
@@ -10,12 +11,14 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/mailcheck"
 )
 
 // The default warnings (E-260): what IT hears of with no setup, each a
@@ -416,4 +419,50 @@ func Bytes(n int64) string {
 		return fmt.Sprintf("%.0f %s", v, suffix)
 	}
 	return fmt.Sprintf("%.1f %s", v, suffix)
+}
+
+// checkMail reads the daily mail check (E-342) into warnings, each mailed
+// once while it lasts: the server's address or domain on a blocklist, a
+// DNS record that answered before and no longer does, and an MTA-STS
+// policy that sends senders elsewhere while MX names the server. A list
+// that did not answer keeps its warning as it is.
+func checkMail(ctx context.Context, rd client.Reader) []Result {
+	var cm corev1.ConfigMap
+	err := rd.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: mailcheck.ReportConfigMap}, &cm)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	var r mailcheck.Report
+	if err == nil {
+		err = json.Unmarshal([]byte(cm.Data[mailcheck.ReportKey]), &r)
+	}
+	if err != nil {
+		return []Result{{ID: "mail/check", Layer: Platform, Component: "mail", Severity: Warn, Detail: "reading the mail check: " + err.Error(), Keep: []string{"mail/"}}}
+	}
+	warn := func(id, detail string) Result {
+		return Result{ID: "mail/" + id, Layer: Platform, Component: "mail", Severity: Warn, Notify: true, Detail: detail}
+	}
+	var out []Result
+	var unknown []string
+	for _, l := range r.Blocklists {
+		switch l.State {
+		case mailcheck.Listed:
+			out = append(out, warn("blocklist/"+l.Zone, fmt.Sprintf("%s lists %s (%s), so many receivers refuse or bin the cell's mail. Find what sent spam from it, then ask %s to remove it: %s",
+				l.List, l.Of, l.Code, l.List, mailcheck.Delist(l))))
+		case mailcheck.Unknown:
+			unknown = append(unknown, "mail/blocklist/"+l.Zone)
+		}
+	}
+	if len(unknown) > 0 {
+		out = append(out, Result{ID: "mail/blocklists", Layer: Platform, Component: "mail", Severity: OK, Keep: unknown})
+	}
+	for _, rec := range r.Gone() {
+		out = append(out, warn("dns/"+rec.Type+"/"+rec.Name, fmt.Sprintf("DNS no longer answers with the %s record %s, which it did before: %s Set it again: %s",
+			rec.Type, rec.Name, mailcheck.Why(rec, r.Domain), rec.Value)))
+	}
+	if r.Policy.State == mailcheck.Elsewhere && r.Receives {
+		out = append(out, warn("mta-sts", fmt.Sprintf("the MTA-STS policy of %s names %s, not this server, while MX sends mail here: senders that follow it refuse mail to %s. Change its mx lines or remove the policy.",
+			r.Domain, strings.Join(r.Policy.MX, ", "), r.Domain)))
+	}
+	return out
 }

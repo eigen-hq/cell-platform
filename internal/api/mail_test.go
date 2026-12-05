@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
+	"github.com/eigen-hq/eigen-platform/internal/mailcheck"
 	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 )
 
@@ -320,5 +323,39 @@ func TestOwnMailDomain(t *testing.T) {
 	var cm corev1.ConfigMap
 	if err := h.server.Kube.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: cell.OwnMail}, &cm); err != nil || cm.Data[cell.OwnMailDomain] != "" || cm.Data["domain"] != "example.org" {
 		t.Errorf("configmap: %v %v", err, cm.Data)
+	}
+}
+
+// GET /v0/mail shows the operator's daily check of the server, and none
+// of a check that was about another mail domain (E-342).
+func TestMailHealthView(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	if err := h.server.Kube.Create(ctx, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.OwnMail},
+		Data: map[string]string{"domain": "example.org", "address": "192.0.2.1", "selector": "mail", "dkim": "KEY"}}); err != nil {
+		t.Fatal(err)
+	}
+	h.server.DNS = fakeDNS{}
+	report := mailcheck.Report{Checked: time.Now().UTC(), Domain: "example.org", Address: "192.0.2.1",
+		Blocklists: []mailcheck.Listing{{List: "Spamhaus ZEN", Zone: "zen.spamhaus.org", Of: "192.0.2.1", State: mailcheck.Listed, Code: "127.0.0.2"}},
+		Policy:     mailcheck.Policy{State: mailcheck.None}, Certificate: time.Now().Add(60 * 24 * time.Hour).UTC()}
+	raw, _ := json.Marshal(report)
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: mailcheck.ReportConfigMap}, Data: map[string]string{mailcheck.ReportKey: string(raw)}}
+	if err := h.server.Kube.Create(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	code, body := h.do("GET", "/v0/mail", "admin", nil)
+	health, _ := field(body, "ownServer").(map[string]any)["health"].(map[string]any)
+	if code != 200 || health == nil || health["blocklists"].([]any)[0].(map[string]any)["state"] != "listed" || health["certificate"] == nil {
+		t.Fatalf("health: %d %v", code, body)
+	}
+	report.Domain = "example.com"
+	raw, _ = json.Marshal(report)
+	cm.Data[mailcheck.ReportKey] = string(raw)
+	if err := h.server.Kube.Update(ctx, cm); err != nil {
+		t.Fatal(err)
+	}
+	if _, body = h.do("GET", "/v0/mail", "admin", nil); field(body, "ownServer").(map[string]any)["health"] != nil {
+		t.Errorf("a check of another domain: %v", body)
 	}
 }

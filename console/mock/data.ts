@@ -889,6 +889,16 @@ export function cell(now: number, domain: string): Cell {
         cellDomain: domain,
         host: `mail.${domain}`,
         proven: true,
+        health: {
+          checked: at(9 * HOUR),
+          blocklists: [
+            { list: "Spamhaus ZEN", zone: "zen.spamhaus.org", of: "203.0.113.11", state: "clear" },
+            { list: "SpamCop", zone: "bl.spamcop.net", of: "203.0.113.11", state: "listed", code: "127.0.0.2" },
+            { list: "Spamhaus DBL", zone: "dbl.spamhaus.org", of: domain, state: "unknown", code: "127.255.255.254" },
+          ],
+          policy: { state: "elsewhere", mode: "enforce", mx: ["aspmx.l.google.com", "*.aspmx.l.google.com"] },
+          certificate: at(-62 * DAY),
+        },
         records: [
           { type: "A", name: `mail.${domain}`, value: "203.0.113.11", set: true },
           { type: "MX", name: domain, value: `10 mail.${domain}`, set: true },
