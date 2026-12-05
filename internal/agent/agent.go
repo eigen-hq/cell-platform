@@ -260,6 +260,28 @@ type modelsStatus struct {
 	Model         string `json:"model"`
 	BudgetReached string `json:"budgetReached"`
 	AgentModel    string `json:"agentModel"`
+	// LongContext takes a conversation past the window (E-280).
+	LongContext *longContext `json:"longContext"`
+}
+
+type longContext struct {
+	Model  string `json:"model"`
+	Tokens int    `json:"tokens"`
+}
+
+// call is the model a call goes to, the name its tokens count under and
+// the window it fits: the task's or the agent's model, else the cell's;
+// a conversation past the window goes to the model for long ones (E-280).
+func (v modelsStatus) call(asked string, long bool) (name, billed string, fits int) {
+	name, billed, fits = cmp.Or(v.AgentModel, asked), cmp.Or(v.AgentModel, v.Model), window
+	if lc := v.LongContext; long && lc != nil {
+		name, billed, fits = lc.Model, lc.Model, lc.Tokens*4
+	}
+	// Prices go by the provider's own name: <provider>/ goes.
+	if _, m, ok := strings.Cut(billed, "/"); ok {
+		billed = m
+	}
+	return name, billed, fits
 }
 
 // models reads the cell's model provider. While it is pending, a running
@@ -597,14 +619,17 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	// an answer without its model counts there, also when the provider
 	// changed while the call ran.
 	var billed string
+	// long tells the conversation outgrew the window.
+	long := false
 	// A retry asks as a next call does.
 	model.Wait = func(ctx context.Context) (string, error) {
 		why, v, err := a.ready(ctx, t.Name)
 		if err == nil && why != "" {
 			err = errors.New(why)
 		}
-		billed = cmp.Or(v.AgentModel, v.Model)
-		return cmp.Or(v.AgentModel, a.Model.Name), err
+		name, bill, _ := v.call(a.Model.Name, long)
+		billed = bill
+		return name, err
 	}
 	level := t.Effort
 	if _, ok := efforts[level]; !ok {
@@ -682,12 +707,13 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 			return failed("models: " + err.Error())
 		}
 		// The gateway routes a model of the agent's own to the provider (E-201).
-		model.Name = cmp.Or(v.AgentModel, a.Model.Name)
-		billed = cmp.Or(v.AgentModel, v.Model)
+		long = size(msgs) > window
+		var fits int
+		model.Name, billed, fits = v.call(a.Model.Name, long)
 		if why != "" {
 			return failed(why)
 		}
-		reply, stop, used, err := model.complete(ctx, trim(msgs, window), tools, level, live.add)
+		reply, stop, used, err := model.complete(ctx, trim(msgs, fits), tools, level, live.add)
 		// A reply, and a run taken up again after a restart, go on under the
 		// system prompt and tools of now: other notes, other instructions,
 		// another release. Claude refuses reasoning made under another one
@@ -697,7 +723,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		var refused *statusError
 		if i == 0 && errors.As(err, &refused) && refused.Code == http.StatusBadRequest && unreason(msgs) {
 			if model.Name, err = model.Wait(ctx); err == nil {
-				reply, stop, used, err = model.complete(ctx, trim(msgs, window), tools, level, live.add)
+				reply, stop, used, err = model.complete(ctx, trim(msgs, fits), tools, level, live.add)
 			}
 		}
 		// The rest of the turn's text is shown before the turn goes in.
@@ -939,13 +965,7 @@ const trimmed = "[output trimmed to fit the context; call the tool again if you 
 // the outputs of its last turn stay word for word. The transcript keeps
 // everything; only what goes to the model is shorter.
 func trim(msgs []message, window int) []message {
-	size := 0
-	for _, m := range msgs {
-		size += len(m.Text) + len(m.Reasoning)
-		for _, c := range m.Calls {
-			size += len(c.Args)
-		}
-	}
+	size := size(msgs)
 	last := len(msgs)
 	for last > 0 && msgs[last-1].Role == "tool" {
 		last--
@@ -962,6 +982,18 @@ func trim(msgs []message, window int) []message {
 		out[i].Text = trimmed
 	}
 	return out
+}
+
+// size is how many characters of msgs go to the model.
+func size(msgs []message) int {
+	n := 0
+	for _, m := range msgs {
+		n += len(m.Text) + len(m.Reasoning)
+		for _, c := range m.Calls {
+			n += len(c.Args)
+		}
+	}
+	return n
 }
 
 // cut tells the note of a turn cut off.

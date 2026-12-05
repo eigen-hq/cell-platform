@@ -16,6 +16,7 @@
   import Avatar from "../lib/ui/Avatar.svelte";
   import Button from "../lib/ui/Button.svelte";
   import Drawer from "../lib/ui/Drawer.svelte";
+  import Icon from "../lib/ui/Icon.svelte";
   import { agentIcon } from "../lib/ui/icons";
   import Logo from "../lib/ui/Logo.svelte";
   import Tag from "../lib/ui/Tag.svelte";
@@ -126,6 +127,8 @@
   // A lock, reset or removal whose mail passwords wait for a mail server that is gone.
   const mailLater = (waits?: boolean) => (waits ? " Their mail passwords are not revoked yet: no mail server runs, and the platform revokes them once one answers." : "");
   let modelsFailed = $state("");
+  // A provider's own name of a model the gateway names <provider>/<model>: prices go by it.
+  const bare = (m: string) => (m.includes("/") ? m.slice(m.indexOf("/") + 1) : m);
   async function loadModels() {
     try {
       models = must(await api.GET("/v0/models"));
@@ -259,7 +262,7 @@
       return { name, spent, cap, share: Math.min(1, spent / (cap || most)), reached: b.spent.keysReached.includes(name), nearly: b.spent.keysNearly.includes(name) && !b.spent.keysReached.includes(name) };
     });
   });
-  let price = $derived(budget && models?.model ? budget.prices[models.model] : undefined);
+  let price = $derived(budget && models?.model ? budget.prices[bare(models.model)] : undefined);
 
   $effect(() => {
     load();
@@ -600,37 +603,85 @@
     }
   }
 
-  // The model provider: every agent of the cell reaches it through the
-  // model gateway; its key stays there.
-  let editingModels = $state(false);
-  let modelsForm = $state({ provider: "anthropic" as "anthropic" | "openai" | "cell", baseUrl: "", model: "", apiKey: "", tokensPerHour: null as number | null });
+  // The model providers (E-280): every agent and app of the cell reaches
+  // them through the model gateway; their keys stay there. The first serves
+  // the cell's model, the next ones take over in turn while it fails.
+  type Kind = "anthropic" | "openai" | "cell";
+  let providerForm = $state<{ name: string; provider: Kind; baseUrl: string; model: string; apiKey: string; known: boolean } | null>(null);
   let modelsNote = $state<{ text: string; bad?: boolean } | null>(null);
   let savingModels = $state(false);
-  function editModels() {
-    const m = models;
-    // The open model's name is no provider's: a switch away starts empty.
-    modelsForm = { provider: m?.provider ?? "anthropic", baseUrl: m?.baseUrl ?? "", model: m?.provider === "cell" ? "" : (m?.model ?? ""), apiKey: "", tokensPerHour: m?.tokensPerHour ?? null };
+  const where = (p: { provider: string; baseUrl?: string }) => (p.provider === "cell" ? "in the cell" : p.provider === "openai" ? p.baseUrl : "Anthropic");
+  function editProvider(p?: { name: string; provider: Kind; baseUrl?: string; model: string }) {
+    // A first provider is Anthropic's; a second one, more often another kind.
+    const first = !models?.providers.length;
+    providerForm = p
+      ? { name: p.name, provider: p.provider, baseUrl: p.baseUrl ?? "", model: p.provider === "cell" ? "" : p.model, apiKey: "", known: true }
+      : { name: first ? "anthropic" : "", provider: first ? "anthropic" : "openai", baseUrl: "", model: "", apiKey: "", known: false };
     modelsNote = null;
-    editingModels = true;
   }
-  async function saveModels(e: SubmitEvent) {
+  async function saveProvider(e: SubmitEvent) {
     e.preventDefault();
-    if (savingModels) return;
+    if (savingModels || !providerForm) return;
     savingModels = true;
     modelsNote = null;
     try {
-      const f = modelsForm;
+      const f = providerForm;
       // The open model in the cell (E-211) takes no address, model or key.
       const own = f.provider !== "cell";
-      const body = { provider: f.provider, baseUrl: (own && f.baseUrl.trim()) || undefined, model: (own && f.model.trim()) || undefined, apiKey: (own && f.apiKey) || undefined, tokensPerHour: f.tokensPerHour || undefined };
+      const body = { name: f.name.trim() || undefined, provider: f.provider, baseUrl: (own && f.baseUrl.trim()) || undefined, model: (own && f.model.trim()) || undefined, apiKey: (own && f.apiKey) || undefined };
       models = applied(await api.PUT("/v0/models", { body }));
-      editingModels = false;
-      modelsNote = { text: own ? `The provider took the key. The switch runs in the background and takes about a minute: agents wait for ${models.model}, app calls may still go to the provider before, or fail, until it shows as running.` : `The cell starts ${models.model}. Its first start downloads it (2.5 GB); agents use it once it runs.` };
+      providerForm = null;
+      modelsNote = { text: own ? `The provider took the key. The switch runs in the background and takes about a minute: agents wait for it, app calls may still go to the providers before, or fail, until the models show as running.` : `The cell starts its open model. Its first start downloads it (2.5 GB); agents use it once it runs.` };
     } catch (err) {
       modelsNote = { text: msg(err), bad: true };
     } finally {
       savingModels = false;
     }
+  }
+  async function removeProvider(name: string) {
+    if (savingModels) return;
+    savingModels = true;
+    modelsNote = null;
+    try {
+      models = must(await api.DELETE("/v0/models/providers/{name}", { params: { path: { name } } }));
+      modelsNote = { text: `${name} is out. ${models.model ? `${models.model} serves the cell's model.` : "Agent tasks wait until a provider is set."}` };
+    } catch (err) {
+      modelsNote = { text: msg(err), bad: true };
+    } finally {
+      savingModels = false;
+    }
+  }
+  // How calls go: the order, the model for long conversations and the limit.
+  let routingForm = $state<{ tokensPerHour: number | null; longModel: string; longTokens: number | null } | null>(null);
+  function editRouting() {
+    routingForm = { tokensPerHour: models?.tokensPerHour ?? null, longModel: models?.longContext?.model ?? "", longTokens: models?.longContext?.tokens ?? null };
+    modelsNote = null;
+  }
+  async function route(order?: string[], f = routingForm) {
+    if (savingModels) return;
+    savingModels = true;
+    modelsNote = null;
+    try {
+      const m = models;
+      const long = f ? (f.longModel.trim() ? { model: f.longModel.trim(), tokens: f.longTokens ?? 0 } : undefined) : m?.longContext;
+      const body = { order, tokensPerHour: (f ? f.tokensPerHour : m?.tokensPerHour) || undefined, longContext: long };
+      models = must(await api.PUT("/v0/models/routing", { body }));
+      routingForm = null;
+      modelsNote = { text: order ? `${models.model} serves the cell's model now; the gateway takes the order up within a minute.` : "Saved; the gateway takes it up within a minute." };
+    } catch (err) {
+      modelsNote = { text: msg(err), bad: true };
+    } finally {
+      savingModels = false;
+    }
+  }
+  function move(i: number, by: number) {
+    const names = (models?.providers ?? []).map((p) => p.name);
+    names.splice(i + by, 0, ...names.splice(i, 1));
+    route(names, null);
+  }
+  async function saveRouting(e: SubmitEvent) {
+    e.preventDefault();
+    await route(undefined);
   }
 
   // A model the cell runs: add or change it; nothing is refused for lack
@@ -695,7 +746,9 @@
   // roster the form bounds needs a price for the model it calls, as the API
   // checks it; a kept cap of a deleted agent needs none.
   let agentModels = $state<Record<string, string>>({});
-  let boundModels = $derived(new Set(budgetAgents.filter((n) => n in agentModels && (budgetForm.monthly || budgetForm.agents[n])).map((n) => agentModels[n] || (models?.model ?? ""))));
+  // Every provider's model may answer for the cell's (E-280).
+  const chain = () => (models?.providers ?? []).filter((p) => p.provider !== "cell").map((p) => p.model);
+  let boundModels = $derived(new Set(budgetAgents.filter((n) => n in agentModels && (budgetForm.monthly || budgetForm.agents[n])).flatMap((n) => (agentModels[n] ? [agentModels[n]] : chain()))));
   let budgetNote = $state<{ text: string; bad?: boolean } | null>(null);
   let savingBudget = $state(false);
   let newModel = $state("");
@@ -715,7 +768,7 @@
     const m = newModel.trim();
     if (m && !budgetForm.prices[m]) {
       budgetForm.prices[m] = { input: null, output: null };
-      prefilled = [...prefilled, ...prefill({ [m]: budgetForm.prices[m] }, budgetForm.currency, priceList, models?.provider)];
+      prefilled = [...prefilled, ...prefill({ [m]: budgetForm.prices[m] }, budgetForm.currency, priceList, models?.providers[0]?.provider)];
     }
     newModel = "";
   }
@@ -723,7 +776,7 @@
     const b = budget;
     const prices: Record<string, PriceField> = {};
     // The open model in the cell costs no tokens (E-211).
-    for (const m of [models?.provider === "cell" ? "" : (models?.model ?? ""), ...Object.keys(b?.prices ?? {}), ...(b?.spent.unpriced ?? [])].filter(Boolean)) {
+    for (const m of [...chain(), bare(models?.longContext?.model ?? ""), ...Object.keys(b?.prices ?? {}), ...(b?.spent.unpriced ?? [])].filter((m) => m && !m.startsWith("cell-"))) {
       prices[m] = { input: b?.prices[m]?.input ?? null, output: b?.prices[m]?.output ?? null };
     }
     budgetForm = { currency: b?.currency ?? "USD", monthly: b?.monthly || null, agents: { ...(b?.agents ?? {}) }, keys: { ...(b?.keys ?? {}) }, prices };
@@ -735,15 +788,15 @@
     editingBudget = true;
     try {
       priceList = must(await api.GET("/v0/models/prices")).prices;
-      prefilled = prefill(budgetForm.prices, budgetForm.currency, priceList, models?.provider);
+      prefilled = prefill(budgetForm.prices, budgetForm.currency, priceList, models?.providers[0]?.provider);
     } catch (err) {
       budgetNote = { text: msg(err), bad: true };
     }
     try {
       const list = must(await api.GET("/v0/agents"));
-      agentModels = Object.fromEntries(list.map((a) => [a.name, a.model && a.model !== "default" ? a.model : ""]));
+      agentModels = Object.fromEntries(list.map((a) => [a.name, a.model && a.model !== "default" ? bare(a.model) : ""]));
       for (const m of Object.values(agentModels)) if (m && !budgetForm.prices[m] && !basePriced(m)) budgetForm.prices[m] = { input: null, output: null };
-      prefilled = [...prefilled, ...prefill(budgetForm.prices, budgetForm.currency, priceList, models?.provider)];
+      prefilled = [...prefilled, ...prefill(budgetForm.prices, budgetForm.currency, priceList, models?.providers[0]?.provider)];
       budgetAgents = [...new Set([...budgetAgents, ...list.map((a) => a.name)])].sort();
     } catch (err) {
       budgetNote = { text: msg(err), bad: true };
@@ -1298,18 +1351,38 @@
   <section class="sec" aria-labelledby="h-models">
     <div class="sec-head">
       <h2 id="h-models">Models</h2>
-      <span>the provider every agent and app of the cell uses</span>
-      <span class="end"><Button kind="outline" size="sm" onclick={editModels}>{models?.configured || models?.pending ? "Change" : "Set up"}</Button></span>
+      <span>the providers every agent and app of the cell uses, in order</span>
+      <span class="end">
+        {#if models?.providers.length}<Button kind="plain" size="sm" onclick={editRouting}>Routing</Button>{/if}
+        <Button kind="outline" size="sm" onclick={() => editProvider()}>{models?.providers.length ? "Add provider" : "Set up"}</Button>
+      </span>
     </div>
-    {#if modelsNote && !editingModels}<p class="note" class:fail={modelsNote.bad} role="status">{modelsNote.text}</p>{/if}
+    {#if modelsNote && !providerForm && !routingForm}<p class="note" class:fail={modelsNote.bad} role="status">{modelsNote.text}</p>{/if}
     {#if modelsFailed}<p class="fail" role="alert">{modelsFailed}</p>{/if}
     <div class="panel">
       {#if models?.configured}
-        <p class="line"><Tile icon="spark" tone="agent" size={28} /><span><Tag mono>{models.model}</Tag> {models.provider === "cell" ? "running in the cell" : `from ${models.provider === "openai" ? models.baseUrl : "Anthropic"}`}, for every agent and app of the cell, {models.tokensPerHour ? `at most ${tokens(models.tokensPerHour)} tokens an hour each` : "without a limit"}.</span></p>
+        <p class="line"><Tile icon="spark" tone="agent" size={28} /><span><Tag mono>{models.model}</Tag> is the cell's model, for every agent and app; {models.providers.length > 1 ? "a provider that fails twice in a row pauses a minute and the next one serves it" : "add a second provider to take over while it fails"}. {models.tokensPerHour ? `At most ${tokens(models.tokensPerHour)} tokens an hour each.` : "No limit per hour."}</span></p>
       {:else if models?.pending}
-        <p class="line"><Tile icon="spark" size={28} /><span><Tag mono>{models.model}</Tag> {models.provider === "cell" ? "is starting in the cell; its first start downloads it" : `from ${models.provider === "openai" ? models.baseUrl : "Anthropic"} is starting in the model gateway`}. The switch runs in the background: agent tasks wait until it runs; app calls may reach the provider before, or fail, until then.</span></p>
+        <p class="line"><Tile icon="spark" size={28} /><span><Tag mono>{models.model}</Tag> is starting in the model gateway. The switch runs in the background: agent tasks wait until it runs; app calls may reach the providers before, or fail, until then.</span></p>
       {:else}
         <p class="line"><Tile icon="spark" size={28} /><span>No model provider yet. Agent tasks wait until one is set.</span></p>
+      {/if}
+      {#if models?.providers.length}
+        <ol class="chain" aria-label="Providers in order">
+          {#each models.providers as p, i (p.name)}
+            <li>
+              <span class="rank mono" aria-hidden="true">{i + 1}</span>
+              <span class="who"><strong class="mono">{p.provider === "cell" ? p.model : `${p.name}/${p.model}`}</strong><small>{p.name}, {where(p)}{i === 0 ? ", serves the cell's model" : `, takes over from ${models.providers[i - 1]?.name}`}</small></span>
+              <span class="acts">
+                <button type="button" class="step" disabled={i === 0 || savingModels} onclick={() => move(i, -1)} aria-label="Move {p.name} up" title="Earlier in the order"><Icon name="up" size={14} stroke={2} /></button>
+                <button type="button" class="step" disabled={i === models.providers.length - 1 || savingModels} onclick={() => move(i, 1)} aria-label="Move {p.name} down" title="Later in the order"><Icon name="down" size={14} stroke={2} /></button>
+                <Button kind="plain" size="sm" onclick={() => editProvider(p)}>Change</Button>
+                <Button kind="plain" size="sm" disabled={savingModels} onclick={() => removeProvider(p.name)}>Remove</Button>
+              </span>
+            </li>
+          {/each}
+        </ol>
+        <p class="hint">{#if models.longContext}A conversation past about 100,000 tokens goes to <span class="mono">{models.longContext.model}</span>, which takes {tokens(models.longContext.tokens)}.{:else}A conversation past about 100,000 tokens drops its oldest tool outputs; under Routing a model for long ones takes it instead.{/if} An agent or a task names another model as provider/model.</p>
       {/if}
       {#if usageFailed}<p class="fail" role="alert">{usageFailed}</p>{/if}
       {#if usage?.length}
@@ -1584,24 +1657,42 @@
     </Drawer>
   {/if}
 
-  {#if editingModels}
-    <Drawer title="Models" onclose={() => { editingModels = false; modelsNote = null; }}>
-      <form class="form" onsubmit={saveModels}>
+  {#if providerForm}
+    {@const f = providerForm}
+    <Drawer title={f.known ? `Provider ${f.name}` : "Add a provider"} onclose={() => { providerForm = null; modelsNote = null; }}>
+      <form class="form" onsubmit={saveProvider}>
         {#if modelsNote?.bad}<p class="fail" role="alert">{modelsNote.text}</p>{/if}
-        <label class="field">Provider<select bind:value={modelsForm.provider}><option value="anthropic">Anthropic</option><option value="openai">OpenAI-compatible</option><option value="cell">Open model in the cell</option></select></label>
-        {#if modelsForm.provider === "cell"}
-          <p class="note">Runs {models?.provider === "cell" ? models.model : "an open model"} on the cell's own processors: no key, no provider, nothing leaves the cell. It answers slower than a provider, one task at a time, and its first start downloads 2.5 GB.</p>
+        <label class="field">Name<input class="mono" bind:value={f.name} disabled={f.known} required={f.provider !== "cell"} pattern={"[a-z]([a-z0-9\\-]{0,22}[a-z0-9])?"} placeholder={f.provider === "cell" ? "open" : f.provider} autocomplete="off" /><small>its models are name/model for agents, tasks and keys</small></label>
+        <label class="field">Provider<select bind:value={f.provider}><option value="anthropic">Anthropic</option><option value="openai">OpenAI-compatible</option><option value="cell">Open model in the cell</option></select></label>
+        {#if f.provider === "cell"}
+          <p class="note">Runs an open model on the cell's own processors: no key, no provider, nothing leaves the cell. It answers slower than a provider, one task at a time, and its first start downloads 2.5 GB.</p>
         {:else}
-        <label class="field">Address<input type="url" bind:value={modelsForm.baseUrl} required={modelsForm.provider === "openai"} placeholder={modelsForm.provider === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com"} autocomplete="off" /></label>
-        <label class="field">Model<input bind:value={modelsForm.model} required={modelsForm.provider === "openai"} placeholder={modelsForm.provider === "openai" ? "gpt-5" : "claude-opus-5-5"} autocomplete="off" /></label>
-        {/if}
-        <label class="field">Tokens per hour<input type="number" min="1" step="1" bind:value={modelsForm.tokensPerHour} placeholder="no limit" /><small>for each agent and app on its own</small></label>
-        {#if modelsForm.provider !== "cell"}
-        <label class="field">Key<input type="password" bind:value={modelsForm.apiKey} autocomplete="new-password" placeholder={(models?.configured || models?.pending) && models.provider === modelsForm.provider && (models.baseUrl ?? "") === modelsForm.baseUrl.trim().replace(/\/$/, "") ? "empty keeps the key" : ""} /></label>
+          <label class="field">Address<input type="url" bind:value={f.baseUrl} required={f.provider === "openai"} placeholder={f.provider === "openai" ? "https://api.openai.com/v1" : "https://api.anthropic.com"} autocomplete="off" /></label>
+          <label class="field">Model<input bind:value={f.model} required={f.provider === "openai"} placeholder={f.provider === "openai" ? "gpt-5" : "claude-opus-5-5"} autocomplete="off" /><small>the one it serves the cell's model with</small></label>
+          <label class="field">Key<input type="password" bind:value={f.apiKey} autocomplete="new-password" placeholder={f.known ? "empty keeps the key" : ""} /></label>
         {/if}
         <div class="buttons">
-          <Button type="submit" disabled={savingModels}>{modelsForm.provider === "cell" ? (savingModels ? "Saving" : "Save") : savingModels ? "Checking the key" : "Check and save"}</Button>
-          <Button kind="plain" onclick={() => { editingModels = false; modelsNote = null; }}>Cancel</Button>
+          <Button type="submit" disabled={savingModels}>{f.provider === "cell" ? (savingModels ? "Saving" : "Save") : savingModels ? "Checking the key" : "Check and save"}</Button>
+          <Button kind="plain" onclick={() => { providerForm = null; modelsNote = null; }}>Cancel</Button>
+        </div>
+      </form>
+    </Drawer>
+  {/if}
+
+  {#if routingForm}
+    {@const f = routingForm}
+    <Drawer title="Routing" onclose={() => { routingForm = null; modelsNote = null; }}>
+      <form class="form" onsubmit={saveRouting}>
+        {#if modelsNote?.bad}<p class="fail" role="alert">{modelsNote.text}</p>{/if}
+        <label class="field">Tokens per hour<input type="number" min="1" step="1" bind:value={f.tokensPerHour} placeholder="no limit" /><small>for each agent and app on its own</small></label>
+        <label class="field">Model for long conversations<input class="mono" bind:value={f.longModel} list="long-models" placeholder="none: the oldest tool outputs drop" autocomplete="off" /><small>provider/model; takes an agent's conversation past about 100,000 tokens</small></label>
+        <datalist id="long-models">{#each models?.providers ?? [] as p (p.name)}<option value={p.provider === "cell" ? p.model : `${p.name}/${p.model}`}></option>{/each}</datalist>
+        {#if f.longModel.trim()}
+          <label class="field">Tokens it takes<input type="number" min="1" step="1" bind:value={f.longTokens} required placeholder="1000000" /><small>its context window; the conversation is trimmed to it</small></label>
+        {/if}
+        <div class="buttons">
+          <Button type="submit" disabled={savingModels}>{savingModels ? "Saving" : "Save"}</Button>
+          <Button kind="plain" onclick={() => { routingForm = null; modelsNote = null; }}>Cancel</Button>
         </div>
       </form>
     </Drawer>
@@ -1949,6 +2040,54 @@
   }
   .records .value {
     color: var(--color-text);
+  }
+  /* The providers in their order: a rank, the model, and moves. */
+  .chain {
+    margin: 16px 0 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--color-hairline);
+  }
+  .chain li {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--color-hairline);
+  }
+  .rank {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    border: 1px solid var(--color-line);
+    font-size: 11.5px;
+    color: var(--color-muted);
+  }
+  .chain li:first-child .rank {
+    border-color: var(--color-agent);
+    color: var(--color-ink);
+  }
+  .step {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: none;
+    color: var(--color-muted);
+    cursor: pointer;
+  }
+  .step:hover:not(:disabled) {
+    background: var(--color-surface-2);
+    color: var(--color-ink);
+  }
+  .step:disabled {
+    opacity: 0.35;
+    cursor: default;
   }
   .usage {
     display: grid;

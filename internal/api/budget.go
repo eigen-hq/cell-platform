@@ -173,13 +173,24 @@ func (b Budget) check(models ...string) error {
 // price.
 func (b Budget) bounds(agent string) bool { return b.Monthly > 0 || b.Agents[agent] > 0 }
 
-// checkFor checks b against agents on cellModel: each agent it bounds needs
-// a price for the model it calls.
-func (b Budget) checkFor(agents []cellv1.Agent, cellModel string) error {
+// checkFor checks b against agents on the cell's models v: each agent it
+// bounds needs a price for every model that may answer it: its own or any
+// provider's in turn (E-280), and the one for long conversations.
+func (b Budget) checkFor(agents []cellv1.Agent, v cell.ModelsView) error {
 	var used []string
 	for i := range agents {
-		if b.bounds(agents[i].Name) {
-			used = append(used, modelOf(&agents[i], cellModel))
+		if !b.bounds(agents[i].Name) {
+			continue
+		}
+		if m := modelOf(&agents[i], ""); m != "" {
+			used = append(used, cell.ProviderModel(m))
+		} else {
+			for _, p := range v.Providers {
+				used = append(used, p.Model)
+			}
+		}
+		if v.LongContext != nil {
+			used = append(used, cell.ProviderModel(v.LongContext.Model))
 		}
 	}
 	return b.check(used...)
@@ -394,7 +405,7 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	for i := range l.Items {
 		names = append(names, l.Items[i].Name)
 	}
-	if err := b.checkFor(l.Items, v.Model); err != nil {
+	if err := b.checkFor(l.Items, v); err != nil {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
 	// A cap needs an agent of the cell, else it bounds nobody; one kept as

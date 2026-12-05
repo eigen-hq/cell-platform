@@ -153,7 +153,7 @@ func TestModel(t *testing.T) {
 func TestModelsRouteModels(t *testing.T) {
 	ctx := context.Background()
 	gw := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models"}}
-	set := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"apiKey": []byte("k")}}
+	set := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"order": []byte("anthropic"), "anthropic.apiKey": []byte("k")}}
 	c := fakeClient(k8s.Scheme(), gw, set)
 	r := &ModelsReconciler{Client: c}
 	type entry struct {
@@ -197,7 +197,7 @@ func TestModelsRouteModels(t *testing.T) {
 	for _, e := range m {
 		names = append(names, e.Name)
 	}
-	if !slices.Equal(names, []string{"cell-gemma", "cell-qwen", cell.OpenModel, "cell-*", cell.ModelAlias, "*"}) {
+	if !slices.Equal(names, []string{"cell-gemma", "cell-qwen", cell.OpenModel, "cell-*", "default:anthropic", "anthropic/*", "*"}) {
 		t.Fatalf("models %v: a model's name comes before the provider's catch-all", names)
 	}
 	if m[1].Provider != "openAI" || m[1].Params["baseUrl"] != "http://cell-model-qwen.cell-system.svc.cluster.local/v1" || m[1].Params["model"] != "cell-qwen" || m[1].Params["apiKey"] != "" {
@@ -215,7 +215,7 @@ func TestModelsRouteModels(t *testing.T) {
 		t.Error("a new model restarted the gateway")
 	}
 	// Without a provider the models still answer.
-	set.Data = map[string][]byte{"provider": []byte("anthropic")}
+	set.Data = map[string][]byte{}
 	if err := c.Update(ctx, set); err != nil {
 		t.Fatal(err)
 	}
@@ -255,12 +255,12 @@ func TestModelAdmission(t *testing.T) {
 	}
 }
 
-// The open model has one route, only while it is the provider: a Model of
-// its name takes it over (E-230).
+// The open model has one route, only while a provider names it: a Model
+// of its name takes it over (E-230).
 func TestModelsConfigOpenModel(t *testing.T) {
 	route := func(p cell.ModelProvider, own []string) []map[string]any {
 		t.Helper()
-		out, err := modelsConfig(p, true, nil, own)
+		out, err := modelsConfig(cell.Models{Providers: []cell.ModelProvider{p}}, nil, own)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -283,7 +283,7 @@ func TestModelsConfigOpenModel(t *testing.T) {
 		}
 		return found
 	}
-	open := cell.ModelProvider{Provider: cell.ProviderCell, Model: cell.OpenModel}
+	open := cell.ModelProvider{Name: "own", Provider: cell.ProviderCell, Model: cell.OpenModel}
 	if got := route(open, nil); len(got) != 1 || got[0]["baseUrl"] != cell.OpenModelURL {
 		t.Errorf("provider cell: %+v", got)
 	}
@@ -291,7 +291,7 @@ func TestModelsConfigOpenModel(t *testing.T) {
 	if got := route(open, []string{name}); len(got) != 1 || got[0]["baseUrl"] != cell.ModelURL(name) {
 		t.Errorf("provider cell and a Model of its name: %+v", got)
 	}
-	if got := route(cell.ModelProvider{Provider: cell.ProviderAnthropic, Model: "claude", APIKey: "k"}, nil); len(got) != 0 {
+	if got := route(cell.ModelProvider{Name: "a", Provider: cell.ProviderAnthropic, Model: "claude", APIKey: "k"}, nil); len(got) != 0 {
 		t.Errorf("hosted provider: %+v", got)
 	}
 }

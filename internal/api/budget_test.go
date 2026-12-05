@@ -25,7 +25,7 @@ func TestBudget(t *testing.T) {
 	other := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "other", UID: "other-1"},
 		Spec: cellv1.AgentSpec{Kinds: []string{"diagnose"}, Apps: []string{"*"}, Tools: []string{"*"}}}
 	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
-		Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","model":"m1"}`}}
+		Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"model":"anthropic/m1","providers":[{"name":"anthropic","provider":"anthropic","model":"m1"}]}`}}
 	budget := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.Budget}}
 	h := newHarness(t, task, other, status, budget)
 	h.agentTask = ""
@@ -117,14 +117,14 @@ func TestBudget(t *testing.T) {
 	}
 	// A model that costs nothing passes the cap: the agents go on with the
 	// cell's open model once their money ran out (E-211).
-	status.Data[cell.ModelsStatusKey] = `{"configured":true,"provider":"cell","model":"` + cell.OpenModel + `"}`
+	status.Data[cell.ModelsStatusKey] = `{"configured":true,"model":"` + cell.OpenModel + `","providers":[{"name":"open","provider":"cell","model":"` + cell.OpenModel + `"}]}`
 	if err := h.kube.Update(t.Context(), status); err != nil {
 		t.Fatal(err)
 	}
 	if r := reached("agent-other"); r != "" {
 		t.Errorf("open model: %q", r)
 	}
-	status.Data[cell.ModelsStatusKey] = `{"configured":true,"provider":"anthropic","model":"m1"}`
+	status.Data[cell.ModelsStatusKey] = `{"configured":true,"model":"anthropic/m1","providers":[{"name":"anthropic","provider":"anthropic","model":"m1"}]}`
 	if err := h.kube.Update(t.Context(), status); err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestBudget(t *testing.T) {
 	}
 
 	// Tokens of a model without a price stop the agents: spend is unknown.
-	status.Data[cell.ModelsStatusKey] = `{"configured":true,"provider":"anthropic","model":"m2"}`
+	status.Data[cell.ModelsStatusKey] = `{"configured":true,"model":"anthropic/m2","providers":[{"name":"anthropic","provider":"anthropic","model":"m2"}]}`
 	if err := h.kube.Update(t.Context(), status); err != nil {
 		t.Fatal(err)
 	}

@@ -25,9 +25,9 @@ import (
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
-// The model provider (E-80): an admin sets it, the API checks the key
-// against the provider and writes it; the operator configures the gateway.
-// The API never reads the key back.
+// The model providers (E-80, E-280): an admin sets them, the API checks
+// each key against its provider and writes it; the operator configures
+// the gateway. The API never reads a key back.
 
 func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	v, _, err := s.models(r.Context())
@@ -40,14 +40,19 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		return nil
 	}
 	// Before a model call of a running task: is it still for its person?
-	if name := r.URL.Query().Get("task"); name != "" {
-		if err := s.stillFor(r.Context(), name); err != nil {
+	task := r.URL.Query().Get("task")
+	if task != "" {
+		if err := s.stillFor(r.Context(), task); err != nil {
 			return err
 		}
 	}
+	m, err := s.modelFor(r.Context(), a, task)
+	if err != nil {
+		return err
+	}
 	// An agent on a model the cell runs waits for that model, not for the
-	// provider (E-230); the open model is the provider's.
-	if m := modelOf(a, ""); strings.HasPrefix(m, cell.LocalModelPrefix) {
+	// providers (E-230); the open model is a provider's.
+	if strings.HasPrefix(m, cell.LocalModelPrefix) {
 		name := strings.TrimPrefix(m, cell.LocalModelPrefix)
 		var model cellv1.Model
 		// A name no Model can have is one that does not run.
@@ -62,30 +67,70 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			v.Pending = !v.Configured && (model.Spec.Replicas == nil || *model.Spec.Replicas > 0)
 		case !apierrors.IsNotFound(err):
 			return err
-		case m != cell.OpenModel || v.Provider != cell.ProviderCell:
+		case m != cell.OpenModel || !slices.ContainsFunc(v.Providers, func(p cell.ProviderView) bool { return p.Provider == cell.ProviderCell }):
 			v.Configured, v.Pending = false, false
 		}
+	}
+	// A model of a provider no longer set reaches nothing.
+	if strings.Contains(m, "/") && !v.Settings().Names(m) {
+		v.Configured, v.Pending = false, false
 	}
 	// An agent asks before each model call whether it may (E-169).
 	reached := ""
 	if v.Configured || v.Pending {
-		if reached, err = s.budgetReached(r.Context(), a.Name, modelOf(a, v.Model)); err != nil {
+		if reached, err = s.budgetReached(r.Context(), a.Name, cell.ProviderModel(cmp.Or(m, v.Model))); err != nil {
 			return err
 		}
 	}
-	// Its model of its own, asked for at each call (E-201): a change counts
-	// in running tasks too, and no task asks for a model nobody names.
+	// Its model, asked for at each call (E-201): a change counts in running
+	// tasks too, and no task asks for a model nobody names.
 	writeJSON(w, http.StatusOK, struct {
 		cell.ModelsView
 		BudgetReached string `json:"budgetReached"`
 		AgentModel    string `json:"agentModel,omitempty"`
-	}{v, reached, modelOf(a, "")})
+	}{v, reached, m})
 	return nil
 }
 
-// models is the provider, and the version of the settings it is of: the
-// one an admin saved until the operator tells it or a later version (one
-// bootstrap wrote, say), then what the operator tells.
+// modelFor is the model agent a calls in task: the task's, its own, or ""
+// for the cell's (E-280).
+func (s *Server) modelFor(ctx context.Context, a *cellv1.Agent, task string) (string, error) {
+	var t cellv1.Task
+	if task != "" {
+		// A task gone takes no more calls: its agent's model counts.
+		if err := s.Kube.Get(ctx, client.ObjectKey{Name: task}, &t); client.IgnoreNotFound(err) != nil {
+			return "", err
+		}
+	}
+	return cmp.Or(t.Spec.Model, modelOf(a, "")), nil
+}
+
+// checkModel checks a model an agent or a task names: empty for the
+// cell's, a model the cell runs, or <provider>/<model> of a provider set
+// (E-280).
+func checkModel(name string, v cell.ModelsView) error {
+	switch {
+	case name == "":
+		return nil
+	case name == cell.ModelAlias:
+		return errorf(http.StatusBadRequest, "model: %s is reserved; leave it empty for the cell's model", cell.ModelAlias)
+	case strings.HasPrefix(name, cell.LocalModelPrefix) && !cell.LocalModelName.MatchString(strings.TrimPrefix(name, cell.LocalModelPrefix)):
+		return errorf(http.StatusBadRequest, "model: %s<name> is a model the cell runs, its name lowercase letters, digits and dashes", cell.LocalModelPrefix)
+	case v.Settings().Names(name):
+		return nil
+	}
+	var names []string
+	for _, p := range v.Providers {
+		if p.Provider != cell.ProviderCell {
+			names = append(names, p.Name)
+		}
+	}
+	return errorf(http.StatusBadRequest, "model: <provider>/<model> of a provider set (%s), or a model the cell runs (%s<name>); empty for the cell's model", strings.Join(names, ", "), cell.LocalModelPrefix)
+}
+
+// models is the providers, and the version of the settings they are of:
+// the ones an admin saved until the operator tells them or a later version
+// (one bootstrap wrote, say), then what the operator tells.
 func (s *Server) models(ctx context.Context) (cell.ModelsView, string, error) {
 	v, version, err := s.told(ctx)
 	if err != nil {
@@ -102,10 +147,10 @@ func (s *Server) models(ctx context.Context) (cell.ModelsView, string, error) {
 	return v, version, nil
 }
 
-// told reads what the operator tells about the provider, and the version
+// told reads what the operator tells about the providers, and the version
 // of the settings it told it from; until it told anything, there is none.
 func (s *Server) told(ctx context.Context) (cell.ModelsView, string, error) {
-	var v cell.ModelsView
+	v := cell.ModelsView{Providers: []cell.ProviderView{}}
 	var cm corev1.ConfigMap
 	err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus}, &cm)
 	if apierrors.IsNotFound(err) {
@@ -121,14 +166,15 @@ func (s *Server) told(ctx context.Context) (cell.ModelsView, string, error) {
 }
 
 type modelsRequest struct {
+	// Name names the provider: its models are <name>/<model>. Empty: its
+	// type, open for the cell's.
+	Name     string `json:"name"`
 	Provider string `json:"provider"`
 	BaseURL  string `json:"baseUrl"`
 	Model    string `json:"model"`
 	// APIKey empty keeps the key set before, for the same provider and
 	// address.
 	APIKey string `json:"apiKey"`
-	// TokensPerHour limits each agent and app; 0 means no limit.
-	TokensPerHour int64 `json:"tokensPerHour"`
 }
 
 // provider is the request's provider, checked as far as it goes without
@@ -139,20 +185,28 @@ func (req modelsRequest) provider() (cell.ModelProvider, error) {
 		// The gateway adds the Anthropic API's /v1 itself.
 		req.BaseURL = strings.TrimSuffix(req.BaseURL, "/v1")
 	}
-	limit := []byte(nil)
-	if req.TokensPerHour != 0 {
-		limit = []byte(strconv.FormatInt(req.TokensPerHour, 10))
+	p := cell.ModelProvider{Name: req.Name, Provider: req.Provider, BaseURL: req.BaseURL, Model: req.Model, APIKey: req.APIKey}.WithDefaults()
+	if p.Name == "" {
+		p.Name = p.Provider
+		if p.Provider == cell.ProviderCell {
+			p.Name = "open"
+		}
 	}
-	p := cell.ReadModelProvider(map[string][]byte{"provider": []byte(req.Provider), "baseUrl": []byte(req.BaseURL), "model": []byte(req.Model), "apiKey": []byte(req.APIKey), "tokensPerHour": limit})
 	if err := p.Check(); err != nil {
 		return p, errorf(http.StatusBadRequest, "%v", err)
-	}
-	if p.Provider == cell.ProviderOpenAI && p.BaseURL == "" {
-		return p, errorf(http.StatusBadRequest, "baseUrl: the address of the OpenAI-compatible API, such as https://api.openai.com/v1")
 	}
 	return p, nil
 }
 
+// anthropicAddress is a provider's address, Anthropic's own for none.
+func anthropicAddress(kind, u string) string {
+	if u == "" && kind == cell.ProviderAnthropic {
+		return anthropicURL
+	}
+	return u
+}
+
+// setModels adds a provider or changes one, by its name (E-280).
 func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) error {
 	var req modelsRequest
 	if err := readJSON(r, &req); err != nil {
@@ -161,6 +215,21 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	p, err := req.provider()
 	if err != nil {
 		return err
+	}
+	before, version, err := s.models(r.Context())
+	if err != nil {
+		return err
+	}
+	next := before.Settings()
+	var old *cell.ProviderView
+	if i := slices.IndexFunc(before.Providers, func(x cell.ProviderView) bool { return x.Name == p.Name }); i >= 0 {
+		old = &before.Providers[i]
+		next.Providers[i] = p
+	} else {
+		next.Providers = append(next.Providers, p)
+	}
+	if err := next.Check(); err != nil {
+		return errorf(http.StatusBadRequest, "%v", err)
 	}
 	// While a budget applies, agents wait on a model without a price (E-169).
 	b, err := s.budget(r.Context())
@@ -171,54 +240,23 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err := s.Kube.List(r.Context(), &agents); err != nil {
 		return err
 	}
-	if err := b.checkFor(agents.Items, p.Model); err != nil {
+	if err := b.checkFor(agents.Items, next.View()); err != nil {
 		return errorf(http.StatusBadRequest, "budget: %v; set its price under Budget first", err)
 	}
-	// A saved provider counts before the operator tells it: an admin sees it
-	// and keeps its key.
-	before, version, err := s.models(r.Context())
-	if err != nil {
-		return err
-	}
-	// A provider is set once the gateway runs it, and while it starts.
-	set := before.Configured || before.Pending
-	// No address is Anthropic's own.
-	address := func(u string) string {
-		if u == "" && p.Provider == cell.ProviderAnthropic {
-			return anthropicURL
-		}
-		return u
-	}
-	// An agent's own model is one of the provider's (E-201): another
-	// provider, or another server behind the same API, may not know it. The
-	// open model in the cell serves only itself, also on a first setup.
-	// The open model has its route only while it is the provider, unless a
-	// Model of that name runs it (E-230).
-	if p.Provider == cell.ProviderCell || set && (before.Provider != p.Provider || address(before.BaseURL) != address(p.BaseURL)) {
-		open := p.Provider != cell.ProviderCell
-		if open {
-			err := s.Kube.Get(r.Context(), client.ObjectKey{Name: strings.TrimPrefix(cell.OpenModel, cell.LocalModelPrefix)}, &cellv1.Model{})
-			if err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-			open = err != nil
-		}
-		var own []string
-		for i := range agents.Items {
-			if m := modelOf(&agents.Items[i], ""); m != "" && (!strings.HasPrefix(m, cell.LocalModelPrefix) || open && m == cell.OpenModel) {
-				own = append(own, agents.Items[i].Name)
-			}
-		}
-		if len(own) > 0 {
-			return errorf(http.StatusBadRequest, "provider: agents %s use models of their own; give them the cell's model under Agents first", strings.Join(own, ", "))
+	// An agent's own model is one of its provider's (E-201): another
+	// provider, or another server behind the same API, may not know it.
+	moved := old != nil && (old.Provider != p.Provider || anthropicAddress(old.Provider, old.BaseURL) != anthropicAddress(p.Provider, p.BaseURL))
+	if moved {
+		if err := s.unused(r.Context(), agents.Items, *old); err != nil {
+			return err
 		}
 	}
 	// A key stays only with its provider and address: a key that follows a
 	// new address would go wherever an admin points it. The status may lag
 	// behind the settings, so the key is kept only on top of the version the
 	// status was made from.
-	keep := p.APIKey == "" && before.Provider == p.Provider && address(before.BaseURL) == address(p.BaseURL) && version != ""
-	if p.APIKey == "" && p.Provider == cell.ProviderAnthropic && (!keep || !set) {
+	keep := p.APIKey == "" && old != nil && !moved && version != ""
+	if p.APIKey == "" && p.Provider == cell.ProviderAnthropic && !keep {
 		return errorf(http.StatusBadRequest, "apiKey: the provider's key")
 	}
 	// A kept key was checked when it was set; a new one is checked now. The
@@ -232,22 +270,66 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			return errorf(http.StatusBadRequest, "model provider check failed: %v", err)
 		}
 	}
-	data := map[string]any{"provider": []byte(p.Provider), "model": []byte(p.Model), "baseUrl": nil, "tokensPerHour": nil}
+	f := p.Name + "."
+	data := map[string]any{f + "provider": []byte(p.Provider), f + "model": []byte(p.Model), f + "baseUrl": nil}
 	if p.BaseURL != "" {
-		data["baseUrl"] = []byte(p.BaseURL)
-	}
-	if p.TokensPerHour != 0 {
-		data["tokensPerHour"] = []byte(strconv.FormatInt(p.TokensPerHour, 10))
+		data[f+"baseUrl"] = []byte(p.BaseURL)
 	}
 	switch {
 	case p.APIKey != "":
-		data["apiKey"] = []byte(p.APIKey)
+		data[f+"apiKey"] = []byte(p.APIKey)
 	case !keep:
 		// Another provider's or address's key must not go to this one.
-		data["apiKey"] = nil
+		data[f+"apiKey"] = nil
 	}
+	if old == nil {
+		data[cell.ModelsOrder] = []byte(order(next))
+	}
+	return s.writeModels(w, r, data, version, next)
+}
+
+// order is the providers' names in their order, as key ModelsOrder holds
+// them.
+func order(m cell.Models) string {
+	var names []string
+	for _, p := range m.Providers {
+		names = append(names, p.Name)
+	}
+	return strings.Join(names, " ")
+}
+
+// unused refuses a change of provider p while an agent's own model is one
+// of p's: its calls would go where its model may not be.
+func (s *Server) unused(ctx context.Context, agents []cellv1.Agent, p cell.ProviderView) error {
+	uses := func(m string) bool { return strings.HasPrefix(m, p.Name+"/") }
+	if p.Provider == cell.ProviderCell {
+		// A Model of the open model's name runs it without a provider (E-230).
+		err := s.Kube.Get(ctx, client.ObjectKey{Name: strings.TrimPrefix(cell.OpenModel, cell.LocalModelPrefix)}, &cellv1.Model{})
+		if err == nil {
+			return nil
+		}
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		uses = func(m string) bool { return m == cell.OpenModel }
+	}
+	var own []string
+	for i := range agents {
+		if uses(agents[i].Spec.Model) {
+			own = append(own, agents[i].Name)
+		}
+	}
+	if len(own) > 0 {
+		return errorf(http.StatusBadRequest, "provider %s: agents %s use its models; give them another model under Agents first", p.Name, strings.Join(own, ", "))
+	}
+	return nil
+}
+
+// writeModels writes data into the settings by merge patch, on top of the
+// version the providers were read at: the order and a kept key are of it.
+func (s *Server) writeModels(w http.ResponseWriter, r *http.Request, data map[string]any, version string, next cell.Models) error {
 	body := map[string]any{"data": data}
-	if keep {
+	if version != "" {
 		body["metadata"] = map[string]any{"resourceVersion": version}
 	}
 	patch, err := json.Marshal(body)
@@ -259,8 +341,8 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	s.savedMu.Lock()
 	defer s.savedMu.Unlock()
 	err = s.Kube.Patch(r.Context(), secret, client.RawPatch(types.MergePatchType, patch))
-	if keep && (apierrors.IsConflict(err) || apierrors.IsNotFound(err)) {
-		return errorf(http.StatusConflict, "the provider changed meanwhile: give the key again")
+	if version != "" && (apierrors.IsConflict(err) || apierrors.IsNotFound(err)) {
+		return errorf(http.StatusConflict, "the model providers changed meanwhile: open them again, and give a key again")
 	}
 	if apierrors.IsNotFound(err) {
 		secret.Type = corev1.SecretTypeOpaque
@@ -275,17 +357,113 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if err != nil {
 		return err
 	}
-	// Unchanged settings run as the operator tells. Changed ones are pending
-	// until the operator tells them (E-211): agents take no task and running
-	// tasks wait, also when another save got to the gateway in between.
-	v := before
+	// Changed settings are pending until the operator tells them (E-211):
+	// agents take no task and running tasks wait, also when another save
+	// got to the gateway in between.
+	v := next.View()
 	if secret.ResourceVersion != version {
-		v = p.View()
-		v.Configured, v.Pending = false, true
+		v.Configured, v.Pending = false, len(next.Providers) > 0
 		s.saved = &savedModels{at: secret.ResourceVersion, view: v}
 	}
 	writeJSON(w, http.StatusOK, v)
 	return nil
+}
+
+// removeModelProvider takes a provider out (E-280); calls to the cell's
+// model go to the next one.
+func (s *Server) removeModelProvider(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	name := r.PathValue("name")
+	before, version, err := s.models(r.Context())
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(before.Providers, func(x cell.ProviderView) bool { return x.Name == name })
+	if i < 0 {
+		return errorf(http.StatusNotFound, "there is no provider %s", name)
+	}
+	next := before.Settings()
+	next.Providers = slices.Delete(next.Providers, i, i+1)
+	if err := next.Check(); err != nil {
+		return errorf(http.StatusBadRequest, "%v; change it first", err)
+	}
+	var agents cellv1.AgentList
+	if err := s.Kube.List(r.Context(), &agents); err != nil {
+		return err
+	}
+	if err := s.unused(r.Context(), agents.Items, before.Providers[i]); err != nil {
+		return err
+	}
+	data := map[string]any{cell.ModelsOrder: []byte(order(next))}
+	if len(next.Providers) == 0 {
+		data[cell.ModelsOrder] = nil
+	}
+	for _, f := range []string{"provider", "baseUrl", "model", "apiKey"} {
+		data[name+"."+f] = nil
+	}
+	return s.writeModels(w, r, data, version, next)
+}
+
+type routingRequest struct {
+	// Order names every provider once: the first serves the cell's model.
+	Order []string `json:"order"`
+	// TokensPerHour limits each agent and app; 0 means no limit.
+	TokensPerHour int64             `json:"tokensPerHour"`
+	LongContext   *cell.LongContext `json:"longContext"`
+}
+
+// setModelRouting sets how calls go to the providers (E-280): their order,
+// the model for long conversations and the tokens per hour.
+func (s *Server) setModelRouting(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	var req routingRequest
+	if err := readJSON(r, &req); err != nil {
+		return err
+	}
+	before, version, err := s.models(r.Context())
+	if err != nil {
+		return err
+	}
+	next := before.Settings()
+	if req.Order != nil {
+		var sorted []cell.ModelProvider
+		for _, name := range req.Order {
+			if p := next.Provider(name); p != nil && !slices.ContainsFunc(sorted, func(x cell.ModelProvider) bool { return x.Name == name }) {
+				sorted = append(sorted, *p)
+			}
+		}
+		if len(sorted) != len(req.Order) || len(sorted) != len(next.Providers) {
+			return errorf(http.StatusBadRequest, "order: name each provider once: %s", order(next))
+		}
+		next.Providers = sorted
+	}
+	next.TokensPerHour, next.LongContext = req.TokensPerHour, cell.LongContext{}
+	if req.LongContext != nil {
+		next.LongContext = *req.LongContext
+	}
+	if err := next.Check(); err != nil {
+		return errorf(http.StatusBadRequest, "%v", err)
+	}
+	b, err := s.budget(r.Context())
+	if err != nil {
+		return err
+	}
+	var agents cellv1.AgentList
+	if err := s.Kube.List(r.Context(), &agents); err != nil {
+		return err
+	}
+	if err := b.checkFor(agents.Items, next.View()); err != nil {
+		return errorf(http.StatusBadRequest, "budget: %v; set its price under Budget first", err)
+	}
+	data := map[string]any{cell.ModelsTokensPerHour: nil, cell.ModelsLongContextModel: nil, cell.ModelsLongContextTokens: nil}
+	if len(next.Providers) > 0 {
+		data[cell.ModelsOrder] = []byte(order(next))
+	}
+	if next.TokensPerHour > 0 {
+		data[cell.ModelsTokensPerHour] = []byte(strconv.FormatInt(next.TokensPerHour, 10))
+	}
+	if lc := next.LongContext; lc.Model != "" {
+		data[cell.ModelsLongContextModel], data[cell.ModelsLongContextTokens] = []byte(lc.Model), []byte(strconv.FormatInt(lc.Tokens, 10))
+	}
+	return s.writeModels(w, r, data, version, next)
 }
 
 // modelsUsage tells the tokens each account used, from the gateway's
@@ -446,6 +624,27 @@ func checkModels(ctx context.Context, p cell.ModelProvider) error {
 		return fmt.Errorf("%s refused the key (%d)", req.URL.Host, res.StatusCode)
 	case res.StatusCode/100 != 2:
 		return fmt.Errorf("%s answered %d", req.URL.Host, res.StatusCode)
+	}
+	return nil
+}
+
+// checkTaskModel checks the model a task asks for: one the cell reaches
+// and, while a budget bounds agents, with a price (E-169), whichever agent
+// takes the task.
+func (s *Server) checkTaskModel(ctx context.Context, model string) error {
+	v, _, err := s.models(ctx)
+	if err != nil {
+		return err
+	}
+	if err := checkModel(model, v); err != nil {
+		return err
+	}
+	b, err := s.budget(ctx)
+	if err != nil {
+		return err
+	}
+	if _, ok := b.price(cell.ProviderModel(model)); !ok && (b.Monthly > 0 || len(b.Agents) > 0) {
+		return errorf(http.StatusBadRequest, "model: no price for %s while a budget bounds the agents; an admin sets one under Budget first", cell.ProviderModel(model))
 	}
 	return nil
 }

@@ -302,6 +302,7 @@ type taskView struct {
 	// Parent is the task whose agent asked for this one (E-165).
 	Parent     string     `json:"parent,omitempty"`
 	Effort     string     `json:"effort,omitempty"`
+	Model      string     `json:"model,omitempty"`
 	Phase      string     `json:"phase"`
 	Assignee   string     `json:"assignee"`
 	CreatedAt  time.Time  `json:"createdAt"`
@@ -356,7 +357,7 @@ type replyView struct {
 
 func viewTask(t *cellv1.Task) taskView {
 	v := taskView{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Input: t.Spec.Input,
-		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
+		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort, Model: t.Spec.Model,
 		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
 		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Attempt: t.Status.Attempts, Attachments: t.Spec.Attachments, Private: t.IsPrivate()}
@@ -485,6 +486,8 @@ type createTaskRequest struct {
 	Input string `json:"input"`
 	// Effort: low, medium or high (E-167); empty is high.
 	Effort string `json:"effort"`
+	// Model is the model the task asks for; empty for its agent's (E-280).
+	Model string `json:"model"`
 	// Attachments are the IDs of files the person uploaded (E-209).
 	Attachments []string `json:"attachments"`
 	// parent is the task an agent asks another agent from (E-165); it is
@@ -546,6 +549,11 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 	if req.Effort != "" && !slices.Contains([]string{"low", "medium", "high"}, req.Effort) {
 		return nil, errorf(http.StatusBadRequest, "effort must be low, medium or high")
 	}
+	if req.Model != "" {
+		if err := s.checkTaskModel(ctx, req.Model); err != nil {
+			return nil, err
+		}
+	}
 	files, err := s.files(ctx, c, "", req.Attachments)
 	if err != nil {
 		return nil, err
@@ -555,7 +563,7 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 		prefix = req.Kind + "-"
 	}
 	t := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix},
-		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}, Agent: agent, Effort: req.Effort, Attachments: files}}
+		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}, Agent: agent, Effort: req.Effort, Model: req.Model, Attachments: files}}
 	if p := req.parent; p != nil {
 		t.Spec.Requester, t.Spec.Parent = p.Requester, p.Name
 		t.Spec.Ancestors = append(slices.Clone(p.Ancestors), agentOf(ctx).Name)

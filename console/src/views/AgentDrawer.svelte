@@ -94,7 +94,7 @@
     {#if note}<p class="note" class:fail={note.bad} role="status">{note.text}</p>{/if}
     <label class="field">Model
       <input class="mono" bind:value={form.model} maxlength="128" pattern="[A-Za-z0-9._:\/@\-]+" placeholder={cellModel ? `${cellModel}, the cell's model` : "The cell's model"} disabled={busy} />
-      <small>Empty for the cell's model. A model of the same provider; while a budget is set, it needs a price under Organization, Models.</small>
+      <small>Empty for the cell's model. A provider's model as provider/model, such as anthropic/claude-sonnet-5-5, or a model the cell runs (cell- and its name); while a budget is set, it needs a price under Organization, Models.</small>
     </label>
     <label class="field">Instructions
       <textarea bind:value={form.instructions} maxlength={MAX} rows="6" placeholder="Added to what it is told for every task: e.g. Answer in German; restarts only after 18:00." disabled={busy}></textarea>

@@ -64,6 +64,11 @@ type TaskSpec struct {
 	// is high. A child task gets its parent's (E-167).
 	// +kubebuilder:validation:Enum=low;medium;high
 	Effort string `json:"effort,omitempty"`
+	// Model is the model the task asks for, by its name in the model
+	// gateway: <provider>/<model> or a model the cell runs; empty for its
+	// agent's (E-280).
+	// +kubebuilder:validation:MaxLength=200
+	Model string `json:"model,omitempty"`
 	// Attachments are the files the person sent with an ask (E-209).
 	// +kubebuilder:validation:MaxItems=4
 	Attachments []TaskAttachment `json:"attachments,omitempty"`

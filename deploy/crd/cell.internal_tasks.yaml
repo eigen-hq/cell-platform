@@ -143,6 +143,13 @@ spec:
                 - package
                 - ask
                 type: string
+              model:
+                description: |-
+                  Model is the model the task asks for, by its name in the model
+                  gateway: <provider>/<model> or a model the cell runs; empty for its
+                  agent's (E-280).
+                maxLength: 200
+                type: string
               parent:
                 description: Parent is the task whose agent asked for this one (E-165).
                 maxLength: 253

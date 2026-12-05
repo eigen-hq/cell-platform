@@ -172,7 +172,7 @@ func proposeModels(body []byte) (any, []string, error) {
 		return nil, nil, err
 	}
 	// The person approves what applies, defaults too.
-	q.Provider, q.BaseURL, q.Model = p.Provider, p.BaseURL, p.Model
+	q.Name, q.Provider, q.BaseURL, q.Model = p.Name, p.Provider, p.BaseURL, p.Model
 	if q.BaseURL == "" && q.Provider == cell.ProviderAnthropic {
 		q.BaseURL = anthropicURL
 	}

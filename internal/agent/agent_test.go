@@ -2057,3 +2057,24 @@ func TestTrim(t *testing.T) {
 		t.Fatal("trim changed the conversation it was given")
 	}
 }
+
+// A task's or the agent's model goes before the cell's; a conversation
+// past the window goes to the model for long ones; tokens count under the
+// provider's own name (E-280).
+func TestCall(t *testing.T) {
+	v := modelsStatus{Model: "main/m1", AgentModel: "spare/vendor/m2"}
+	if n, b, w := v.call("default", false); n != "spare/vendor/m2" || b != "vendor/m2" || w != window {
+		t.Errorf("own model: %s %s %d", n, b, w)
+	}
+	v.AgentModel = ""
+	if n, b, _ := v.call("default", true); n != "default" || b != "m1" {
+		t.Errorf("cell's model without a long one: %s %s", n, b)
+	}
+	v.LongContext = &longContext{Model: "main/big", Tokens: 1_000_000}
+	if n, b, w := v.call("default", true); n != "main/big" || b != "big" || w != 4_000_000 {
+		t.Errorf("long: %s %s %d", n, b, w)
+	}
+	if n, _, w := v.call("default", false); n != "default" || w != window {
+		t.Errorf("short: %s %d", n, w)
+	}
+}
