@@ -389,13 +389,18 @@ func (r *BackupTargetReconciler) recheck(ctx context.Context, target *corev1.Sec
 	return c, every, r.deleteJob(ctx, recheckJobName)
 }
 
-// confSecrets are the keys in an rclone.conf the target holds.
+// confSecrets are the keys in an rclone.conf the target holds, a password
+// also as it was entered.
 func confSecrets(conf string) []string {
 	var out []string
 	for _, l := range strings.Split(conf, "\n") {
 		k, v, ok := strings.Cut(l, " = ")
-		if ok && slices.Contains([]string{"access_key_id", "secret_access_key", "pass"}, strings.TrimSpace(k)) {
-			out = append(out, strings.TrimSpace(v))
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		if ok && slices.Contains([]string{"access_key_id", "secret_access_key", "pass"}, k) {
+			out = append(out, v)
+		}
+		if ok && k == "pass" {
+			out = append(out, cell.Reveal(v))
 		}
 	}
 	return out

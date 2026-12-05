@@ -372,6 +372,7 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/nodes/joins", RoleAdmin, s.createJoin},
 		{"POST", "/v0/nodes/{name}/gone", RoleAdmin, s.declareGone},
 		{"GET", "/v0/nodes/join.sh", "", s.joinScript},
+		{"GET", "/v0/backup-gaps", RoleViewer, s.listBackupGaps},
 		{"GET", "/v0/backup-target", RoleViewer, s.getBackupTarget},
 		{"PUT", "/v0/backup-target", RoleAdmin, s.setBackupTarget},
 		{"GET", "/v0/backup-settings", RoleViewer, s.getBackupSettings},

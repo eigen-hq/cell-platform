@@ -28,6 +28,9 @@ func TestObscure(t *testing.T) {
 	if a != b || a == Obscure("px") {
 		t.Error("Obscure is not a function of its input")
 	}
+	if Reveal(Obscure("potato")) != "potato" || Reveal("not base64!") != "" {
+		t.Error("Reveal does not read back what Obscure wrote")
+	}
 }
 
 func TestTargetRequestConf(t *testing.T) {

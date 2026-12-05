@@ -2028,6 +2028,21 @@ paths:
         default: {$ref: "#/components/responses/Error"}
         "200": {description: A bash script., content: {text/x-shellscript: {schema: {type: string}}}}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/backup-gaps:
+    get:
+      operationId: listBackupGaps
+      x-agent: true
+      description: |
+        The apps without a working backup (E-263): no copy an hour after
+        the install (none), the backup that ended last failed (failed), or
+        the newest copy is older than the schedule plus an hour (late).
+        Apps without data and personal apps keep no backups and are never
+        listed. An agent working on one app sees only that app.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The apps without a working backup by name., content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/BackupGap"}}}}}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/backup-target:
     get:
       operationId: getBackupTarget
@@ -4316,6 +4331,18 @@ components:
         recheck:
           allOf: [{$ref: "#/components/schemas/BackupCheck"}]
           description: "The last check of the target in use: the cell checks it every hour (after a failed check, within 10 minutes) and after a new target passed. By is \"the cell\" for its own checks. Its target may differ from where after a move: then it is the old one's. Absent before the first."
+    BackupGap:
+      type: object
+      additionalProperties: false
+      required: [app, state, schedule, running]
+      properties:
+        app: {type: string}
+        state: {type: string, enum: [none, failed, late], description: "none: no copy an hour after the install; failed: the backup that ended last failed; late: the newest copy is older than the schedule plus an hour."}
+        schedule: {type: string, enum: [none, hourly, daily, weekly], description: "none: only backups started by hand."}
+        lastCopy: {type: string, format: date-time, description: When the newest copy was done; absent without one.}
+        failedAt: {type: string, format: date-time, description: "failed: when the last backup failed."}
+        message: {type: string, description: "failed: why; not for viewers."}
+        running: {type: boolean, description: A backup of the app runs or waits now.}
     BackupCheck:
       type: object
       additionalProperties: false

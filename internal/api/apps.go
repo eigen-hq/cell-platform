@@ -1081,6 +1081,59 @@ func (s *Server) listBackups(w http.ResponseWriter, r *http.Request, c *Caller) 
 	return nil
 }
 
+// backupGap is an app without a working backup (E-263).
+type backupGap struct {
+	App      string     `json:"app"`
+	State    string     `json:"state"`
+	Schedule string     `json:"schedule"`
+	LastCopy *time.Time `json:"lastCopy,omitempty"`
+	FailedAt *time.Time `json:"failedAt,omitempty"`
+	Message  string     `json:"message,omitempty"`
+	Running  bool       `json:"running"`
+}
+
+// listBackupGaps lists the apps without a working backup by the rule the
+// health warnings use (E-262), whatever their schedule: no copy an hour
+// after the install, the last backup failed, or the newest copy is older
+// than the schedule allows. Personal apps keep no backups (E-189).
+func (s *Server) listBackupGaps(w http.ResponseWriter, r *http.Request, c *Caller) error {
+	only := ""
+	if err := agentApp(r.Context(), c, &only); err != nil {
+		return err
+	}
+	var apps cellv1.AppList
+	var backups cellv1.BackupList
+	if err := errors.Join(s.Kube.List(r.Context(), &apps), s.Kube.List(r.Context(), &backups)); err != nil {
+		return err
+	}
+	now := s.now()
+	out := []backupGap{}
+	for i := range apps.Items {
+		a := &apps.Items[i]
+		if only != "" && a.Name != only || !a.HasData() || a.Spec.Owner != "" || !a.DeletionTimestamp.IsZero() {
+			continue
+		}
+		h := cellv1.BackupHealthOf(a, backups.Items, now)
+		if h.State == cellv1.BackupOK {
+			continue
+		}
+		g := backupGap{App: a.Name, State: h.State, Schedule: cmp.Or(a.Spec.Backup.Schedule, "daily"), Running: h.Running != nil}
+		if h.Last != nil {
+			g.LastCopy = &h.Last.Status.CompletedAt.Time
+		}
+		if h.State == cellv1.BackupFailed {
+			g.FailedAt = &h.Ended.Status.CompletedAt.Time
+			if !forViewer(c) {
+				g.Message = h.Ended.Status.Message
+			}
+		}
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].App < out[j].App })
+	writeJSON(w, http.StatusOK, out)
+	return nil
+}
+
 // createBackup starts a backup at once: it changes nothing in the app, so
 // it needs no approval, only an admin.
 func (s *Server) createBackup(w http.ResponseWriter, r *http.Request, c *Caller) error {

@@ -37,6 +37,7 @@ export type Cell = {
   modelsBudget: S["ModelsBudgetView"];
   modelPrices: S["ModelPriceList"];
   backupTarget: S["BackupTarget"];
+  backupGaps: S["BackupGap"][];
   health: S["CellHealth"];
   backupSettings: S["BackupSettings"];
   security: S["Security"];
@@ -911,6 +912,9 @@ export function cell(now: number, domain: string): Cell {
         { id: "cert/app-outline/outline-tls", layer: "app", component: "outline", severity: "warn", detail: "outline-tls expires 19 Dec 2026 08:12 UTC, in 13 days; cert-manager has not renewed it", since: at(3 * DAY), confirmed: false, warned: at(3 * DAY) },
       ],
     },
+    backupGaps: [
+      { app: "memos", state: "failed", schedule: "daily", lastCopy: at(DAY + 5 * HOUR), failedAt: at(5 * HOUR), message: "volumes: restic: unable to create lock in backend: context deadline exceeded", running: false },
+    ],
     backupTarget: {
       configured: true,
       kind: "s3",
