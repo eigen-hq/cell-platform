@@ -1151,7 +1151,8 @@ func TestChangeActionValidation(t *testing.T) {
 	if !apierrors.IsInvalid(err) {
 		t.Errorf("action changed: %v", err)
 	}
-	// What a change must show is part of what the admin approved.
+	// What a change must show is part of what the decider approved: they may
+	// edit it until they decide (E-313), nobody after.
 	checked := &cellv1.ChangeRequest{
 		ObjectMeta: metav1.ObjectMeta{Name: "checks-fixed"},
 		Spec: cellv1.ChangeRequestSpec{App: "nothing", Action: "restart", Requester: cellv1.Requester{Kind: "Human", Name: "alice"},
@@ -1160,20 +1161,28 @@ func TestChangeActionValidation(t *testing.T) {
 	if err := k8s.Create(ctx, checked); err != nil {
 		t.Fatal(err)
 	}
+	edit := func(f func()) error {
+		return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			if err := k8s.Get(ctx, client.ObjectKeyFromObject(checked), checked); err != nil {
+				return err
+			}
+			f()
+			return k8s.Update(ctx, checked)
+		})
+	}
+	if err := edit(func() {
+		checked.Spec.Checks = []cellv1.Check{{Kind: "memoryBelow", Max: 2 << 20, For: 120}}
+		checked.Spec.Approval.Decision, checked.Spec.Approval.By = "Rejected", "admin"
+	}); err != nil {
+		t.Fatalf("checks edited with the decision: %v", err)
+	}
 	for name, change := range map[string]func(){
 		"loosened": func() { checked.Spec.Checks[0].Max = 1 << 30 },
 		"dropped":  func() { checked.Spec.Checks = nil },
 		"added":    func() { checked.Spec.Checks = append(checked.Spec.Checks, cellv1.Check{Kind: "noRestarts", For: 60}) },
 	} {
-		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			if err := k8s.Get(ctx, client.ObjectKeyFromObject(checked), checked); err != nil {
-				return err
-			}
-			change()
-			return k8s.Update(ctx, checked)
-		})
-		if !apierrors.IsInvalid(err) {
-			t.Errorf("checks %s: %v", name, err)
+		if err := edit(change); !apierrors.IsInvalid(err) {
+			t.Errorf("checks %s after the decision: %v", name, err)
 		}
 	}
 }

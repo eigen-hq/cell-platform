@@ -414,8 +414,13 @@ func TestApprovalOfAnOption(t *testing.T) {
 	if code, _ := h.do("POST", "/v0/changes/fix-a/approve", "admin", map[string]any{"revision": rev + "0"}); code != 409 {
 		t.Errorf("approval of another revision: %d", code)
 	}
-	if code, body := h.do("POST", "/v0/changes/fix-a/approve", "admin", map[string]any{"revision": rev}); code != 200 {
+	// The decider's edited checks replace the agent's in the same write (E-313).
+	edited := []any{map[string]any{"kind": "responseTimeBelow", "max": 800, "for": 600}}
+	if code, body := h.do("POST", "/v0/changes/fix-a/approve", "admin", map[string]any{"revision": rev, "checks": edited}); code != 200 {
 		t.Fatalf("approve: %d %v", code, body)
+	}
+	if k := get("fix-a").Spec.Checks; len(k) != 1 || k[0] != (cellv1.Check{Kind: "responseTimeBelow", Max: 800, For: 600}) {
+		t.Errorf("edited checks: %+v", k)
 	}
 	if a := get("fix-a"); a.Annotations[cellv1.AnnotationAppGeneration] == "" || rev != a.Annotations[cellv1.AnnotationAppUID]+"/"+a.Annotations[cellv1.AnnotationAppGeneration] {
 		t.Errorf("approved change not pinned to %s: %v", rev, a.Annotations)

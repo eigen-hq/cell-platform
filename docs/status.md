@@ -249,6 +249,7 @@ Status 2026-11-27: Svelte console served by `cell-api` (E-39), PKCE login (E-40,
 | Availability and response times per app (E-310): two probes per app, the ingress's requests, errors and duration, on the app page | `go test ./internal/api` `TestUsageHistory`; `make test-pkg PKG=./internal/controller RUN=TestProbeTargets`; `go test ./deploy`; `make console-mock` screenshots | built, waits for the test on the cell |
 | Impact of every action (E-311): markers on app and machine charts and answer blocks, before and after over 1 h, 1 day and 1 week with the actions around | `go test ./internal/api` `TestActionMarkersAndImpact`; `make console-mock` screenshots | built, waits for the test on the cell |
 | Response-time check on a change (E-312): `responseTimeBelow` from the public probes, a failed probe fails it | `make test-pkg PKG=./internal/controller RUN=TestChangeCheckResponseTime`, `TestChangeActionValidation` | built, waits for the test on the cell |
+| Checks of a change editable before approval (E-313): the approval carries the edited checks, the slip's editor | `go test ./internal/api -run TestApprovalOfAnOption`, `make test-pkg PKG=./internal/controller RUN=TestChangeActionValidation` | built, waits for the test on the cell |
 | Apps | `TestConsoleLogin` (`apps.spec.ts`) | passed (2026-11-27) |
 | Days as pictures | `npm run check` (`unit/time.test.ts`); `make console-mock` screenshots | passed (2026-11-29); not yet: against a cell |
 | Changes | `TestConsoleLogin` (`changes.spec.ts`) | passed (2026-11-27) |
