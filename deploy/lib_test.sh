@@ -74,6 +74,18 @@ check "flannel takes the public one on a single address" eth0 "$(node_iface 192.
 check "an address of another machine has no interface" "" "$(node_iface 10.0.0.20 <<<"$addrs")"
 # An update keeps the server, key and address a machine joined with (E-213),
 # as k3s' install script quotes them.
+# node.sh's preflight (E-354)
+source <(sed -n '/^os_untested()/,/^}/p; /^mem_short()/p; /^disk_short()/p' "$here/node.sh")
+meminfo() { printf 'MemTotal: %d kB\nMemFree: 1000 kB\n' "$(($1 * 1024))"; }
+df_line() { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 83886080 1 %d 1%% /\n' "$(($1 * 1048576))"; }
+check "enough memory prints nothing" "" "$(meminfo 5900 | mem_short 5500)"
+check "too little memory prints what the machine has" "3900 MiB" "$(meminfo 3900 | mem_short 5500)"
+check "enough disk prints nothing" "" "$(df_line 35 | disk_short 30)"
+check "too little disk prints what is free" "12 GB" "$(df_line 12 | disk_short 30)"
+check "Ubuntu 24.04 is tested" "" "$(printf 'ID=ubuntu\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04.2 LTS"\n' | os_untested)"
+check "Ubuntu 26.04 is tested" "" "$(printf 'ID=ubuntu\nVERSION_ID="26.04"\n' | os_untested)"
+check "Ubuntu 22.04 is untested" "Ubuntu 22.04 LTS" "$(printf 'ID=ubuntu\nVERSION_ID="22.04"\nPRETTY_NAME="Ubuntu 22.04 LTS"\n' | os_untested)"
+check "Debian is untested" "Debian GNU/Linux 12" "$(printf 'ID=debian\nVERSION_ID="12"\nPRETTY_NAME="Debian GNU/Linux 12"\n' | os_untested)"
 source <(sed -n '/^join_settings()/,/^}/p' "$here/node.sh")
 printf "K3S_TOKEN='K10abc::id.secret'\nK3S_URL='https://10.0.0.2:6443'\n" >"$tmp/k3s-agent.env"
 printf 'node-ip: 100.64.0.7\nflannel-iface: tailscale0\n' >"$tmp/k3s-config.yaml"
