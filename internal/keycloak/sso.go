@@ -116,19 +116,25 @@ func (c *Client) finishSSO(ctx context.Context, s SSOClient, id string) (string,
 	if cred.Value == "" {
 		return "", fmt.Errorf("keycloak: no secret for %s", SSOClientID(s.Name))
 	}
-	var have map[string]any
-	if err := c.do(ctx, http.MethodGet, "clients/"+id, nil, &have); err != nil {
-		return "", err
-	}
-	have["enabled"] = true
-	if err := c.do(ctx, http.MethodPut, "clients/"+id, have, nil); err != nil {
+	if err := c.setEnabled(ctx, id, true); err != nil {
 		return "", err
 	}
 	return cred.Value, ctx.Err()
 }
 
+func (c *Client) setEnabled(ctx context.Context, id string, on bool) error {
+	var rep map[string]any
+	if err := c.do(ctx, http.MethodGet, "clients/"+id, nil, &rep); err != nil {
+		return err
+	}
+	rep["enabled"] = on
+	return c.do(ctx, http.MethodPut, "clients/"+id, rep, nil)
+}
+
 // UpdateSSO changes a service's title, addresses and who may sign in; its
-// secret stays, the tokens it gave out before end.
+// secret stays, the tokens it gave out before end. The service is shut
+// while it changes: an edit that fails halfway leaves it shut, not open to
+// more people than either version lets in, and the edit again opens it.
 func (c *Client) UpdateSSO(ctx context.Context, s SSOClient) error {
 	id, err := c.clientID(ctx, SSOClientID(s.Name))
 	if err != nil {
@@ -140,7 +146,7 @@ func (c *Client) UpdateSSO(ctx context.Context, s SSOClient) error {
 	if err := c.checkSSO(ctx, s); err != nil {
 		return err
 	}
-	if err := c.ensureClient(ctx, ssoRep(s)); err != nil {
+	if err := c.setEnabled(ctx, id, false); err != nil {
 		return err
 	}
 	if err := c.ssoAccess(ctx, s); err != nil {
@@ -149,7 +155,11 @@ func (c *Client) UpdateSSO(ctx context.Context, s SSOClient) error {
 	// Once the new access holds, tokens from before stop refreshing: someone
 	// the edit shuts out keeps none, someone it keeps signs in again without
 	// being asked.
-	return c.cutTokens(ctx, id)
+	if err := c.cutTokens(ctx, id); err != nil {
+		return err
+	}
+	// The new title and addresses, and open again.
+	return c.ensureClient(ctx, ssoRep(s))
 }
 
 // RemoveSSO removes a service's client: nobody signs in there with the
@@ -165,16 +175,44 @@ func (c *Client) RemoveSSO(ctx context.Context, name string) error {
 	return c.Delete(ctx, SSOClientID(name))
 }
 
-// endSSOTokens sets every service's notBefore to now: tokens it gave out
+// endSSOTokens sets the notBefore of every service that lets in the group
+// or a group above it, whose members just lost it: tokens it gave out
 // before stop refreshing, and whoever still may signs in again without
-// being asked. ponytail: every service on any member removal; only the
-// services of the group and its parents if that ever signs out too many.
-func (c *Client) endSSOTokens(ctx context.Context) error {
-	ids, err := c.ssoIDs(ctx)
+// being asked. A service open to everyone loses nobody.
+func (c *Client) endSSOTokens(ctx context.Context, groupID string) error {
+	all, err := c.groups(ctx)
 	if err != nil {
 		return err
 	}
-	return c.cutTokens(ctx, ids...)
+	up := map[string]bool{}
+	for id := groupID; id != "" && !up[id]; {
+		up[id] = true
+		i := slices.IndexFunc(all, func(g kgroup) bool { return g.ID == id })
+		if i < 0 {
+			break
+		}
+		id = all[i].ParentID
+	}
+	cs, err := c.ssoClients(ctx)
+	if err != nil {
+		return err
+	}
+	for _, k := range cs {
+		var gs []kgroup
+		err := c.do(ctx, http.MethodGet, "clients/"+k.ID+"/roles/"+accessRole+"/groups?max=100000", nil, &gs)
+		switch {
+		case notFound(err):
+			continue
+		case err != nil:
+			return err
+		}
+		if slices.ContainsFunc(gs, func(g kgroup) bool { return up[g.ID] }) {
+			if err := c.cutTokens(ctx, k.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // cutTokens sets the clients' notBefore to now.
@@ -206,15 +244,6 @@ func (c *Client) ssoClients(ctx context.Context) ([]kclient, error) {
 		return nil, err
 	}
 	return slices.DeleteFunc(cs, func(k kclient) bool { return !strings.HasPrefix(k.ClientID, ssoPrefix) }), nil
-}
-
-func (c *Client) ssoIDs(ctx context.Context) ([]string, error) {
-	cs, err := c.ssoClients(ctx)
-	ids := []string{}
-	for _, k := range cs {
-		ids = append(ids, k.ID)
-	}
-	return ids, err
 }
 
 // ListSSO reads the registered services and who may sign in to each.
