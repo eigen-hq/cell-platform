@@ -3317,13 +3317,14 @@ components:
     Mailboxes:
       type: object
       additionalProperties: false
-      required: [domain, host, imapPort, smtpPort, mailboxes]
+      required: [domain, host, imapPort, smtpPort, mailboxes, adminMail]
       properties:
         domain: {type: string, description: "The domain of every address: <username>@<domain>."}
         host: {type: string, description: "The server mail clients set for IMAP and SMTP."}
         imapPort: {type: integer, description: "IMAP with TLS."}
         smtpPort: {type: integer, description: "SMTP with TLS, for sending."}
         mailboxes: {type: array, items: {$ref: "#/components/schemas/Mailbox"}}
+        adminMail: {type: array, items: {type: string}, description: "Who gets the mail to postmaster@ and abuse@ (RFC 2142): every active admin, at their mailbox here, else at their mail address outside the cell's domain. The API keeps it so within a minute. Empty: nobody, and the server refuses mail to both."}
     Mailbox:
       type: object
       additionalProperties: false
