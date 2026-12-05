@@ -88,8 +88,8 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		return ctrl.Result{}, release()
 	}
 	fail := func(msg string) (ctrl.Result, error) { return end(cellv1.RunFailed, msg) }
-	// restic forgets in the job, before its copy, with the cell's
-	// retention: the newest snapshot always stays (E-174).
+	// restic forgets in the job, before its copy, with the app's
+	// retention: the newest snapshot always stays (E-174, E-268).
 	target, err := loadTarget(ctx, r)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -201,8 +201,8 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		dbServer, dbBackup = d.ServerName, d.BackupID
 	}
 	// forget keeps the snapshots and records of the app's newest completed
-	// backup, which may be all it has while newer ones fail after their
-	// snapshot, and of the backups its unfinished restores bring back,
+	// backups it keeps however old (E-268), the newest of which may be all
+	// it has while newer ones fail after their snapshot, and of the backups its unfinished restores bring back,
 	// also those waiting for approval: they read them after this one.
 	// forget runs before the copy, so this list is seconds old by then.
 	var keep []string
@@ -210,8 +210,12 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.List(ctx, &all); err != nil {
 		return ctrl.Result{}, err
 	}
-	if last := cellv1.NewestCompleted(all.Items, app.Name); last != nil {
-		keep = append(keep, last.Name)
+	days, copies, err := retention(ctx, r, &app)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	for _, c := range keptCopies(all.Items, app.Name, copies) {
+		keep = append(keep, c.Name)
 	}
 	sources, err := restoreSources(ctx, r, app.Name)
 	if err != nil {
@@ -223,7 +227,7 @@ func (r *BackupReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		corev1.EnvVar{Name: "DB_SERVER", Value: dbServer},
 		corev1.EnvVar{Name: "DB_BACKUP", Value: dbBackup},
 		corev1.EnvVar{Name: "CLAIMS", Value: strings.Join(claims, " ")},
-		corev1.EnvVar{Name: "KEEP_DAYS", Value: strconv.Itoa(target.KeepDays)},
+		corev1.EnvVar{Name: "KEEP_DAYS", Value: strconv.Itoa(days)},
 		corev1.EnvVar{Name: "KEEP_BACKUPS", Value: strings.Join(keep, " ")})
 	if app.Spec.Needs.Bucket && app.Spec.Owner == "" {
 		withBucket(job, r.RcloneImage, false)

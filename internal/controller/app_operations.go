@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
-	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
 // Labels linking objects to the run that created them: Backups and
@@ -274,10 +273,11 @@ func (r *AppReconciler) activity(ctx context.Context, app *cellv1.App) (activity
 func (r *AppReconciler) ForgetLogin(app string) { r.loginSynced.Delete(app) }
 
 // scheduleBackup records the newest completed backup, removes backups past
-// the app's retention (E-174), and starts a backup when the app is healthy
-// and the schedule says one is due (the first one right after installation).
+// the app's retention (E-174, E-268), and starts a backup when the app is
+// healthy and the schedule says one is due (the first one right after
+// installation).
 func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, target *backupTarget, healthy bool) error {
-	days, err := cell.RetentionDays(ctx, r)
+	days, copies, err := retention(ctx, r, app)
 	if err != nil {
 		return err
 	}
@@ -299,6 +299,7 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 	retention := time.Duration(days) * 24 * time.Hour
 	var newest *cellv1.Backup
 	lastDone := cellv1.NewestCompleted(backups.Items, app.Name)
+	kept := keptCopies(backups.Items, app.Name, copies)
 	// barman keeps the base backups of its window and the newest one
 	// before it, which starts the window, also one whose volumes failed
 	// after it; so does its record. The gap
@@ -322,11 +323,11 @@ func (r *AppReconciler) scheduleBackup(ctx context.Context, app *cellv1.App, tar
 		}
 		// By the clock go failed ones and those with a database part, like
 		// their base backups; completed volume backups go with their
-		// snapshots (pruneRecords). The newest completed one stays: it may
-		// be all the app has while newer ones fail, and so do the sources
-		// of unfinished restores.
+		// snapshots (pruneRecords). The newest completed ones the app keeps
+		// however old stay: the newest may be all the app has while newer
+		// ones fail; and so do the sources of unfinished restores.
 		if b.Status.CompletedAt != nil && (b.Status.Phase != cellv1.RunCompleted || b.Status.Database != nil) &&
-			now.Sub(b.Status.CompletedAt.Time) > retention && b != lastDone && b != anchor && !slices.Contains(sources, b.Name) {
+			now.Sub(b.Status.CompletedAt.Time) > retention && !slices.Contains(kept, b) && b != anchor && !slices.Contains(sources, b.Name) {
 			if err := r.Delete(ctx, b); client.IgnoreNotFound(err) != nil {
 				return err
 			}

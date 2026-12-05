@@ -61,8 +61,8 @@ const gatewayURL = "http://backup-gateway." + cell.SystemNamespace + ".svc:8080"
 // written by bootstrap; the target itself stays with the gateway.
 type backupTarget struct {
 	Password, GatewayKey string
-	// KeepDays is the retention in days (E-174): the cell's for restic,
-	// the app's (appTarget) for barman.
+	// KeepDays is the retention in days (E-174): the cell's here, the
+	// app's for barman (appTarget).
 	KeepDays int
 }
 
@@ -91,39 +91,71 @@ func loadTarget(ctx context.Context, c client.Reader) (*backupTarget, error) {
 }
 
 // appTarget is the target with the app's retention for barman and the
-// records with a database part (E-174): the cell's, and longer while the
-// app's newest completed backup is older, so barman keeps the base backup
-// it needs until a newer one completes, also while later backups fail at
-// the volumes but not at the database. Likewise while a restore of the
-// app is not done: the backup it takes before is newer, but the restore
-// still reads its source. Their whole days, rounded up, and one more: the
-// app renews its stores far more often than daily. restic needs none: it
-// forgets only in the app's backup job, counted from the newest snapshot.
-func appTarget(ctx context.Context, c client.Reader, app string, now time.Time) (*backupTarget, error) {
+// records with a database part (E-174, E-268): the app's days, and longer
+// while the oldest of the copies it keeps however old is older, so barman
+// keeps the base backups they need, also while later backups fail at the
+// volumes but not at the database. Likewise while a restore of the app is
+// not done: the backup it takes before is newer, but the restore still
+// reads its source. Their whole days, rounded up, and one more: the app
+// renews its stores far more often than daily. restic needs none: it
+// forgets only in the app's backup job, counted from the newest snapshot,
+// and keeps those copies by name.
+func appTarget(ctx context.Context, c client.Reader, app *cellv1.App, now time.Time) (*backupTarget, error) {
 	t, err := loadTarget(ctx, c)
 	if t == nil || err != nil {
 		return t, err
 	}
+	days, copies, err := retention(ctx, c, app)
+	if err != nil {
+		return nil, err
+	}
+	t.KeepDays = days
 	var list cellv1.BackupList
 	if err := c.List(ctx, &list); err != nil {
 		return nil, err
 	}
-	sources, err := restoreSources(ctx, c, app)
+	sources, err := restoreSources(ctx, c, app.Name)
 	if err != nil {
 		return nil, err
 	}
 	keep := func(b *cellv1.Backup) {
 		t.KeepDays = max(t.KeepDays, int(math.Ceil(now.Sub(b.CreationTimestamp.Time).Hours()/24))+1)
 	}
-	if last := cellv1.NewestCompleted(list.Items, app); last != nil {
-		keep(last)
+	for _, b := range keptCopies(list.Items, app.Name, copies) {
+		keep(b)
 	}
 	for i := range list.Items {
-		if b := &list.Items[i]; b.Spec.App == app && slices.Contains(sources, b.Name) {
+		if b := &list.Items[i]; b.Spec.App == app.Name && slices.Contains(sources, b.Name) {
 			keep(b)
 		}
 	}
 	return t, nil
+}
+
+// retention is how many days the app's backups stay and how many of its
+// newest completed ones stay however old (E-174, E-268): the app's own,
+// else the cell's.
+func retention(ctx context.Context, c client.Reader, app *cellv1.App) (days, copies int, err error) {
+	if days, err = cell.RetentionDays(ctx, c); err != nil {
+		return 0, 0, err
+	}
+	if copies, err = cell.KeepCopies(ctx, c); err != nil {
+		return 0, 0, err
+	}
+	return cmp.Or(int(app.Spec.Backup.KeepDays), days), cmp.Or(int(app.Spec.Backup.KeepCopies), copies), nil
+}
+
+// keptCopies are the app's newest completed backups, at most n, newest
+// first: they stay however old.
+func keptCopies(backups []cellv1.Backup, app string, n int) []*cellv1.Backup {
+	var done []*cellv1.Backup
+	for i := range backups {
+		if b := &backups[i]; b.Spec.App == app && b.Status.Phase == cellv1.RunCompleted && b.Status.CompletedAt != nil {
+			done = append(done, b)
+		}
+	}
+	slices.SortFunc(done, func(a, b *cellv1.Backup) int { return b.Status.CompletedAt.Compare(a.Status.CompletedAt.Time) })
+	return done[:min(n, len(done))]
 }
 
 // restoreSources are the backups that the app's unfinished restore

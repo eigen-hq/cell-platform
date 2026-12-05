@@ -25,8 +25,11 @@ import (
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
+// settings sets the cell's retention in days and keeps one copy however
+// old, the newest completed (TestRetentionByCount keeps more).
 func settings(days string) *corev1.ConfigMap {
-	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupSettings}, Data: map[string]string{cell.RetentionKey: days}}
+	return &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupSettings},
+		Data: map[string]string{cell.RetentionKey: days, cell.KeepCopiesKey: "1"}}
 }
 
 func backupNames(t *testing.T, c client.Client) []string {
@@ -118,7 +121,7 @@ func TestBackupRetention(t *testing.T) {
 		backup("logs-12", "logs", cellv1.RunCompleted, 12*day, true),
 		backup("logs-13", "logs", cellv1.RunCompleted, 13*day, true))
 	r.Client = c
-	target, err := appTarget(ctx, c, "logs", now)
+	target, err := appTarget(ctx, c, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "logs"}}, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +187,54 @@ func TestBackupRetention(t *testing.T) {
 	}
 }
 
+// An app keeps its newest completed copies however old, as many as the
+// cell says or the app itself, and its own days when it sets them: barman
+// keeps their base backups and their records stay (E-268).
+func TestRetentionByCount(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	day := 24 * time.Hour
+	backup := func(name string, phase cellv1.RunPhase, age time.Duration) *cellv1.Backup {
+		at := metav1.NewTime(now.Add(-age))
+		return &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: at}, Spec: cellv1.BackupSpec{App: "crm"},
+			Status: cellv1.BackupStatus{Phase: phase, CompletedAt: &at, Database: &cellv1.DatabaseBackup{ServerName: "s", BackupID: name}}}
+	}
+	weekly := []client.Object{targetSecret(),
+		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupSettings}, Data: map[string]string{cell.RetentionKey: "7"}},
+		backup("crm-1", cellv1.RunCompleted, 2*day), backup("crm-2", cellv1.RunFailed, 9*day), backup("crm-3", cellv1.RunCompleted, 16*day),
+		backup("crm-4", cellv1.RunCompleted, 23*day), backup("crm-5", cellv1.RunCompleted, 30*day)}
+	r := &AppReconciler{Now: func() time.Time { return now }}
+	for _, tc := range []struct {
+		policy cellv1.BackupPolicy
+		days   int
+		left   []string
+	}{
+		// The cell's 3 copies: the third newest completed is 23 days old.
+		// Past each window, the newest stays too: its base backup starts
+		// barman's.
+		{cellv1.BackupPolicy{}, 24, []string{"crm-1", "crm-2", "crm-3", "crm-4", "crm-5"}},
+		{cellv1.BackupPolicy{KeepCopies: 1}, 7, []string{"crm-1", "crm-2"}},
+		{cellv1.BackupPolicy{KeepDays: 10, KeepCopies: 1}, 10, []string{"crm-1", "crm-2", "crm-3"}},
+	} {
+		c := fakeClient(k8s.Scheme(), weekly...)
+		r.Client = c
+		app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "crm"}, Spec: cellv1.AppSpec{Backup: tc.policy}}
+		target, err := appTarget(ctx, c, app, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if target.KeepDays != tc.days {
+			t.Errorf("%+v: barman keeps %d days, want %d", tc.policy, target.KeepDays, tc.days)
+		}
+		if err := r.scheduleBackup(ctx, app, target, true); err != nil {
+			t.Fatal(err)
+		}
+		if left := backupNames(t, c); !slices.Equal(left, tc.left) {
+			t.Errorf("%+v: left %v, want %v", tc.policy, left, tc.left)
+		}
+	}
+}
+
 func targetSecret() *corev1.Secret {
 	return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.BackupTargetSecret},
 		Data: map[string][]byte{"password": []byte("pw"), "gatewayKey": []byte("gk"), "rclone.conf": []byte("[target]\ntype = local\n")}}
@@ -221,7 +272,7 @@ func TestAppRetention(t *testing.T) {
 		backup("shop-1", "shop", cellv1.RunCompleted, day),
 		restore("shop-restore", "shop", "shop-0", cellv1.RunWaitingForApproval))
 	for app, want := range map[string]int{"notes": 22, "wiki": 14, "new": 14, "blog": 41, "shop": 51} {
-		target, err := appTarget(ctx, c, app, now)
+		target, err := appTarget(ctx, c, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: app}}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +280,7 @@ func TestAppRetention(t *testing.T) {
 			t.Errorf("%s keeps %d days, want %d", app, target.KeepDays, want)
 		}
 	}
-	if target, err := appTarget(ctx, fakeClient(k8s.Scheme()), "notes", now); target != nil || err != nil {
+	if target, err := appTarget(ctx, fakeClient(k8s.Scheme()), &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}}, now); target != nil || err != nil {
 		t.Errorf("no target: %v %v", target, err)
 	}
 }
@@ -348,6 +399,36 @@ func TestBackupScriptRetention(t *testing.T) {
 		if err != nil || snap.ID != "s3" || (pruneErr != "") != (c.pruneErr != "") || !strings.Contains(pruneErr, c.pruneErr) {
 			t.Errorf("result %q: %+v %q, %v", out, snap, pruneErr, err)
 		}
+	}
+}
+
+// The backup Job gets the app's own days and keeps its newest completed
+// copies by name, as many as it says (E-268).
+func TestBackupJobKeepsCopies(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 2, 12, 0, 0, 0, time.UTC)
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "quill"}, Spec: cellv1.AppSpec{Backup: cellv1.BackupPolicy{KeepDays: 21, KeepCopies: 2}}}
+	record := func(name string, phase cellv1.RunPhase, age time.Duration) *cellv1.Backup {
+		at := metav1.NewTime(now.Add(-age))
+		return &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: name, CreationTimestamp: at}, Spec: cellv1.BackupSpec{App: "quill"},
+			Status: cellv1.BackupStatus{Phase: phase, CompletedAt: &at}}
+	}
+	b := &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "quill-4", Finalizers: []string{backupFinalizer}}, Spec: cellv1.BackupSpec{App: "quill"}}
+	c := fake.NewClientBuilder().WithScheme(k8s.Scheme()).WithObjects(targetSecret(), settings("14"), app, b,
+		record("quill-1", cellv1.RunCompleted, 90*24*time.Hour), record("quill-2", cellv1.RunCompleted, 60*24*time.Hour),
+		record("quill-3", cellv1.RunFailed, time.Hour)).WithStatusSubresource(&cellv1.Backup{}).Build()
+	r := &BackupReconciler{Client: c, Reader: c, ResticImage: "restic:test", Now: func() time.Time { return now }}
+	var job batchv1.Job
+	for range 5 {
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(b)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(ctx, client.ObjectKey{Namespace: "app-quill", Name: jobName("backup", b.Name)}, &job); err == nil {
+			break
+		}
+	}
+	if env := jobEnv(&job); env["KEEP_DAYS"] != "21" || env["KEEP_BACKUPS"] != "quill-2 quill-1" {
+		t.Errorf("job env %v", env)
 	}
 }
 

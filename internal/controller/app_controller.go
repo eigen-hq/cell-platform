@@ -184,7 +184,7 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		r.condition(&app, condReady, false, string(act.phase), act.reason)
 		// The next restore waits for the backup credentials and stores to
 		// match the target (backupReady), also those an update added (E-67).
-		if target, err := appTarget(ctx, r, app.Name, r.now()); err != nil {
+		if target, err := appTarget(ctx, r, &app, r.now()); err != nil {
 			return ctrl.Result{}, err
 		} else if target != nil && app.HasData() && app.Spec.Owner == "" {
 			if _, err := r.apply(ctx, backupResources(&app, target)...); err != nil {
@@ -209,7 +209,7 @@ func (r *AppReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	if err := r.restoreCopy(ctx, &app); err != nil {
 		return ctrl.Result{}, err
 	}
-	target, err := appTarget(ctx, r, app.Name, r.now())
+	target, err := appTarget(ctx, r, &app, r.now())
 	if err != nil {
 		return ctrl.Result{}, err
 	}
