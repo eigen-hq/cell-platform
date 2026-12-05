@@ -3269,6 +3269,20 @@ components:
               message: {type: string}
               at: {type: string, format: date-time, nullable: true}
         checkedFrom: {type: string, format: date-time, nullable: true, description: When the checks started.}
+        rollback:
+          type: object
+          additionalProperties: false
+          required: [kind]
+          description: "What a rollback of the change brings back, from the app as it is now (E-314)."
+          properties:
+            kind:
+              type: string
+              enum: [restore, spec, none]
+              description: "restore: the previous spec, then the data of the backup taken right before the change, so what the app writes from then until the rollback is lost; spec: the previous spec on the data as the change left it; none: nothing goes back by itself."
+            loses:
+              type: array
+              items: {type: string}
+              description: "restore only: the stores whose writes since the backup are lost: database, volume:<name>, bucket, chart (a chart's volumes)."
     Backup:
       type: object
       additionalProperties: false

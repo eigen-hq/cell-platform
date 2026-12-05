@@ -263,6 +263,7 @@ func viewAppFor(c *Caller, a *cellv1.App) (appView, error) {
 // now they see whole, as they must to decide; once decided, as a viewer.
 func viewChangeFor(c *Caller, cr *cellv1.ChangeRequest, app *cellv1.App, mine bool) changeView {
 	v := changeForAgent(c, viewChange(cr))
+	v.Rollback = rollbackOf(cr, app)
 	v.MayDecide = mine && cr.Status.Phase == cellv1.RunWaitingForApproval && cr.Spec.Approval.Decision == ""
 	if v.MayDecide {
 		v.Revision = revisionOf(app)
@@ -1192,6 +1193,47 @@ type changeView struct {
 	// Checks are the change's checks with their results (E-108).
 	Checks      []checkView `json:"checks"`
 	CheckedFrom *time.Time  `json:"checkedFrom"`
+	// Rollback is what a rollback of the change brings back and what it
+	// loses, shown before approval (E-314).
+	Rollback *rollbackView `json:"rollback,omitempty"`
+}
+
+type rollbackView struct {
+	// Kind: restore (the previous spec, then the data of the backup taken
+	// right before the change), spec (the previous spec on the data as the
+	// change left it) or none (nothing goes back by itself).
+	Kind string `json:"kind"`
+	// Loses names the stores whose writes since that backup a restore
+	// loses: database, volume:<name>, bucket, chart (a chart's volumes).
+	Loses []string `json:"loses,omitempty"`
+}
+
+// rollbackOf says what a rollback of cr does to app as it is now, by the
+// change controller's rules: an update backs up an app with data first
+// unless it is personal (E-189), and restores that backup on a rollback
+// unless it applied itself (E-205).
+func rollbackOf(cr *cellv1.ChangeRequest, app *cellv1.App) *rollbackView {
+	if (cr.Spec.Action != "" && cr.Spec.Action != "update") || app == nil {
+		return &rollbackView{Kind: "none"}
+	}
+	if !app.HasData() || app.Spec.Owner != "" || cr.Spec.Approval.By == cellv1.PolicyAutonomy {
+		return &rollbackView{Kind: "spec"}
+	}
+	v := &rollbackView{Kind: "restore", Loses: []string{}}
+	n := app.Spec.Needs
+	if n.Database != nil {
+		v.Loses = append(v.Loses, "database")
+	}
+	for _, vol := range n.Volumes {
+		v.Loses = append(v.Loses, "volume:"+vol.Name)
+	}
+	if n.Bucket {
+		v.Loses = append(v.Loses, "bucket")
+	}
+	if app.Spec.Source.Helm != nil {
+		v.Loses = append(v.Loses, "chart")
+	}
+	return v
 }
 
 type checkView struct {

@@ -173,6 +173,7 @@ export function cell(now: number, domain: string): Cell {
       mayDecide: phase === "WaitingForApproval",
       ...(phase === "WaitingForApproval" && action !== "install" ? { revision: `${a}-uid/1` } : {}),
       checkedFrom: null,
+      rollback: action === "update" ? { kind: "restore", loses: ["database", "volume:data"] } : { kind: "none" },
       ...more,
     };
   };
@@ -184,9 +185,11 @@ export function cell(now: number, domain: string): Cell {
       patch: { source: { helm: { values: { resources: { limits: { memory: "1Gi" }, requests: { memory: "640Mi" } } } } } },
       approval: { required: true, at: null },
       task: "diagnose-nextcloud-x4mq",
+      rollback: { kind: "restore", loses: ["database", "chart"] },
     }),
     change("meet-ports-4hd2", "meet", "update", "WaitingForApproval", 9 * MIN, {
       reason: "Opens UDP 5060 (sip), from the console",
+      rollback: { kind: "spec" },
       patch: { access: { ports: [...meetPorts, { name: "sip", description: "Phone calls through a SIP trunk", port: 5060, protocol: "UDP" }] } },
       approval: { required: true, at: null },
     }),

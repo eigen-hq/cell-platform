@@ -3,7 +3,7 @@
   // app, why; the plan (steps, risk, what protects it) opens below. Who
   // decides is the API's to say (mayDecide): anyone else sees the plan alone.
   import { api, must } from "../lib/api/client";
-  import { backupOf, checkLine, grants, groupsOf, headline, onFail, safety, steps, type Change } from "../lib/change";
+  import { backupOf, checkLine, grants, groupsOf, headline, onFail, rollbackLine, safety, steps, type Change } from "../lib/change";
   import { itemPath } from "../lib/route";
   import { ago } from "../lib/time";
   import type { components } from "../lib/api/schema";
@@ -61,6 +61,7 @@
   const version = $derived(c.action === "update" && c.patch && typeof (c.patch as Record<string, unknown>).version === "string" ? String((c.patch as Record<string, unknown>).version) : "");
   const shown = $derived(c.replace ?? c.patch);
   const patch = $derived(shown && Object.keys(shown).length ? JSON.stringify(shown, null, 2) : "");
+  const loss = $derived(rollbackLine(draft ? { ...c, checks: draft as Change["checks"] } : c));
 </script>
 
 <article class="slip" aria-label={headline(c, title)}>
@@ -106,6 +107,7 @@
         {#if c.action === "restore"}<span><Icon name="restore" size={13} stroke={2} />Back to {backupOf(c)}</span>{/if}
         {#if groups}<span><Icon name="users" size={13} stroke={2} />Open to {groups.length ? groups.join(", ") : "everyone"}</span>{/if}
       </p>
+      {#if loss}<p class="loss" class:warn={c.rollback?.kind === "restore"}><Icon name="restore" size={13} stroke={2} />{loss}.</p>{/if}
       {#if grants(c).length}
         <ul class="gets" aria-label="What the app gets">
           {#each grants(c) as g (g.text)}<li class:warn={g.warn}><Icon name={g.icon} size={13} stroke={2} />{g.text}</li>{/each}
@@ -258,6 +260,21 @@
     display: inline-flex;
     align-items: center;
     gap: 7px;
+  }
+  .loss {
+    display: flex;
+    align-items: baseline;
+    gap: 7px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--color-text);
+  }
+  .loss :global(svg) {
+    flex: none;
+    align-self: center;
+  }
+  .loss.warn {
+    color: var(--color-warn-text);
   }
   .checks {
     display: grid;

@@ -135,6 +135,19 @@ export function onFail(c: Change): string {
   return `A check that fails within ${VERIFY / 60} minutes ${now}${c.checks.some(watched) ? "; later, a failure opens a diagnose task" : ""}`;
 }
 
+/** What a rollback brings back and loses, in one sentence (E-314); "" when nothing goes back by itself. */
+export function rollbackLine(c: Change): string {
+  const r = c.rollback;
+  if (!r || r.kind === "none") return "";
+  if (r.kind === "spec") return "A rollback puts the previous settings back on the data as it is: nothing written is lost";
+  const names = (r.loses ?? []).map((s) =>
+    s === "database" ? "its database" : s === "bucket" ? "its file bucket" : s === "chart" ? "the chart's volumes" : `the volume ${s.replace(/^volume:/, "")}`,
+  );
+  const into = names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}` : (names[0] ?? "its data");
+  const until = c.checks?.length ? `until the rollback, at the latest ${VERIFY / 60} minutes after it runs healthy` : "until the health check gives up";
+  return `A rollback brings back the backup taken right before the change: what the app writes into ${into} from then ${until} is lost`;
+}
+
 /** What keeps the app safe while the change runs. */
 export const safety = (c: Change): string =>
   ({
