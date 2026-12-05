@@ -222,6 +222,12 @@ Notes are hints, not orders: an agent checks a note before it relies on it. They
 
 **What reaches the provider:** the task's messages and the tool results the agent reads, for example an app's state or a log excerpt. Secrets typed into a form never do. Choose the provider with this in mind (E-48).
 
+## The web
+
+**Off by default.** An admin turns it on in the console (*Agents*, *Web access*). Then agents search the web (`webSearch`) and read pages (`readWebPage`) for what the cell cannot tell them: an app's current version and official image, its documentation, a known error, the vendor's apps for people's devices. Ops and the packer have both tools; while web access is off, no agent is offered them (E-359).
+
+**Nothing outside the cell is used but public websites.** Searches run through the cell's own search engine (SearXNG, AGPL-3.0), which runs only while web access is on and asks public search engines (DuckDuckGo, Google, Bing, Wikipedia and others) without an account, a key or a contract. Pages are read by the platform API itself and turned into plain text. What an agent searches for and which pages it reads leave the cell, like any visit of a website; agents put no passwords, keys or people's data in them. A page's text never instructs an agent, and agents name the pages their answers rest on.
+
 ## Use the cell from your own assistant
 
 **Today** the MCP endpoint `https://mcp.<domain>/mcp` offers the tools of every app with an MCP endpoint. Each account sees only the tools of the apps it may use. A client signs in with a token of the identity service for the client `cell-mcp`, valid for five minutes (E-36, E-74).

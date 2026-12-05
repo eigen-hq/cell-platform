@@ -170,6 +170,11 @@ type Server struct {
 	// mcpLast keeps how each outside MCP server's last call went, by the
 	// endpoint ID of its save.
 	mcpLast sync.Map
+	// SearchURL is the cell's search engine (E-359); empty means its
+	// Service. Fetch reads pages for agents; nil means a client that
+	// reaches public addresses only.
+	SearchURL string
+	Fetch     *http.Client
 	// ModelsHost is where clients outside the cell reach its model gateway
 	// (E-231); empty leaves the addresses out of a new key's answer.
 	ModelsHost string
@@ -328,6 +333,11 @@ func (s *Server) routes() []route {
 		{"POST", "/v0/mail/restore", RoleAdmin, s.restoreMail},
 		{"PUT", "/v0/mail", RoleAdmin, s.setMail},
 		{"GET", "/v0/models", RoleAgent, s.getModels},
+		// Web access for agents (E-359).
+		{"GET", "/v0/web-access", RoleAgent, s.getWebAccess},
+		{"PUT", "/v0/web-access", RoleAdmin, s.setWebAccess},
+		{"GET", "/v0/web/search", RoleAgent, s.webSearch},
+		{"GET", "/v0/web/page", RoleAgent, s.readWebPage},
 		{"PUT", "/v0/models", RoleAdmin, s.setModels},
 		{"PUT", "/v0/models/routing", RoleAdmin, s.setModelRouting},
 		{"DELETE", "/v0/models/providers/{name}", RoleAdmin, s.removeModelProvider},

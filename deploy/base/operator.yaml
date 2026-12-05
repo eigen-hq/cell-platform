@@ -555,6 +555,9 @@ spec:
             # The open model in the cell (E-211), while it is the provider.
             - name: LLM_IMAGE
               value: ghcr.io/ggml-org/llama.cpp:server-${LLAMA_CPP_VERSION}
+            # The cell's own search engine while web access is on (E-359).
+            - name: SEARCH_IMAGE
+              value: searxng/searxng:${SEARXNG_VERSION}
             # Fetch and build Jobs (E-188): git and BuildKit, Railpack's
             # planner and frontend, the platform image for moving sources
             # and images, and the builder's account in the cell's registry.

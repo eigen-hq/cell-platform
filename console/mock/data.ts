@@ -44,6 +44,7 @@ export type Cell = {
   mailBackup: S["MailBackup"];
   security: S["Security"];
   loginPolicy: S["LoginPolicy"];
+  webAccess: S["WebAccess"];
   actions: S["Action"][];
   context: Omit<S["ContextEntry"], "mine">[];
   remoteAgents: S["RemoteAgent"][];
@@ -876,6 +877,8 @@ export function cell(now: number, domain: string): Cell {
     events,
     security: { dormantAfterDays: 30, admins: ["anna", "jonas"], noSecondFactor: ["lea", "paul"], dormant: ["tom"] },
     loginPolicy: { secondFactorRequired: true, passwordMinLength: 12 },
+    // Off until an admin turns it on (E-359).
+    webAccess: { enabled: false },
     actions: [
       // A change made in the identity's own console, imported and mailed (E-264).
       { id: "19", actorKind: "person", actor: "admin", action: "grantIdentityRights", targets: ["user/jonas"], detail: "realm-admin, in the identity's own admin console", outcome: "succeeded", startedAt: at(12 * MIN), endedAt: at(12 * MIN), security: "Rights to administer the identity granted to jonas by a person" },

@@ -242,6 +242,11 @@ rules:
     resources: [configmaps]
     resourceNames: [backup-settings]
     verbs: [patch]
+  # Web access for agents (E-359): on or off.
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [cell-web]
+    verbs: [get, patch]
   - apiGroups: [""]
     resources: [secrets]
     verbs: [create]

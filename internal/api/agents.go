@@ -327,6 +327,14 @@ func (s *Server) whoami(w http.ResponseWriter, r *http.Request, c *Caller) error
 	}{Caller: c}
 	if a := agentOf(r.Context()); a != nil {
 		out.Agent = &agentView{Name: a.Name, Kinds: a.Spec.Kinds, Apps: a.Spec.Apps, Tools: a.Spec.Tools, Instructions: a.Spec.Instructions, MaxTasks: a.Spec.MaxTasks, Model: a.Spec.Model, WithoutTools: a.Spec.WithoutTools}
+		// The web tools are offered only while web access is on (E-359).
+		on, err := s.webOn(r.Context())
+		if err != nil {
+			return err
+		}
+		if !on {
+			out.Agent.WithoutTools = append(slices.Clone(out.Agent.WithoutTools), "webSearch", "readWebPage")
+		}
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
