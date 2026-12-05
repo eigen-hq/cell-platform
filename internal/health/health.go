@@ -112,13 +112,19 @@ func Run(ctx context.Context, rd client.Reader, cfg cell.Config, now time.Time, 
 	// ponytail: checkMachines lists the pods too; pass them down once two
 	// lists a minute weigh on a busy cell.
 	var pods corev1.PodList
-	if err := rd.List(ctx, &pods); err != nil {
+	var tests cellv1.AppList
+	if err := errors.Join(rd.List(ctx, &pods), rd.List(ctx, &tests, client.HasLabels{cellv1.LabelRestoreTest})); err != nil {
 		out = append(out, Result{ID: "pods", Layer: Kubernetes, Severity: Warn, Detail: "listing the pods: " + err.Error(),
 			Keep: []string{"oom/", "restarts/", "memory/"}})
 	} else {
-		out = append(out, checkContainers(pods.Items, now)...)
+		// A restore test's copy that fails is the test's result, one
+		// warning of its own (E-275), not its containers'.
+		own := slices.DeleteFunc(pods.Items, func(p corev1.Pod) bool {
+			return slices.ContainsFunc(tests.Items, func(a cellv1.App) bool { return p.Namespace == "app-"+a.Name })
+		})
+		out = append(out, checkContainers(own, now)...)
 		if metrics != nil {
-			out = append(out, checkMemory(ctx, pods.Items, metrics, now)...)
+			out = append(out, checkMemory(ctx, own, metrics, now)...)
 		}
 	}
 	out = append(out, checkCertificates(ctx, rd, now)...)
@@ -576,6 +582,14 @@ func checkBackups(ctx context.Context, rd client.Reader, now time.Time) []Result
 		hold = hold || h.State == cellv1.BackupFailed && h.Ended.Spec.Reason != cellv1.BackupRetry &&
 			now.Sub(h.Ended.Status.CompletedAt.Time) < cellv1.BackupRetryAfter+5*time.Minute
 		out = append(out, Result{ID: "backup/app-" + a.Name, Layer: App, Component: a.Name, Severity: Warn, Detail: detail, Hold: hold, Notify: true})
+	}
+	// A backup that did not come back as a working app (E-275); the next
+	// test that passes clears it.
+	for i := range apps.Items {
+		if a := &apps.Items[i]; a.Status.RestoreTest != nil && !a.Status.RestoreTest.Passed && a.Backed() && a.DeletionTimestamp.IsZero() {
+			out = append(out, Result{ID: "restore-test/app-" + a.Name, Layer: App, Component: a.Name, Severity: Warn, Notify: true,
+				Detail: "the restore test of backup " + a.Status.RestoreTest.Backup + " failed: " + a.Status.RestoreTest.Message})
+		}
 	}
 	return out
 }

@@ -141,7 +141,6 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Keep a single backup beyond retention (Cloudron). To solve first: a keep confirmed on the old target after a target switch (E-60), and keeps a replacement cell inherits from the bucket but cannot list or release | open | |
 | Backup of the whole cell or selected apps at once | open | |
 | Include app-own backups (hooks in the manifest: app export, maintenance mode): before and after, fail or continue on error, a timeout, the result kept on the backup. Learned from: Velero (backup hooks) | open | E-52 |
-| Restore test: the latest backup restored on a schedule as a copy, checked and removed again. Learned from: Cloudron | open | |
 | Export of all data and move to own infrastructure | open | |
 
 ### Audit and security

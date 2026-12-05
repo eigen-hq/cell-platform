@@ -45,6 +45,9 @@ func TestBackupWarnings(t *testing.T) {
 		b.Spec.Reason = cellv1.BackupRetry
 		return b
 	}
+	// Its last restore test failed (E-275); fine's passed.
+	tested := app("tested", "daily", 48*time.Hour)
+	tested.Status.RestoreTest = &cellv1.RestoreTest{At: ago(time.Hour), Backup: "tested-1", Message: "the restore failed: no snapshot"}
 	nodata := app("nodata", "daily", 48*time.Hour)
 	nodata.Spec.Needs.Bucket = false
 	personal := app("personal", "daily", 48*time.Hour)
@@ -53,6 +56,7 @@ func TestBackupWarnings(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.BackupTargetSecret},
 			Data: map[string][]byte{"rclone.conf": []byte("[target]\ntype = s3"), "root": []byte("bkt/cell")}},
 		app("fine", "daily", 48*time.Hour), backup("fine-1", "fine", cellv1.RunCompleted, 3*time.Hour, 3*time.Hour),
+		tested, backup("tested-1", "tested", cellv1.RunCompleted, 3*time.Hour, 3*time.Hour),
 		app("failed", "daily", 48*time.Hour), backup("failed-1", "failed", cellv1.RunCompleted, 26*time.Hour, 26*time.Hour),
 		backup("failed-2", "failed", cellv1.RunFailed, 2*time.Hour, 2*time.Hour),
 		app("late", "hourly", 48*time.Hour), backup("late-1", "late", cellv1.RunCompleted, 3*time.Hour, 3*time.Hour),
@@ -82,6 +86,10 @@ func TestBackupWarnings(t *testing.T) {
 	want := map[string]string{"failed": "the last backup failed: restic: no answer", "late": "the schedule is hourly",
 		"none": "no backup yet", "running": "the schedule is daily", "stuck": "no backup yet",
 		"justfailed": "the last backup failed: restic", "retried": "also when tried again: restic: no answer"}
+	if r := got["restore-test/app-tested"]; r.Severity != Warn || !r.Notify || !strings.Contains(r.Detail, "restore test of backup tested-1 failed: the restore failed") {
+		t.Errorf("restore test: %+v", r)
+	}
+	delete(got, "restore-test/app-tested")
 	if len(got) != len(want) {
 		t.Errorf("got %v", got)
 	}

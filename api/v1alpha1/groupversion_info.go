@@ -31,6 +31,9 @@ func register(objs ...runtime.Object) {
 var (
 	LabelApp      = GroupVersion.Group + "/app"
 	LabelRetained = GroupVersion.Group + "/retained"
+	// LabelRestoreTest marks the copy a restore test made of the app it
+	// names (E-275).
+	LabelRestoreTest = GroupVersion.Group + "/restore-test"
 	// LabelDeploy names the deploy a change or task belongs to (E-186).
 	LabelDeploy = GroupVersion.Group + "/deploy"
 	// AnnotationOwner names the owner of a personal app's namespace (E-189);

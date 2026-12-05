@@ -2979,6 +2979,16 @@ components:
           properties:
             name: {type: string}
             at: {type: string, format: date-time}
+        restoreTest:
+          type: object
+          additionalProperties: false
+          description: "How the last restore test went (E-275): the newest backup restored as a copy once a week, checked and removed."
+          required: [at, backup, passed]
+          properties:
+            at: {type: string, format: date-time}
+            backup: {type: string}
+            passed: {type: boolean, description: The copy came up healthy.}
+            message: {type: string}
         conditions: {type: array, items: {$ref: "#/components/schemas/Condition"}}
         ports:
           type: array

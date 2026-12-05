@@ -177,6 +177,7 @@ type appView struct {
 	ExpiresAt      *time.Time          `json:"expiresAt,omitempty"`
 	Groups         []string            `json:"groups"`
 	LastBackup     *lastBackup         `json:"lastBackup"`
+	RestoreTest    *cellv1.RestoreTest `json:"restoreTest,omitempty"`
 	Conditions     []condition         `json:"conditions"`
 	Ports          []cellv1.PortStatus `json:"ports"`
 	Hosts          []cellv1.HostStatus `json:"hosts"`
@@ -208,6 +209,7 @@ func viewApp(a *cellv1.App) (appView, error) {
 	if b := a.Status.LastBackup; b != nil {
 		v.LastBackup = &lastBackup{Name: b.Name, At: b.At.Time}
 	}
+	v.RestoreTest = a.Status.RestoreTest
 	v.Owner = a.Spec.Owner
 	v.CopyOf = a.Spec.CopyOf
 	v.Data = a.Status.Data
@@ -1021,12 +1023,7 @@ func (s *Server) copyApp(w http.ResponseWriter, r *http.Request, c *Caller) erro
 			return errorf(http.StatusBadRequest, "app %s has no completed backup in this cell; name one from the bucket", app.Name)
 		}
 	}
-	spec := app.Spec.DeepCopy()
-	spec.CopyOf = &cellv1.CopyOf{App: app.Name, Backup: req.Backup}
-	spec.Title = cmp.Or(spec.Title, app.Name) + " (copy)"
-	spec.Access.Subdomain = cmp.Or(spec.Access.Subdomain, app.Name) + "-copy"
-	spec.Access.Ports, spec.Access.Hosts = nil, nil
-	spec.MCP, spec.SecondCopy, spec.Needs.BucketPublic = nil, false, false
+	spec := app.CopySpec(req.Backup, "-copy", "copy")
 	if err := s.subdomainFree(r.Context(), name, spec.Access.Subdomains()...); err != nil {
 		return err
 	}

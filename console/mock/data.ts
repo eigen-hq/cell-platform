@@ -83,6 +83,7 @@ export function cell(now: number, domain: string): Cell {
     url: `https://${name}.${domain}`,
     groups,
     lastBackup: { name: `${name}-nightly-0`, at: at(5 * HOUR) },
+    restoreTest: { at: at(2 * DAY), backup: `${name}-nightly-2`, passed: true, message: "the copy came up healthy" },
     conditions: ready,
     ports: [],
     hosts: [],
@@ -133,7 +134,9 @@ export function cell(now: number, domain: string): Cell {
       spec: { title: "Nextcloud", version: "33.0.2", source: nextcloudSource, secondCopy: true, access: { subdomain: "nextcloud", auth: { mode: "oidc" } } },
       data: { size: "40Gi", volumes: 3, copied: 3, secondCopy: "On" },
     }),
-    app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }),
+    app("memos", "Memos", "0.28.1", { image: { repository: "ghcr.io/usememos/memos" } }, [], {
+      restoreTest: { at: at(26 * HOUR), backup: "memos-nightly-1", passed: false, message: "the copy was not healthy within 1h0m0s: NeedsAttention, migration 0042 failed" },
+    }),
     app("paperless", "Paperless-ngx", "2.21.0", { image: { repository: "ghcr.io/paperless-ngx/paperless-ngx" } }, ["finance"]),
     app("vaultwarden", "Vaultwarden", "1.36.0", { image: { repository: "ghcr.io/dani-garcia/vaultwarden" } }, [], {
       phase: "NeedsAttention",
