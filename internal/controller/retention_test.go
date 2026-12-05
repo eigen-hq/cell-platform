@@ -552,7 +552,7 @@ func TestUnhealthyAppPrunesRecords(t *testing.T) {
 // The base backup check reaches the archive like the plugin's store does:
 // same bucket, endpoint and credentials.
 func TestBaseBackupJobMatchesStore(t *testing.T) {
-	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Database: &cellv1.Database{}}}}
+	app := &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "notes"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Database: &cellv1.Database{Engine: "postgres"}}}}
 	stores := map[string]map[string]any{}
 	for _, o := range backupResources(app, &backupTarget{KeepDays: 30}) {
 		if u, ok := o.(*unstructured.Unstructured); ok {
