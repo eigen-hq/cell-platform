@@ -678,3 +678,30 @@ func TestChangeCheckCountsSamples(t *testing.T) {
 		})
 	}
 }
+
+// A response-time check reads the public probes (E-312): it passes below
+// its limit, and a failed probe fails it whatever the limit.
+func TestChangeCheckResponseTime(t *testing.T) {
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	cr, app := checkedUpdate(t, start, cellv1.Check{Kind: "responseTimeBelow", Max: 800, For: 120})
+	g := newCheckRig(t, cr, app)
+	g.store.set(2, 250)
+	g.at(start)
+	got := g.at(start.Add(checkSettle + 2*time.Minute + checkGrace))
+	res := got.Status.Checks[0]
+	if got.Status.Phase != cellv1.RunSucceeded || res.State != "Passed" || res.Observed == nil || *res.Observed != 250 || res.Message != "at most 250ms, limit 800ms" {
+		t.Fatalf("passing: %s %+v", got.Status.Phase, res)
+	}
+	if q := g.store.asked[0]; !strings.Contains(q, `{app="probe",probe="public"}`) || !strings.Contains(q, "probe_success") {
+		t.Errorf("query %q", q)
+	}
+
+	cr, app = checkedUpdate(t, start, cellv1.Check{Kind: "responseTimeBelow", Max: 800, For: 600})
+	g = newCheckRig(t, cr, app)
+	g.store.set(1, probeFailedMs)
+	g.at(start)
+	got = g.at(start.Add(checkSettle + time.Minute))
+	if got.Status.Checks[0].State != "Failed" || got.Status.Message != "check response time below 800ms for 10m0s failed: a probe of the public address failed, rolling back" {
+		t.Fatalf("failed probe: %q %+v", got.Status.Message, got.Status.Checks)
+	}
+}

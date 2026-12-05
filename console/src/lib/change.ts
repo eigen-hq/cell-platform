@@ -65,6 +65,8 @@ export function figure(kind: Check["kind"], v: number): string {
       return bytes(v);
     case "cpuBelow":
       return `${+(v / 1000).toFixed(3)} cores`;
+    case "responseTimeBelow":
+      return v >= 10000 ? "a failed probe" : v >= 1000 ? `${+(v / 1000).toFixed(2)} s` : `${v} ms`;
     case "noRestarts":
       return v === 1 ? "1 restart" : `${v} restarts`;
   }
@@ -77,6 +79,8 @@ export function checkLine(k: Check): string {
       return `Memory below ${figure(k.kind, k.max ?? 0)} for ${span(k.for)}`;
     case "cpuBelow":
       return `Processor below ${figure(k.kind, k.max ?? 0)} for ${span(k.for)}`;
+    case "responseTimeBelow":
+      return `Response time below ${figure(k.kind, k.max ?? 0)} for ${span(k.for)}`;
     case "noRestarts":
       return `No restarts for ${span(k.for)}`;
   }
