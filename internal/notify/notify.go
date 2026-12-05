@@ -57,16 +57,17 @@ func URL(raw string) (string, error) {
 	}
 	if u.Scheme == "https" {
 		p := strings.Split(strings.Trim(u.Path, "/"), "/")
-		switch {
-		case u.Host == "hooks.slack.com" && len(p) == 4 && p[0] == "services":
+		// Teams' workflow URLs name the port.
+		switch host := u.Hostname(); {
+		case host == "hooks.slack.com" && len(p) == 4 && p[0] == "services":
 			raw = "slack://hook:" + strings.Join(p[1:], "-") + "@webhook"
-		case (u.Host == "discord.com" || u.Host == "discordapp.com") && len(p) == 4 && p[0] == "api" && p[1] == "webhooks":
+		case (host == "discord.com" || host == "discordapp.com") && len(p) == 4 && p[0] == "api" && p[1] == "webhooks":
 			raw = "discord://" + p[3] + "@" + p[2]
-		case u.Host == "chat.googleapis.com":
+		case host == "chat.googleapis.com":
 			raw = "googlechat" + strings.TrimPrefix(raw, "https")
-		case strings.HasSuffix(u.Host, ".powerplatform.com") || strings.HasSuffix(u.Host, ".logic.azure.com"):
+		case strings.HasSuffix(host, ".powerplatform.com") || strings.HasSuffix(host, ".logic.azure.com"):
 			raw = "teams://?host=" + url.QueryEscape(raw)
-		case u.Host == "ntfy.sh" && len(p) == 1 && p[0] != "":
+		case host == "ntfy.sh" && len(p) == 1 && p[0] != "":
 			raw = "ntfy://ntfy.sh/" + p[0]
 		default:
 			// Title and message as JSON, the shape most webhooks take.
