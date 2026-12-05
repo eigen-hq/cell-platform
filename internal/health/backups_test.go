@@ -86,6 +86,19 @@ func TestBackupWarnings(t *testing.T) {
 		}
 	}
 
+	// While a target is checked and switched, nothing opens: the apps'
+	// first backups on it are still to come.
+	raw, err := json.Marshal(cell.BackupTarget{Configured: true, Check: &cell.BackupCheck{State: cell.CheckRunning}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	switching := fake.NewClientBuilder().WithScheme(s).WithObjects(append(objs, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.BackupTargetStatus},
+		Data:       map[string]string{cell.BackupTargetStatusKey: string(raw)}})...).Build()
+	if rs := checkBackups(context.Background(), switching, now); len(rs) != 1 || rs[0].Severity != OK || rs[0].Keep[0] != "backup/" {
+		t.Errorf("while switching: %+v", rs)
+	}
+
 	// Without a target the backup-target check warns, not each app.
 	none := fake.NewClientBuilder().WithScheme(s).WithObjects(objs[1:]...).Build()
 	if rs := checkBackups(context.Background(), none, now); len(rs) != 0 {
