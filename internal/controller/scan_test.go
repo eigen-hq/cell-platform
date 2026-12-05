@@ -63,7 +63,9 @@ func TestScanSource(t *testing.T) {
 		"apps/api/src/mail.test.ts":            `process.env.ONLY_IN_TESTS`,
 		"node_modules/x/.env.example":          "LEFT_OUT=1\n",
 		".github/workflows/docker-compose.yml": "services:\n  ci:\n    image: alpine\n",
-		"apps/web/src/index.tsx":               `import.meta.env.VITE_TITLE; process.env.NODE_ENV`,
+		"apps/web/src/index.tsx":               `import.meta.env.VITE_TITLE; process.env.NODE_ENV; process.env.ENABLE_CLIENT_SALT; process.env.PASSWORD_ITERATIONS`,
+		"playwright/.env.template":             "TEST_USER_PASSWORD=x\n",
+		"e2e/docker-compose.yml":               "services:\n  fixture:\n    image: alpine\n",
 	}), "")
 	if err != nil {
 		t.Fatal(err)
@@ -89,12 +91,13 @@ func TestScanSource(t *testing.T) {
 		"GOOGLE_CLIENT_SECRET": "credential", "OIDC_ISSUER": "login", "UNSPLASH_ACCESS_KEY": "credential",
 		"DATABASE_URL": "database", "POSTGRES_PASSWORD": "database", "LIVEKIT_API_KEY": "secret",
 		"MAIL_RELAY_HOST": "mail", "STRIPE_SECRET_KEY": "credential", "VITE_TITLE": "setting",
+		"ENABLE_CLIENT_SALT": "setting", "PASSWORD_ITERATIONS": "setting",
 	} {
 		if got := class[name].Class; got != want {
 			t.Errorf("%s is %q, want %q", name, got, want)
 		}
 	}
-	for _, gone := range []string{"ONLY_IN_TESTS", "LEFT_OUT", "NODE_ENV"} {
+	for _, gone := range []string{"ONLY_IN_TESTS", "LEFT_OUT", "NODE_ENV", "TEST_USER_PASSWORD"} {
 		if _, ok := class[gone]; ok {
 			t.Errorf("%s is in the scan", gone)
 		}
