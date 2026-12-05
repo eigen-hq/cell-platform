@@ -64,7 +64,8 @@ func (c *Client) call(ctx context.Context, token, op string, query url.Values, b
 }
 
 // EnsureBucket makes bucket and the key keyID with secret, once each, and
-// lets the key read and write that bucket. The key gets no other bucket
+// lets the key read and write that bucket; a key made for another bucket
+// is refused. The key gets no other bucket
 // and may create none; it is not the bucket's owner (no CORS, website or
 // deletion). The caller keeps the key: a key Garage deleted never comes
 // back under its id.
@@ -79,9 +80,20 @@ func (c *Client) EnsureBucket(ctx context.Context, token, bucket, keyID, secret 
 	if err != nil {
 		return err
 	}
-	code, err = c.call(ctx, token, "ImportKey", nil, map[string]any{"accessKeyId": keyID, "secretAccessKey": secret, "name": bucket}, nil)
-	if err != nil && code != http.StatusConflict {
+	// A key of another name is not this bucket's: its holder could read
+	// the bucket once allowed.
+	var key struct {
+		Name string `json:"name"`
+	}
+	code, err = c.call(ctx, token, "GetKeyInfo", url.Values{"id": {keyID}}, nil, &key)
+	if code == http.StatusNotFound {
+		_, err = c.call(ctx, token, "ImportKey", nil, map[string]any{"accessKeyId": keyID, "secretAccessKey": secret, "name": bucket}, &key)
+	}
+	if err != nil {
 		return err
+	}
+	if key.Name != bucket {
+		return fmt.Errorf("object storage: key %s belongs to %q, not to bucket %s", keyID, key.Name, bucket)
 	}
 	_, err = c.call(ctx, token, "AllowBucketKey", nil, map[string]any{
 		"bucketId": info.ID, "accessKeyId": keyID,

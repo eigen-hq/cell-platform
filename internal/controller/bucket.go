@@ -108,7 +108,12 @@ func (r *AppReconciler) ensureBucket(ctx context.Context, app *cellv1.App) (map[
 	if err != nil {
 		return nil, "", err
 	}
+	// The namespace is the app's, a chart's too: its Secret names only a
+	// bucket of the app's own form, never another app's.
 	name := string(key["bucket"])
+	if suffix, ok := strings.CutPrefix(name, Namespace(app.Name)+"-"); !ok || len(suffix) != 6 || strings.Trim(suffix, "0123456789abcdef") != "" {
+		return nil, "", fmt.Errorf("secret %s names bucket %q, not one of app %s", bucketSecret, name, app.Name)
+	}
 	if err := r.buckets().EnsureBucket(ctx, token, name, string(key["accessKeyId"]), string(key["secretAccessKey"])); err != nil {
 		return nil, "", err
 	}
@@ -117,15 +122,12 @@ func (r *AppReconciler) ensureBucket(ctx context.Context, app *cellv1.App) (map[
 }
 
 // bucketName is unique to the app's namespace: a fresh namespace (another
-// app of the name after a personal app's went) gets a fresh bucket.
+// app of the name after a personal app's went) gets a fresh bucket. App
+// names have at most 40 characters, so it stays within S3's 63.
 // ponytail: the bucket of a namespace that went stays in the block until
 // removed by hand (`garage bucket delete`); a cleanup comes with removal.
 func bucketName(app *cellv1.App) string {
-	n := Namespace(app.Name)
-	if len(n) > 56 {
-		n = strings.TrimRight(n[:56], "-")
-	}
-	return n + "-" + randomHex(3)
+	return Namespace(app.Name) + "-" + randomHex(3)
 }
 
 func randomHex(n int) string {

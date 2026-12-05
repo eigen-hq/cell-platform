@@ -14,6 +14,7 @@ import (
 func TestEnsureBucket(t *testing.T) {
 	buckets := map[string]string{} // alias -> id
 	keys := map[string]string{}    // id -> secret
+	names := map[string]string{}   // id -> name
 	var allowed []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer tok" {
@@ -35,14 +36,21 @@ func TestEnsureBucket(t *testing.T) {
 			alias := body["globalAlias"].(string)
 			buckets[alias] = "id-" + alias
 			_ = json.NewEncoder(w).Encode(map[string]string{"id": buckets[alias]})
+		case "/v2/GetKeyInfo":
+			id := r.URL.Query().Get("id")
+			if _, ok := keys[id]; !ok {
+				http.Error(w, `{"code":"NoSuchAccessKey"}`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"accessKeyId": id, "name": names[id]})
 		case "/v2/ImportKey":
 			id := body["accessKeyId"].(string)
 			if _, ok := keys[id]; ok {
 				http.Error(w, `{"code":"KeyAlreadyExists"}`, http.StatusConflict)
 				return
 			}
-			keys[id] = body["secretAccessKey"].(string)
-			_, _ = w.Write([]byte("{}"))
+			keys[id], names[id] = body["secretAccessKey"].(string), body["name"].(string)
+			_ = json.NewEncoder(w).Encode(map[string]string{"accessKeyId": id, "name": names[id]})
 		case "/v2/AllowBucketKey":
 			p := body["permissions"].(map[string]any)
 			if p["read"] != true || p["write"] != true || p["owner"] != false {
@@ -64,6 +72,13 @@ func TestEnsureBucket(t *testing.T) {
 	}
 	if len(buckets) != 1 || keys["GKkey"] != "secret" || strings.Join(allowed, ",") != "id-app-x-abc/GKkey,id-app-x-abc/GKkey" {
 		t.Errorf("buckets %v, keys %v, allowed %v", buckets, keys, allowed)
+	}
+	// Another app's key never gets this bucket.
+	if err := c.EnsureBucket(ctx, "tok", "app-y-def", "GKkey", "secret"); err == nil || !strings.Contains(err.Error(), "belongs to") {
+		t.Errorf("a key of another bucket was allowed: %v", err)
+	}
+	if len(allowed) != 2 {
+		t.Errorf("allowed %v", allowed)
 	}
 	if err := c.EnsureBucket(ctx, "wrong", "app-y", "GKy", "s"); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Errorf("a refused token went unnoticed: %v", err)

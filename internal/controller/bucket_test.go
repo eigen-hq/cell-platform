@@ -163,6 +163,28 @@ func TestBucketApp(t *testing.T) {
 	restorePhase(t, "pail-r1", cellv1.RunCompleted)
 }
 
+// A Secret edited in the app's namespace never reaches another app's
+// bucket: the name must be of the app's own form.
+func TestBucketNameIsTheApps(t *testing.T) {
+	ctx := context.Background()
+	BucketImage = "garage:test"
+	block := bucketDeployment(BucketImage, "", "")
+	block.Generation = 1
+	block.Status = appsv1.DeploymentStatus{ObservedGeneration: 1, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}
+	f := &fakeBuckets{buckets: map[string]string{}}
+	for _, name := range []string{"app-foo-bar-abc123", "app-other-abc123", "app-foo-abc12", "app-foo-ABC123"} {
+		sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-foo", Name: bucketSecret},
+			Data: map[string][]byte{"bucket": []byte(name), "accessKeyId": []byte("GK" + strings.Repeat("0", 24)), "secretAccessKey": []byte(strings.Repeat("0", 64))}}
+		r := &AppReconciler{Client: fakeClient(k8s.Scheme(), block.DeepCopy(), sec), Buckets: f}
+		if _, _, err := r.ensureBucket(ctx, &cellv1.App{ObjectMeta: metav1.ObjectMeta{Name: "foo"}, Spec: cellv1.AppSpec{Needs: cellv1.Needs{Bucket: true}}}); err == nil {
+			t.Errorf("bucket %q was taken for app foo", name)
+		}
+	}
+	if len(f.buckets) != 0 {
+		t.Errorf("buckets touched: %v", f.buckets)
+	}
+}
+
 // A personal app gets no bucket yet: it waits and says why.
 func TestPersonalAppGetsNoBucket(t *testing.T) {
 	r := &AppReconciler{Client: fake.NewClientBuilder().Build(), Buckets: store}
