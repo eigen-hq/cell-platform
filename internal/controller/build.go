@@ -227,6 +227,14 @@ func proposedName(in cellv1.DeployInput) string {
 	return strings.TrimSuffix(path.Base(strings.TrimSuffix(in.URL, "/")), ".git")
 }
 
+// servicesText names a Compose file's services.
+func servicesText(s []string) string {
+	if len(s) == 1 {
+		return "one service (" + s[0] + ")"
+	}
+	return fmt.Sprintf("%d services (%s)", len(s), strings.Join(s, ", "))
+}
+
 func fetchJobName(d *cellv1.Deploy) string { return d.Name + "-fetch" }
 func buildJobName(d *cellv1.Deploy) string { return d.Name + "-build" }
 
@@ -494,7 +502,7 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		if strings.Contains(files[file], "name:") {
 			name = project
 		}
-		summary = fmt.Sprintf("A Compose file (%s) with %d services (%s): the packer turns it into an app once you start it.", det.Path, len(services), strings.Join(services, ", "))
+		summary = fmt.Sprintf("A Compose file (%s) with %s: the packer turns it into an app once you start it.", det.Path, servicesText(services))
 	case "dockerfile":
 		// The last stage is the image that runs.
 		last := files[file]

@@ -340,7 +340,7 @@ func (r *DeployReconciler) read(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 		}
 		det.Services = services
 		name = project
-		summary = fmt.Sprintf("A Compose file with %d services (%s): the packer turns it into an app once you start it.", len(services), strings.Join(services, ", "))
+		summary = "A Compose file with " + servicesText(services) + ": the packer turns it into an app once you start it."
 	case "app":
 		var app cellv1.App
 		if err := r.Get(ctx, client.ObjectKey{Name: in.App}, &app); err != nil {
