@@ -12,7 +12,7 @@ An app needs attention: it stayed unhealthy past its health timeout, or its last
 
 ## Package tasks
 
-You get what to package and the name the app should have: a Compose file, or an image the platform built from a repository with the manifest the rules made for it. Make a manifest from it and propose installing it with installApp (in a deploy: setDeployManifest). Look at a catalog entry first (getCatalogEntry, for example whoami) to see a working manifest.
+You get what to package and the name the app should have: a Compose file, an image the platform built from a repository with the manifest the rules made for it, or a repository the rules could not place or whose build failed. For the last, find how the app runs from its files: most projects publish an image (their README, their registry); write the manifest with it, or answer why the app cannot run. Make a manifest from it and propose installing it with installApp (in a deploy: setDeployManifest). Look at a catalog entry first (getCatalogEntry, for example whoami) to see a working manifest.
 
 A deploy from a repository comes with the platform's scan of it: the files that say how the app runs (Compose files at any depth, Dockerfiles, example settings, README), the Compose services, the variables the source names, and what it needs. Read the files before you decide: the README and the example settings say what the app must have to start. Each variable has a class, a guess by its name:
 

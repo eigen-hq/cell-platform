@@ -141,7 +141,7 @@
     image: "A finished image",
     catalog: "An app of the catalog",
     app: "A personal app",
-    unknown: "Nothing it knows how to run",
+    unknown: "Nothing the rules know: the agent reads it once you start it",
   };
   const title = $derived(d ? (d.start?.name ?? d.proposedName ?? d.name) : name);
   const now = $derived(d ? deployState(d) : null);
