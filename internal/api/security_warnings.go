@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
+	"github.com/eigen-hq/eigen-platform/internal/keycloak"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -54,8 +56,64 @@ func securityEvent(a store.Action) string {
 		return fmt.Sprintf("New admin %s added by %s", users(), who)
 	case a.Action == "changeGroupMembers" && slices.Contains(a.Targets, "group/"+GroupAdmins):
 		return fmt.Sprintf("Admin role changed by %s (%s)", who, a.Detail)
+	// Only from the identity's own console (importIdentityChanges).
+	case a.Action == "grantIdentityRights":
+		return fmt.Sprintf("Rights to administer the identity granted to %s by %s", users(), who)
+	case a.Action == "revokeIdentityRights":
+		return fmt.Sprintf("Rights to administer the identity revoked from %s by %s", users(), who)
+	case a.Action == "removeCredential":
+		return fmt.Sprintf("A sign-in credential of %s removed by %s", users(), who)
+	case a.Action == "setPassword":
+		return fmt.Sprintf("Password of %s set by %s", users(), who)
+	case a.Action == "impersonate":
+		return fmt.Sprintf("%s impersonated by %s", users(), who)
 	}
 	return ""
+}
+
+// outside marks an action that was made in the identity's own admin
+// console, not through the platform.
+const outside = "in the identity's own admin console"
+
+// importIdentityChanges records the changes to who may do what that were
+// made in the identity itself (E-264), so the audit log shows them and the
+// admins are mailed of them as of any other. Keyed by the identity's
+// event, each is recorded once.
+func (s *Server) importIdentityChanges(ctx context.Context, since time.Time) error {
+	changes, err := s.Identity.AdminChanges(ctx, since)
+	if err != nil {
+		return err
+	}
+	for _, ch := range changes {
+		a := store.Action{Key: "identity/" + ch.ID + "/", ActorKind: store.ByPerson, Actor: cmp.Or(ch.By, "an admin of the identity"),
+			Targets: []string{"user/" + ch.User}, Detail: outside, Outcome: store.Succeeded, StartedAt: ch.At, EndedAt: &ch.At}
+		roles := strings.Join(ch.Roles, ", ")
+		switch ch.Kind {
+		case keycloak.AdminJoined, keycloak.AdminLeft:
+			a.Action, a.Targets = "changeGroupMembers", []string{"group/" + GroupAdmins, "user/" + ch.User}
+			a.Detail = map[string]string{keycloak.AdminJoined: "added ", keycloak.AdminLeft: "removed "}[ch.Kind] + ch.User + ", " + outside
+		case keycloak.AdminCreated:
+			a.Action, a.Targets = "createUser", []string{"user/" + ch.User, "group/" + GroupAdmins}
+		case keycloak.RightsGranted:
+			a.Action, a.Detail = "grantIdentityRights", roles+", "+outside
+		case keycloak.RightsRevoked:
+			a.Action, a.Detail = "revokeIdentityRights", roles+", "+outside
+		case keycloak.SecondFactorRemoved:
+			a.Action = "resetSecondFactor"
+		case keycloak.CredentialRemoved:
+			a.Action = "removeCredential"
+		case keycloak.PasswordSet:
+			a.Action = "setPassword"
+		case keycloak.Impersonated:
+			a.Action = "impersonate"
+		default:
+			continue
+		}
+		if _, err := s.Actions.RecordAction(ctx, a); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // warnKey is the key of the mail that told the admins of action id.
@@ -81,6 +139,8 @@ func (s *Server) warnSecurity(ctx context.Context) error {
 		return nil
 	}
 	now := s.now().UTC()
+	// An identity that does not answer holds up no mail of the record's own.
+	importErr := s.importIdentityChanges(ctx, now.Add(-securityWindow))
 	list, err := s.Actions.Actions(ctx, store.ActionFilter{Since: now.Add(-securityWindow), Limit: 1000})
 	if err != nil {
 		return err
@@ -99,12 +159,12 @@ func (s *Server) warnSecurity(ctx context.Context) error {
 		}
 	}
 	if len(due) == 0 {
-		return nil
+		return importErr
 	}
 	var secret corev1.Secret
 	err = s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MailSettings}, &secret)
 	if apierrors.IsNotFound(err) {
-		return nil // no mail server: tried again until the hour is over
+		return importErr // no mail server: tried again until the hour is over
 	}
 	if err != nil {
 		return err
@@ -161,5 +221,5 @@ func (s *Server) warnSecurity(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, importErr)...)
 }

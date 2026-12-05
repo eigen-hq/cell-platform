@@ -64,4 +64,36 @@ func TestSecurityWarnings(t *testing.T) {
 	if code != 200 || !strings.Contains(fmt.Sprint(body), "security:Admin role changed by an agent (added bob)") {
 		t.Fatalf("audit log: %d %v", code, body)
 	}
+
+	// Changes made in the identity's own console reach the record and the
+	// admins once each, also when the platform did not make them (E-264).
+	sent = nil
+	h.server.Identity.(*fakeIdentity).changes = []keycloak.AdminChange{
+		{ID: "ev1", At: now.Add(-time.Minute), By: "root", Kind: keycloak.AdminJoined, User: "bob"},
+		{ID: "ev2", At: now.Add(-time.Minute), By: "", Kind: keycloak.RightsGranted, User: "bob", Roles: []string{"realm-admin"}},
+		{ID: "ev3", At: now.Add(-time.Minute), By: "root", Kind: keycloak.SecondFactorRemoved, User: "ann"},
+	}
+	for range 2 {
+		if err := h.server.warnSecurity(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	all := strings.Join(sent, "\n")
+	if len(sent) != 3 || !strings.Contains(all, "Admin role changed by a person (added bob, in the identity's own admin console)") ||
+		!strings.Contains(all, "Rights to administer the identity granted to bob by a person") || !strings.Contains(all, "Who: an admin of the identity (person)") ||
+		!strings.Contains(all, "Second factor of ann reset by a person") {
+		t.Fatalf("mails of the identity's changes: %q", sent)
+	}
+}
+
+func (f *fakeIdentity) AdminChanges(_ context.Context, since time.Time) ([]keycloak.AdminChange, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []keycloak.AdminChange
+	for _, ch := range f.changes {
+		if !ch.At.Before(since) {
+			out = append(out, ch)
+		}
+	}
+	return out, nil
 }

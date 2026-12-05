@@ -134,6 +134,9 @@ type Identity interface {
 	CreateSSO(ctx context.Context, c keycloak.SSOClient) (string, error)
 	UpdateSSO(ctx context.Context, c keycloak.SSOClient) error
 	RemoveSSO(ctx context.Context, name string) error
+	// AdminChanges are changes to who may do what made in the identity
+	// itself, not through the platform (E-264).
+	AdminChanges(ctx context.Context, since time.Time) ([]keycloak.AdminChange, error)
 }
 
 type Server struct {

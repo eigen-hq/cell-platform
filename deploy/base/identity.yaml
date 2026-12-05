@@ -75,6 +75,8 @@ data:
       "ssoSessionMaxLifespan": 604800,
       "eventsEnabled": true,
       "eventsExpiration": 10368000,
+      "adminEventsEnabled": true,
+      "adminEventsDetailsEnabled": true,
       "enabledEventTypes": [
         "LOGIN",
         "LOGIN_ERROR",
