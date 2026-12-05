@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -318,6 +319,9 @@ func TestBackupTargetRecheck(t *testing.T) {
 		t.Fatalf("again: %+v %d jobs", rc, jobs())
 	}
 	finishJob(t, c, recheckJobName, true, "")
+	if s := confSecrets("[target]\ntype = smb\npass = " + cell.Obscure("hunter2")); !slices.Contains(s, "hunter2") {
+		t.Errorf("secrets of the conf: %q", s)
+	}
 	if rc, after = step(); rc.State != cell.CheckPassed || !rc.At.Equal(now) || after != recheckEvery || jobs() != 0 {
 		t.Fatalf("passed: %+v %v", rc, after)
 	}

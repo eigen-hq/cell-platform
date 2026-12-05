@@ -369,6 +369,21 @@ func obscure(s string, iv []byte) string {
 	return base64.RawURLEncoding.EncodeToString(out)
 }
 
+// Reveal reads back what Obscure wrote; "" for what it did not.
+func Reveal(s string) string {
+	raw, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil || len(raw) < aes.BlockSize {
+		return ""
+	}
+	block, err := aes.NewCipher(obscureKey)
+	if err != nil {
+		panic(err) // a fixed key of a valid size
+	}
+	out := make([]byte, len(raw)-aes.BlockSize)
+	cipher.NewCTR(block, raw[:aes.BlockSize]).XORKeyStream(out, raw[aes.BlockSize:])
+	return string(out)
+}
+
 // hostKeys tells the SSH host keys in a known_hosts file as type and
 // SHA256 fingerprint, the form providers publish them in.
 func hostKeys(raw []byte) []string {
