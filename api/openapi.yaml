@@ -1977,7 +1977,7 @@ paths:
     get:
       operationId: trends
       x-agent: true
-      description: "What shifted in the cell (E-315): each key figure of every app and machine over the span against the span before it, by rule. A shift is a move of at least 1 point of reach, or of at least a quarter and at least 50 ms of response time, one server error an hour, 64 MiB of memory or 50 millicores of processor. Worse shifts first. Each carries the actions on its target in the span for those who read the action record. A shift next to an action is no proof the action caused it. An agent in a task about one app sees that app only."
+      description: "What shifted in the cell (E-315): each key figure of every app and machine over the span against the span before it, by rule. A shift is a move of at least 1 point of reach, or of at least a quarter and at least 50 ms of response time, one server error an hour, 64 MiB of memory or 50 millicores of processor. Worse shifts first. Each carries the actions on its target in the span for those who read the action record. A shift next to an action is no proof the action caused it. Apps' figures are for agents and admins, as an app's usage; others see the machines'. An agent in a task about one app sees that app only."
       parameters:
         - {name: range, in: query, schema: {type: string, enum: [24h, 7d], default: 7d}}
       responses:

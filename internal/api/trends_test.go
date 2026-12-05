@@ -108,9 +108,10 @@ func TestTrends(t *testing.T) {
 	if a, _ := field(shifts[0], "actions").([]any); len(a) != 1 || field(a[0], "action") != "update" {
 		t.Errorf("actions in the span: %v", a)
 	}
-	// Viewers see the shifts, not the action record.
+	// Viewers read the machines' figures, not the apps' (appUsage), and
+	// not the action record.
 	code, body = h.do("GET", "/v0/trends", "viewer", nil)
-	if list, _ := field(body, "shifts").([]any); code != 200 || len(list) != 4 || field(list[0], "actions") != nil {
+	if list, _ := field(body, "shifts").([]any); code != 200 || len(list) != 1 || field(list[0], "target") != "node/z-server" || field(list[0], "actions") != nil {
 		t.Errorf("viewer: %d %v", code, body)
 	}
 	if code, _ := h.do("GET", "/v0/trends?range=1y", "admin", nil); code != 400 {
