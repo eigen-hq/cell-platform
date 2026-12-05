@@ -94,6 +94,11 @@ spec:
                 required:
                 - serverName
                 type: object
+              dump:
+                description: |-
+                  Dump names the engine (mariadb or mysql) of the app's database whose
+                  dump the snapshot holds (E-301).
+                type: string
               message:
                 type: string
               phase:

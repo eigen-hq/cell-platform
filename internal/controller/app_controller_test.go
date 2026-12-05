@@ -117,6 +117,7 @@ func TestMain(m *testing.M) {
 	}
 	LoginProxyImage = "oauth2-proxy:test"
 	BucketImage = "garage:test"
+	MariaDBImage, MySQLImage = "mariadb:test", "mysql:test"
 	mgr, err := ctrl.NewManager(as(operatorAccount), ManagerOptions(scheme))
 	if err != nil {
 		panic(err)

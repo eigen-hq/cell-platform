@@ -172,7 +172,7 @@ func blockEnv(block string, b *SetupBlock) []corev1.EnvVar {
 	case "database":
 		return []corev1.EnvVar{
 			secretRef("CELL_DATABASE_PASSWORD", "{{ .database.secretName }}", "password"),
-			{Name: or(b.Env, DefaultDatabaseEnv), Value: "postgresql://{{ .database.user }}:$(CELL_DATABASE_PASSWORD)@{{ .database.host }}:{{ .database.port }}/{{ .database.name }}"},
+			{Name: or(b.Env, DefaultDatabaseEnv), Value: "{{ .database.scheme }}://{{ .database.user }}:$(CELL_DATABASE_PASSWORD)@{{ .database.host }}:{{ .database.port }}/{{ .database.name }}"},
 		}
 	case "cache":
 		return []corev1.EnvVar{

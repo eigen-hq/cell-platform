@@ -412,8 +412,12 @@ spec:
                   database:
                     properties:
                       engine:
+                        description: 'Engine: postgres (CloudNativePG), mariadb or
+                          mysql (E-301).'
                         enum:
                         - postgres
+                        - mariadb
+                        - mysql
                         type: string
                       size:
                         anyOf:
@@ -428,6 +432,8 @@ spec:
                     x-kubernetes-validations:
                     - message: resizing the database is not supported yet
                       rule: self.size == oldSelf.size
+                    - message: the engine of a database cannot change
+                      rule: self.engine == oldSelf.engine
                   models:
                     description: |-
                       Models names the model the app asks the cell's model gateway for,

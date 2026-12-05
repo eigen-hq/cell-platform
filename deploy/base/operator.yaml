@@ -537,6 +537,10 @@ spec:
               value: valkey/valkey:${VALKEY_VERSION}
             - name: GARAGE_IMAGE
               value: dxflrs/garage:${GARAGE_VERSION}
+            - name: MARIADB_IMAGE
+              value: mariadb:${MARIADB_VERSION}
+            - name: MYSQL_IMAGE
+              value: mysql:${MYSQL_VERSION}
             # The open model in the cell (E-211), while it is the provider.
             - name: LLM_IMAGE
               value: ghcr.io/ggml-org/llama.cpp:server-${LLAMA_CPP_VERSION}
