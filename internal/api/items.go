@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -295,7 +296,11 @@ func (s *Server) recordUsage(ctx context.Context, task string, req appendItemsRe
 		if err != nil {
 			return err
 		}
-		model = modelOf(a, v.Model)
+		m, err := s.modelFor(ctx, a, task)
+		if err != nil {
+			return err
+		}
+		model = cell.ProviderModel(cmp.Or(m, v.Model))
 	}
 	return s.Usage.RecordUsage(ctx, store.Usage{Task: task, Seq: req.From, Call: req.Usage.Call, Agent: a.Name, Model: model,
 		Input: req.Usage.Input, Output: req.Usage.Output})

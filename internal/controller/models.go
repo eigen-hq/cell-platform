@@ -68,18 +68,20 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	if err := r.Get(ctx, system(cell.ModelSettings), &settings); err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
-	p := cell.ReadModelProvider(settings.Data)
-	view := p.View()
-	if p.Check() != nil {
-		view = cell.ModelsView{}
+	m := cell.ReadModels(settings.Data)
+	if m.Check() != nil {
+		m = cell.Models{}
 	}
-	answers, err := r.openModel(ctx, view.Provider == cell.ProviderCell)
+	view := m.View()
+	// The open model runs while a provider names it (E-211).
+	open := slices.ContainsFunc(m.Providers, func(p cell.ModelProvider) bool { return p.Provider == cell.ProviderCell })
+	answers, err := r.openModel(ctx, open)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	// The gateway gets the open model's route at once; agents start once
 	// the model answers and the gateway runs the route (E-211).
-	routed := view.Configured || view.Provider == cell.ProviderCell
+	routed := len(m.Providers) > 0
 	var agents cellv1.AgentList
 	if err := r.List(ctx, &agents); err != nil {
 		return ctrl.Result{}, err
@@ -160,7 +162,7 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		}
 	}
 	slices.Sort(names)
-	conf, err := modelsConfig(p, routed, keys, names)
+	conf, err := modelsConfig(m, keys, names, answers)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -183,20 +185,17 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 	}
 	// The key is part of the route: a running gateway may hold the key
 	// before, which the provider no longer takes after a rotation.
-	route := ""
-	if routed {
-		route = strings.Join([]string{p.Provider, p.BaseURL, p.Model, p.APIKey}, " ")
+	var route []string
+	for _, p := range m.Providers {
+		route = append(route, p.Name, p.Provider, p.BaseURL, p.Model, p.APIKey)
 	}
-	rolled, err := r.rollGateway(ctx, route)
+	rolled, err := r.rollGateway(ctx, strings.Join(route, " "))
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	// A provider counts once the gateway runs its route: no agent takes a
 	// task before. The open model also once it answers.
-	view.Configured = view.Configured && rolled
-	if view.Provider == cell.ProviderCell {
-		view.Configured = answers && rolled
-	}
+	view.Configured = rolled && (view.Configured || answers)
 	view.Pending = routed && !view.Configured
 	raw, err := json.Marshal(view)
 	if err != nil {
@@ -249,14 +248,53 @@ type modelsKey struct {
 	model string
 }
 
+// Failover between providers (E-280): a provider whose answers fail
+// (5xx, 429 or no connection) this many times in a row pauses for
+// pauseFor, and calls to the cell's model go to the next one. Two, so an
+// agent's retries reach the next provider within one call.
+const (
+	failuresBeforePause = 2
+	pauseFor            = "1m"
+)
+
+// gatewayProvider renders how the gateway reaches p: its provider type and
+// params, without a model but for the cell's own. The one place that
+// knows a provider's API (guardrail 9).
+func gatewayProvider(p cell.ModelProvider, routes map[string]map[string]any) (string, map[string]any) {
+	if p.Provider == cell.ProviderCell {
+		if r := routes[p.Model]; r != nil {
+			return "openAI", maps.Clone(r)
+		}
+		return "openAI", map[string]any{"model": cell.OpenModel, "baseUrl": cell.OpenModelURL}
+	}
+	params := map[string]any{}
+	if p.APIKey != "" {
+		params["apiKey"] = p.APIKey
+	}
+	// The gateway takes baseUrl as the whole prefix: the Anthropic API's
+	// is /v1, which an OpenAI-compatible address already has.
+	if p.Provider == cell.ProviderOpenAI {
+		if p.BaseURL != "" {
+			params["baseUrl"] = p.BaseURL
+		}
+		return "openAI", params
+	}
+	if p.BaseURL != "" {
+		params["baseUrl"] = p.BaseURL + "/v1"
+	}
+	return "anthropic", params
+}
+
 // modelsConfig renders the gateway's configuration: the name of a model
-// the cell runs goes to its copies (E-230), the alias to the configured
-// model, every other name to the model an app declared or, for an agent,
-// by itself to the same provider; only a known key gets through, and its
-// tokens count for its account. Without a provider the
-// gateway serves only the cell's models. They are not part of the route a
-// change of which restarts the gateway: it reloads them, and agents go on.
-func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, own []string) ([]byte, error) {
+// the cell runs goes to its copies (E-230), the alias to the first
+// provider's model and, while that one fails, to the next one's (E-280),
+// <provider>/<model> to that provider, every other name to the model an
+// app declared or, for an agent or a key from outside, by itself to the
+// first provider of the internet; only a known key gets through, and its
+// tokens count for its account. Without a provider the gateway serves
+// only the cell's models. They are not part of the route a change of which
+// restarts the gateway: it reloads them, and agents go on.
+func modelsConfig(m cell.Models, accounts []modelsKey, own []string, openAnswers bool) ([]byte, error) {
 	keys := []any{}
 	for _, a := range accounts {
 		hash := a.hash
@@ -276,12 +314,12 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, o
 		"mode": "strict",
 		"keys": keys,
 	}}
-	if p.TokensPerHour > 0 {
+	if m.TokensPerHour > 0 {
 		// One bucket per account: a runaway agent or app stops at its own
 		// limit, not at everyone's.
 		policies["localRateLimit"] = []any{map[string]any{
 			"type": "tokens", "key": "apiKey.account",
-			"maxTokens": p.TokensPerHour, "tokensPerFill": p.TokensPerHour, "fillInterval": "1h",
+			"maxTokens": m.TokensPerHour, "tokensPerFill": m.TokensPerHour, "fillInterval": "1h",
 		}}
 	}
 	models := []any{}
@@ -292,11 +330,14 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, o
 		routes[route] = map[string]any{"model": route, "baseUrl": cell.ModelURL(name)}
 		models = append(models, map[string]any{"name": route, "provider": "openAI", "params": routes[route]})
 	}
-	// The open model, only while it is the provider: the operator runs it
-	// then alone. A Model of the same name comes first.
-	if configured && p.Provider == cell.ProviderCell && routes[cell.OpenModel] == nil {
-		routes[cell.OpenModel] = map[string]any{"model": cell.OpenModel, "baseUrl": cell.OpenModelURL}
-		models = append(models, map[string]any{"name": cell.OpenModel, "provider": "openAI", "params": routes[cell.OpenModel]})
+	// The open model by its name, only while a provider names it and once
+	// it answers: until then the name fails, and an agent on it waits. A
+	// Model of the same name comes first.
+	for _, p := range m.Providers {
+		if p.Provider == cell.ProviderCell && routes[cell.OpenModel] == nil && openAnswers {
+			routes[cell.OpenModel] = map[string]any{"model": cell.OpenModel, "baseUrl": cell.OpenModelURL}
+			models = append(models, map[string]any{"name": cell.OpenModel, "provider": "openAI", "params": routes[cell.OpenModel]})
+		}
 	}
 	// Any other name of the cell's own fails in the gateway, so a model
 	// removed or not yet there never sends its prompts to the provider, nor
@@ -305,31 +346,36 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, o
 	// list (a GET) leaves out what nobody can use.
 	models = append(models, map[string]any{"name": cell.LocalModelPrefix + "*", "provider": "openAI", "params": map[string]any{"baseUrl": nowhere},
 		"authorization": map[string]any{"rules": []any{map[string]any{"allow": `request.method == "POST"`}}}})
-	var provider string
-	var params map[string]any
-	if configured {
-		params = map[string]any{"model": p.Model}
-		if p.APIKey != "" {
-			params["apiKey"] = p.APIKey
-		}
-		// The gateway takes baseUrl as the whole prefix: the Anthropic API's
-		// is /v1, which an OpenAI-compatible address already has.
-		provider = "anthropic"
-		if p.BaseURL != "" {
-			params["baseUrl"] = p.BaseURL + "/v1"
-		}
-		if p.Provider == cell.ProviderOpenAI {
-			provider = "openAI"
-			if p.BaseURL != "" {
-				params["baseUrl"] = p.BaseURL
-			}
-		}
-		if p.Provider == cell.ProviderCell {
-			provider, params["baseUrl"] = "openAI", cell.OpenModelURL
-		}
+	// hosted is the first provider of the internet: names of no provider
+	// go there.
+	var hosted *cell.ModelProvider
+	agents := map[string]any{"rules": []any{map[string]any{"allow": fmt.Sprintf("apiKey.account.startsWith(%q) || apiKey.account.startsWith(%q)", cell.AgentPrefix, cell.ClientPrefix)}}}
+	var targets []any
+	for i, p := range m.Providers {
+		kind, params := gatewayProvider(p, routes)
 		// The defaults cache system prompt and messages where the provider
 		// needs it asked (Anthropic, Bedrock); the agent sends none of it (E-94).
-		models = append(models, map[string]any{"name": cell.ModelAlias, "provider": provider, "params": params, "promptCaching": map[string]any{}})
+		pinned := maps.Clone(params)
+		pinned["model"] = p.Model
+		target := map[string]any{"name": "default:" + p.Name, "visibility": "internal", "provider": kind, "params": pinned, "promptCaching": map[string]any{}}
+		if len(m.Providers) > 1 {
+			target["health"] = map[string]any{"unhealthyExpression": "response.code == 429 || response.code >= 500",
+				"eviction": map[string]any{"consecutiveFailures": failuresBeforePause, "duration": pauseFor}}
+		}
+		models = append(models, target)
+		targets = append(targets, map[string]any{"model": "default:" + p.Name, "priority": i})
+		if p.Provider == cell.ProviderCell {
+			continue
+		}
+		if hosted == nil {
+			hosted = &m.Providers[i]
+		}
+		// An agent's own model (E-201) and any model a key from outside
+		// asks for (E-231) go by name, so a new one needs no new
+		// configuration and no reload; the provider gets its own name.
+		models = append(models, map[string]any{"name": p.Name + "/*", "provider": kind, "params": params, "promptCaching": map[string]any{},
+			"transformation": map[string]any{"model": fmt.Sprintf("llmRequest.model.regexReplace(%q, \"\")", "^"+p.Name+"/")},
+			"authorization":  agents})
 	}
 	// An app gets the model it declared for any other name it asks for:
 	// software that sends a name of its own still works, and its key
@@ -339,35 +385,47 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, o
 		if a.model == "" || len(a.key) == 0 {
 			continue
 		}
-		var e map[string]any
+		var kind string
+		var params map[string]any
+		provider, model, qualified := strings.Cut(a.model, "/")
 		switch {
 		case strings.HasPrefix(a.model, cell.LocalModelPrefix):
-			to := routes[a.model]
-			if to == nil {
-				to = map[string]any{"baseUrl": nowhere}
+			kind, params = "openAI", routes[a.model]
+			if params == nil {
+				params = map[string]any{"baseUrl": nowhere}
 			}
-			e = map[string]any{"provider": "openAI", "params": to}
-		case configured:
-			pinned := maps.Clone(params)
-			if a.model != cell.ModelAlias {
-				pinned["model"] = a.model
-			}
-			e = map[string]any{"provider": provider, "params": pinned, "promptCaching": map[string]any{}}
+		case a.model == cell.ModelAlias && len(m.Providers) > 0:
+			kind, params = gatewayProvider(m.Providers[0], routes)
+			params["model"] = m.Providers[0].Model
+		case qualified && m.Provider(provider) != nil && m.Provider(provider).Provider != cell.ProviderCell:
+			kind, params = gatewayProvider(*m.Provider(provider), routes)
+			params["model"] = model
+		case !qualified && a.model != cell.ModelAlias && hosted != nil:
+			kind, params = gatewayProvider(*hosted, routes)
+			params["model"] = a.model
 		default:
 			continue
 		}
-		e["name"] = "*"
-		e["authorization"] = map[string]any{"rules": []any{map[string]any{"allow": fmt.Sprintf("apiKey.account == %q", a.account)}}}
+		e := map[string]any{"name": "*", "provider": kind, "params": params,
+			"authorization": map[string]any{"rules": []any{map[string]any{"allow": fmt.Sprintf("apiKey.account == %q", a.account)}}}}
+		if !strings.HasPrefix(a.model, cell.LocalModelPrefix) {
+			e["promptCaching"] = map[string]any{}
+		}
 		models = append(models, e)
 	}
-	// An agent's own model (E-201) goes by its name, so a new one needs no
-	// new configuration and no reload; so does any model a key from outside
-	// asks for (E-231).
-	if configured {
-		own := maps.Clone(params)
-		delete(own, "model")
-		models = append(models, map[string]any{"name": "*", "provider": provider, "params": own, "promptCaching": map[string]any{},
-			"authorization": map[string]any{"rules": []any{map[string]any{"allow": fmt.Sprintf("apiKey.account.startsWith(%q) || apiKey.account.startsWith(%q)", cell.AgentPrefix, cell.ClientPrefix)}}}})
+	if hosted != nil {
+		kind, params := gatewayProvider(*hosted, routes)
+		models = append(models, map[string]any{"name": "*", "provider": kind, "params": params, "promptCaching": map[string]any{}, "authorization": agents})
+	}
+	llm := map[string]any{
+		"port":     3000,
+		"models":   models,
+		"policies": policies,
+	}
+	// The cell's model, failing over in the providers' order; one
+	// provider alone is never paused.
+	if len(targets) > 0 {
+		llm["virtualModels"] = []any{map[string]any{"name": cell.ModelAlias, "routing": map[string]any{"failover": map[string]any{"targets": targets}}}}
 	}
 	return yaml.Marshal(map[string]any{
 		// Token usage per account, read by the API (GET /v0/models/usage).
@@ -375,10 +433,6 @@ func modelsConfig(p cell.ModelProvider, configured bool, accounts []modelsKey, o
 		// Agent conversations grow, and a task's files go along on each call
 		// (up to 13 MiB, E-209); the default buffer is too small for them.
 		"frontendPolicies": map[string]any{"http": map[string]any{"maxBufferSize": 32 << 20}},
-		"llm": map[string]any{
-			"port":     3000,
-			"models":   models,
-			"policies": policies,
-		},
+		"llm":              llm,
 	})
 }

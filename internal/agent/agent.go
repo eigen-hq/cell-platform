@@ -165,7 +165,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer a.wg.Wait() // the tasks being worked on end with ctx
 	waiting := ""
 	for {
-		why, _, err := a.ready(ctx, "")
+		why, _, err := a.ready(ctx, "", false)
 		if err == nil && why != waiting {
 			if waiting = why; why != "" {
 				a.Log.Warn(why + ": tasks wait")
@@ -175,7 +175,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		if err == nil {
 			err = a.resume(ctx, wake)
 		}
-		if err == nil && why == "" {
+		// A task names its model (E-280): each is checked on its own.
+		if err == nil {
 			_, err = a.start(ctx, wake)
 		}
 		if err != nil {
@@ -228,8 +229,8 @@ func poke(wake chan<- struct{}) {
 // only the budget counts: a task's model may be another gateway, as the
 // scripted one of the e2e tests.
 // v tells the provider; AgentModel is the agent's model of its own (E-201).
-func (a *Agent) ready(ctx context.Context, running string) (why string, v modelsStatus, err error) {
-	v, err = a.models(ctx, running)
+func (a *Agent) ready(ctx context.Context, running string, long bool) (why string, v modelsStatus, err error) {
+	v, err = a.models(ctx, running, long)
 	if err != nil {
 		return "", v, err
 	}
@@ -242,6 +243,9 @@ func (a *Agent) ready(ctx context.Context, running string) (why string, v models
 		return "the model provider starts", v, nil
 	case running == "" && !v.Configured:
 		return "no model provider set (PUT /v0/models)", v, nil
+	// A model of a provider an admin took out reaches nothing (E-280).
+	case v.gone(long):
+		return "its model " + v.AgentModel + " has no provider: an admin sets the provider again or names another model", v, nil
 	case v.BudgetReached != "":
 		return "budget reached: " + v.BudgetReached, v, nil
 	}
@@ -260,6 +264,54 @@ type modelsStatus struct {
 	Model         string `json:"model"`
 	BudgetReached string `json:"budgetReached"`
 	AgentModel    string `json:"agentModel"`
+	// LongContext takes a conversation past the window (E-280).
+	LongContext *longContext `json:"longContext"`
+}
+
+type longContext struct {
+	Model  string `json:"model"`
+	Tokens int    `json:"tokens"`
+}
+
+// gone tells the task's or the agent's model is one of a provider no
+// longer set: no wait brings it back.
+func (v modelsStatus) gone(long bool) bool {
+	name, _, _ := v.call("", long)
+	return !v.Configured && !v.Pending && strings.Contains(name, "/")
+}
+
+// call is the model a call goes to, the name its tokens count under and
+// the window it fits: the task's or the agent's model, else the cell's;
+// a conversation past the window goes to the model for long ones (E-280).
+func (v modelsStatus) call(asked string, long bool) (name, billed string, fits int) {
+	name, billed, fits = cmp.Or(v.AgentModel, asked), cmp.Or(v.AgentModel, v.Model), window
+	if lc := v.LongContext; long && lc != nil {
+		name, billed, fits = lc.Model, lc.Model, lc.Tokens*4
+	}
+	// Prices go by the provider's own name: <provider>/ goes.
+	if _, m, ok := strings.Cut(billed, "/"); ok {
+		billed = m
+	}
+	return name, billed, fits
+}
+
+// status reads the models at path as a call, long or not, sees them. A
+// model's route reaches the running gateway by reload, which may come
+// after the model answers: a model the cell runs is pending until the
+// gateway lists it (E-230).
+func (a *Agent) status(ctx context.Context, path string, long bool) (modelsStatus, error) {
+	var v modelsStatus
+	if err := a.API.JSON(ctx, http.MethodGet, path, "", nil, &v); err != nil {
+		return v, err
+	}
+	if name, _, _ := v.call("", long); v.Configured && strings.HasPrefix(name, localModelPrefix) {
+		listed, err := a.Model.lists(ctx, name)
+		if err != nil {
+			return v, err
+		}
+		v.Pending = !listed
+	}
+	return v, nil
 }
 
 // models reads the cell's model provider. While it is pending, a running
@@ -268,25 +320,24 @@ type modelsStatus struct {
 // model of the cell until the gateway lists it. For a running task the API
 // also checks the task still works for its person, with the role it ran
 // under (E-234).
-func (a *Agent) models(ctx context.Context, running string) (modelsStatus, error) {
-	path := "/v0/models"
+func (a *Agent) models(ctx context.Context, running string, long bool) (modelsStatus, error) {
+	q := url.Values{}
 	if running != "" {
-		path += "?task=" + url.QueryEscape(running)
+		q.Set("task", running)
+	}
+	// A long conversation's call may go to the model for long ones: its
+	// budget counts too (E-280).
+	if long {
+		q.Set("long", "1")
+	}
+	path := "/v0/models"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
 	}
 	for {
-		var v modelsStatus
-		if err := a.API.JSON(ctx, http.MethodGet, path, "", nil, &v); err != nil {
+		v, err := a.status(ctx, path, long)
+		if err != nil {
 			return v, err
-		}
-		// A model's route reaches the running gateway by reload, which may
-		// come after the model answers: it is pending until the gateway
-		// lists it (E-230).
-		if v.Configured && strings.HasPrefix(v.AgentModel, localModelPrefix) {
-			listed, err := a.Model.lists(ctx, v.AgentModel)
-			if err != nil {
-				return v, err
-			}
-			v.Pending = !listed
 		}
 		if running == "" || !v.Pending {
 			return v, nil
@@ -370,6 +421,8 @@ func (a *Agent) Once(ctx context.Context) error {
 // start claims pending tasks, oldest first but for replies to another
 // agent, while fewer than the agent's limit are being worked on, and works
 // on each in a goroutine of its own. It pokes done as each one ends.
+// A task starts only once its model answers and passes the budget (E-280):
+// one at its budget, or on a model still downloading, waits in the queue.
 func (a *Agent) start(ctx context.Context, done chan<- struct{}) (int, error) {
 	var pending []task
 	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks?phase=Pending", "", nil, &pending); err != nil {
@@ -392,6 +445,15 @@ func (a *Agent) start(ctx context.Context, done chan<- struct{}) (int, error) {
 		if len(busy)+n >= limit {
 			break
 		}
+		// The API knows the task's model, whether it answers and its price.
+		// A task whose model's provider is gone starts, and fails with why.
+		ok, err := a.startable(ctx, p)
+		if err != nil {
+			a.Log.Warn("model of a pending task", "task", p.Name, "error", err)
+		}
+		if err != nil || !ok {
+			continue
+		}
 		t, err := a.claim(ctx, p.Name, -1)
 		if errors.Is(err, errTaken) {
 			continue
@@ -403,6 +465,78 @@ func (a *Agent) start(ctx context.Context, done chan<- struct{}) (int, error) {
 		a.spawn(ctx, t, done)
 	}
 	return n, nil
+}
+
+// startable tells whether t's first call answers and passes the budget:
+// a long one goes to the model for long ones (E-280).
+func (a *Agent) startable(ctx context.Context, t task) (bool, error) {
+	short, lc, err := a.passes(ctx, t, false)
+	if err != nil || lc == nil {
+		return short, err
+	}
+	long, _, err := a.passes(ctx, t, true)
+	if err != nil || long == short {
+		return short, err
+	}
+	over, err := a.longAtStart(ctx, t)
+	return over && long || !over && short, err
+}
+
+// passes tells whether t's call answers and passes the budget on the
+// route a short call takes, or with long the one a long call takes.
+func (a *Agent) passes(ctx context.Context, t task, long bool) (bool, *longContext, error) {
+	path := "/v0/models?task=" + url.QueryEscape(t.Name)
+	if long {
+		path += "&long=1"
+	}
+	v, err := a.status(ctx, path, long)
+	if err != nil {
+		return false, nil, err
+	}
+	// A task whose model lost its provider starts, to fail with why.
+	if v.gone(long) {
+		return true, v.LongContext, nil
+	}
+	return v.Configured && !v.Pending && v.BudgetReached == "", v.LongContext, nil
+}
+
+// longAtStart tells whether t's first call goes past the window, sized
+// as work sizes it: the prompt with the cell's instructions and the notes
+// the run will read, what was said, the reply and what is queued.
+// ponytail: a note or a message that comes between this check and the
+// claim may move the first call to the other route.
+func (a *Agent) longAtStart(ctx context.Context, t task) (bool, error) {
+	var said []item
+	// A task no agent took has no transcript yet, and its transcript is
+	// its agent's to read.
+	if t.Assignee != "" {
+		var err error
+		if said, err = a.said(ctx, "/v0/tasks/"+url.PathEscape(t.Name)+"/items"); err != nil {
+			return false, err
+		}
+	}
+	msgs, more, _, err := next(t, said)
+	if err != nil {
+		return false, err
+	}
+	queued, notes, err := a.queued(ctx, t.Name)
+	if err != nil {
+		return false, err
+	}
+	var me struct {
+		Agent *struct {
+			Instructions string `json:"instructions"`
+		} `json:"agent"`
+	}
+	if err := a.API.JSON(ctx, http.MethodGet, "/v0/whoami", "", nil, &me); err != nil {
+		return false, err
+	}
+	if me.Agent == nil {
+		return false, errors.New("whoami: the API names no Agent for this account")
+	}
+	t.Notes = notes
+	first := append([]message{{Role: "system", Text: promptFor(t, me.Agent.Instructions)}}, msgs...)
+	return size(append(append(first, more...), queued...)) > window, nil
 }
 
 // spawn works on a claimed task in a goroutine of its own and pokes done
@@ -597,27 +731,21 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	// an answer without its model counts there, also when the provider
 	// changed while the call ran.
 	var billed string
+	// long tells the conversation outgrew the window.
+	long := false
 	// A retry asks as a next call does.
 	model.Wait = func(ctx context.Context) (string, error) {
-		why, v, err := a.ready(ctx, t.Name)
+		why, v, err := a.ready(ctx, t.Name, long)
 		if err == nil && why != "" {
 			err = errors.New(why)
 		}
-		billed = cmp.Or(v.AgentModel, v.Model)
-		return cmp.Or(v.AgentModel, a.Model.Name), err
+		name, bill, _ := v.call(a.Model.Name, long)
+		billed = bill
+		return name, err
 	}
-	level := t.Effort
-	if _, ok := efforts[level]; !ok {
-		level = "high"
-	}
+	level := effortOf(t)
 	effort := efforts[level]
-	prompt := strings.TrimRight(systemPrompt, "\n") + "\n\n" + fmt.Sprintf(effort.prompt, effort.turns) + "\n"
-	if me.Agent.Instructions != "" {
-		prompt = strings.TrimRight(prompt, "\n") + "\n\n## Instructions of this cell\n\n" + me.Agent.Instructions + "\n"
-	}
-	if s := notesPrompt(t.Notes); s != "" {
-		prompt = strings.TrimRight(prompt, "\n") + s
-	}
+	prompt := promptFor(t, me.Agent.Instructions)
 	tr := &transcript{a: a, path: "/v0/tasks/" + url.PathEscape(t.Name) + "/items"}
 	said, made, err := a.conversation(ctx, t, tr)
 	if err != nil {
@@ -661,7 +789,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 	for i := range effort.turns - made {
 		// What people sent while the agent worked goes in before its next
 		// call (E-218).
-		more, err := a.queued(ctx, t.Name)
+		more, _, err := a.queued(ctx, t.Name)
 		if err != nil {
 			return failed(err.Error())
 		}
@@ -677,17 +805,18 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		// Asked before each call: the budget may run out mid-task (E-169).
 		// ponytail: each running task may spend one call past the budget;
 		// a gateway that prices calls would stop it exactly.
-		why, v, err := a.ready(ctx, t.Name)
+		long = size(msgs) > window
+		why, v, err := a.ready(ctx, t.Name, long)
 		if err != nil {
 			return failed("models: " + err.Error())
 		}
 		// The gateway routes a model of the agent's own to the provider (E-201).
-		model.Name = cmp.Or(v.AgentModel, a.Model.Name)
-		billed = cmp.Or(v.AgentModel, v.Model)
+		var fits int
+		model.Name, billed, fits = v.call(a.Model.Name, long)
 		if why != "" {
 			return failed(why)
 		}
-		reply, stop, used, err := model.complete(ctx, trim(msgs, window), tools, level, live.add)
+		reply, stop, used, err := model.complete(ctx, trim(msgs, fits), tools, level, live.add)
 		// A reply, and a run taken up again after a restart, go on under the
 		// system prompt and tools of now: other notes, other instructions,
 		// another release. Claude refuses reasoning made under another one
@@ -697,7 +826,7 @@ func (a *Agent) work(ctx context.Context, t task) answer {
 		var refused *statusError
 		if i == 0 && errors.As(err, &refused) && refused.Code == http.StatusBadRequest && unreason(msgs) {
 			if model.Name, err = model.Wait(ctx); err == nil {
-				reply, stop, used, err = model.complete(ctx, trim(msgs, window), tools, level, live.add)
+				reply, stop, used, err = model.complete(ctx, trim(msgs, fits), tools, level, live.add)
 			}
 		}
 		// The rest of the turn's text is shown before the turn goes in.
@@ -808,38 +937,79 @@ func settle(calls []toolCall, outputs []message) (answer, bool) {
 	return answer{}, false
 }
 
+// effortOf is t's effort level, high unless it names a known one.
+func effortOf(t task) string {
+	if _, ok := efforts[t.Effort]; ok {
+		return t.Effort
+	}
+	return "high"
+}
+
+// promptFor is the system prompt of t: the agent's, its effort, the cell's
+// instructions and the notes the run reads.
+func promptFor(t task, instructions string) string {
+	effort := efforts[effortOf(t)]
+	prompt := strings.TrimRight(systemPrompt, "\n") + "\n\n" + fmt.Sprintf(effort.prompt, effort.turns) + "\n"
+	if instructions != "" {
+		prompt = strings.TrimRight(prompt, "\n") + "\n\n## Instructions of this cell\n\n" + instructions + "\n"
+	}
+	if s := notesPrompt(t.Notes); s != "" {
+		prompt = strings.TrimRight(prompt, "\n") + s
+	}
+	return prompt
+}
+
 // conversation is what was said in task before the model's next turn: the
 // brief of a new task, or the transcript and the person's reply (E-99); a
 // run taken up again after a restart is the transcript as it is (E-184).
 // The transcript holds what was said; tr goes on after it.
 func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]message, int, error) {
+	said, err := a.said(ctx, tr.path)
+	if err != nil {
+		return nil, 0, err
+	}
+	tr.next = len(said)
+	msgs, more, made, err := next(t, said)
+	if err != nil {
+		return nil, 0, err
+	}
+	return append(msgs, more...), made, tr.add(ctx, more...)
+}
+
+// said reads the transcript at path.
+func (a *Agent) said(ctx context.Context, path string) ([]item, error) {
 	var items []struct {
 		Item item `json:"item"`
 	}
-	if err := a.API.JSON(ctx, http.MethodGet, tr.path, "", nil, &items); err != nil {
-		return nil, 0, fmt.Errorf("transcript: %w", err)
+	if err := a.API.JSON(ctx, http.MethodGet, path, "", nil, &items); err != nil {
+		return nil, fmt.Errorf("transcript: %w", err)
 	}
 	said := make([]item, len(items))
 	for i, it := range items {
 		said[i] = it.Item
 	}
+	return said, nil
+}
+
+// next is what t's next turn goes on from, given what was said: the
+// messages said, those to add to the transcript, and the model calls the
+// run made before.
+func next(t task, said []item) (msgs, more []message, made int, err error) {
 	// The run started at from: past it, it goes on.
 	from := len(said)
 	if t.From != nil {
 		from = min(*t.From, len(said))
 	}
-	tr.next = len(said)
 	if from < len(said) {
-		return messagesOf(said), turns(messagesOf(said[from:])), nil
+		return messagesOf(said), nil, turns(messagesOf(said[from:])), nil
 	}
 	if t.Reply == nil {
-		first := message{Role: "user", Text: brief(t), Files: t.Attachments}
-		return []message{first}, 0, tr.add(ctx, first)
+		return nil, []message{{Role: "user", Text: brief(t), Files: t.Attachments}}, 0, nil
 	}
 	if len(said) == 0 {
-		return nil, 0, errors.New("transcript: empty, nothing to go on from; ask again")
+		return nil, nil, 0, errors.New("transcript: empty, nothing to go on from; ask again")
 	}
-	msgs := messagesOf(said)
+	msgs = messagesOf(said)
 	// A call without its output was cut off by a restart of the agent or
 	// a stop (E-101): providers refuse a call without a result.
 	// ponytail: the outputs go last, where a cut leaves them; a gap further
@@ -848,7 +1018,6 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 	for _, m := range msgs {
 		answered[m.CallID] = true
 	}
-	var more []message
 	for _, m := range msgs {
 		for _, c := range m.Calls {
 			if !answered[c.ID] {
@@ -863,27 +1032,28 @@ func (a *Agent) conversation(ctx context.Context, t task, tr *transcript) ([]mes
 		text = fmt.Sprintf("The agent of task %s answers, not a person:\n\n%s", t.Parent, text)
 	}
 	more = append(more, message{Role: "user", Name: t.Reply.By, Text: text, Files: t.Reply.Attachments})
-	return append(msgs, more...), 0, tr.add(ctx, more...)
+	return msgs, more, 0, nil
 }
 
 // queued are the messages people sent to task while it runs (E-218),
-// oldest first.
-func (a *Agent) queued(ctx context.Context, task string) ([]message, error) {
+// oldest first, and, while it waits, the notes its run will read (E-280).
+func (a *Agent) queued(ctx context.Context, task string) ([]message, []note, error) {
 	var v struct {
 		Queued []struct {
 			By          string `json:"by"`
 			Text        string `json:"text"`
 			Attachments []file `json:"attachments"`
 		} `json:"queued"`
+		Notes []note `json:"notes"`
 	}
 	if err := a.API.JSON(ctx, http.MethodGet, "/v0/tasks/"+url.PathEscape(task), "", nil, &v); err != nil {
-		return nil, fmt.Errorf("task: %w", err)
+		return nil, nil, fmt.Errorf("task: %w", err)
 	}
 	out := make([]message, len(v.Queued))
 	for i, q := range v.Queued {
 		out[i] = message{Role: "user", Name: q.By, Text: q.Text, Files: q.Attachments}
 	}
-	return out, nil
+	return out, v.Notes, nil
 }
 
 // load reads the files of msgs from the API, each once (E-209); a file no
@@ -939,13 +1109,7 @@ const trimmed = "[output trimmed to fit the context; call the tool again if you 
 // the outputs of its last turn stay word for word. The transcript keeps
 // everything; only what goes to the model is shorter.
 func trim(msgs []message, window int) []message {
-	size := 0
-	for _, m := range msgs {
-		size += len(m.Text) + len(m.Reasoning)
-		for _, c := range m.Calls {
-			size += len(c.Args)
-		}
-	}
+	size := size(msgs)
 	last := len(msgs)
 	for last > 0 && msgs[last-1].Role == "tool" {
 		last--
@@ -962,6 +1126,18 @@ func trim(msgs []message, window int) []message {
 		out[i].Text = trimmed
 	}
 	return out
+}
+
+// size is how many characters of msgs go to the model.
+func size(msgs []message) int {
+	n := 0
+	for _, m := range msgs {
+		n += len(m.Text) + len(m.Reasoning)
+		for _, c := range m.Calls {
+			n += len(c.Args)
+		}
+	}
+	return n
 }
 
 // cut tells the note of a turn cut off.

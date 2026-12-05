@@ -90,34 +90,92 @@ func ModelURL(name string) string {
 	return "http://" + ModelPrefix + name + "." + SystemNamespace + ".svc.cluster.local/v1"
 }
 
-// ModelsView is what the cell tells about its model provider.
+// ModelsView is what the cell tells about its model providers (E-280).
 type ModelsView struct {
 	Configured bool `json:"configured"`
 	// Pending tells a provider is set that the gateway does not run yet
 	// (E-211): agents take no task, and running tasks wait.
-	Pending  bool   `json:"pending,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	BaseURL  string `json:"baseUrl,omitempty"`
-	Model    string `json:"model,omitempty"`
+	Pending bool `json:"pending,omitempty"`
+	// Model is the cell's model, the one agents get as ModelAlias: the
+	// first provider's, by its gateway name.
+	Model string `json:"model,omitempty"`
+	// Providers in their order: the first serves the cell's model, the
+	// others take over in turn while the ones before fail.
+	Providers []ProviderView `json:"providers"`
 	// TokensPerHour limits each agent and app; 0 means no limit.
 	TokensPerHour int64 `json:"tokensPerHour,omitempty"`
+	// LongContext takes an agent's conversation once it outgrows the
+	// window of the model it calls.
+	LongContext *LongContext `json:"longContext,omitempty"`
 }
 
-// ModelProvider is the provider in ModelSettings. Settings written before
-// the gateway have only apiKey and model: they are Anthropic.
+// ProviderView is a provider without its key.
+type ProviderView struct {
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	BaseURL  string `json:"baseUrl,omitempty"`
+	Model    string `json:"model"`
+}
+
+// LongContext is the model for long conversations and how many tokens it
+// takes.
+type LongContext struct {
+	Model  string `json:"model"`
+	Tokens int64  `json:"tokens"`
+}
+
+// ModelProvider is one provider in ModelSettings: its models are
+// <Name>/<model> in the gateway (E-280).
 type ModelProvider struct {
-	Provider, BaseURL, APIKey, Model string
-	TokensPerHour                    int64
+	Name, Provider, BaseURL, APIKey, Model string
 }
 
-// ReadModelProvider reads Secret ModelSettings' data.
-func ReadModelProvider(data map[string][]byte) ModelProvider {
-	p := ModelProvider{Provider: string(data["provider"]), BaseURL: string(data["baseUrl"]), APIKey: string(data["apiKey"]), Model: string(data["model"])}
-	// An unreadable limit is caught by Check.
-	p.TokensPerHour, _ = strconv.ParseInt(string(data["tokensPerHour"]), 10, 64)
-	if len(data["tokensPerHour"]) > 0 && p.TokensPerHour == 0 {
-		p.TokensPerHour = -1
+// Models is what Secret ModelSettings holds: one data key per field, so
+// the API changes a field by merge patch without reading the Secret. Key
+// ModelsOrder names the providers in their order; a provider's fields are
+// <name>.provider, .baseUrl, .model and .apiKey.
+type Models struct {
+	Providers     []ModelProvider
+	TokensPerHour int64
+	LongContext   LongContext
+}
+
+const (
+	ModelsOrder             = "order"
+	ModelsTokensPerHour     = "tokensPerHour"
+	ModelsLongContextModel  = "longContext.model"
+	ModelsLongContextTokens = "longContext.tokens"
+)
+
+// ProviderName matches a provider's name: no slash, so a gateway name
+// splits at its first one, and nothing a name of the cell's own starts
+// with.
+var ProviderName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,22}[a-z0-9])?$`)
+
+// ReadModels reads Secret ModelSettings' data.
+func ReadModels(data map[string][]byte) Models {
+	var m Models
+	for _, name := range strings.Fields(string(data[ModelsOrder])) {
+		f := func(k string) string { return string(data[name+"."+k]) }
+		p := ModelProvider{Name: name, Provider: f("provider"), BaseURL: f("baseUrl"), APIKey: f("apiKey"), Model: f("model")}
+		m.Providers = append(m.Providers, p.WithDefaults())
 	}
+	// An unreadable number is caught by Check.
+	number := func(k string) int64 {
+		n, _ := strconv.ParseInt(string(data[k]), 10, 64)
+		if len(data[k]) > 0 && n <= 0 {
+			n = -1
+		}
+		return n
+	}
+	m.TokensPerHour = number(ModelsTokensPerHour)
+	m.LongContext = LongContext{Model: string(data[ModelsLongContextModel]), Tokens: number(ModelsLongContextTokens)}
+	return m
+}
+
+// WithDefaults fills in what a provider without it gets: Anthropic, and
+// its type's model.
+func (p ModelProvider) WithDefaults() ModelProvider {
 	if p.Provider == "" {
 		p.Provider = ProviderAnthropic
 	}
@@ -132,6 +190,9 @@ func ReadModelProvider(data map[string][]byte) ModelProvider {
 
 // Check tells what is wrong with the provider, or nil.
 func (p ModelProvider) Check() error {
+	if !ProviderName.MatchString(p.Name) || p.Name == ModelAlias || strings.HasPrefix(p.Name, "cell") {
+		return fmt.Errorf("name: lowercase letters, digits and dashes, up to 24, not %s and not starting with cell", ModelAlias)
+	}
 	switch p.Provider {
 	case ProviderAnthropic, ProviderOpenAI:
 		if strings.HasPrefix(p.Model, LocalModelPrefix) {
@@ -147,8 +208,8 @@ func (p ModelProvider) Check() error {
 	if p.Model == "" {
 		return fmt.Errorf("model: the provider's model name")
 	}
-	if p.TokensPerHour < 0 {
-		return fmt.Errorf("tokensPerHour: a whole number above 0, or none")
+	if p.Provider == ProviderOpenAI && p.BaseURL == "" {
+		return fmt.Errorf("baseUrl: the address of the OpenAI-compatible API, such as https://api.openai.com/v1")
 	}
 	if p.BaseURL != "" {
 		u, err := url.Parse(p.BaseURL)
@@ -159,8 +220,116 @@ func (p ModelProvider) Check() error {
 	return nil
 }
 
-// View is the provider without its key. The open model in the cell is
-// configured once it runs, which the operator tells.
-func (p ModelProvider) View() ModelsView {
-	return ModelsView{Configured: p.APIKey != "" || p.Provider == ProviderOpenAI && p.BaseURL != "", Provider: p.Provider, BaseURL: p.BaseURL, Model: p.Model, TokensPerHour: p.TokensPerHour}
+// Check tells what is wrong with the settings, or nil.
+func (m Models) Check() error {
+	seen := map[string]bool{}
+	open := false
+	for _, p := range m.Providers {
+		if err := p.Check(); err != nil {
+			return fmt.Errorf("provider %s: %w", p.Name, err)
+		}
+		if seen[p.Name] {
+			return fmt.Errorf("provider %s: named twice", p.Name)
+		}
+		if p.Provider == ProviderCell && open {
+			return fmt.Errorf("provider %s: the open model runs once", p.Name)
+		}
+		seen[p.Name], open = true, open || p.Provider == ProviderCell
+	}
+	if m.TokensPerHour < 0 {
+		return fmt.Errorf("tokensPerHour: a whole number above 0, or none")
+	}
+	lc := m.LongContext
+	if lc.Tokens < 0 || (lc.Model == "") != (lc.Tokens == 0) {
+		return fmt.Errorf("longContext: a model and the tokens it takes, above 0, or neither")
+	}
+	if lc.Model != "" && !m.Names(lc.Model) {
+		return fmt.Errorf("longContext.model: <provider>/<model> of a provider set, or a model the cell runs (%s<name>)", LocalModelPrefix)
+	}
+	return nil
+}
+
+// Names tells whether name is a model the settings reach by name: one of a
+// provider set (<provider>/<model>) or of the cell's own (cell-<name>).
+func (m Models) Names(name string) bool {
+	if strings.HasPrefix(name, LocalModelPrefix) {
+		return LocalModelName.MatchString(strings.TrimPrefix(name, LocalModelPrefix))
+	}
+	p, model, ok := strings.Cut(name, "/")
+	return ok && model != "" && m.Provider(p) != nil && m.Provider(p).Provider != ProviderCell
+}
+
+// Provider is the provider of that name, or nil.
+func (m Models) Provider(name string) *ModelProvider {
+	for i := range m.Providers {
+		if m.Providers[i].Name == name {
+			return &m.Providers[i]
+		}
+	}
+	return nil
+}
+
+// Gateway is the gateway's name of the provider's model.
+func (p ModelProvider) Gateway() string {
+	if p.Provider == ProviderCell {
+		return p.Model
+	}
+	return p.Name + "/" + p.Model
+}
+
+// Hosted tells a provider of the internet is set: it has a key, or an
+// OpenAI-compatible address that may need none.
+func (p ModelProvider) Hosted() bool {
+	return p.Provider != ProviderCell && (p.APIKey != "" || p.Provider == ProviderOpenAI && p.BaseURL != "")
+}
+
+// ProviderModel is the provider's own name of a model the gateway names
+// <provider>/<model>, which its prices go by; other names are their own.
+// Only for names that start with a provider: some providers' model names
+// hold a slash.
+func ProviderModel(name string) string {
+	if _, m, ok := strings.Cut(name, "/"); ok {
+		return m
+	}
+	return name
+}
+
+// Chain is the gateway names of the providers' models in their order: the
+// cell's model, then the ones that take over.
+func (m Models) Chain() []string {
+	out := make([]string, 0, len(m.Providers))
+	for _, p := range m.Providers {
+		out = append(out, p.Gateway())
+	}
+	return out
+}
+
+// View is the settings without keys. A hosted provider is configured once
+// set, the open model in the cell once it runs, which the operator tells.
+func (m Models) View() ModelsView {
+	v := ModelsView{Providers: []ProviderView{}, TokensPerHour: max(m.TokensPerHour, 0)}
+	for i, p := range m.Providers {
+		if i == 0 {
+			v.Model = p.Gateway()
+		}
+		v.Configured = v.Configured || p.Hosted()
+		v.Providers = append(v.Providers, ProviderView{Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL, Model: p.Model})
+	}
+	if m.LongContext.Model != "" {
+		lc := m.LongContext
+		v.LongContext = &lc
+	}
+	return v
+}
+
+// Settings are the settings v tells, without keys.
+func (v ModelsView) Settings() Models {
+	m := Models{TokensPerHour: v.TokensPerHour}
+	for _, p := range v.Providers {
+		m.Providers = append(m.Providers, ModelProvider{Name: p.Name, Provider: p.Provider, BaseURL: p.BaseURL, Model: p.Model})
+	}
+	if v.LongContext != nil {
+		m.LongContext = *v.LongContext
+	}
+	return m
 }

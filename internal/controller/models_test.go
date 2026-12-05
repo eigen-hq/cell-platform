@@ -22,9 +22,10 @@ import (
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
-// The gateway admits only the agent's key, by its hash, and sends every
-// model name to the configured model; settings from before the gateway are
-// Anthropic.
+// The gateway admits only the agent's key, by its hash, sends the alias to
+// the first provider's model and, while it fails, to the next one's
+// (E-280), and <provider>/<model> to that provider; a provider without a
+// type is Anthropic.
 func TestModelsConfig(t *testing.T) {
 	ctx := context.Background()
 	agentKey := strings.Repeat("a", 64)
@@ -38,7 +39,7 @@ func TestModelsConfig(t *testing.T) {
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-again", OwnerReferences: ownedBy(&cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "again", UID: "again-1"}})},
 			Data: map[string][]byte{"modelKey": []byte(strings.Repeat("o", 64))}},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-ops", OwnerReferences: ownedBy(ops)}, Data: map[string][]byte{"modelKey": []byte(agentKey)}},
-		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"apiKey": []byte(providerKey)}},
+		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"order": []byte("anthropic"), "anthropic.apiKey": []byte(providerKey)}},
 		// Keys from outside, as the API stores them (E-231); ci reached its
 		// budget and stays out (E-232).
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: cell.ModelKeys, Annotations: map[string]string{cell.ModelKeysStopped: "ci"}},
@@ -46,6 +47,7 @@ func TestModelsConfig(t *testing.T) {
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models"},
 			Status: appsv1.DeploymentStatus{ObservedGeneration: 100, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1}})
 	r := &ModelsReconciler{Client: c}
+	const one = `"providers":[{"name":"anthropic","provider":"anthropic","model":"claude-opus-5-5"}]`
 	status := func() string {
 		t.Helper()
 		if _, err := r.Reconcile(ctx, ctrl.Request{}); err != nil {
@@ -58,10 +60,10 @@ func TestModelsConfig(t *testing.T) {
 		return cm.Data["models.json"]
 	}
 	// The gateway restarts with the route: no agent takes a task before.
-	if got := status(); got != `{"configured":false,"pending":true,"provider":"anthropic","model":"claude-opus-5-5"}` {
+	if got := status(); got != `{"configured":false,"pending":true,"model":"anthropic/claude-opus-5-5",`+one+`}` {
 		t.Errorf("restarting: %s", got)
 	}
-	if got := status(); got != `{"configured":true,"provider":"anthropic","model":"claude-opus-5-5"}` {
+	if got := status(); got != `{"configured":true,"model":"anthropic/claude-opus-5-5",`+one+`}` {
 		t.Errorf("rolled out: %s", got)
 	}
 	// A new key restarts the gateway too: a running one may hold the old
@@ -71,11 +73,11 @@ func TestModelsConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	providerKey = "provider-" + strings.Repeat("y", 8)
-	llm.Data["apiKey"] = []byte(providerKey)
+	llm.Data["anthropic.apiKey"] = []byte(providerKey)
 	if err := c.Update(ctx, &llm); err != nil {
 		t.Fatal(err)
 	}
-	if got := status(); got != `{"configured":false,"pending":true,"provider":"anthropic","model":"claude-opus-5-5"}` {
+	if got := status(); got != `{"configured":false,"pending":true,"model":"anthropic/claude-opus-5-5",`+one+`}` {
 		t.Errorf("new key: %s", got)
 	}
 	status()
@@ -86,11 +88,28 @@ func TestModelsConfig(t *testing.T) {
 	var conf struct {
 		LLM struct {
 			Models []struct {
-				Name, Provider string
-				Params         map[string]string
-				PromptCaching  *struct{}
-				Authorization  struct{ Rules []struct{ Allow string } }
+				Name, Provider, Visibility string
+				Params                     map[string]string
+				PromptCaching              *struct{}
+				Authorization              struct{ Rules []struct{ Allow string } }
+				Transformation             map[string]string
+				Health                     *struct {
+					Eviction struct {
+						ConsecutiveFailures int `json:"consecutiveFailures"`
+					}
+				}
 			}
+			VirtualModels []struct {
+				Name    string
+				Routing struct {
+					Failover struct {
+						Targets []struct {
+							Model    string
+							Priority int
+						}
+					}
+				}
+			} `json:"virtualModels"`
 			Policies struct {
 				APIKey struct {
 					Mode string
@@ -116,27 +135,35 @@ func TestModelsConfig(t *testing.T) {
 	// name, on an agent's key only (E-201). A name of the cell's own models stays in the cell, even with no
 	// model of that name (E-230).
 	m := conf.LLM.Models
-	if len(m) != 3 || m[0].Name != cell.LocalModelPrefix+"*" || m[0].Provider != "openAI" || m[0].Params["baseUrl"] != nowhere || m[0].Params["model"] != "" ||
+	if len(m) != 4 || m[0].Name != cell.LocalModelPrefix+"*" || m[0].Provider != "openAI" || m[0].Params["baseUrl"] != nowhere || m[0].Params["model"] != "" ||
 		len(m[0].Authorization.Rules) != 1 || m[0].Authorization.Rules[0].Allow != `request.method == "POST"` {
 		t.Fatalf("models %+v", m)
 	}
 	m = m[1:]
-	if m[0].Name != cell.ModelAlias || m[1].Name != "*" {
+	if m[0].Name != "default:anthropic" || m[0].Visibility != "internal" || m[1].Name != "anthropic/*" || m[2].Name != "*" {
 		t.Fatalf("models %+v", m)
 	}
-	for i, want := range []string{cell.DefaultModel, ""} {
+	for i, want := range []string{cell.DefaultModel, "", ""} {
 		if m[i].Provider != "anthropic" || m[i].Params["model"] != want || m[i].Params["apiKey"] != providerKey || m[i].PromptCaching == nil {
 			t.Errorf("model %d: %+v", i, m[i])
 		}
 	}
-	if r := m[1].Authorization.Rules; len(r) != 1 || r[0].Allow != `apiKey.account.startsWith("cell-agent-") || apiKey.account.startsWith("client-")` || len(m[0].Authorization.Rules) != 0 {
+	// The provider gets its own name of the model.
+	if m[1].Transformation["model"] != `llmRequest.model.regexReplace("^anthropic/", "")` || m[0].Health != nil {
+		t.Errorf("model %+v", m[1])
+	}
+	agents := `apiKey.account.startsWith("cell-agent-") || apiKey.account.startsWith("client-")`
+	if r := m[1].Authorization.Rules; len(r) != 1 || r[0].Allow != agents || len(m[2].Authorization.Rules) != 1 || m[2].Authorization.Rules[0].Allow != agents || len(m[0].Authorization.Rules) != 0 {
 		t.Errorf("authorization %+v", m)
+	}
+	if v := conf.LLM.VirtualModels; len(v) != 1 || v[0].Name != cell.ModelAlias || len(v[0].Routing.Failover.Targets) != 1 || v[0].Routing.Failover.Targets[0].Model != "default:anthropic" {
+		t.Errorf("virtual models %+v", v)
 	}
 	var cm corev1.ConfigMap
 	if err := c.Get(ctx, client.ObjectKey{Namespace: "cell-system", Name: "cell-models-status"}, &cm); err != nil {
 		t.Fatal(err)
 	}
-	if got := cm.Data["models.json"]; got != `{"configured":true,"provider":"anthropic","model":"claude-opus-5-5"}` || strings.Contains(got, providerKey) {
+	if got := cm.Data["models.json"]; got != `{"configured":true,"model":"anthropic/claude-opus-5-5",`+one+`}` || strings.Contains(got, providerKey) {
 		t.Errorf("status %s", got)
 	}
 	set := &corev1.Secret{}
@@ -169,15 +196,33 @@ func TestModelsConfig(t *testing.T) {
 	}
 	// The gateway takes baseUrl as the whole prefix and adds /messages: the
 	// Anthropic address gets the API's /v1, the one the check lists models at.
-	if p := render(map[string][]byte{"baseUrl": []byte("https://anthropic.example.com"), "apiKey": []byte(providerKey)}); p["baseUrl"] != "https://anthropic.example.com/v1" {
+	if p := render(map[string][]byte{"order": []byte("anthropic"), "anthropic.baseUrl": []byte("https://anthropic.example.com"), "anthropic.apiKey": []byte(providerKey)}); p["baseUrl"] != "https://anthropic.example.com/v1" {
 		t.Errorf("anthropic params %+v", p)
 	}
 
 	// An own model behind an OpenAI-compatible address needs no key; its
 	// address already is the whole prefix.
-	p := render(map[string][]byte{"provider": []byte("openai"), "baseUrl": []byte("http://llm.app-models.svc/v1"), "model": []byte("qwen3")})
+	p := render(map[string][]byte{"order": []byte("own"), "own.provider": []byte("openai"), "own.baseUrl": []byte("http://llm.app-models.svc/v1"), "own.model": []byte("qwen3")})
 	if conf.LLM.Models[1].Provider != "openAI" || p["baseUrl"] != "http://llm.app-models.svc/v1" || p["apiKey"] != "" {
 		t.Errorf("models %+v", conf.LLM.Models)
+	}
+
+	// Two providers: the alias goes to the first one's model and, while it
+	// fails, pauses it and goes to the second one's (E-280). A name of no
+	// provider goes to the first one.
+	render(map[string][]byte{"order": []byte("main spare"), "main.apiKey": []byte(providerKey),
+		"spare.provider": []byte("openai"), "spare.baseUrl": []byte("https://spare.example.com/v1"), "spare.model": []byte("gpt-x")})
+	m = conf.LLM.Models[1:]
+	if len(m) != 5 || m[0].Name != "default:main" || m[2].Name != "default:spare" || m[2].Params["model"] != "gpt-x" || m[3].Name != "spare/*" || m[4].Name != "*" || m[4].Params["apiKey"] != providerKey {
+		t.Fatalf("models %+v", m)
+	}
+	for _, e := range []int{0, 2} {
+		if m[e].Health == nil || m[e].Health.Eviction.ConsecutiveFailures != failuresBeforePause {
+			t.Errorf("model %+v pauses not", m[e])
+		}
+	}
+	if tg := conf.LLM.VirtualModels[0].Routing.Failover.Targets; len(tg) != 2 || tg[0].Model != "default:main" || tg[1].Model != "default:spare" || tg[1].Priority <= tg[0].Priority {
+		t.Errorf("failover %+v", tg)
 	}
 
 	// An app that needs models gets in with its own key, once its reconcile
@@ -194,7 +239,7 @@ func TestModelsConfig(t *testing.T) {
 	if err := c.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "app-wiki", Name: "cell-models"}, Data: map[string][]byte{"apiKey": []byte(appKey)}}); err != nil {
 		t.Fatal(err)
 	}
-	render(map[string][]byte{"apiKey": []byte(providerKey), "tokensPerHour": []byte("1000")})
+	render(map[string][]byte{"order": []byte("anthropic"), "anthropic.apiKey": []byte(providerKey), "tokensPerHour": []byte("1000")})
 	var full struct {
 		Config map[string]any `json:"config"`
 		LLM    struct {
@@ -299,11 +344,11 @@ func TestModelsAppWithoutGrant(t *testing.T) {
 	}
 }
 
-// The cell's own provider runs the open model (E-211): the operator starts
-// it, agents get it once it runs, and it stops when another provider is set.
+// A provider of type cell runs the open model (E-211): the operator starts
+// it, agents get it once it runs, and it stops when no provider names it.
 func TestOpenModel(t *testing.T) {
 	ctx := context.Background()
-	set := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"provider": []byte("cell")}}
+	set := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-agent-llm"}, Data: map[string][]byte{"order": []byte("own"), "own.provider": []byte("cell")}}
 	gw := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models"}}
 	c := fakeClient(k8s.Scheme(), set, gw)
 	r := &ModelsReconciler{Client: c, OpenModelImage: "llama:1"}
@@ -332,13 +377,16 @@ func TestOpenModel(t *testing.T) {
 		if err := yaml.Unmarshal(s.Data["config.yaml"], &conf); err != nil {
 			t.Fatal(err)
 		}
-		if m := conf.LLM.Models; open && len(m) > 2 && (m[2].Provider != "openAI" || m[2].Params["baseUrl"] != cell.OpenModelURL || m[2].Params["model"] != cell.OpenModel) {
+		if m := conf.LLM.Models; open && len(m) > 2 && (m[0].Provider != "openAI" || m[0].Params["baseUrl"] != cell.OpenModelURL || m[0].Params["model"] != cell.OpenModel ||
+			m[2].Params["baseUrl"] != cell.OpenModelURL) {
 			t.Errorf("models %+v", m)
 		}
 		return cm.Data["models.json"], len(conf.LLM.Models)
 	}
-	// Starting: agents wait; the gateway has the route already.
-	if got, n := reconcile(); got != `{"configured":false,"pending":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 4 {
+	// Starting: agents wait; the gateway sends the cell's model there
+	// already, the open model's name once it answers.
+	const own = `"model":"cell-qwen3-4b-instruct-2507","providers":[{"name":"own","provider":"cell","model":"cell-qwen3-4b-instruct-2507"}]`
+	if got, n := reconcile(); got != `{"configured":false,"pending":true,`+own+`}` || n != 2 {
 		t.Errorf("starting: %s, %d models", got, n)
 	}
 	var d appsv1.Deployment
@@ -353,7 +401,7 @@ func TestOpenModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Answering, but the gateway still runs the route before.
-	if got, _ := reconcile(); got != `{"configured":false,"pending":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` {
+	if got, _ := reconcile(); got != `{"configured":false,"pending":true,`+own+`}` {
 		t.Errorf("rolling: %s", got)
 	}
 	route := func() string {
@@ -371,12 +419,12 @@ func TestOpenModel(t *testing.T) {
 	if err := c.Status().Update(ctx, gw); err != nil {
 		t.Fatal(err)
 	}
-	if got, n := reconcile(); got != `{"configured":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}` || n != 4 {
+	if got, n := reconcile(); got != `{"configured":true,`+own+`}` || n != 3 {
 		t.Errorf("running: %s, %d models", got, n)
 	}
-	// Another provider stops it.
+	// Another provider alone stops it.
 	open = false
-	set.Data = map[string][]byte{"apiKey": []byte("k")}
+	set.Data = map[string][]byte{"order": []byte("anthropic"), "anthropic.apiKey": []byte("k")}
 	if err := c.Update(ctx, set); err != nil {
 		t.Fatal(err)
 	}
@@ -393,17 +441,20 @@ func TestOpenModel(t *testing.T) {
 // cell's own: software that sends a name of its own still works, and its
 // key reaches no other hosted model (E-230).
 func TestModelsConfigPinsApps(t *testing.T) {
-	p := cell.ModelProvider{Provider: cell.ProviderAnthropic, Model: "m-default", APIKey: "pk"}
+	p := cell.Models{Providers: []cell.ModelProvider{{Name: "main", Provider: cell.ProviderAnthropic, Model: "m-default", APIKey: "pk"},
+		{Name: "spare", Provider: cell.ProviderOpenAI, BaseURL: "https://spare.example.com/v1", Model: "m-spare"}}}
 	keys := []modelsKey{
 		{account: "cell-agent-ops", key: []byte("a")},
 		{account: "app-wiki", key: []byte("w"), model: cell.ModelAlias},
 		{account: "app-chat", key: []byte("c"), model: "m-small"},
+		{account: "app-spare", key: []byte("s"), model: "spare/vendor/m"},
+		{account: "app-unknown", key: []byte("u"), model: "nobody/m"},
 		{account: "app-local", key: []byte("l"), model: "cell-qwen"},
 		{account: "app-gone", key: []byte("g"), model: "cell-gone"},
 		{account: "app-nokey", model: "m-small"},
 		{account: "client-laptop", hash: "sha256:abc"},
 	}
-	raw, err := modelsConfig(p, true, keys, []string{"qwen"})
+	raw, err := modelsConfig(p, keys, []string{"qwen"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,6 +473,7 @@ func TestModelsConfigPinsApps(t *testing.T) {
 		t.Fatal(err)
 	}
 	type entry struct{ name, model, baseURL, allow string }
+	const agents = `apiKey.account.startsWith("cell-agent-") || apiKey.account.startsWith("client-")`
 	got := []entry{}
 	for _, m := range conf.LLM.Models {
 		e := entry{m.Name, m.Params["model"], m.Params["baseUrl"], ""}
@@ -433,12 +485,16 @@ func TestModelsConfigPinsApps(t *testing.T) {
 	want := []entry{
 		{"cell-qwen", "cell-qwen", cell.ModelURL("qwen"), ""},
 		{"cell-*", "", nowhere, `request.method == "POST"`},
-		{cell.ModelAlias, "m-default", "", ""},
+		{"default:main", "m-default", "", ""},
+		{"main/*", "", "", agents},
+		{"default:spare", "m-spare", "https://spare.example.com/v1", ""},
+		{"spare/*", "", "https://spare.example.com/v1", agents},
 		{"*", "m-default", "", `apiKey.account == "app-wiki"`},
 		{"*", "m-small", "", `apiKey.account == "app-chat"`},
+		{"*", "vendor/m", "https://spare.example.com/v1", `apiKey.account == "app-spare"`},
 		{"*", "cell-qwen", cell.ModelURL("qwen"), `apiKey.account == "app-local"`},
 		{"*", "", nowhere, `apiKey.account == "app-gone"`},
-		{"*", "", "", `apiKey.account.startsWith("cell-agent-") || apiKey.account.startsWith("client-")`},
+		{"*", "", "", agents},
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("models\n got %v\nwant %v", got, want)
@@ -448,7 +504,7 @@ func TestModelsConfigPinsApps(t *testing.T) {
 		t.Errorf("no hash of the outside key:\n%s", raw)
 	}
 	// Without a provider an app on a model of the cell still gets it.
-	raw, err = modelsConfig(cell.ModelProvider{}, false, keys, []string{"qwen"})
+	raw, err = modelsConfig(cell.Models{}, keys, []string{"qwen"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

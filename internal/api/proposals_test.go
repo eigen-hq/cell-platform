@@ -177,8 +177,8 @@ func TestProposals(t *testing.T) {
 	// A reply rejects a proposal.
 	phase(cellv1.RunRunning)
 	// What it leaves out is shown as it applies.
-	if code, body := h.do("PUT", "/v0/models", "agent", map[string]any{"tokensPerHour": 5000}); code != 202 || fmt.Sprint(field(body, "credentials")) != "[apiKey]" ||
-		field(body, "values", "provider") != cell.ProviderAnthropic || field(body, "values", "model") != cell.DefaultModel ||
+	if code, body := h.do("PUT", "/v0/models", "agent", map[string]any{"name": "main"}); code != 202 || fmt.Sprint(field(body, "credentials")) != "[apiKey]" ||
+		field(body, "values", "provider") != cell.ProviderAnthropic || field(body, "values", "name") != "main" || field(body, "values", "model") != cell.DefaultModel ||
 		field(body, "values", "baseUrl") != "https://api.anthropic.com" {
 		t.Fatalf("models proposal: %d %v", code, body)
 	}

@@ -53,7 +53,7 @@ var proposable = map[string]settingProposal{
 		done: func(context.Context, *Server, []byte) (string, error) { return "the mail server is set", nil }},
 	"PUT /v0/models": {op: "setModels", credentials: []string{"apiKey"}, check: proposeModels,
 		done: func(context.Context, *Server, []byte) (string, error) {
-			return "the model provider is saved; the model gateway takes it up shortly, so a model call right away may still go to the one before", nil
+			return "the model provider is saved; the model gateway takes it up shortly; a new one comes last in the order and serves only while the ones before fail, until an admin moves it", nil
 		}},
 	// A call of an outside tool not marked read-only (E-203).
 	"POST /v0/mcp-servers/{name}/tools/{tool}": {op: "callMCPTool", request: mcpApproval, done: mcpDone},
@@ -172,7 +172,7 @@ func proposeModels(body []byte) (any, []string, error) {
 		return nil, nil, err
 	}
 	// The person approves what applies, defaults too.
-	q.Provider, q.BaseURL, q.Model = p.Provider, p.BaseURL, p.Model
+	q.Name, q.Provider, q.BaseURL, q.Model = p.Name, p.Provider, p.BaseURL, p.Model
 	if q.BaseURL == "" && q.Provider == cell.ProviderAnthropic {
 		q.BaseURL = anthropicURL
 	}

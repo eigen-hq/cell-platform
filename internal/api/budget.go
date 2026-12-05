@@ -173,13 +173,24 @@ func (b Budget) check(models ...string) error {
 // price.
 func (b Budget) bounds(agent string) bool { return b.Monthly > 0 || b.Agents[agent] > 0 }
 
-// checkFor checks b against agents on cellModel: each agent it bounds needs
-// a price for the model it calls.
-func (b Budget) checkFor(agents []cellv1.Agent, cellModel string) error {
+// checkFor checks b against agents on the cell's models v: each agent it
+// bounds needs a price for every model that may answer it: its own or any
+// provider's in turn (E-280), and the one for long conversations.
+func (b Budget) checkFor(agents []cellv1.Agent, v cell.ModelsView) error {
 	var used []string
 	for i := range agents {
-		if b.bounds(agents[i].Name) {
-			used = append(used, modelOf(&agents[i], cellModel))
+		if !b.bounds(agents[i].Name) {
+			continue
+		}
+		if m := modelOf(&agents[i], ""); m != "" {
+			used = append(used, cell.ProviderModel(m))
+		} else {
+			for _, p := range v.Providers {
+				used = append(used, p.Model)
+			}
+		}
+		if v.LongContext != nil {
+			used = append(used, cell.ProviderModel(v.LongContext.Model))
 		}
 	}
 	return b.check(used...)
@@ -313,14 +324,21 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 }
 
 // budgetReached is why agent may not call model now, or "".
-func (s *Server) budgetReached(ctx context.Context, agent, model string) (string, error) {
+func (s *Server) budgetReached(ctx context.Context, agent string, models ...string) (string, error) {
 	b, err := s.budget(ctx)
 	if err != nil {
 		return "", err
 	}
 	// A model that costs nothing passes no cap: an agent whose money ran
-	// out goes on with the cell's open model (E-211).
-	if p, ok := b.price(model); ok && p.Input == 0 && p.Output == 0 {
+	// out goes on with the cell's open model (E-211). Only if every model
+	// that may answer its call costs nothing (E-280).
+	free := true
+	for _, m := range models {
+		if p, ok := b.price(m); !ok || p.Input != 0 || p.Output != 0 {
+			free = false
+		}
+	}
+	if free {
 		return "", nil
 	}
 	own := b.Agents[agent]
@@ -336,8 +354,10 @@ func (s *Server) budgetReached(ctx context.Context, agent, model string) (string
 	if b.Monthly == 0 {
 		missing = sp.unpricedOf[agent]
 	}
-	if _, ok := b.price(model); !ok && !slices.Contains(missing, model) {
-		missing = append(missing, model)
+	for _, model := range models {
+		if _, ok := b.price(model); !ok && !slices.Contains(missing, model) {
+			missing = append(missing, model)
+		}
 	}
 	switch {
 	case len(missing) > 0:
@@ -394,7 +414,7 @@ func (s *Server) setBudget(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	for i := range l.Items {
 		names = append(names, l.Items[i].Name)
 	}
-	if err := b.checkFor(l.Items, v.Model); err != nil {
+	if err := b.checkFor(l.Items, v); err != nil {
 		return errorf(http.StatusBadRequest, "%v", err)
 	}
 	// A cap needs an agent of the cell, else it bounds nobody; one kept as

@@ -805,7 +805,16 @@ export function cell(now: number, domain: string): Cell {
         { name: "tom", address: `tom@${domain}`, description: "Tom Brandt", created: at(90 * DAY), used: 1.7 * GB, person: "locked", passwords: [] },
       ],
     },
-    models: { configured: true, provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5", tokensPerHour: 2_000_000 },
+    models: {
+      configured: true,
+      model: "anthropic/claude-opus-5-5",
+      providers: [
+        { name: "anthropic", provider: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-opus-5-5" },
+        { name: "openrouter", provider: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "openai/gpt-6-sol" },
+      ],
+      tokensPerHour: 2_000_000,
+      longContext: { model: "openrouter/google/gemini-3-pro", tokens: 1_000_000 },
+    },
     cellModels: [
       { name: "qwen", model: "cell-qwen", file: "https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507-GGUF/resolve/main/Qwen3-4B-Instruct-2507-Q4_K_M.gguf", replicas: 1, memory: "6Gi", storage: "8Gi", ready: 1, apps: ["wiki"], agents: [] },
       { name: "coder", model: "cell-coder", file: "https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf", replicas: 1, memory: "24Gi", storage: "24Gi", ready: 0, waiting: "No machine has 24Gi of memory free.", apps: [], agents: [] },

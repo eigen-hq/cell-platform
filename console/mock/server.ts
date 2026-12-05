@@ -253,6 +253,16 @@ function fileType(d: Uint8Array): S["TaskAttachment"]["mediaType"] | "" {
   return d.includes(0) ? "" : "text/plain";
 }
 
+// settle shows saved providers pending until the gateway runs them, a few
+// seconds (E-211, E-280).
+function settle(c: Cell, v: S["Models"]): S["Models"] {
+  const first = v.providers[0];
+  const m: S["Models"] = { ...v, model: first && (first.provider === "cell" ? first.model : `${first.name}/${first.model}`), configured: false, pending: v.providers.length > 0 || undefined };
+  c.models = m;
+  setTimeout(() => c.models === m && (c.models = { ...m, configured: m.providers.length > 0, pending: undefined }), 3000);
+  return m;
+}
+
 export function answer(c: Cell, method: string, path: string, query: URLSearchParams, body: Record<string, unknown>): unknown {
   const parts = path.split("/");
   // The API has no route with an empty part or past /v0/<a>/<b>/<d>/<e>/<f>: /v0/context/7/ is none.
@@ -261,7 +271,7 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
   const now = new Date().toISOString();
   // models/usage and mail/revoking are the paths whose second part is no name.
   // models/cell/<name> and models/keys/<name> are the models paths with a name in them.
-  const key = `${method} ${[a, b && (a === "models" || a === "mail" ? b : ":name"), d && (a === "models" && (b === "cell" || b === "keys") ? ":name" : d), e, f && ":id"].filter(Boolean).join("/")}`;
+  const key = `${method} ${[a, b && (a === "models" || a === "mail" ? b : ":name"), d && (a === "models" && (b === "cell" || b === "keys" || b === "providers") ? ":name" : d), e, f && ":id"].filter(Boolean).join("/")}`;
   if (role === "none" && !openToAll.includes(key)) throw new Refused(403, noRole);
   switch (key) {
     case "GET whoami":
@@ -385,15 +395,22 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
     case "GET models":
       return c.models;
     case "PUT models": {
-      // The mock checks no key. A provider is pending until the gateway runs
-      // it (E-211): another one a few seconds, the open model in the cell for good.
-      const { provider = "anthropic", baseUrl, model, tokensPerHour } = body as S["ModelsRequest"];
+      // The mock checks no key. Providers are pending until the gateway runs
+      // them (E-211, E-280): a few seconds.
+      const { provider = "anthropic", baseUrl, model } = body as S["ModelsRequest"];
       const cell = provider === "cell";
-      const m: S["Models"] = { configured: false, pending: true, provider, baseUrl: cell ? undefined : baseUrl, model: model ?? (cell ? "cell-qwen3-4b-instruct-2507" : "claude-opus-5-5"), tokensPerHour };
-      c.models = m;
-      if (!cell) setTimeout(() => c.models === m && (c.models = { ...m, configured: true, pending: undefined }), 3000);
-      return m;
+      const name = (body as S["ModelsRequest"]).name || (cell ? "open" : provider);
+      const p = { name, provider, baseUrl: cell ? undefined : baseUrl, model: model ?? (cell ? "cell-qwen3-4b-instruct-2507" : "claude-opus-5-5") };
+      const providers = c.models.providers.some((x) => x.name === name) ? c.models.providers.map((x) => (x.name === name ? p : x)) : [...c.models.providers, p];
+      return settle(c, { ...c.models, providers });
     }
+    case "PUT models/routing": {
+      const { order, tokensPerHour, longContext } = body as S["ModelRoutingRequest"];
+      const providers = order ? order.map((n) => c.models.providers.find((x) => x.name === n)!) : c.models.providers;
+      return settle(c, { ...c.models, providers, tokensPerHour, longContext });
+    }
+    case "DELETE models/providers/:name":
+      return settle(c, { ...c.models, providers: c.models.providers.filter((x) => x.name !== d) });
     case "GET models/cell":
       return c.cellModels;
     case "PUT models/cell/:name": {

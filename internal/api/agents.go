@@ -224,11 +224,6 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		spec["withoutTools"] = req.WithoutTools
 	}
 	if req.Model != nil {
-		// The alias names the cell's model to the gateway, not one of the
-		// provider's.
-		if *req.Model == cell.ModelAlias {
-			return errorf(http.StatusBadRequest, "model: %s is reserved; leave it empty for the cell's model", cell.ModelAlias)
-		}
 		spec["model"] = nil
 		if *req.Model != "" {
 			spec["model"] = *req.Model
@@ -262,17 +257,12 @@ func (s *Server) updateAgent(w http.ResponseWriter, r *http.Request, _ *Caller) 
 		if err != nil {
 			return err
 		}
-		// With the open model as provider (E-211) the cell reaches no hosted
-		// model, only the ones it runs (E-230).
-		if v.Provider == cell.ProviderCell && *req.Model != "" && !strings.HasPrefix(*req.Model, cell.LocalModelPrefix) {
-			return errorf(http.StatusBadRequest, "model: the cell runs only its open model and its own models (%s<name>); leave it empty for %s", cell.LocalModelPrefix, cell.OpenModel)
-		}
-		if name, ok := strings.CutPrefix(*req.Model, cell.LocalModelPrefix); ok && !cell.LocalModelName.MatchString(name) {
-			return errorf(http.StatusBadRequest, "model: %s<name> is a model the cell runs, its name lowercase letters, digits and dashes", cell.LocalModelPrefix)
+		if err := checkModel(*req.Model, v); err != nil {
+			return err
 		}
 		next := a.DeepCopy()
 		next.Spec.Model = *req.Model
-		if err := b.checkFor([]cellv1.Agent{*next}, v.Model); err != nil {
+		if err := b.checkFor([]cellv1.Agent{*next}, v); err != nil {
 			return errorf(http.StatusBadRequest, "%v", err)
 		}
 	}

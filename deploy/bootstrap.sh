@@ -507,23 +507,18 @@ fi
 
 step "Model gateway and ops agent"
 if [ -n "${CELL_LLM_API_KEY:-}" ]; then
-  # Replaced as a whole: an OpenAI-compatible provider an admin set in the
-  # console must not keep its address for the Anthropic key. An agent's own
-  # model is one of the provider's (E-201), as the API checks it too; a
-  # model the cell runs (cell-<name>) stays (E-230), the open model only
-  # while a Model of that name runs it. No address is Anthropic's own.
-  provider=$(secret_value cell-system cell-agent-llm provider)
-  address=$(secret_value cell-system cell-agent-llm baseUrl)
-  [ "${provider:-anthropic}" = anthropic ] && [ "$address" = https://api.anthropic.com ] && address=
-  if [ "${provider:-anthropic}/$address" != "anthropic/" ]; then
-    open=cell-qwen3-4b-instruct-2507
-    kubectl get models.cell.internal "${open#cell-}" -o name >/dev/null 2>&1 && open=
-    own=$(kubectl get agents.cell.internal -o jsonpath='{range .items[*]}{.metadata.name}={.spec.model}{"\n"}{end}' |
-      awk -F= -v open="$open" '$2 != "" && $2 != "default" && ($2 !~ /^cell-/ || $2 == open) { printf "%s ", $1 }')
-    [ -z "$own" ] || die "agents ${own% } use models of the provider set in the console; give them the cell's model under Agents, or install without CELL_LLM_API_KEY"
-  fi
-  llm_args=(provider=anthropic apiKey="$CELL_LLM_API_KEY")
-  [ -n "${CELL_AGENT_MODEL:-}" ] && llm_args+=(model="$CELL_AGENT_MODEL")
+  # Replaced as a whole by one Anthropic provider named anthropic (E-280):
+  # providers an admin set in the console go. An agent's own model of
+  # another provider would go with them (E-201); a model the cell runs
+  # (cell-<name>) stays (E-230), the open model only while a Model of that
+  # name runs it.
+  open=cell-qwen3-4b-instruct-2507
+  kubectl get models.cell.internal "${open#cell-}" -o name >/dev/null 2>&1 && open=
+  own=$(kubectl get agents.cell.internal -o jsonpath='{range .items[*]}{.metadata.name}={.spec.model}{"\n"}{end}' |
+    awk -F= -v open="$open" '$2 != "" && $2 !~ /^anthropic\// && ($2 !~ /^cell-/ || $2 == open) { printf "%s ", $1 }')
+  [ -z "$own" ] || die "agents ${own% } use models of providers set in the console; give them another model under Agents, or install without CELL_LLM_API_KEY"
+  llm_args=(order=anthropic anthropic.provider=anthropic anthropic.apiKey="$CELL_LLM_API_KEY")
+  [ -n "${CELL_AGENT_MODEL:-}" ] && llm_args+=(anthropic.model="$CELL_AGENT_MODEL")
   llm=$(secret_manifest cell-system cell-agent-llm Opaque "${llm_args[@]}")
   if kubectl -n cell-system get secret cell-agent-llm -o name >/dev/null 2>&1; then
     kubectl replace -f - <<<"$llm" >/dev/null

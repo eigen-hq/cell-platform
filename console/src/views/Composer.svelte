@@ -42,6 +42,17 @@
     { value: "medium", label: "Balanced", hint: "Balanced: up to 25 steps, checks what the answer rests on" },
     { value: "high", label: "Thorough", hint: "Thorough: up to 40 steps, thinks longest, finds a second piece of evidence for the cause and checks each change" },
   ] as const;
+  // The model a new task asks for (E-280): the agent's own or the cell's
+  // by default, or one provider's model. Shown once there is a choice.
+  let model = $state("");
+  let models = $state<string[]>([]);
+  $effect(() => {
+    if (reply) return;
+    api
+      .GET("/v0/models")
+      .then((m) => (models = (must(m).providers ?? []).map((p) => (p.provider === "cell" ? p.model : `${p.name}/${p.model}`))))
+      .catch(() => {}); // Only the choice.
+  });
   let busy = $state(false);
   // The files for this message: an image with a preview of its own, each
   // with its ID once uploaded or why it was not.
@@ -111,7 +122,7 @@
       }
       // A picked suggestion's app holds until the person clears it.
       const about = app ?? chosen?.app;
-      const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(about ? { app: about } : {}), input: input.trim(), effort, ...sent } }));
+      const t = must(await api.POST("/v0/tasks", { body: { kind: "ask", ...(about ? { app: about } : {}), input: input.trim(), effort, ...(model && { model }), ...sent } }));
       note = { text: "Ops is on it. Restarts and updates of only version, tag, digest, title or resources can apply themselves when an admin asked; the rest waits for approval.", task: t.name };
       input = "";
       chosen = null;
@@ -323,6 +334,12 @@
           {/each}
         {/if}
         <span class="space"></span>
+        {#if !reply && models.length > 1}
+          <select class="model" bind:value={model} aria-label="Model for this task" title="The model this task asks for">
+            <option value="">Usual model</option>
+            {#each models as m (m)}<option value={m}>{m}</option>{/each}
+          </select>
+        {/if}
         {#if !reply}
           <div class="effort" role="radiogroup" aria-label="How hard Ops works">
             <!-- One meter: a bar per level, lit up to the chosen one; its name shows on hover. -->
@@ -522,6 +539,17 @@
   }
   .space {
     flex: 1;
+  }
+  .model {
+    max-width: 12rem;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--color-line);
+    border-radius: var(--radius-control);
+    background: none;
+    color: var(--color-text);
+    font: 12px var(--font-mono);
+    text-overflow: ellipsis;
   }
   .effort {
     display: inline-flex;

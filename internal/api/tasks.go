@@ -302,6 +302,7 @@ type taskView struct {
 	// Parent is the task whose agent asked for this one (E-165).
 	Parent     string     `json:"parent,omitempty"`
 	Effort     string     `json:"effort,omitempty"`
+	Model      string     `json:"model,omitempty"`
 	Phase      string     `json:"phase"`
 	Assignee   string     `json:"assignee"`
 	CreatedAt  time.Time  `json:"createdAt"`
@@ -356,7 +357,7 @@ type replyView struct {
 
 func viewTask(t *cellv1.Task) taskView {
 	v := taskView{Name: t.Name, Kind: t.Spec.Kind, App: t.Spec.App, Input: t.Spec.Input,
-		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort,
+		Requester: requesterView{Kind: t.Spec.Requester.Kind, Name: t.Spec.Requester.Name}, Agent: t.Spec.Agent, Parent: t.Spec.Parent, Effort: t.Spec.Effort, Model: t.Spec.Model,
 		Phase: string(t.Status.Phase), Assignee: t.Status.Assignee, CreatedAt: t.CreationTimestamp.Time,
 		StartedAt: timePtr(t.Status.StartedAt), FinishedAt: timePtr(t.Status.FinishedAt), Result: t.Status.Result,
 		Answer: viewAnswer(t), Proposal: viewProposal(t.Status.Proposal), Attempt: t.Status.Attempts, Attachments: t.Spec.Attachments, Private: t.IsPrivate()}
@@ -475,7 +476,26 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request, c *Caller) erro
 		}
 	}
 	sort.Strings(v.Changes)
-	writeJSON(w, http.StatusOK, v)
+	// A waiting task's agent reads the notes its run will read, to size
+	// its first call before it claims the task (E-280).
+	var notes []store.Note
+	// Only for a task the agent may claim, as the claim gives them.
+	if a := agentOf(r.Context()); a != nil && (t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending) &&
+		mayTakeTask(a, t) == nil && (t.Status.Assignee == "" || t.Status.Assignee == c.Username) {
+		role, why, err := s.runsFor(r.Context(), t)
+		if err != nil {
+			return err
+		}
+		if why == "" {
+			if notes, err = s.notesOf(r.Context(), t, role); err != nil {
+				return err
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		taskView
+		Notes []store.Note `json:"notes,omitempty"`
+	}{v, notes})
 	return nil
 }
 
@@ -485,6 +505,8 @@ type createTaskRequest struct {
 	Input string `json:"input"`
 	// Effort: low, medium or high (E-167); empty is high.
 	Effort string `json:"effort"`
+	// Model is the model the task asks for; empty for its agent's (E-280).
+	Model string `json:"model"`
 	// Attachments are the IDs of files the person uploaded (E-209).
 	Attachments []string `json:"attachments"`
 	// parent is the task an agent asks another agent from (E-165); it is
@@ -546,6 +568,11 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 	if req.Effort != "" && !slices.Contains([]string{"low", "medium", "high"}, req.Effort) {
 		return nil, errorf(http.StatusBadRequest, "effort must be low, medium or high")
 	}
+	if req.Model != "" {
+		if err := s.checkTaskModel(ctx, req.Model); err != nil {
+			return nil, err
+		}
+	}
 	files, err := s.files(ctx, c, "", req.Attachments)
 	if err != nil {
 		return nil, err
@@ -555,7 +582,7 @@ func (s *Server) newTask(ctx context.Context, c *Caller, req createTaskRequest, 
 		prefix = req.Kind + "-"
 	}
 	t := &cellv1.Task{ObjectMeta: metav1.ObjectMeta{GenerateName: prefix},
-		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}, Agent: agent, Effort: req.Effort, Attachments: files}}
+		Spec: cellv1.TaskSpec{Kind: req.Kind, App: req.App, Input: req.Input, Requester: cellv1.Requester{Kind: "Human", Name: c.Username, ID: c.ID}, Agent: agent, Effort: req.Effort, Model: req.Model, Attachments: files}}
 	if p := req.parent; p != nil {
 		t.Spec.Requester, t.Spec.Parent = p.Requester, p.Name
 		t.Spec.Ancestors = append(slices.Clone(p.Ancestors), agentOf(ctx).Name)
@@ -642,40 +669,26 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		}
 		return errorf(http.StatusConflict, "task %s: %v", t.Name, err)
 	}
-	// A person's task runs only while their account is active and keeps the
-	// role it first ran under, and reads the notes only when they are an
-	// admin: a viewer reads none (E-234).
-	readsNotes := true
-	if t.Spec.Requester.Kind == "Human" {
-		u, err := s.requesterOf(r.Context(), t.Spec.Requester)
-		if err != nil {
+	role, why, err := s.runsFor(r.Context(), t)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		t.Status.Phase, t.Status.FinishedAt = cellv1.RunFailed, &now
+		t.Status.Result = "Task " + t.Name + " works for " + t.Spec.Requester.Name + ", " + why + ": nothing runs for them."
+		t.Status.Answer = nil
+		if err := s.Kube.Status().Update(r.Context(), t); err != nil && !apierrors.IsConflict(err) {
 			return err
 		}
-		why := ""
-		switch {
-		case u == nil:
-			why = "who has no active account"
-		case rank[RoleOf(u.Groups)] < rank[ranUnder(t)]:
-			why = "who lost the role (" + ranUnder(t) + ") it ran under"
-		}
-		if why != "" {
-			t.Status.Phase, t.Status.FinishedAt = cellv1.RunFailed, &now
-			t.Status.Result = "Task " + t.Name + " works for " + t.Spec.Requester.Name + ", " + why + ": nothing runs for them."
-			t.Status.Answer = nil
-			if err := s.Kube.Status().Update(r.Context(), t); err != nil && !apierrors.IsConflict(err) {
-				return err
-			}
-			return errorf(http.StatusConflict, "task %s works for %s, %s", t.Name, t.Spec.Requester.Name, why)
-		}
-		t.Status.For = cmp.Or(ranUnder(t), RoleOf(u.Groups))
-		readsNotes = t.Status.For == RoleAdmin
+		return errorf(http.StatusConflict, "task %s works for %s, %s", t.Name, t.Spec.Requester.Name, why)
+	}
+	if role != "" {
+		t.Status.For = role
 	}
 	// Read before the claim: without its notes, the task stays pending.
-	notes := []store.Note{}
-	if readsNotes {
-		if notes, err = s.notesFor(r.Context(), t.Spec.App); err != nil {
-			return err
-		}
+	notes, err := s.notesOf(r.Context(), t, role)
+	if err != nil {
+		return err
 	}
 	if resume {
 		t.Status.Attempts++
@@ -717,6 +730,34 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	}
 	writeJSON(w, http.StatusOK, claimView{viewTask(t), notes, t.Status.From})
 	return nil
+}
+
+// runsFor is the role a person's task runs under, "" for another's: a
+// person's task runs only while their account is active and keeps the
+// role it first ran under (E-234). why tells one that runs for nobody.
+func (s *Server) runsFor(ctx context.Context, t *cellv1.Task) (role, why string, err error) {
+	if t.Spec.Requester.Kind != "Human" {
+		return "", "", nil
+	}
+	u, err := s.requesterOf(ctx, t.Spec.Requester)
+	switch {
+	case err != nil:
+		return "", "", err
+	case u == nil:
+		return "", "who has no active account", nil
+	case rank[RoleOf(u.Groups)] < rank[ranUnder(t)]:
+		return "", "who lost the role (" + ranUnder(t) + ") it ran under", nil
+	}
+	return cmp.Or(ranUnder(t), RoleOf(u.Groups)), "", nil
+}
+
+// notesOf are the notes a run of t under role reads (E-105): a person's
+// task reads them only when it runs as an admin's, a viewer's none (E-234).
+func (s *Server) notesOf(ctx context.Context, t *cellv1.Task, role string) ([]store.Note, error) {
+	if t.Spec.Requester.Kind == "Human" && role != RoleAdmin {
+		return []store.Note{}, nil
+	}
+	return s.notesFor(ctx, t.Spec.App)
 }
 
 // claimView is the claimed task with the notes it reads (E-105) and where

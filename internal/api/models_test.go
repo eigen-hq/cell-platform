@@ -18,7 +18,8 @@ import (
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 )
 
-// An admin sets the provider; a kept key stays, another provider's goes.
+// An admin sets providers by name; a kept key stays, another provider's
+// goes; the order decides which serves the cell's model (E-280).
 func TestSetModels(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -37,11 +38,15 @@ func TestSetModels(t *testing.T) {
 	checks := 0
 	h.server.CheckModels = func(context.Context, cell.ModelProvider) error { checks++; return nil }
 	// A cell- name is one the cell runs: a hosted model under it would be
-	// counted free and never reached (E-230).
-	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "https://models.example.com/v1", "model": "cell-support"}); code != 400 || checks != 0 {
-		t.Errorf("hosted cell- model: %d", code)
+	// counted free and never reached (E-230). A provider's name never
+	// looks like one of the cell's.
+	for _, req := range []map[string]any{{"provider": "openai", "baseUrl": "https://models.example.com/v1", "model": "cell-support"},
+		{"name": "cellar", "apiKey": "k"}, {"name": "default", "apiKey": "k"}, {"name": "a/b", "apiKey": "k"}} {
+		if code, _ := h.do("PUT", "/v0/models", "admin", req); code != 400 || checks != 0 {
+			t.Errorf("%v: %d", req, code)
+		}
 	}
-	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"apiKey": "k1"}); code != 200 || field(body, "model") != cell.DefaultModel || field(body, "apiKey") != nil {
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"apiKey": "k1"}); code != 200 || field(body, "model") != "anthropic/"+cell.DefaultModel || field(body, "apiKey") != nil {
 		t.Fatalf("set: %d %v", code, body)
 	}
 	secret := func() corev1.Secret {
@@ -52,15 +57,36 @@ func TestSetModels(t *testing.T) {
 		return s
 	}
 	settings := func() map[string][]byte { return secret().Data }
-	if d := settings(); string(d["apiKey"]) != "k1" || string(d["provider"]) != "anthropic" {
+	if d := settings(); string(d["anthropic.apiKey"]) != "k1" || string(d["anthropic.provider"]) != "anthropic" || string(d["order"]) != "anthropic" {
 		t.Errorf("settings %v", d)
 	}
 	// What the operator would tell.
-	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus}, Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","model":"claude-opus-5-5"}`, cell.ModelsVersionKey: secret().ResourceVersion}}
-	if err := h.kube.Create(ctx, status); err != nil {
-		t.Fatal(err)
+	tell := func(v cell.ModelsView) {
+		t.Helper()
+		raw, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus}}
+		err = h.kube.Get(ctx, client.ObjectKeyFromObject(status), status)
+		status.Data = map[string]string{cell.ModelsStatusKey: string(raw), cell.ModelsVersionKey: secret().ResourceVersion}
+		if err == nil {
+			err = h.kube.Update(ctx, status)
+		} else {
+			err = h.kube.Create(ctx, status)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	// The open model's name answers only while the cell is the provider.
+	told := func() {
+		t.Helper()
+		v := cell.ReadModels(settings()).View()
+		v.Configured = true
+		tell(v)
+	}
+	told()
+	// The open model's name answers only while a provider runs it.
 	var agent cellv1.Agent
 	setModel := func(m string) {
 		t.Helper()
@@ -76,111 +102,158 @@ func TestSetModels(t *testing.T) {
 	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false {
 		t.Errorf("open model under anthropic: %d %v", code, body)
 	}
-	// Set on the resource itself, a name no Model can have does not run.
-	setModel("cell-qwen/")
-	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false {
-		t.Errorf("no Model's name: %d %v", code, body)
+	// Set on the resource itself, a name no Model can have does not run,
+	// nor a model of a provider not set.
+	for _, m := range []string{"cell-qwen/", "gone/m"} {
+		setModel(m)
+		if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false {
+			t.Errorf("%s: %d %v", m, code, body)
+		}
 	}
 	setModel("")
 	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"model": "claude-sonnet-5-5"}); code != 200 || checks != 1 {
 		t.Errorf("keep key: %d, %d checks", code, checks)
 	}
-	if d := settings(); string(d["apiKey"]) != "k1" || string(d["model"]) != "claude-sonnet-5-5" {
+	if d := settings(); string(d["anthropic.apiKey"]) != "k1" || string(d["anthropic.model"]) != "claude-sonnet-5-5" {
 		t.Errorf("kept %v", d)
 	}
-	// No address is Anthropic's own: a limit alone keeps the key.
-	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","baseUrl":"https://api.anthropic.com","model":"claude-sonnet-5-5"}`, cell.ModelsVersionKey: secret().ResourceVersion}
-	if err := h.kube.Update(ctx, status); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"model": "claude-sonnet-5-5", "tokensPerHour": 30}); code != 200 || checks != 1 || string(settings()["apiKey"]) != "k1" {
-		t.Errorf("limit only: %d %v, %d checks", code, body, checks)
-	}
-	// The status lags behind: another provider was set since. Its key must
+	told()
+	// The status lags behind: another address was set since. Its key must
 	// not go to the one the status still tells.
 	other := secret()
-	other.Data = map[string][]byte{"provider": []byte("anthropic"), "baseUrl": []byte("https://other.example.com"), "apiKey": []byte("k2"), "model": []byte("m")}
+	other.Data["anthropic.baseUrl"], other.Data["anthropic.apiKey"] = []byte("https://other.example.com"), []byte("k2")
 	if err := h.kube.Update(ctx, &other); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"model": "claude-sonnet-5-5"}); code != 409 {
 		t.Errorf("keep on a stale status: %d", code)
 	}
-	if d := settings(); string(d["baseUrl"]) != "https://other.example.com" || string(d["apiKey"]) != "k2" {
+	if d := settings(); string(d["anthropic.baseUrl"]) != "https://other.example.com" || string(d["anthropic.apiKey"]) != "k2" {
 		t.Errorf("stale keep wrote %v", d)
 	}
+	told()
 	// The Anthropic address is given without /v1; the gateway adds it.
-	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"baseUrl": "https://api.anthropic.com/v1/", "apiKey": "k3"}); code != 200 || field(body, "baseUrl") != "https://api.anthropic.com" {
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"baseUrl": "https://api.anthropic.com/v1/", "apiKey": "k3"}); code != 200 || field(nth(field(body, "providers"), 0), "baseUrl") != "https://api.anthropic.com" {
 		t.Errorf("anthropic address: %d %v", code, body)
 	}
 	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"baseUrl": "https://elsewhere.example.com"}); code != 400 {
 		t.Errorf("kept key to a new address: %d", code)
 	}
-	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "model": "qwen3"}); code != 400 {
+	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"name": "spare", "provider": "openai", "model": "qwen3"}); code != 400 {
 		t.Errorf("openai without baseUrl: %d", code)
 	}
-	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "http://llm.app-models.svc/v1/", "model": "qwen3"}); code != 200 {
-		t.Errorf("openai: %d", code)
+	// A second provider comes last; it has a key of its own.
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"name": "spare", "provider": "openai", "baseUrl": "http://llm.app-models.svc/v1/", "model": "qwen3"}); code != 200 ||
+		field(body, "model") != "anthropic/claude-opus-5-5" || field(nth(field(body, "providers"), 1), "name") != "spare" || field(body, "pending") != true {
+		t.Errorf("openai: %d %v", code, body)
 	}
-	if d := settings(); d["apiKey"] != nil || string(d["baseUrl"]) != "http://llm.app-models.svc/v1" {
-		t.Errorf("another provider's key stays: %v", d)
+	if d := settings(); d["spare.apiKey"] != nil || string(d["spare.baseUrl"]) != "http://llm.app-models.svc/v1" || string(d["order"]) != "anthropic spare" || string(d["anthropic.apiKey"]) != "k3" {
+		t.Errorf("second provider: %v", d)
 	}
-	// A key given to the saved provider, before the operator tells it, stays
-	// with a limit alone: the saved provider counts, not the one told.
-	checks = 0
-	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "http://llm.app-models.svc/v1/", "model": "qwen3", "apiKey": "k4"}); code != 200 || checks != 1 {
-		t.Errorf("key to the saved provider: %d, %d checks", code, checks)
+	told()
+
+	// The order, the model for long conversations and the limit.
+	routing := func(req map[string]any) (int, any) { return h.do("PUT", "/v0/models/routing", "admin", req) }
+	for _, bad := range []map[string]any{{"order": []string{"spare"}}, {"order": []string{"spare", "spare"}}, {"order": []string{"spare", "nobody"}},
+		{"longContext": map[string]any{"model": "nobody/m", "tokens": 1000}}, {"longContext": map[string]any{"model": "spare/m", "tokens": 0}}, {"tokensPerHour": -5}} {
+		if code, _ := routing(bad); code != 400 {
+			t.Errorf("%v: %d", bad, code)
+		}
 	}
-	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "http://llm.app-models.svc/v1/", "model": "qwen3", "tokensPerHour": 30}); code != 200 || checks != 1 || string(settings()["apiKey"]) != "k4" {
-		t.Errorf("limit on the saved provider: %d %v, %d checks, %v", code, body, checks, settings())
+	if code, body := routing(map[string]any{"order": []string{"spare", "anthropic"}, "tokensPerHour": 30, "longContext": map[string]any{"model": "anthropic/claude-big", "tokens": 1000000}}); code != 200 ||
+		field(body, "model") != "spare/qwen3" || field(body, "longContext", "model") != "anthropic/claude-big" {
+		t.Errorf("routing: %d %v", code, body)
+	}
+	if d := settings(); string(d["order"]) != "spare anthropic" || string(d["tokensPerHour"]) != "30" || string(d["longContext.tokens"]) != "1000000" || string(d["anthropic.apiKey"]) != "k3" {
+		t.Errorf("routing stored %v", d)
+	}
+	told()
+
+	// An agent's model names its provider; while it does, the provider
+	// stays where it is.
+	if code, _ := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "gpt-6"}); code != 400 {
+		t.Errorf("a model of no provider: %d", code)
+	}
+	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "spare/vendor/m"}); code != 200 {
+		t.Errorf("a provider's model: %d %v", code, body)
+	}
+	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != true || field(body, "agentModel") != "spare/vendor/m" {
+		t.Errorf("agent on spare: %d %v", code, body)
+	}
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"name": "spare", "provider": "openai", "baseUrl": "https://elsewhere.example.com/v1", "model": "qwen3"}); code != 400 || !strings.Contains(field(body, "error").(string), "ops") {
+		t.Errorf("moving a provider in use: %d %v", code, body)
+	}
+	if code, _ := h.do("DELETE", "/v0/models/providers/spare", "admin", nil); code != 400 {
+		t.Errorf("removing a provider in use: %d", code)
+	}
+	// A task asks for a model of its own; its agent gets that one.
+	if code, _ := h.do("POST", "/v0/tasks", "admin", map[string]any{"kind": "ask", "input": "hi", "model": "nobody/m"}); code != 400 {
+		t.Errorf("a task on no provider: %d", code)
+	}
+	code, body := h.do("POST", "/v0/tasks", "admin", map[string]any{"kind": "ask", "input": "hi", "model": "anthropic/claude-haiku-5-5"})
+	if code != 201 || field(body, "model") != "anthropic/claude-haiku-5-5" {
+		t.Fatalf("task with a model: %d %v", code, body)
+	}
+	if code, body := h.do("GET", "/v0/models?task="+field(body, "name").(string), "agent", nil); code != 200 || field(body, "agentModel") != "anthropic/claude-haiku-5-5" {
+		t.Errorf("the task's model: %d %v", code, body)
+	}
+	setModel("")
+	if code, _ := h.do("DELETE", "/v0/models/providers/nobody", "admin", nil); code != 404 {
+		t.Errorf("removing no provider: %d", code)
+	}
+	if code, body := h.do("DELETE", "/v0/models/providers/spare", "admin", nil); code != 200 || field(body, "model") != "anthropic/claude-opus-5-5" {
+		t.Errorf("remove: %d %v", code, body)
+	}
+	if d := settings(); string(d["order"]) != "anthropic" || d["spare.provider"] != nil || d["spare.baseUrl"] != nil {
+		t.Errorf("removed %v", d)
+	}
+	told()
+	// The long conversations' model names its provider: that one stays.
+	if code, _ := h.do("DELETE", "/v0/models/providers/anthropic", "admin", nil); code != 400 {
+		t.Errorf("removing the long conversations' provider: %d", code)
 	}
 
 	// The open model in the cell (E-211) takes no address, key or other
-	// model, and nothing to check.
+	// model, and nothing to check; it runs once.
 	for _, req := range []map[string]any{{"provider": "cell", "apiKey": "k"}, {"provider": "cell", "baseUrl": "http://x/v1"}, {"provider": "cell", "model": "qwen3"}} {
 		if code, _ := h.do("PUT", "/v0/models", "admin", req); code != 400 {
 			t.Errorf("%v: %d", req, code)
 		}
 	}
-	// An agent's model of its own refuses it, also on a first setup.
-	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":false}`}
-	if err := h.kube.Update(ctx, status); err != nil {
-		t.Fatal(err)
-	}
-	var ops cellv1.Agent
-	if err := h.kube.Get(ctx, client.ObjectKey{Name: "ops"}, &ops); err != nil {
-		t.Fatal(err)
-	}
-	ops.Spec.Model = "gpt-6"
-	if err := h.kube.Update(ctx, &ops); err != nil {
-		t.Fatal(err)
-	}
-	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 400 {
-		t.Errorf("cell with an agent's own model: %d", code)
-	}
-	// A model the cell runs stays with any provider (E-230).
-	ops.Spec.Model = "cell-qwen"
-	if err := h.kube.Update(ctx, &ops); err != nil {
-		t.Fatal(err)
-	}
 	checks = 0
-	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 200 || checks != 0 || field(body, "model") != cell.OpenModel || field(body, "configured") != false || field(body, "pending") != true {
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 200 || checks != 0 || field(nth(field(body, "providers"), 1), "name") != "open" || field(nth(field(body, "providers"), 1), "model") != cell.OpenModel {
 		t.Errorf("cell: %d %v, %d checks", code, body, checks)
 	}
-	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "cell-gemma"}); code != 200 {
-		t.Errorf("a model of the cell's own: %d %v", code, body)
+	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"name": "again", "provider": "cell"}); code != 400 {
+		t.Errorf("the open model twice: %d", code)
 	}
-	if code, _ := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "gpt-6"}); code != 400 {
-		t.Errorf("a hosted model with the open one: %d", code)
+	// Until the operator tells it, the cell tells the saved providers, not
+	// yet configured: an agent waits for them instead of reaching the ones
+	// before.
+	if code, body := h.do("GET", "/v0/models", "admin", nil); code != 200 || field(body, "configured") != false || field(body, "pending") != true {
+		t.Errorf("saved, not told: %d %v", code, body)
 	}
-	if code, _ := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "cell-gemma/"}); code != 400 {
-		t.Errorf("no Model's name: %d", code)
+	if p, ok := (Budget{Prices: map[string]Price{cell.OpenModel: {Input: 1}}}).price(cell.OpenModel); !ok || p != (Price{}) {
+		t.Errorf("the open model costs %v %v", p, ok)
 	}
-	// An agent on such a model waits for it, not for the provider.
+	told()
+	// An agent on the open model keeps it only while a Model runs it.
+	setModel(cell.OpenModel)
+	if code, body := h.do("DELETE", "/v0/models/providers/open", "admin", nil); code != 400 || !strings.Contains(field(body, "error").(string), "ops") {
+		t.Errorf("leaving the open model: %d %v", code, body)
+	}
+	if err := h.kube.Create(ctx, &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: strings.TrimPrefix(cell.OpenModel, cell.LocalModelPrefix)}}); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := h.do("DELETE", "/v0/models/providers/open", "admin", nil); code != 200 {
+		t.Errorf("a Model runs the open model: %d %v", code, body)
+	}
+	// An agent on a model the cell runs waits for it, not for the
+	// providers.
+	setModel("cell-gemma")
 	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != false || field(body, "pending") != nil {
 		t.Errorf("its model not there: %d %v", code, body)
 	}
-	// One that still downloads is pending: a running task waits for it.
 	gemma := &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: "gemma"}}
 	if err := h.kube.Create(ctx, gemma); err != nil {
 		t.Fatal(err)
@@ -192,75 +265,8 @@ func TestSetModels(t *testing.T) {
 	if err := h.kube.Update(ctx, gemma); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != true || field(body, "pending") != nil || field(body, "agentModel") != "cell-gemma" {
+	if code, body := h.do("GET", "/v0/models", "agent", nil); code != 200 || field(body, "configured") != true || field(body, "agentModel") != "cell-gemma" {
 		t.Errorf("its model answers: %d %v", code, body)
-	}
-	if err := h.kube.Get(ctx, client.ObjectKey{Name: "ops"}, &ops); err != nil {
-		t.Fatal(err)
-	}
-	ops.Spec.Model = ""
-	if err := h.kube.Update(ctx, &ops); err != nil {
-		t.Fatal(err)
-	}
-	// Until the operator tells it, the cell tells the saved provider, not
-	// yet configured: an agent waits for it instead of reaching the one
-	// before.
-	if code, body := h.do("GET", "/v0/models", "admin", nil); code != 200 || field(body, "provider") != "cell" || field(body, "configured") != false || field(body, "pending") != true {
-		t.Errorf("saved, not told: %d %v", code, body)
-	}
-	// The operator tells an earlier save meanwhile: still the saved one.
-	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","model":"claude-opus-5-5"}`, cell.ModelsVersionKey: "1"}
-	if err := h.kube.Update(ctx, status); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := h.do("GET", "/v0/models", "admin", nil); code != 200 || field(body, "provider") != "cell" || field(body, "pending") != true {
-		t.Errorf("saved, an earlier one told: %d %v", code, body)
-	}
-	if d := settings(); string(d["provider"]) != "cell" || d["apiKey"] != nil || d["baseUrl"] != nil {
-		t.Errorf("cell settings %v", d)
-	}
-	// Another write replaces the save (the installer's, say) and the
-	// operator tells it: that one counts, no longer pending.
-	boot := secret()
-	boot.Data = map[string][]byte{"provider": []byte("anthropic"), "apiKey": []byte("k5"), "model": []byte("claude-opus-5-5")}
-	if err := h.kube.Update(ctx, &boot); err != nil {
-		t.Fatal(err)
-	}
-	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","model":"claude-opus-5-5"}`, cell.ModelsVersionKey: secret().ResourceVersion}
-	if err := h.kube.Update(ctx, status); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := h.do("GET", "/v0/models", "admin", nil); code != 200 || field(body, "provider") != "anthropic" || field(body, "pending") == true {
-		t.Errorf("a later write told: %d %v", code, body)
-	}
-	// Its agents take no model of their own.
-	status.Data = map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"cell","model":"cell-qwen3-4b-instruct-2507"}`, cell.ModelsVersionKey: secret().ResourceVersion}
-	if err := h.kube.Update(ctx, status); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "qwen3"}); code != 400 || !strings.Contains(field(body, "error").(string), "open model") {
-		t.Errorf("own model under cell: %d %v", code, body)
-	}
-	// Saved again while it runs: not a kept key, and pending until the
-	// operator tells the save, since the gateway may run another provider
-	// saved in between (the fake client writes even an unchanged save).
-	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "cell"}); code != 200 || field(body, "configured") != false || field(body, "pending") != true {
-		t.Errorf("cell again: %d %v", code, body)
-	}
-	if p, ok := (Budget{Prices: map[string]Price{cell.OpenModel: {Input: 1}}}).price(cell.OpenModel); !ok || p != (Price{}) {
-		t.Errorf("the open model costs %v %v", p, ok)
-	}
-	// An agent on the open model keeps it only while a Model runs it.
-	setModel(cell.OpenModel)
-	anthropic := map[string]any{"provider": "anthropic", "apiKey": "k6", "model": "claude-sonnet-5-5"}
-	if code, body := h.do("PUT", "/v0/models", "admin", anthropic); code != 400 || !strings.Contains(field(body, "error").(string), "ops") {
-		t.Errorf("leaving the open model: %d %v", code, body)
-	}
-	if err := h.kube.Create(ctx, &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: strings.TrimPrefix(cell.OpenModel, cell.LocalModelPrefix)}}); err != nil {
-		t.Fatal(err)
-	}
-	if code, body := h.do("PUT", "/v0/models", "admin", anthropic); code != 200 {
-		t.Errorf("a Model runs the open model: %d %v", code, body)
 	}
 }
 
@@ -311,10 +317,10 @@ func TestModelsUsageAndLimit(t *testing.T) {
 	}
 
 	h.server.CheckModels = func(context.Context, cell.ModelProvider) error { return nil }
-	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"apiKey": "k1", "tokensPerHour": -5}); code != 400 {
-		t.Errorf("negative limit: %d", code)
+	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"apiKey": "k1"}); code != 200 {
+		t.Fatalf("provider: %d", code)
 	}
-	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"apiKey": "k1", "tokensPerHour": 50000}); code != 200 || field(body, "tokensPerHour") != float64(50000) {
+	if code, body := h.do("PUT", "/v0/models/routing", "admin", map[string]any{"tokensPerHour": 50000}); code != 200 || field(body, "tokensPerHour") != float64(50000) {
 		t.Errorf("limit: %d %v", code, body)
 	}
 	var s corev1.Secret
@@ -322,7 +328,7 @@ func TestModelsUsageAndLimit(t *testing.T) {
 	if err := h.kube.Get(context.Background(), key, &s); err != nil || string(s.Data["tokensPerHour"]) != "50000" {
 		t.Fatalf("stored %v %v", s.Data, err)
 	}
-	if code, _ := h.do("PUT", "/v0/models", "admin", map[string]any{"apiKey": "k2"}); code != 200 {
+	if code, _ := h.do("PUT", "/v0/models/routing", "admin", map[string]any{}); code != 200 {
 		t.Errorf("no limit: %d", code)
 	}
 	if err := h.kube.Get(context.Background(), key, &s); err != nil || s.Data["tokensPerHour"] != nil {

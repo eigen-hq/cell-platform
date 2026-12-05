@@ -967,7 +967,8 @@ paths:
       operationId: setModels
       x-agent: true
       description: |
-        Sets the model provider. A new key is first checked: the cell lists
+        Adds a model provider or changes one, by its name (E-280); a new one
+        comes last in the order. A new key is first checked: the cell lists
         the provider's models with it. Only if that works does the provider
         change. The gateway takes it within a minute; agents need no restart.
         An agent's call proposes it in its task instead (E-202): the API
@@ -984,6 +985,38 @@ paths:
         "400": {$ref: "#/components/responses/Error"}
         "401": {$ref: "#/components/responses/Error"}
         "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/models/routing:
+    put:
+      operationId: setModelRouting
+      description: |
+        Sets how calls go to the providers (E-280): their order (the first
+        serves the cell's model, the next ones take over in turn while the
+        ones before fail), the model for long conversations and the tokens
+        per hour of each agent and app.
+      requestBody:
+        required: true
+        content: {application/json: {schema: {$ref: "#/components/schemas/ModelRoutingRequest"}}}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Set., content: {application/json: {schema: {$ref: "#/components/schemas/Models"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /v0/models/providers/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/name"}
+    delete:
+      operationId: removeModelProvider
+      description: Takes a model provider out; the next one serves the cell's model. Refused while an agent's own model is one of its.
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: Removed., content: {application/json: {schema: {$ref: "#/components/schemas/Models"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
   /v0/models/cell:
     get:
@@ -3456,6 +3489,7 @@ components:
         agent: {type: string, description: "The only agent that may take the task: the one an A2A caller addressed (E-145)."}
         parent: {type: string, description: "The task whose agent asked for this one (E-165)."}
         effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167); absent is high."}
+        model: {type: string, description: "The model the task asks for (E-280); absent for its agent's."}
         attachments: {type: array, items: {$ref: "#/components/schemas/TaskAttachment"}, description: "The files the person sent with the task (E-209)."}
         private: {type: boolean, description: "The task read what only the person it works for reads (E-236): only that person replies to it."}
         replyClosed: {type: boolean, description: "The caller may not reply to the task or decide its proposal: it is private and works for someone else (E-236)."}
@@ -3517,7 +3551,7 @@ components:
         notes:
           type: array
           items: {$ref: "#/components/schemas/Note"}
-          description: "Only in the answer to a claim: the live notes the task reads (E-105), the cell's first, then the app's, oldest first."
+          description: "In the answer to a claim, and for an agent reading a task that waits: the live notes the task reads (E-105), the cell's first, then the app's, oldest first. The agent sizes the task's first call with them before it claims it (E-280)."
         from: {type: integer, description: "Only in the answer to a claim: where the run starts in the task's transcript (E-184). A claim of a task that runs for the caller takes the run up again after a restart, at most 3 times."}
         attempt: {type: integer, description: "How often a run of the task was taken up again after its agent restarted (E-184), over the task's life; its agent sends it in the header X-Cell-Attempt."}
     TaskStep:
@@ -3536,6 +3570,7 @@ components:
         app: {type: string, description: "The app to diagnose, the name of the app to package, or the app an ask is about (optional for ask)."}
         input: {type: string, maxLength: 65536, description: "package: the Compose file. ask: the request in plain words, at most 4000 characters; an ask without an app sees the cell (apps, machines, changes) but not the inside of an app; it proposes no app change, only a setting of the cell (backup target, mail, model provider; E-202)."}
         effort: {type: string, enum: [low, medium, high], description: "How hard the agent works (E-167): how long the model reasons, how many model calls it gets (15, 25, 40) and how much it checks before it answers. Default high. A task an agent asks for gets its parent's."}
+        model: {type: string, maxLength: 200, description: "The model the task asks for, by its name in the model gateway: <provider>/<model> of a provider set (GET /v0/models), or a model the cell runs (cell-<name>). Absent: the agent's own model, else the cell's. While a budget bounds the agents it needs a price (E-280)."}
         attachments: {$ref: "#/components/schemas/AttachmentIDs"}
     AttachmentIDs:
       type: array
@@ -4019,16 +4054,36 @@ components:
     Models:
       type: object
       additionalProperties: false
-      required: [configured]
+      required: [configured, providers]
       properties:
         configured: {type: boolean, description: Agents have a model.}
         pending: {type: boolean, description: "A provider is set that the model gateway does not run yet (E-211): agents take no task, and running tasks wait."}
+        model: {type: string, description: "The cell's model, which agents get by default: the first provider's, by its name in the gateway (<provider>/<model>, or the open model's)."}
+        providers:
+          type: array
+          description: "The providers in their order (E-280): the first serves the cell's model; while it fails (5xx, 429 or no connection twice in a row) it pauses a minute and the next one serves it."
+          items: {$ref: "#/components/schemas/ModelProviderView"}
+        tokensPerHour: {type: integer, format: int64, description: "Tokens each agent and app may use per hour; absent means no limit."}
+        longContext: {$ref: "#/components/schemas/LongContext"}
+        budgetReached: {type: string, description: "Only to an agent, always: why it may make no model call now, or empty (E-169)."}
+        agentModel: {type: string, description: "Only to an agent: the model its task or it names, which it asks the gateway for at its next call; absent for the cell's model (E-201, E-280)."}
+    ModelProviderView:
+      type: object
+      additionalProperties: false
+      required: [name, provider, model]
+      properties:
+        name: {type: string, description: "Its models are <name>/<model> in the model gateway."}
         provider: {type: string, enum: [anthropic, openai, cell]}
         baseUrl: {type: string}
-        model: {type: string}
-        tokensPerHour: {type: integer, format: int64, description: "Tokens each agent and app may use per hour; absent means no limit."}
-        budgetReached: {type: string, description: "Only to an agent, always: why it may make no model call now, or empty (E-169)."}
-        agentModel: {type: string, description: "Only to an agent: its model of its own, which it asks the gateway for at its next call; absent for the cell's model (E-201)."}
+        model: {type: string, description: "Its model for the cell's model."}
+    LongContext:
+      type: object
+      additionalProperties: false
+      required: [model, tokens]
+      description: "The model an agent's conversation goes to once it outgrows the window of the model it calls (about 100,000 tokens), and how many tokens that model takes."
+      properties:
+        model: {type: string, description: "<provider>/<model> of a provider set, or a model the cell runs."}
+        tokens: {type: integer, format: int64, minimum: 1}
     CellModel:
       type: object
       additionalProperties: false
@@ -4157,11 +4212,18 @@ components:
       type: object
       additionalProperties: false
       properties:
+        name: {type: string, description: "Names the provider: its models are <name>/<model> in the model gateway. Lowercase letters, digits and dashes, up to 24, not default and not starting with cell. A new name comes last in the order. Default: the provider's type, open for cell."}
         provider: {type: string, enum: [anthropic, openai, cell], description: "Default: anthropic. openai means any OpenAI-compatible API (baseUrl required). cell runs the open model cell-qwen3-4b-instruct-2507 in the cell, without baseUrl or apiKey (E-211); agents get it once it runs."}
         baseUrl: {type: string, description: "Default for anthropic: https://api.anthropic.com. For anthropic the address without /v1 (a trailing /v1 is dropped); for openai the address the API answers under, such as https://api.openai.com/v1."}
         model: {type: string, description: "The provider's model name; default for anthropic: claude-opus-5-5."}
-        apiKey: {type: string, x-credential: true, description: "Stays in the model gateway; no answer holds it. Empty keeps the key set before for the same provider and address."}
+        apiKey: {type: string, x-credential: true, description: "Stays in the model gateway; no answer holds it. Empty keeps the key set before for the same name, provider and address."}
+    ModelRoutingRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        order: {type: array, items: {type: string}, description: "Every provider's name once, the first serving the cell's model. Absent keeps the order."}
         tokensPerHour: {type: integer, format: int64, minimum: 0, description: "Tokens each agent and app may use per hour, each on its own; 0 or absent means no limit. A request that goes over the limit still finishes; the next one is refused (429) until the hour refills it."}
+        longContext: {$ref: "#/components/schemas/LongContext"}
     BackupTarget:
       type: object
       additionalProperties: false

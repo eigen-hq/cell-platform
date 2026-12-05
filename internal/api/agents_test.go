@@ -164,7 +164,7 @@ func TestAgentRoster(t *testing.T) {
 // does not hold it up (E-201).
 func TestFirstProviderWithAgentModel(t *testing.T) {
 	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
-		Data: map[string]string{cell.ModelsStatusKey: `{"configured":false,"provider":"anthropic","model":"m1"}`}}
+		Data: map[string]string{cell.ModelsStatusKey: `{"configured":false,"model":"anthropic/m1","providers":[{"name":"anthropic","provider":"anthropic","model":"m1"}]}`}}
 	packer := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "packer", UID: "packer-1"},
 		Spec: cellv1.AgentSpec{Kinds: []string{"package"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: "m9"}}
 	h := newHarness(t, status, packer)
@@ -178,27 +178,27 @@ func TestFirstProviderWithAgentModel(t *testing.T) {
 // model needs a price while a budget bounds spend.
 func TestUpdateAgent(t *testing.T) {
 	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.ModelsStatus},
-		Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"provider":"anthropic","model":"m1"}`}}
+		Data: map[string]string{cell.ModelsStatusKey: `{"configured":true,"model":"anthropic/m1","providers":[{"name":"anthropic","provider":"anthropic","model":"m1"}]}`}}
 	budget := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: cell.Budget}}
 	packer := &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "packer", UID: "packer-1"},
-		Spec: cellv1.AgentSpec{Kinds: []string{"package"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: "m9"}}
+		Spec: cellv1.AgentSpec{Kinds: []string{"package"}, Apps: []string{"*"}, Tools: []string{"*"}, Model: "anthropic/m9"}}
 	h := newHarness(t, status, budget, packer)
 	if code, _ := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{}); code != 400 {
 		t.Errorf("nothing to change: %d", code)
 	}
-	code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "m2", "instructions": "Be brief.", "maxTasks": 5, "askFirst": []string{"restart"}})
-	if code != 200 || field(body, "model") != "m2" || field(body, "instructions") != "Be brief." || field(body, "maxTasks") != 5.0 || nth(field(body, "askFirst"), 0) != "restart" {
+	code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "anthropic/m2", "instructions": "Be brief.", "maxTasks": 5, "askFirst": []string{"restart"}})
+	if code != 200 || field(body, "model") != "anthropic/m2" || field(body, "instructions") != "Be brief." || field(body, "maxTasks") != 5.0 || nth(field(body, "askFirst"), 0) != "restart" {
 		t.Fatalf("update: %d %v", code, body)
 	}
 	var a cellv1.Agent
-	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "ops"}, &a); err != nil || a.Spec.Model != "m2" || a.Spec.MaxTasks != 5 || len(a.Spec.Kinds) == 0 || len(a.Spec.AskFirst) != 1 {
+	if err := h.kube.Get(context.Background(), client.ObjectKey{Name: "ops"}, &a); err != nil || a.Spec.Model != "anthropic/m2" || a.Spec.MaxTasks != 5 || len(a.Spec.Kinds) == 0 || len(a.Spec.AskFirst) != 1 {
 		t.Errorf("updated agent: %v %+v", err, a.Spec)
 	}
-	if code, body := h.do("GET", "/v0/whoami", "agent", nil); code != 200 || field(body, "agent", "model") != "m2" {
+	if code, body := h.do("GET", "/v0/whoami", "agent", nil); code != 200 || field(body, "agent", "model") != "anthropic/m2" {
 		t.Errorf("whoami: %d %v", code, body)
 	}
 	// Another provider would not know the agents' models.
-	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"provider": "openai", "baseUrl": "https://llm.test/v1", "model": "m1", "apiKey": "k"}); code != 400 || !strings.Contains(field(body, "error").(string), "agents ops, packer") {
+	if code, body := h.do("PUT", "/v0/models", "admin", map[string]any{"name": "anthropic", "provider": "openai", "baseUrl": "https://llm.test/v1", "model": "m1", "apiKey": "k"}); code != 400 || !strings.Contains(field(body, "error").(string), "agents ops, packer") {
 		t.Errorf("provider change with agents' models: %d %v", code, body)
 	}
 	// Nor would another server behind the same API.
@@ -216,10 +216,10 @@ func TestUpdateAgent(t *testing.T) {
 		"prices": map[string]any{"m1": m1, "m2": m1}}); code != 200 {
 		t.Fatalf("budget of ops alone: %d %v", code, body)
 	}
-	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"model": "m8"}); code != 200 {
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"model": "anthropic/m8"}); code != 200 {
 		t.Errorf("unpriced model of an unbounded agent: %d %v", code, body)
 	}
-	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "m3"}); code != 400 || !strings.Contains(field(body, "error").(string), "m3") {
+	if code, body := h.do("PATCH", "/v0/agents/ops", "admin", map[string]any{"model": "anthropic/m3"}); code != 400 || !strings.Contains(field(body, "error").(string), "m3") {
 		t.Errorf("unpriced model of a capped agent: %d %v", code, body)
 	}
 	if code, body := h.do("PUT", "/v0/models/budget", "admin", map[string]any{"currency": "USD", "monthly": 10,
@@ -240,7 +240,7 @@ func TestUpdateAgent(t *testing.T) {
 	}
 	// A dated version of a priced model has its price, also before its
 	// first call.
-	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"model": "m8-20261201"}); code != 200 {
+	if code, body := h.do("PATCH", "/v0/agents/packer", "admin", map[string]any{"model": "anthropic/m8-20261201"}); code != 200 {
 		t.Errorf("dated version of a priced model: %d %v", code, body)
 	}
 	// As its runtime reads it, outside a task.
