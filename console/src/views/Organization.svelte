@@ -507,6 +507,9 @@
   // until then (E-271). Delete now asks once more too, and cannot be undone.
   let removing = $state<string | null>(null);
   let deletingNow = $state<string | null>(null);
+  // The mailbox goes with the person (E-272), checked by default: a later
+  // person of the name starts with an empty one.
+  let withBox = $state(true);
   const day = (at: string) => new Date(at).toLocaleDateString("en", { month: "long", day: "numeric" });
   async function remove(u: User, now = false) {
     if (minting) return;
@@ -517,10 +520,11 @@
     about = u.username;
     const who = u.name || u.username;
     try {
-      const gone = must(await api.DELETE("/v0/users/{name}", { params: { path: { name: u.username }, query: now ? { now: true } : {} } }));
+      const mailbox = hasBox(u.username) && (withBox || !!u.mailboxGoes);
+      const gone = must(await api.DELETE("/v0/users/{name}", { params: { path: { name: u.username }, query: { ...(now ? { now: true } : {}), ...(mailbox ? { mailbox: true } : {}) } } }));
       removing = null;
       deletingNow = null;
-      const box = hasBox(u.username) ? " Their mailbox and its mail stay under Mailboxes until you remove them." : "";
+      const box = !hasBox(u.username) ? "" : mailbox ? (now ? " Their mailbox and its mail are gone too." : " Their mailbox and its mail go with them.") : " Their mailbox and its mail stay under Mailboxes until you remove them.";
       if (now) {
         about = null;
         personNote = { text: `${who} is deleted: their account, sessions and app passwords are gone.${box}${mailLater(gone?.mailRevoking)}` };
@@ -1149,19 +1153,21 @@
           <div class="person row">
             <Avatar name={u.name || u.username} size={30} />
             <span class="who"><strong>{u.name || u.username}</strong><small>{u.username}{u.email ? `, ${u.email}` : ""}</small></span>
-            <span class="in">{#if u.machine}<Tag>Machine</Tag>{/if}{#if u.deleteAt}<Tag tone="warn">Removed, deleted on {day(u.deleteAt)}</Tag>{:else if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
+            <span class="in">{#if u.machine}<Tag>Machine</Tag>{/if}{#if u.deleteAt}<Tag tone="warn">Removed, deleted on {day(u.deleteAt)}{u.mailboxGoes ? " with the mailbox" : ""}</Tag>{:else if !u.active}<Tag tone="warn">Locked</Tag>{/if}{#if noFactor.has(u.username)}<Tag tone="warn">No second factor</Tag>{/if}{#if dormant.has(u.username)}<Tag>Unused</Tag>{/if}{#each [...new Set(u.groups)] as g (g)}<Tag>{g}</Tag>{/each}</span>
             <span class="acts">
               {#if admin && removing === u.username}
                 <small>Remove {u.name || u.username}? Locked now, deleted in 20 days.</small>
+                {#if hasBox(u.username)}<label class="pick"><input type="checkbox" bind:checked={withBox} />with the mailbox</label>{/if}
                 <Button kind="warn" size="sm" disabled={minting} onclick={() => remove(u)}>Remove</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = null)}>Keep</Button>
               {:else if admin && deletingNow === u.username}
                 <small>Delete {u.name || u.username} for good? No undo.</small>
+                {#if hasBox(u.username) && !u.mailboxGoes}<label class="pick"><input type="checkbox" bind:checked={withBox} />with the mailbox</label>{/if}
                 <Button kind="warn" size="sm" disabled={minting} onclick={() => remove(u, true)}>Delete now</Button>
                 <Button kind="plain" size="sm" disabled={minting} onclick={() => (deletingNow = null)}>Keep</Button>
               {:else if admin && u.deleteAt}
                 <Button kind="outline" size="sm" disabled={minting} onclick={() => help(u, "unlock")}>Restore</Button>
-                <Button kind="plain" size="sm" disabled={minting} onclick={() => (deletingNow = u.username)}>Delete now</Button>
+                <Button kind="plain" size="sm" disabled={minting} onclick={() => { deletingNow = u.username; withBox = true; }}>Delete now</Button>
               {:else if admin}
                 <Button kind="plain" size="sm" onclick={() => editPerson(u)}>Edit</Button>
                 {#if u.machine}
@@ -1169,7 +1175,7 @@
                 {:else}
                   <Button kind="plain" size="sm" disabled={minting} onclick={() => invite(u)}>Invite</Button>
                 {/if}
-                <Button kind="plain" size="sm" disabled={minting} onclick={() => (removing = u.username)}>Remove</Button>
+                <Button kind="plain" size="sm" disabled={minting} onclick={() => { removing = u.username; withBox = true; }}>Remove</Button>
               {/if}
             </span>
           </div>

@@ -13,6 +13,7 @@ import (
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
+	"github.com/eigen-hq/eigen-platform/internal/stalwart"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -56,6 +57,8 @@ type userView struct {
 	// DeleteAt: a removed person, locked until the platform deletes them
 	// then; an unlock restores them (E-271).
 	DeleteAt *time.Time `json:"deleteAt,omitempty"`
+	// MailboxGoes: the mailbox goes with the removed person (E-272).
+	MailboxGoes bool `json:"mailboxGoes,omitempty"`
 }
 
 // removeAfter is how long a removed person stays restorable (E-271).
@@ -70,7 +73,7 @@ func viewUser(u keycloak.User) userView {
 	v := userView{Username: u.Username, Name: u.Name, Email: u.Email, Groups: groups, Active: u.Active, LastLogin: u.LastLogin, Machine: u.Machine}
 	if u.Removed != nil {
 		at := u.Removed.Add(removeAfter)
-		v.DeleteAt = &at
+		v.DeleteAt, v.MailboxGoes = &at, u.DropMailbox
 	}
 	return v
 }
@@ -177,8 +180,23 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if err := s.mayChange(r, name); err != nil {
 		return err
 	}
+	// The mailbox goes with the account (E-272), so a later person of the
+	// name starts with an empty one; at once only on a cell with its own
+	// mail server.
+	dropMailbox := r.URL.Query().Get("mailbox") == "true"
+	if dropMailbox {
+		if _, _, err := s.mailServer(r.Context()); err != nil {
+			return err
+		}
+	}
 	if r.URL.Query().Get("now") == "true" {
 		actionDetail(r.Context(), "deleted at once")
+		if dropMailbox {
+			if err := s.dropMailbox(r.Context(), name); err != nil {
+				return err
+			}
+			actionDetail(r.Context(), "deleted at once, with the mailbox")
+		}
 		waits, err := s.deleteUser(r.Context(), name)
 		if err != nil {
 			return err
@@ -195,7 +213,7 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 	if err := s.holdMail(ctx, name); err != nil {
 		return err
 	}
-	u, err := s.Identity.RemoveLater(ctx, name, s.now())
+	u, err := s.Identity.RemoveLater(ctx, name, s.now(), dropMailbox)
 	if err != nil {
 		return identityError(err)
 	}
@@ -206,9 +224,25 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 	v := viewUser(u)
 	v.MailRevoking = waits
 	if v.DeleteAt != nil {
-		actionDetail(r.Context(), "locked, deleted on "+v.DeleteAt.Format("January 2"))
+		with := ""
+		if u.DropMailbox {
+			with = ", with the mailbox"
+		}
+		actionDetail(r.Context(), "locked, deleted on "+v.DeleteAt.Format("January 2")+with)
 	}
 	writeJSON(w, http.StatusOK, v)
+	return nil
+}
+
+// dropMailbox removes a person's mailbox and its mail; one that is gone
+// counts as removed.
+func (s *Server) dropMailbox(ctx context.Context, name string) error {
+	if s.Mailboxes == nil {
+		return nil
+	}
+	if err := s.Mailboxes.Remove(ctx, name); err != nil && !errors.Is(err, stalwart.ErrNotFound) {
+		return mailboxError(err)
+	}
 	return nil
 }
 
@@ -291,11 +325,18 @@ func (s *Server) deleteRemovedOne(ctx context.Context, name string) error {
 			return fmt.Errorf("%s not deleted: its record in the audit log: %w", name, err)
 		}
 	}
-	// The removal revoked the mail passwords, or the drain still revokes
-	// them; a locked person gets no new one.
-	err = identityError(s.Identity.RemoveUser(ctx, name))
+	// The mailbox first: one that cannot go keeps the person for the next
+	// pass (E-272). The removal revoked the mail passwords, or the drain
+	// still revokes them; a locked person gets no new one.
+	with := ""
+	if users[i].DropMailbox {
+		err, with = s.dropMailbox(ctx, name), " with the mailbox"
+	}
+	if err == nil {
+		err = identityError(s.Identity.RemoveUser(ctx, name))
+	}
 	if s.Actions != nil {
-		outcome, detail := store.Succeeded, "removed on "+users[i].Removed.Format("January 2")+", deleted after 20 days"
+		outcome, detail := store.Succeeded, "removed on "+users[i].Removed.Format("January 2")+", deleted after 20 days"+with
 		if err != nil {
 			outcome, detail = store.Failed, err.Error()
 		}

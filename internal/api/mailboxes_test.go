@@ -775,7 +775,7 @@ func (n noChange) ResetSecondFactor(context.Context, string) (int, error) {
 	return 0, nil
 }
 
-func (n noChange) RemoveLater(context.Context, string, time.Time) (keycloak.User, error) {
+func (n noChange) RemoveLater(context.Context, string, time.Time, bool) (keycloak.User, error) {
 	n.t.Error("removed without a hold")
 	return keycloak.User{}, nil
 }

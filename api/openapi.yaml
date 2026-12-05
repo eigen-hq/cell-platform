@@ -591,8 +591,8 @@ paths:
         `POST /v0/users/{name}/unlock` restores them (without the passwords
         that ended), and their username cannot be taken. A second removal
         keeps the first date. With `now=true` the account is deleted at once.
-        Their mailbox stays, with its mail, until
-        `DELETE /v0/users/{name}/mailbox`. A token already checked keeps
+        Their mailbox stays, with its mail, unless `mailbox` takes it along
+        or `DELETE /v0/users/{name}/mailbox` removes it. A token already checked keeps
         working until the API's short cache of it runs out. Admins cannot
         remove themselves (another admin can), superusers (managed in the
         identity itself) or an agent's account (it goes with its agent).
@@ -600,6 +600,7 @@ paths:
         answers; the answer then carries `mailRevoking`.
       parameters:
         - {name: now, in: query, description: "Delete the account at once instead of after 20 days.", schema: {type: boolean, default: false}}
+        - {name: mailbox, in: query, description: "Remove their mailbox and its mail with the account, so a later person of the name starts with an empty one: at once with now, else when the account is deleted (a restore keeps it). Needs the cell's own mail server (409 without).", schema: {type: boolean, default: false}}
       responses:
         default: {$ref: "#/components/responses/Error"}
         "200":
@@ -3247,6 +3248,7 @@ components:
         mailRevoking: {type: boolean, description: "Only in the answer to a lock, and only true: see MailLater."}
         machine: {type: boolean, description: "Only true: an account of a script or an agent, signing in with an app password and no second factor."}
         deleteAt: {type: string, format: date-time, description: "A removed person: locked, and deleted at this time unless an unlock restores them first."}
+        mailboxGoes: {type: boolean, description: "Only true, for a removed person: their mailbox and its mail go with the account."}
     Ended:
       type: object
       additionalProperties: false

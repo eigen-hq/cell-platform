@@ -323,22 +323,26 @@ func TestLive(t *testing.T) {
 			t.Fatalf("after removal: %+v, want removed %v, active %v", users, want, active)
 		}
 	}
-	_, err = c.RemoveLater(ctx, p, t0)
+	_, err = c.RemoveLater(ctx, p, t0, true)
 	must(err)
 	removed(&t0, false)
-	_, err = c.RemoveLater(ctx, p, t0.Add(time.Hour))
+	_, err = c.RemoveLater(ctx, p, t0.Add(time.Hour), false)
 	must(err)
 	removed(&t0, false)
+	// The mailbox mark of the first removal stays (E-272).
+	if users, err := c.ListUsers(ctx); err != nil || !users[slices.IndexFunc(users, func(u User) bool { return u.Username == p })].DropMailbox {
+		t.Fatalf("the mailbox mark went: %v", err)
+	}
 	_, err = c.UnlockUser(ctx, p)
 	must(err)
 	removed(nil, true)
 	u, err := c.user(ctx, p)
 	must(err)
-	if _, ok := u.Attributes[removedAttr]; ok {
+	if _, ok := u.Attributes[removedAttr]; ok || len(u.Attributes[dropMailboxAttr]) > 0 {
 		t.Fatalf("a restored person keeps the mark: %v", u.Attributes)
 	}
 	// Enabled in the identity itself, a later lock is no removal.
-	_, err = c.RemoveLater(ctx, p, t0)
+	_, err = c.RemoveLater(ctx, p, t0, false)
 	must(err)
 	must(c.update(ctx, u.ID, func(rep map[string]any) { rep["enabled"] = true }))
 	_, err = c.LockUser(ctx, p)

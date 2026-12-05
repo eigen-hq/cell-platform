@@ -58,8 +58,9 @@ type User struct {
 	// Machine is a service account: agents log in with it.
 	Machine bool
 	// Removed is when a locked person was removed (E-271); nil for anyone
-	// else.
-	Removed *time.Time
+	// else. DropMailbox: their mailbox goes when they are deleted (E-272).
+	Removed     *time.Time
+	DropMailbox bool
 }
 
 // machineAttr marks a machine account; a person has none.
@@ -87,12 +88,16 @@ func (u kuser) machine() bool {
 
 func (u kuser) view(groups []string, superuser bool, last *time.Time) User {
 	return User{Username: u.Username, Name: strings.TrimSpace(u.FirstName + " " + u.LastName), Email: u.Email, UID: u.ID,
-		Groups: groups, Active: u.Enabled, LastLogin: last, Joined: time.UnixMilli(u.Created).UTC(), Superuser: superuser, Machine: u.machine(), Removed: u.removed()}
+		Groups: groups, Active: u.Enabled, LastLogin: last, Joined: time.UnixMilli(u.Created).UTC(), Superuser: superuser, Machine: u.machine(), Removed: u.removed(),
+		DropMailbox: u.removed() != nil && len(u.Attributes[dropMailboxAttr]) > 0}
 }
 
 // removedAttr marks a removed person with the time of the removal; an
 // account carries it only while it is locked (E-271).
 const removedAttr = "cell-removed"
+
+// dropMailboxAttr marks a removed person whose mailbox goes with them.
+const dropMailboxAttr = "cell-removed-mailbox"
 
 func (u kuser) removed() *time.Time {
 	if v := u.Attributes[removedAttr]; len(v) > 0 && !u.Enabled {
