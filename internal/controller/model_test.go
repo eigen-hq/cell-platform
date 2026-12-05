@@ -260,7 +260,7 @@ func TestModelAdmission(t *testing.T) {
 func TestModelsConfigOpenModel(t *testing.T) {
 	route := func(p cell.ModelProvider, own []string) []map[string]any {
 		t.Helper()
-		out, err := modelsConfig(cell.Models{Providers: []cell.ModelProvider{p}}, nil, own)
+		out, err := modelsConfig(cell.Models{Providers: []cell.ModelProvider{p}}, nil, own, true)
 		if err != nil {
 			t.Fatal(err)
 		}

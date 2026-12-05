@@ -383,9 +383,10 @@ func TestOpenModel(t *testing.T) {
 		}
 		return cm.Data["models.json"], len(conf.LLM.Models)
 	}
-	// Starting: agents wait; the gateway has the route already.
+	// Starting: agents wait; the gateway sends the cell's model there
+	// already, the open model's name once it answers.
 	const own = `"model":"cell-qwen3-4b-instruct-2507","providers":[{"name":"own","provider":"cell","model":"cell-qwen3-4b-instruct-2507"}]`
-	if got, n := reconcile(); got != `{"configured":false,"pending":true,`+own+`}` || n != 3 {
+	if got, n := reconcile(); got != `{"configured":false,"pending":true,`+own+`}` || n != 2 {
 		t.Errorf("starting: %s, %d models", got, n)
 	}
 	var d appsv1.Deployment
@@ -453,7 +454,7 @@ func TestModelsConfigPinsApps(t *testing.T) {
 		{account: "app-nokey", model: "m-small"},
 		{account: "client-laptop", hash: "sha256:abc"},
 	}
-	raw, err := modelsConfig(p, keys, []string{"qwen"})
+	raw, err := modelsConfig(p, keys, []string{"qwen"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +504,7 @@ func TestModelsConfigPinsApps(t *testing.T) {
 		t.Errorf("no hash of the outside key:\n%s", raw)
 	}
 	// Without a provider an app on a model of the cell still gets it.
-	raw, err = modelsConfig(cell.Models{}, keys, []string{"qwen"})
+	raw, err = modelsConfig(cell.Models{}, keys, []string{"qwen"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

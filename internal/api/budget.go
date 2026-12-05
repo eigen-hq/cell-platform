@@ -324,14 +324,21 @@ func (s *Server) spent(ctx context.Context, b Budget) (Spent, error) {
 }
 
 // budgetReached is why agent may not call model now, or "".
-func (s *Server) budgetReached(ctx context.Context, agent, model string) (string, error) {
+func (s *Server) budgetReached(ctx context.Context, agent string, models ...string) (string, error) {
 	b, err := s.budget(ctx)
 	if err != nil {
 		return "", err
 	}
 	// A model that costs nothing passes no cap: an agent whose money ran
-	// out goes on with the cell's open model (E-211).
-	if p, ok := b.price(model); ok && p.Input == 0 && p.Output == 0 {
+	// out goes on with the cell's open model (E-211). Only if every model
+	// that may answer its call costs nothing (E-280).
+	free := true
+	for _, m := range models {
+		if p, ok := b.price(m); !ok || p.Input != 0 || p.Output != 0 {
+			free = false
+		}
+	}
+	if free {
 		return "", nil
 	}
 	own := b.Agents[agent]
@@ -347,8 +354,10 @@ func (s *Server) budgetReached(ctx context.Context, agent, model string) (string
 	if b.Monthly == 0 {
 		missing = sp.unpricedOf[agent]
 	}
-	if _, ok := b.price(model); !ok && !slices.Contains(missing, model) {
-		missing = append(missing, model)
+	for _, model := range models {
+		if _, ok := b.price(model); !ok && !slices.Contains(missing, model) {
+			missing = append(missing, model)
+		}
 	}
 	switch {
 	case len(missing) > 0:

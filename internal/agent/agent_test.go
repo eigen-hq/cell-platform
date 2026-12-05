@@ -80,8 +80,11 @@ func newCell(t *testing.T, script agenttest.Script, objs ...client.Object) *cell
 		objs = append(objs, &cellv1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "ops", UID: "ops-1"},
 			Spec: cellv1.AgentSpec{Kinds: []string{"diagnose", "package", "ask"}, Apps: []string{"*"}, Tools: []string{"*"}}})
 	}
-	// The operator tells that a provider is set.
-	objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"}, Data: map[string]string{"models.json": `{"configured":true,"model":"scripted"}`}})
+	// The operator tells that a provider is set, unless the test tells
+	// its own.
+	if !slices.ContainsFunc(objs, func(o client.Object) bool { return o.GetName() == "cell-models-status" }) {
+		objs = append(objs, &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"}, Data: map[string]string{"models.json": `{"configured":true,"model":"scripted"}`}})
+	}
 	// The fake gives no UIDs; a transcript is keyed by its task's.
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objs...).
 		WithStatusSubresource(&cellv1.App{}, &cellv1.Task{}, &cellv1.ChangeRequest{}, &cellv1.Model{}).
@@ -2076,5 +2079,78 @@ func TestCall(t *testing.T) {
 	}
 	if n, _, w := v.call("default", false); n != "default" || w != window {
 		t.Errorf("short: %s %d", n, w)
+	}
+}
+
+// At the budget, a task starts only if its first call passes it: one on a
+// free model of the cell does, a short one on a paid model waits, and a
+// long one goes to a free model for long conversations (E-280).
+func TestStartAtBudget(t *testing.T) {
+	defer func(w int) { window = w }(window)
+	window = len(systemPrompt) + 3000
+	status := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-models-status"},
+		Data: map[string]string{"models.json": `{"configured":true,"model":"main/scripted","providers":[{"name":"main","provider":"openai","baseUrl":"http://x/v1","model":"scripted"}],"longContext":{"model":"cell-big","tokens":1000000}}`}}
+	// No price for the paid model: a bounded agent may not call it.
+	budget := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "cell-system", Name: "cell-budget"},
+		Data: map[string]string{"budget.json": `{"currency":"USD","agents":{"ops":3}}`}}
+	free := &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: "free"}, Status: cellv1.ModelStatus{Ready: 1}}
+	// The model for long ones is scaled to zero.
+	big := &cellv1.Model{ObjectMeta: metav1.ObjectMeta{Name: "big"}, Spec: cellv1.ModelSpec{Replicas: new(int32(0))}}
+	ask := func(name, input, model string) *cellv1.Task {
+		return &cellv1.Task{ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: cellv1.TaskSpec{Kind: "ask", Input: input, Model: model, Requester: cellv1.Requester{Kind: "Operator", Name: "cell-operator"}}}
+	}
+	// A follow-up that the notes of its app take past the window.
+	followUp := ask("follow-up", "hi", "")
+	followUp.Spec.App = "board"
+	reply := window - len(promptFor(task{}, "")) - len("Task follow-up: hi") - len("Which one?") - 100
+	followUp.Status = cellv1.TaskStatus{Phase: cellv1.RunPending, Assignee: opsAccount, Reply: &cellv1.TaskReply{By: "alice", Text: strings.Repeat("y", reply)}}
+	var asked []string
+	c := newCell(t, func(conv agenttest.Conversation) (agenttest.Turn, error) {
+		asked = append(asked, conv.Model)
+		return agenttest.Turn{Text: "done"}, nil
+	}, status, budget, free, big, followUp, ask("short-paid", "hi", ""), ask("on-free", "hi", "cell-free"), ask("long-paid", strings.Repeat("x", 3500), ""),
+		ask("long-pinned", strings.Repeat("z", 3500), "main/scripted"))
+	var raw []json.RawMessage
+	for _, it := range []item{{Type: "message", Role: "user", Parts: []part{{MediaType: "text/plain", Text: "Task follow-up: hi"}}},
+		{Type: "message", Role: "assistant", Parts: []part{{MediaType: "text/plain", Text: "Which one?"}}}} {
+		b, err := json.Marshal(it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw = append(raw, b)
+	}
+	if err := c.items.Append(context.Background(), "uid-follow-up", 0, raw); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.items.AddNote(context.Background(), store.Note{Scope: store.AppScope("board"), Text: strings.Repeat("n", 300), WriterKind: store.ByPerson, Writer: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	// Long tasks wait for the model for long ones.
+	c.model.List("cell-free", "cell-big")
+	once := func(want map[string]cellv1.RunPhase) {
+		t.Helper()
+		if err := c.agent.Once(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for name, want := range want {
+			if got, _ := c.task(t, name); got.Status.Phase != want {
+				t.Errorf("%s: %+v", name, got.Status)
+			}
+		}
+	}
+	once(map[string]cellv1.RunPhase{"short-paid": "", "on-free": cellv1.RunSucceeded, "long-paid": "", "long-pinned": "", "follow-up": cellv1.RunPending})
+	big.Spec.Replicas = nil
+	if err := c.kube.Update(context.Background(), big); err != nil {
+		t.Fatal(err)
+	}
+	big.Status.Ready = 1
+	if err := c.kube.Status().Update(context.Background(), big); err != nil {
+		t.Fatal(err)
+	}
+	once(map[string]cellv1.RunPhase{"short-paid": "", "long-paid": cellv1.RunSucceeded, "long-pinned": cellv1.RunSucceeded, "follow-up": cellv1.RunSucceeded})
+	slices.Sort(asked)
+	if !slices.Equal(asked, []string{"cell-big", "cell-big", "cell-big", "cell-free"}) {
+		t.Errorf("models asked: %v", asked)
 	}
 }

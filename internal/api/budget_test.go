@@ -124,6 +124,24 @@ func TestBudget(t *testing.T) {
 	if r := reached("agent-other"); r != "" {
 		t.Errorf("open model: %q", r)
 	}
+	// Not while a paid provider may take over from it, or the model for
+	// long conversations is paid (E-280).
+	long := `{"configured":true,"model":"` + cell.OpenModel + `","providers":[{"name":"open","provider":"cell","model":"` + cell.OpenModel + `"},{"name":"anthropic","provider":"anthropic","model":"m1"}],"longContext":{"model":"anthropic/m1","tokens":1000000}}`
+	for _, tc := range []struct{ status, path, want string }{
+		{`{"configured":true,"model":"` + cell.OpenModel + `","providers":[{"name":"open","provider":"cell","model":"` + cell.OpenModel + `"},{"name":"anthropic","provider":"anthropic","model":"m1"}]}`, "/v0/models", "the agents spent"},
+		{long, "/v0/models?long=1", "the agents spent"},
+		// A long call goes to the free model for long ones alone.
+		{`{"configured":true,"model":"anthropic/m1","providers":[{"name":"anthropic","provider":"anthropic","model":"m1"}],"longContext":{"model":"` + cell.OpenModel + `","tokens":32000}}`, "/v0/models?long=1", ""},
+	} {
+		status.Data[cell.ModelsStatusKey] = tc.status
+		if err := h.kube.Update(t.Context(), status); err != nil {
+			t.Fatal(err)
+		}
+		_, body := h.do("GET", tc.path, "agent-other", nil)
+		if r, _ := field(body, "budgetReached").(string); !strings.Contains(r, tc.want) || tc.want == "" && r != "" {
+			t.Errorf("%s %s: %q", tc.path, tc.status, r)
+		}
+	}
 	status.Data[cell.ModelsStatusKey] = `{"configured":true,"model":"anthropic/m1","providers":[{"name":"anthropic","provider":"anthropic","model":"m1"}]}`
 	if err := h.kube.Update(t.Context(), status); err != nil {
 		t.Fatal(err)

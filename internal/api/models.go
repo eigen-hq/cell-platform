@@ -40,20 +40,34 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 		return nil
 	}
 	// Before a model call of a running task: is it still for its person?
+	// A pending one's claim tells that (E-280).
 	task := r.URL.Query().Get("task")
 	if task != "" {
-		if err := s.stillFor(r.Context(), task); err != nil {
+		var t cellv1.Task
+		if err := s.Kube.Get(r.Context(), client.ObjectKey{Name: task}, &t); client.IgnoreNotFound(err) != nil {
 			return err
+		}
+		if t.Status.Phase != cellv1.RunPending && t.Status.Phase != "" {
+			if err := s.stillFor(r.Context(), task); err != nil {
+				return err
+			}
 		}
 	}
 	m, err := s.modelFor(r.Context(), a, task)
 	if err != nil {
 		return err
 	}
+	// A long call goes to the model for long ones: it answers, or not,
+	// and its budget counts (E-280).
+	long := r.URL.Query().Get("long") != "" && v.LongContext != nil
+	route := m
+	if long {
+		route = v.LongContext.Model
+	}
 	// An agent on a model the cell runs waits for that model, not for the
 	// providers (E-230); the open model is a provider's.
-	if strings.HasPrefix(m, cell.LocalModelPrefix) {
-		name := strings.TrimPrefix(m, cell.LocalModelPrefix)
+	if strings.HasPrefix(route, cell.LocalModelPrefix) {
+		name := strings.TrimPrefix(route, cell.LocalModelPrefix)
 		var model cellv1.Model
 		// A name no Model can have is one that does not run.
 		var err error = apierrors.NewNotFound(cellv1.GroupVersion.WithResource("models").GroupResource(), name)
@@ -67,18 +81,31 @@ func (s *Server) getModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 			v.Pending = !v.Configured && (model.Spec.Replicas == nil || *model.Spec.Replicas > 0)
 		case !apierrors.IsNotFound(err):
 			return err
-		case m != cell.OpenModel || !slices.ContainsFunc(v.Providers, func(p cell.ProviderView) bool { return p.Provider == cell.ProviderCell }):
+		case route != cell.OpenModel || !slices.ContainsFunc(v.Providers, func(p cell.ProviderView) bool { return p.Provider == cell.ProviderCell }):
 			v.Configured, v.Pending = false, false
 		}
 	}
 	// A model of a provider no longer set reaches nothing.
-	if strings.Contains(m, "/") && !v.Settings().Names(m) {
+	if strings.Contains(route, "/") && !v.Settings().Names(route) {
 		v.Configured, v.Pending = false, false
 	}
 	// An agent asks before each model call whether it may (E-169).
+	// Every model that may answer the call counts: its own, or the
+	// providers' in turn for the cell's, and for a long conversation the
+	// one for long ones (E-280).
 	reached := ""
 	if v.Configured || v.Pending {
-		if reached, err = s.budgetReached(r.Context(), a.Name, cell.ProviderModel(cmp.Or(m, v.Model))); err != nil {
+		gated := []string{cell.ProviderModel(cmp.Or(m, v.Model))}
+		if m == "" {
+			for _, p := range v.Providers {
+				gated = append(gated, p.Model)
+			}
+		}
+		// A long call goes to the model for long ones alone.
+		if long {
+			gated = []string{cell.ProviderModel(v.LongContext.Model)}
+		}
+		if reached, err = s.budgetReached(r.Context(), a.Name, gated...); err != nil {
 			return err
 		}
 	}
@@ -285,7 +312,7 @@ func (s *Server) setModels(w http.ResponseWriter, r *http.Request, _ *Caller) er
 	if old == nil {
 		data[cell.ModelsOrder] = []byte(order(next))
 	}
-	return s.writeModels(w, r, data, version, next)
+	return s.writeModels(w, r, data, version, before, next)
 }
 
 // order is the providers' names in their order, as key ModelsOrder holds
@@ -327,7 +354,7 @@ func (s *Server) unused(ctx context.Context, agents []cellv1.Agent, p cell.Provi
 
 // writeModels writes data into the settings by merge patch, on top of the
 // version the providers were read at: the order and a kept key are of it.
-func (s *Server) writeModels(w http.ResponseWriter, r *http.Request, data map[string]any, version string, next cell.Models) error {
+func (s *Server) writeModels(w http.ResponseWriter, r *http.Request, data map[string]any, version string, before cell.ModelsView, next cell.Models) error {
 	body := map[string]any{"data": data}
 	if version != "" {
 		body["metadata"] = map[string]any{"resourceVersion": version}
@@ -357,11 +384,13 @@ func (s *Server) writeModels(w http.ResponseWriter, r *http.Request, data map[st
 	if err != nil {
 		return err
 	}
-	// Changed settings are pending until the operator tells them (E-211):
-	// agents take no task and running tasks wait, also when another save
-	// got to the gateway in between.
-	v := next.View()
+	// Unchanged settings run as the operator tells. Changed ones are
+	// pending until the operator tells them (E-211): agents take no task
+	// and running tasks wait, also when another save got to the gateway in
+	// between.
+	v := before
 	if secret.ResourceVersion != version {
+		v = next.View()
 		v.Configured, v.Pending = false, len(next.Providers) > 0
 		s.saved = &savedModels{at: secret.ResourceVersion, view: v}
 	}
@@ -400,7 +429,7 @@ func (s *Server) removeModelProvider(w http.ResponseWriter, r *http.Request, _ *
 	for _, f := range []string{"provider", "baseUrl", "model", "apiKey"} {
 		data[name+"."+f] = nil
 	}
-	return s.writeModels(w, r, data, version, next)
+	return s.writeModels(w, r, data, version, before, next)
 }
 
 type routingRequest struct {
@@ -463,7 +492,7 @@ func (s *Server) setModelRouting(w http.ResponseWriter, r *http.Request, _ *Call
 	if lc := next.LongContext; lc.Model != "" {
 		data[cell.ModelsLongContextModel], data[cell.ModelsLongContextTokens] = []byte(lc.Model), []byte(strconv.FormatInt(lc.Tokens, 10))
 	}
-	return s.writeModels(w, r, data, version, next)
+	return s.writeModels(w, r, data, version, before, next)
 }
 
 // modelsUsage tells the tokens each account used, from the gateway's

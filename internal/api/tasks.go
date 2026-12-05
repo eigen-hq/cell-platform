@@ -476,7 +476,24 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request, c *Caller) erro
 		}
 	}
 	sort.Strings(v.Changes)
-	writeJSON(w, http.StatusOK, v)
+	// A waiting task's agent reads the notes its run will read, to size
+	// its first call before it claims the task (E-280).
+	var notes []store.Note
+	if agentOf(r.Context()) != nil && (t.Status.Phase == "" || t.Status.Phase == cellv1.RunPending) {
+		role, why, err := s.runsFor(r.Context(), t)
+		if err != nil {
+			return err
+		}
+		if why == "" {
+			if notes, err = s.notesOf(r.Context(), t, role); err != nil {
+				return err
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, struct {
+		taskView
+		Notes []store.Note `json:"notes,omitempty"`
+	}{v, notes})
 	return nil
 }
 
@@ -650,40 +667,26 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 		}
 		return errorf(http.StatusConflict, "task %s: %v", t.Name, err)
 	}
-	// A person's task runs only while their account is active and keeps the
-	// role it first ran under, and reads the notes only when they are an
-	// admin: a viewer reads none (E-234).
-	readsNotes := true
-	if t.Spec.Requester.Kind == "Human" {
-		u, err := s.requesterOf(r.Context(), t.Spec.Requester)
-		if err != nil {
+	role, why, err := s.runsFor(r.Context(), t)
+	if err != nil {
+		return err
+	}
+	if why != "" {
+		t.Status.Phase, t.Status.FinishedAt = cellv1.RunFailed, &now
+		t.Status.Result = "Task " + t.Name + " works for " + t.Spec.Requester.Name + ", " + why + ": nothing runs for them."
+		t.Status.Answer = nil
+		if err := s.Kube.Status().Update(r.Context(), t); err != nil && !apierrors.IsConflict(err) {
 			return err
 		}
-		why := ""
-		switch {
-		case u == nil:
-			why = "who has no active account"
-		case rank[RoleOf(u.Groups)] < rank[ranUnder(t)]:
-			why = "who lost the role (" + ranUnder(t) + ") it ran under"
-		}
-		if why != "" {
-			t.Status.Phase, t.Status.FinishedAt = cellv1.RunFailed, &now
-			t.Status.Result = "Task " + t.Name + " works for " + t.Spec.Requester.Name + ", " + why + ": nothing runs for them."
-			t.Status.Answer = nil
-			if err := s.Kube.Status().Update(r.Context(), t); err != nil && !apierrors.IsConflict(err) {
-				return err
-			}
-			return errorf(http.StatusConflict, "task %s works for %s, %s", t.Name, t.Spec.Requester.Name, why)
-		}
-		t.Status.For = cmp.Or(ranUnder(t), RoleOf(u.Groups))
-		readsNotes = t.Status.For == RoleAdmin
+		return errorf(http.StatusConflict, "task %s works for %s, %s", t.Name, t.Spec.Requester.Name, why)
+	}
+	if role != "" {
+		t.Status.For = role
 	}
 	// Read before the claim: without its notes, the task stays pending.
-	notes := []store.Note{}
-	if readsNotes {
-		if notes, err = s.notesFor(r.Context(), t.Spec.App); err != nil {
-			return err
-		}
+	notes, err := s.notesOf(r.Context(), t, role)
+	if err != nil {
+		return err
 	}
 	if resume {
 		t.Status.Attempts++
@@ -725,6 +728,34 @@ func (s *Server) claimTask(w http.ResponseWriter, r *http.Request, c *Caller) er
 	}
 	writeJSON(w, http.StatusOK, claimView{viewTask(t), notes, t.Status.From})
 	return nil
+}
+
+// runsFor is the role a person's task runs under, "" for another's: a
+// person's task runs only while their account is active and keeps the
+// role it first ran under (E-234). why tells one that runs for nobody.
+func (s *Server) runsFor(ctx context.Context, t *cellv1.Task) (role, why string, err error) {
+	if t.Spec.Requester.Kind != "Human" {
+		return "", "", nil
+	}
+	u, err := s.requesterOf(ctx, t.Spec.Requester)
+	switch {
+	case err != nil:
+		return "", "", err
+	case u == nil:
+		return "", "who has no active account", nil
+	case rank[RoleOf(u.Groups)] < rank[ranUnder(t)]:
+		return "", "who lost the role (" + ranUnder(t) + ") it ran under", nil
+	}
+	return cmp.Or(ranUnder(t), RoleOf(u.Groups)), "", nil
+}
+
+// notesOf are the notes a run of t under role reads (E-105): a person's
+// task reads them only when it runs as an admin's, a viewer's none (E-234).
+func (s *Server) notesOf(ctx context.Context, t *cellv1.Task, role string) ([]store.Note, error) {
+	if t.Spec.Requester.Kind == "Human" && role != RoleAdmin {
+		return []store.Note{}, nil
+	}
+	return s.notesFor(ctx, t.Spec.App)
 }
 
 // claimView is the claimed task with the notes it reads (E-105) and where

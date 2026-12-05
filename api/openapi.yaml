@@ -3540,7 +3540,7 @@ components:
         notes:
           type: array
           items: {$ref: "#/components/schemas/Note"}
-          description: "Only in the answer to a claim: the live notes the task reads (E-105), the cell's first, then the app's, oldest first."
+          description: "In the answer to a claim, and for an agent reading a task that waits: the live notes the task reads (E-105), the cell's first, then the app's, oldest first. The agent sizes the task's first call with them before it claims it (E-280)."
         from: {type: integer, description: "Only in the answer to a claim: where the run starts in the task's transcript (E-184). A claim of a task that runs for the caller takes the run up again after a restart, at most 3 times."}
         attempt: {type: integer, description: "How often a run of the task was taken up again after its agent restarted (E-184), over the task's life; its agent sends it in the header X-Cell-Attempt."}
     TaskStep:

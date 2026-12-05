@@ -162,7 +162,7 @@ func (r *ModelsReconciler) Reconcile(ctx context.Context, _ ctrl.Request) (ctrl.
 		}
 	}
 	slices.Sort(names)
-	conf, err := modelsConfig(m, keys, names)
+	conf, err := modelsConfig(m, keys, names, answers)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -262,7 +262,10 @@ const (
 // knows a provider's API (guardrail 9).
 func gatewayProvider(p cell.ModelProvider, routes map[string]map[string]any) (string, map[string]any) {
 	if p.Provider == cell.ProviderCell {
-		return "openAI", maps.Clone(routes[p.Model])
+		if r := routes[p.Model]; r != nil {
+			return "openAI", maps.Clone(r)
+		}
+		return "openAI", map[string]any{"model": cell.OpenModel, "baseUrl": cell.OpenModelURL}
 	}
 	params := map[string]any{}
 	if p.APIKey != "" {
@@ -291,7 +294,7 @@ func gatewayProvider(p cell.ModelProvider, routes map[string]map[string]any) (st
 // tokens count for its account. Without a provider the gateway serves
 // only the cell's models. They are not part of the route a change of which
 // restarts the gateway: it reloads them, and agents go on.
-func modelsConfig(m cell.Models, accounts []modelsKey, own []string) ([]byte, error) {
+func modelsConfig(m cell.Models, accounts []modelsKey, own []string, openAnswers bool) ([]byte, error) {
 	keys := []any{}
 	for _, a := range accounts {
 		hash := a.hash
@@ -327,10 +330,11 @@ func modelsConfig(m cell.Models, accounts []modelsKey, own []string) ([]byte, er
 		routes[route] = map[string]any{"model": route, "baseUrl": cell.ModelURL(name)}
 		models = append(models, map[string]any{"name": route, "provider": "openAI", "params": routes[route]})
 	}
-	// The open model, only while a provider names it: the operator runs it
-	// then alone. A Model of the same name comes first.
+	// The open model by its name, only while a provider names it and once
+	// it answers: until then the name fails, and an agent on it waits. A
+	// Model of the same name comes first.
 	for _, p := range m.Providers {
-		if p.Provider == cell.ProviderCell && routes[cell.OpenModel] == nil {
+		if p.Provider == cell.ProviderCell && routes[cell.OpenModel] == nil && openAnswers {
 			routes[cell.OpenModel] = map[string]any{"model": cell.OpenModel, "baseUrl": cell.OpenModelURL}
 			models = append(models, map[string]any{"name": cell.OpenModel, "provider": "openAI", "params": routes[cell.OpenModel]})
 		}
