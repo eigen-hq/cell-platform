@@ -3024,6 +3024,7 @@ components:
       properties:
         database: {$ref: "#/components/schemas/SetupBlock"}
         cache: {$ref: "#/components/schemas/SetupBlock"}
+        bucket: {$ref: "#/components/schemas/SetupBlock"}
         turn: {$ref: "#/components/schemas/SetupBlock"}
         models: {$ref: "#/components/schemas/SetupBlock"}
         login: {type: string, enum: [proxy, oidc, none], description: "proxy: the cell's login in front; oidc: the app signs people in with the cell's accounts; none: open."}
@@ -3090,7 +3091,8 @@ components:
       required: [use]
       properties:
         use: {type: boolean}
-        env: {type: string, maxLength: 63, description: "The variable the app reads it from: DATABASE_URL, REDIS_URL, TURN_ICE_SERVERS or OPENAI_BASE_URL by default."}
+        engine: {type: string, enum: [postgres, mariadb, mysql], description: "database: the engine, postgres by default."}
+        env: {type: string, maxLength: 63, description: "The variable the app reads it from: DATABASE_URL, REDIS_URL, AWS_ENDPOINT_URL (bucket; its name goes to S3_BUCKET, the key to AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY), TURN_ICE_SERVERS or OPENAI_BASE_URL by default."}
         keyEnv: {type: string, maxLength: 63, description: "turn and models: the variable for the secret or key (TURN_SECRET, OPENAI_API_KEY by default)."}
     DeployFiles:
       type: object

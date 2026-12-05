@@ -96,3 +96,24 @@ func TestSetupApply(t *testing.T) {
 	// No setup changes nothing.
 	(*DeploySetup)(nil).Apply(&chart)
 }
+
+// The bucket block wires the S3 variables; the database block picks its
+// engine, also of a database the manifest has.
+func TestSetupBucketAndEngine(t *testing.T) {
+	spec := AppSpec{Source: Source{Image: &ImageSource{Repository: "example/app"}}}
+	(&DeploySetup{Database: &SetupBlock{Use: true, Engine: "mariadb"}, Bucket: &SetupBlock{Use: true}}).Apply(&spec)
+	if !spec.Needs.Bucket || spec.Needs.Database.Engine != "mariadb" {
+		t.Errorf("needs %+v", spec.Needs)
+	}
+	want := []string{"CELL_DATABASE_PASSWORD", "DATABASE_URL", "AWS_ENDPOINT_URL", "S3_BUCKET", "AWS_REGION", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"}
+	if got := envNames(spec.Source.Image.Env); !reflect.DeepEqual(got, want) {
+		t.Errorf("env %v, want %v", got, want)
+	}
+	if got := SetupOf(&spec); !got.Bucket.Use || got.Database.Engine != "mariadb" {
+		t.Errorf("setup %+v %+v", got.Bucket, got.Database)
+	}
+	(&DeploySetup{Database: &SetupBlock{Use: true, Engine: "mysql"}, Bucket: &SetupBlock{Use: false}}).Apply(&spec)
+	if spec.Needs.Bucket || spec.Needs.Database.Engine != "mysql" || slices.Contains(envNames(spec.Source.Image.Env), "S3_BUCKET") {
+		t.Errorf("needs %+v, env %v", spec.Needs, envNames(spec.Source.Image.Env))
+	}
+}
