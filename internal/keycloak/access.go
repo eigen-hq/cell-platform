@@ -174,6 +174,10 @@ func (c *Client) EnsureOIDC(ctx context.Context, o OIDC) error {
 	}
 	if o.Audience != "" {
 		mappers = append(mappers, audienceMapper("app audience", o.Audience))
+		// Its tokens live on people's devices: they carry none of the
+		// person's roles (an admin's in the identity among them), as the
+		// gateway's do not (EnsureAPIClient).
+		rep["fullScopeAllowed"] = false
 	}
 	return c.ensureClient(ctx, rep, mappers...)
 }

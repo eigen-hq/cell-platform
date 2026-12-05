@@ -77,7 +77,8 @@ func TestAppDomain(t *testing.T) {
 	ident.mu.Lock()
 	o := ident.oidc["wiki"]
 	ident.mu.Unlock()
-	if fmt.Sprintf("%v %v %v", o.RedirectURIs, o.Origins, o.LaunchURL) != "[https://wiki.cell.localhost/cb https://wiki.example.com/cb] [https://wiki.cell.localhost https://wiki.example.com] https://wiki.cell.localhost" {
+	// Nothing has proven the name leads here: no sign-in returns to it.
+	if fmt.Sprintf("%v %v %v", o.RedirectURIs, o.Origins, o.LaunchURL) != "[https://wiki.cell.localhost/cb] [https://wiki.cell.localhost] https://wiki.cell.localhost" {
 		t.Errorf("login %+v", o)
 	}
 
@@ -129,8 +130,9 @@ func TestAppDomain(t *testing.T) {
 	eventually(t, func() error {
 		ident.mu.Lock()
 		defer ident.mu.Unlock()
-		if l := ident.oidc["wiki"].LaunchURL; l != "https://wiki.example.com" {
-			return fmt.Errorf("launch %s", l)
+		o := ident.oidc["wiki"]
+		if got := fmt.Sprintf("%v %v %v", o.RedirectURIs, o.Origins, o.LaunchURL); got != "[https://wiki.cell.localhost/cb https://wiki.example.com/cb] [https://wiki.cell.localhost https://wiki.example.com] https://wiki.example.com" {
+			return fmt.Errorf("login %s", got)
 		}
 		return nil
 	})
