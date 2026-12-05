@@ -276,7 +276,7 @@
     {#if settings}
       <div class="keep">
         <Icon name="clock" size={16} />
-        <span>Each copy stays <strong>{settings.retentionDays} days</strong>, and the <strong>{settings.keepCopies === 1 ? "newest copy" : `${settings.keepCopies} newest copies`}</strong> of each app however old. An app may keep its own.</span>
+        <span>Each copy stays <strong>{settings.retentionDays} days</strong>, and the <strong>{settings.keepCopies === 1 ? "newest copy" : `${settings.keepCopies} newest copies`}</strong> of each app however old. An app may keep more.</span>
         {#if admin}<Button kind="outline" size="sm" onclick={editDays}>Change</Button>{/if}
       </div>
     {/if}

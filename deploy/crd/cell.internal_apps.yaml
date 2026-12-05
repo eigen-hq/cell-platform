@@ -282,20 +282,20 @@ spec:
                   BackupPolicy says how often the platform backs the app up outside the
                   cell. Apps without database and volumes are skipped. Backups are kept
                   as long as the cell's retention says (30 days and the 3 newest unless
-                  set, E-174, E-268), or the app's own.
+                  set, E-174, E-268), or longer if the app says so.
                 properties:
                   keepCopies:
                     description: |-
                       KeepCopies keeps this many of the app's newest completed backups
-                      however old, instead of the cell's number.
+                      however old, where that is more than the cell's number.
                     format: int32
                     maximum: 100
                     minimum: 1
                     type: integer
                   keepDays:
                     description: |-
-                      KeepDays keeps the app's backups this many days instead of the
-                      cell's retention.
+                      KeepDays keeps the app's backups this many days where that is longer
+                      than the cell's retention.
                     format: int32
                     maximum: 365
                     minimum: 7
