@@ -40,8 +40,8 @@ type Client struct {
 	mu      sync.Mutex
 	token   string
 	expires time.Time
-	// eventsOn: the realm's admin events are on; selfID is the platform's
-	// own account (events.go).
+	// eventsOn: this process saw the realm's admin events on; selfID is
+	// the platform's own account (events.go).
 	eventsOn bool
 	selfID   string
 }
