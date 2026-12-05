@@ -280,8 +280,10 @@ type Cache struct {
 }
 
 // +kubebuilder:validation:XValidation:rule="self.size == oldSelf.size",message="resizing the database is not supported yet"
+// +kubebuilder:validation:XValidation:rule="self.engine == oldSelf.engine",message="the engine of a database cannot change"
 type Database struct {
-	// +kubebuilder:validation:Enum=postgres
+	// Engine: postgres (CloudNativePG), mariadb or mysql (E-301).
+	// +kubebuilder:validation:Enum=postgres;mariadb;mysql
 	Engine string `json:"engine"`
 	// +kubebuilder:default="1Gi"
 	Size resource.Quantity `json:"size,omitempty"`

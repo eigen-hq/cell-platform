@@ -73,6 +73,9 @@ type BackupStatus struct {
 	// Bucket is true when the snapshot holds the objects of the app's
 	// bucket (E-300).
 	Bucket bool `json:"bucket,omitempty"`
+	// Dump names the engine (mariadb or mysql) of the app's database whose
+	// dump the snapshot holds (E-301).
+	Dump string `json:"dump,omitempty"`
 }
 
 // NewestCompleted is the app's backup that completed last, if any.
@@ -175,6 +178,8 @@ type ResolvedBackup struct {
 	ClaimsRecorded bool     `json:"claimsRecorded,omitempty"`
 	// Bucket: the snapshot holds the objects of the app's bucket.
 	Bucket bool `json:"bucket,omitempty"`
+	// Dump: the engine of the database whose dump the snapshot holds.
+	Dump string `json:"dump,omitempty"`
 }
 
 // +kubebuilder:object:root=true
@@ -295,6 +300,16 @@ func (s ChangeRequestSpec) AppliesItself() bool {
 		return s.Patch != nil && len(s.Checks) == 0 && patchWithin(s.Patch.Raw, selfApplying)
 	}
 	return false
+}
+
+// Postgres tells whether the app's database is CloudNativePG's.
+func (a *App) Postgres() bool {
+	return a.Spec.Needs.Database != nil && a.Spec.Needs.Database.Engine == "postgres"
+}
+
+// MySQL tells whether the app's database is a MariaDB or MySQL of its own.
+func (a *App) MySQL() bool {
+	return a.Spec.Needs.Database != nil && a.Spec.Needs.Database.Engine != "postgres"
 }
 
 // HasData tells whether the app keeps data of its own: a database,

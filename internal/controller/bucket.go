@@ -291,20 +291,14 @@ func bucketDeployment(image, healthy, failed string) *appsv1.Deployment {
 // ponytail: the objects pass through the node's disk (emptyDir) once per
 // run; a bucket larger than the node's free disk needs a streaming copy.
 func withBucket(job *batchv1.Job, rcloneImage string, restore bool) {
-	spec := &job.Spec.Template.Spec
 	from := func(key string) *corev1.EnvVarSource {
 		return &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: bucketSecret}, Key: key}}
 	}
-	spec.Volumes = append(spec.Volumes, corev1.Volume{Name: "bucket", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
-	mount := corev1.VolumeMount{Name: "bucket", MountPath: bucketStage}
-	restic := &spec.Containers[0]
-	restic.VolumeMounts = append(restic.VolumeMounts, mount)
-	restic.Env = append(restic.Env, corev1.EnvVar{Name: "BUCKET", ValueFrom: from("bucket")})
 	args := []string{"sync", "bucket:$(BUCKET)", bucketStage}
 	if restore {
 		args = []string{"sync", bucketStage, "bucket:$(BUCKET)"}
 	}
-	copier := corev1.Container{
+	stageIn(job, "bucket", bucketStage, corev1.EnvVar{Name: "BUCKET", ValueFrom: from("bucket")}, corev1.Container{
 		Name:    "bucket",
 		Image:   rcloneImage,
 		Command: []string{"rclone"},
@@ -320,14 +314,5 @@ func withBucket(job *batchv1.Job, rcloneImage string, restore bool) {
 			{Name: "RCLONE_CONFIG_BUCKET_ACCESS_KEY_ID", ValueFrom: from("accessKeyId")},
 			{Name: "RCLONE_CONFIG_BUCKET_SECRET_ACCESS_KEY", ValueFrom: from("secretAccessKey")},
 		},
-		VolumeMounts:             []corev1.VolumeMount{mount},
-		TerminationMessagePolicy: corev1.TerminationMessageFallbackToLogsOnError,
-	}
-	if restore {
-		// restic first, then the copy into the bucket.
-		spec.InitContainers = append(spec.InitContainers, *restic)
-		spec.Containers = []corev1.Container{copier}
-		return
-	}
-	spec.InitContainers = append(spec.InitContainers, copier)
+	}, restore)
 }
