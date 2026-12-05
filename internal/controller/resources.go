@@ -206,6 +206,9 @@ func database(app *cellv1.App, archive string) *unstructured.Unstructured {
 	if PostgresImage != "" {
 		spec["imageName"] = PostgresImage
 	}
+	if m := app.Spec.Needs.Database.Memory; m != nil {
+		spec["resources"] = map[string]any{"requests": map[string]any{"memory": m.String()}, "limits": map[string]any{"memory": m.String()}}
+	}
 	if archive != "" {
 		spec["plugins"] = []any{archiverPlugin(archive)}
 	}

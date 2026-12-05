@@ -287,6 +287,10 @@ type Database struct {
 	Engine string `json:"engine"`
 	// +kubebuilder:default="1Gi"
 	Size resource.Quantity `json:"size,omitempty"`
+	// Memory the database server gets, requested and its limit. Empty:
+	// Postgres runs without a limit, MariaDB and MySQL get 256Mi and may
+	// grow to 1Gi.
+	Memory *resource.Quantity `json:"memory,omitempty"`
 }
 
 // Resizing is not supported yet: a change could grow a volume, but its
