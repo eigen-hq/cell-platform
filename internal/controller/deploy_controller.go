@@ -318,7 +318,13 @@ func (r *DeployReconciler) read(ctx context.Context, d *cellv1.Deploy) (ctrl.Res
 		name = title
 		summary = fmt.Sprintf("Image %s, version %s.", img.Repository, version)
 		if det.Port == 0 {
-			summary += " It names no port: say which one it listens on."
+			if ok, err := r.agentRuns(ctx); err != nil {
+				return ctrl.Result{}, err
+			} else if ok {
+				summary += " It names no port: the packer looks it up."
+			} else {
+				summary += " It names no port: say which one it listens on."
+			}
 		}
 		summary += udpPorts(spec, img.UDPPorts)
 	case "manifest", "catalog":
@@ -691,7 +697,11 @@ func (r *DeployReconciler) recordFound(ctx context.Context, d *cellv1.Deploy) (c
 // the image needs to the rules' manifest, or answers that it knows nothing
 // to add, and the rules' manifest installs.
 func (r *DeployReconciler) packImage(ctx context.Context, d *cellv1.Deploy) (ctrl.Result, error) {
-	brief, err := packerBrief(d, "image "+d.Status.Image+". The rules made the manifest below from its config (version, port, platforms) and put it behind the cell's login. You cannot read the image's files: from what you know of this image and its documentation, add only what you are sure it needs to run, such as its database, cache or bucket wired into the variables it reads, its storage, the settings it must have, its secrets, and sign-in with cell accounts when it supports OpenID Connect. Keep source.image as it is. When you know nothing to add, answer so, and the platform installs the rules' manifest")
+	found := "image " + d.Status.Image + ". The rules made the manifest below from its config (version, port, platforms) and put it behind the cell's login. You cannot read the image's files: from what you know of this image and its documentation, add only what you are sure it needs to run, such as its database, cache or bucket wired into the variables it reads, its storage, the settings it must have, its secrets, and sign-in with cell accounts when it supports OpenID Connect. Keep source.image as it is. When you know nothing to add, answer so, and the platform installs the rules' manifest"
+	if d.Spec.Start.Port == 0 && d.Status.Detected.Port == 0 {
+		found += ". The image names no port: set access.port to the one its web interface listens on, from its documentation; without it the app does not install"
+	}
+	brief, err := packerBrief(d, found)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -1823,6 +1833,9 @@ func (r *DeployReconciler) packer(ctx context.Context, d *cellv1.Deploy, cr *cel
 		// An image the packer added nothing to installs as the rules
 		// found it (E-355).
 		if !news && cr == nil && d.Spec.Input.Kind == "image" && d.Spec.Revision == 0 {
+			if d.Spec.Start.Port == 0 && d.Status.Detected.Port == 0 {
+				return r.fail(d, "Nobody found the port image "+d.Status.Image+" listens on. Deploy it again and give the port: its documentation names it, often 80, 3000 or 8080.")
+			}
 			return r.recordFound(ctx, d)
 		}
 		if !news {

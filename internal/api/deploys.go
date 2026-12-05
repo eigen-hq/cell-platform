@@ -968,8 +968,20 @@ func (s *Server) startFits(ctx context.Context, d *cellv1.Deploy, req *startRequ
 	if d.Spec.Input.Kind == "app" && req.Mode != "company" {
 		return errorf(http.StatusBadRequest, "sharing app %s makes a company app: mode company", d.Spec.Input.App)
 	}
-	if d.Status.Detected != nil && d.Status.Detected.Port == 0 && req.Port == 0 && d.Status.Detected.Kind != "compose" && d.Status.Detected.Kind != "unknown" {
-		return errorf(http.StatusBadRequest, "port: the platform found no port the app listens on; give it")
+	if det := d.Status.Detected; det != nil && det.Port == 0 && req.Port == 0 && det.Kind != "compose" && det.Kind != "unknown" {
+		// The packer looks up the port of an image that names none when an
+		// agent runs (E-355).
+		agent := false
+		if det.Kind == "image" {
+			v, _, err := s.models(ctx)
+			if err != nil {
+				return err
+			}
+			agent = len(v.Providers) > 0
+		}
+		if !agent {
+			return errorf(http.StatusBadRequest, "Which port does the app listen on? The platform found none in it: its documentation names it, often 80, 3000 or 8080")
+		}
 	}
 	if _, err := s.app(ctx, req.Name); err == nil {
 		return errorf(http.StatusConflict, "app %q is already installed", req.Name)
