@@ -492,8 +492,9 @@ func TestByPolicy(t *testing.T) {
 			a.Spec.Needs.Volumes = []cellv1.Volume{{Name: "data", MountPath: "/data"}}
 			return a
 		}(), ""},
-		// A copy is there to try changes on (E-319): every update, restart
-		// and removal of it applies itself, a chart's and with checks too.
+		// A copy is there to try changes on (E-319): its removal and an
+		// update of what any update may patch apply themselves, a chart's
+		// and with checks too; its access waits for a person.
 		{"an agent's new version of a copy with data", func() *cellv1.ChangeRequest {
 			cr := auto("update", `{"version":"2"}`)
 			cr.Spec.Checks = []cellv1.Check{{Kind: "noRestarts", For: 600}}
@@ -505,6 +506,12 @@ func TestByPolicy(t *testing.T) {
 			a.Spec.Source = cellv1.Source{Helm: &cellv1.HelmSource{Repo: "https://charts.example.org", Chart: "notes", Version: "1.0.0"}}
 			return a
 		}(), ""},
+		{"an agent's groups of a copy", auto("update", `{"access":{"groups":[]}}`), false, func() *cellv1.App {
+			a := app("", "")
+			a.Spec.CopyOf = &cellv1.CopyOf{App: "other", Backup: "b"}
+			a.Spec.Access.Groups = []string{"team"}
+			return a
+		}(), "does not apply itself"},
 		{"an agent's removal of a copy", auto("remove", ""), false, func() *cellv1.App {
 			a := app("", "")
 			a.Spec.CopyOf = &cellv1.CopyOf{App: "other", Backup: "b"}

@@ -303,13 +303,21 @@ func (s ChangeRequestSpec) AppliesItself() bool {
 }
 
 // AppliesItselfOn is AppliesItself for a change of app (nil while it is not
-// installed): every update, restart and removal of a copy applies itself
-// (E-319). A copy is the agent's to try a change on: it holds no one's
-// work, reaches nothing outside its namespace and keeps no backups. Making
-// a copy waits for a person.
+// installed). A copy is the agent's to try a change on (E-319): it holds no
+// one's work, reaches nothing outside its namespace and keeps no backups,
+// so its removal applies itself, and so does an update of the fields any
+// update may patch on its own, with checks too. Its access and source stay
+// a person's to change: it holds its original's data. Making a copy waits
+// for a person.
 func (s ChangeRequestSpec) AppliesItselfOn(app *App) bool {
-	if app != nil && app.Spec.CopyOf != nil && slices.Contains([]string{"update", "restart", "remove"}, s.Action) {
+	if app == nil || app.Spec.CopyOf == nil || s.Replace != nil || s.Manifest != nil {
+		return s.AppliesItself()
+	}
+	switch s.Action {
+	case "remove":
 		return true
+	case "update":
+		return s.Patch != nil && patchWithin(s.Patch.Raw, selfApplying)
 	}
 	return s.AppliesItself()
 }
@@ -374,18 +382,17 @@ func (a *App) BackupApp() string {
 // read the version or digest outside the image tags, which changes its
 // configuration with it. Any change of a chart app waits: a restart may
 // drop what one of its workloads keeps only in memory (a queue without
-// persistence), which the platform cannot see.
+// persistence), which the platform cannot see. A copy holds no one's work
+// (E-319): of all this only a configuration that is not safe counts.
 func (a *App) NeedsPerson(patch *apiextensionsv1.JSON) bool {
-	if a.Spec.CopyOf != nil {
-		return false // a copy is there to try changes on (E-319)
-	}
-	if a.Spec.Source.Helm != nil || pullsLatest(a.Spec) {
+	tries := a.Spec.CopyOf != nil
+	if !tries && (a.Spec.Source.Helm != nil || pullsLatest(a.Spec)) {
 		return true
 	}
 	if patch == nil {
 		return false
 	}
-	if a.HasData() && !patchWithin(patch.Raw, keepsData) {
+	if !tries && a.HasData() && !patchWithin(patch.Raw, keepsData) {
 		return true
 	}
 	raw, err := json.Marshal(a.Spec)
@@ -393,7 +400,13 @@ func (a *App) NeedsPerson(patch *apiextensionsv1.JSON) bool {
 		raw, err = jsonpatch.MergePatch(raw, patch.Raw)
 	}
 	var next AppSpec
-	if err != nil || json.Unmarshal(raw, &next) != nil || pullsLatest(next) || next.Source.Helm != nil || !configSafe(a.Spec, next) {
+	if err != nil || json.Unmarshal(raw, &next) != nil || !configSafe(a.Spec, next) {
+		return true
+	}
+	if tries {
+		return false
+	}
+	if pullsLatest(next) || next.Source.Helm != nil {
 		return true
 	}
 	if (next.Version != a.Spec.Version || next.Digests[next.Version] != a.Spec.Digests[a.Spec.Version]) && rendersVersion(a.Spec) {

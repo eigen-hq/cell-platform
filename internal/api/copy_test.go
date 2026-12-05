@@ -120,6 +120,11 @@ func TestTryOnCopy(t *testing.T) {
 	}
 	try()
 	second := try()
+	// Its access is a person's to change: the copy holds the app's data.
+	open := map[string]any{"patch": map[string]any{"access": map[string]any{"groups": []any{}}}}
+	if code, body := h.do("PATCH", "/v0/apps/notes-copy", "agent", open); code != 202 || field(body, "approval", "decision") != nil {
+		t.Errorf("agent opens the copy to everyone: %d %v", code, body)
+	}
 	if code, body := h.do("GET", "/v0/changes/"+second, "agent", nil); code != 200 {
 		t.Errorf("agent reads its try: %d %v", code, body)
 	}
