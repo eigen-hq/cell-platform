@@ -492,7 +492,8 @@ print(json.loads(base64.b64decode(d[p])).get("ControlURL", "") if p in d else ""
   # The TURN server for the apps' calls (E-252), like the mesh only on a
   # cell with an address of its own.
   step "TURN server (coturn $COTURN_VERSION)"
-  ensure_secret cell-system cell-turn Opaque secret="$(rand)"
+  # The apps' secrets, one per app, which the operator adds (E-257).
+  ensure_secret cell-system cell-turn Opaque
   TURN_EXTERNAL_IP="${CELL_PUBLIC_IP:-$CELL_INGRESS_IP}/$CELL_INGRESS_IP"
   export COTURN_VERSION TURN_EXTERNAL_IP
   apply turn.yaml
