@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -87,7 +88,7 @@ func TestRemoveWithMailbox(t *testing.T) {
 	h := newHarness(t)
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	h.server.Now = func() time.Time { return now }
-	for _, u := range []string{"alice", "bob"} {
+	for _, u := range []string{"alice", "bob", "carol", "dave"} {
 		h.do("POST", "/v0/users", "admin", map[string]any{"username": u, "name": u})
 	}
 	if code, _ := h.do("DELETE", "/v0/users/alice?mailbox=true", "admin", nil); code != 409 {
@@ -102,7 +103,7 @@ func TestRemoveWithMailbox(t *testing.T) {
 	if err := h.server.Kube.Create(context.Background(), cm); err != nil {
 		t.Fatal(err)
 	}
-	mail := &fakeMailboxes{boxes: map[string]*stalwart.Mailbox{"alice": {Name: "alice"}, "bob": {Name: "bob"}}}
+	mail := &fakeMailboxes{boxes: map[string]*stalwart.Mailbox{"alice": {Name: "alice"}, "bob": {Name: "bob"}, "carol": {Name: "carol"}, "dave": {Name: "dave"}}}
 	h.server.Mailboxes = mail
 
 	if code, _ := h.do("DELETE", "/v0/users/bob?now=true&mailbox=true", "admin", nil); code != 204 || mail.boxes["bob"] != nil {
@@ -120,5 +121,25 @@ func TestRemoveWithMailbox(t *testing.T) {
 	}
 	if _, ok := h.server.Identity.(*fakeIdentity).users["alice"]; ok {
 		t.Error("not deleted")
+	}
+
+	// Deleting at once keeps the word of a removal that took the mailbox.
+	h.do("DELETE", "/v0/users/carol?mailbox=true", "admin", nil)
+	if code, _ := h.do("DELETE", "/v0/users/carol?now=true", "admin", nil); code != 204 || mail.boxes["carol"] != nil {
+		t.Errorf("deleted at once after a removal with the mailbox: %d %v", code, mail.boxes)
+	}
+
+	// A cell whose own mail server is gone (E-122) still deletes the person.
+	h.do("DELETE", "/v0/users/dave?mailbox=true", "admin", nil)
+	if err := h.server.Kube.Delete(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	mail.removeErr = errors.New("mail server: no answer")
+	now = now.Add(removeAfter)
+	if err := h.server.deleteRemoved(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.server.Identity.(*fakeIdentity).users["dave"]; ok {
+		t.Error("no own mail server held up the deletion")
 	}
 }

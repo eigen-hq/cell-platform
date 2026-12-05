@@ -191,6 +191,15 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 	}
 	if r.URL.Query().Get("now") == "true" {
 		actionDetail(r.Context(), "deleted at once")
+		if !dropMailbox {
+			// A removal that took the mailbox along keeps its word.
+			users, err := s.Identity.ListUsers(r.Context())
+			if err != nil {
+				return identityError(err)
+			}
+			i := slices.IndexFunc(users, func(u keycloak.User) bool { return u.Username == name })
+			dropMailbox = i >= 0 && users[i].DropMailbox
+		}
 		if dropMailbox {
 			if err := s.dropMailbox(r.Context(), name); err != nil {
 				return err
@@ -239,6 +248,11 @@ func (s *Server) removeUser(w http.ResponseWriter, r *http.Request, c *Caller) e
 func (s *Server) dropMailbox(ctx context.Context, name string) error {
 	if s.Mailboxes == nil {
 		return nil
+	}
+	// A cell whose own mail server is gone (E-122) has none to remove it
+	// from: its mail stays in the kept volume.
+	if o, err := s.ownMail(ctx); err != nil || o == nil {
+		return err
 	}
 	if err := s.Mailboxes.Remove(ctx, name); err != nil && !errors.Is(err, stalwart.ErrNotFound) {
 		return mailboxError(err)
