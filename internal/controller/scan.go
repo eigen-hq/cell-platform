@@ -51,8 +51,9 @@ var (
 	testPath       = regexp.MustCompile(`(?i)(^|/)(tests?|__tests__|spec|e2e|cypress|playwright|fixtures|testdata|examples?|mocks?)/|[._-](test|spec)\.[a-z]+$|_test\.go$`)
 	composeName    = regexp.MustCompile(`^(docker-)?compose([.-][\w.-]+)?\.ya?ml$`)
 	dockerfileName = regexp.MustCompile(`^(Dockerfile|Containerfile)([.-][\w.-]+)?$|\.[Dd]ockerfile$`)
-	envExample     = regexp.MustCompile(`(?i)^(\.env[\w.-]*[.-](example|sample|template|dist|defaults)|(example|sample|template)\.env|env\.(example|sample|template))$`)
-	docsName       = regexp.MustCompile(`(?i)^(readme|agents|install(ation)?|self[-_]?host(ing)?|deploy(ment|ing)?|configuration|setup)(\.(md|rst|txt|adoc))?$`)
+	// envExample: .env.example, env.sample, app.env.dist, whoogle.template.env.
+	envExample = regexp.MustCompile(`(?i)^([\w.-]*[.-])?env([.-][\w-]+)?[.-](example|sample|template|dist|defaults)$|^([\w.-]*[.-])?(example|sample|template)\.env$`)
+	docsName   = regexp.MustCompile(`(?i)^(readme|agents|install(ation)?|self[-_]?host(ing)?|deploy(ment|ing)?|configuration|setup)(\.(md|rst|txt|adoc))?$`)
 	// configName is an app's settings file that reads the environment
 	// (Spring, .NET, Rails) or an example of one.
 	configName  = regexp.MustCompile(`^(application|bootstrap)([.-][\w-]+)?\.(properties|ya?ml)$|^appsettings([.-][\w-]+)?\.json$|(?i)^(config|settings|app)\.(example|sample|dist|default)\.(ya?ml|json|toml|ini)$|\.(ya?ml|toml|json|ini)\.(example|sample|dist)$`)
@@ -101,13 +102,16 @@ var (
 	generated   = regexp.MustCompile(`^SERVICE_(PASSWORD|BASE64|REALBASE64|HEX)(_\d+)?_`)
 	databaseVar = regexp.MustCompile(`^(DATABASE|DB|POSTGRES|POSTGRESQL|MYSQL|MARIADB|MONGO|MONGODB)(_|$)|_DATABASE_URL$|_DB_URL$|^PG(HOST|PORT|USER|PASSWORD|DATABASE|SSLMODE)$|^DSN$`)
 	cacheVar    = regexp.MustCompile(`^(REDIS|VALKEY)(_|$)|_REDIS(_|$)|^CACHE_URL$`)
-	bucketVar   = regexp.MustCompile(`^(S3|MINIO|AWS_S3|BUCKET)(_|$)|_S3_|_BUCKET(_NAME)?$|^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|REGION|DEFAULT_REGION|ENDPOINT_URL)$`)
-	mailVar     = regexp.MustCompile(`^(SMTP|MAIL|MAILER|EMAIL_SERVER|EMAIL_HOST)(_|$)|_SMTP_|^EMAIL_(FROM|PORT|USER|PASSWORD|USE_TLS)$`)
+	bucketVar   = regexp.MustCompile(`^(S3|MINIO|AWS_S3|BUCKET)(_|$)|_S3_|_BUCKET(_NAME)?$|^AWS_(ACCESS_KEY(_ID)?|SECRET_(ACCESS_)?KEY|REGION|DEFAULT_REGION|ENDPOINT_URL)$`)
+	mailVar     = regexp.MustCompile(`^(SMTP|MAIL|MAILER|EMAIL_SERVER|EMAIL_HOST)(_|$)|_SMTP_|^EMAIL_(FROM|PORT|USER|PASSWORD|USE_TLS)$|^SES_`)
 	loginVar    = regexp.MustCompile(`OIDC|OPENID|ISSUER|^SSO_|^OAUTH2?_|^KEYCLOAK_|^AUTHENTIK_`)
 	// credentialVar is another service's key or login: a person has it.
-	credentialVar = regexp.MustCompile(`API_?(KEY|TOKEN|SECRET)|ACCESS_(KEY|TOKEN)|CLIENT_(ID|SECRET)$|WEBHOOK|^(STRIPE|OPENAI|ANTHROPIC|GITHUB|GITLAB|GOOGLE|AZURE|MS|MICROSOFT|SLACK|DISCORD|TWILIO|SENDGRID|MAILGUN|POSTMARK|RESEND|SENTRY|CLOUDFLARE|PUSHER|ALGOLIA|MAPBOX|HUGGINGFACE|HF|GROQ|MISTRAL|GEMINI|COHERE|REPLICATE|PAYPAL|FIREBASE|SUPABASE|AUTH0|CLERK|NOTION|DEEPGRAM|ELEVENLABS)_`)
-	portVar       = regexp.MustCompile(`(^|_)PORT$`)
-	urlVar        = regexp.MustCompile(`(^|_)(URL|URI|HOST|HOSTNAME|ORIGIN|DOMAIN|FQDN|ENDPOINT|BASE_PATH)$|^SERVICE_(FQDN|URL)_`)
+	credentialVar = regexp.MustCompile(`API_?(KEY|TOKEN|SECRET)|ACCESS_(KEY|TOKEN)|CLIENT_(ID|SECRET)$|WEBHOOK|_DSN$`)
+	// vendorVar is a service's own name: its key or token is a credential,
+	// its other settings stay settings (SENTRY_DSN, not SENTRY_BASE_URL).
+	vendorVar = regexp.MustCompile(`^(STRIPE|OPENAI|ANTHROPIC|GITHUB|GITLAB|GOOGLE|AZURE|MS|MICROSOFT|SLACK|DISCORD|TWILIO|SENDGRID|MAILGUN|POSTMARK|RESEND|SENTRY|CLOUDFLARE|PUSHER|ALGOLIA|MAPBOX|HUGGINGFACE|HF|GROQ|MISTRAL|GEMINI|COHERE|REPLICATE|PAYPAL|FIREBASE|SUPABASE|AUTH0|CLERK|NOTION|DEEPGRAM|ELEVENLABS)_`)
+	portVar   = regexp.MustCompile(`(^|_)PORT$`)
+	urlVar    = regexp.MustCompile(`(^|_)(URL|URI|HOST|HOSTNAME|ORIGIN|DOMAIN|FQDN|ENDPOINT|BASE_PATH)$|^SERVICE_(FQDN|URL)_`)
 )
 
 // Needs by the images of Compose services and by dependencies.
@@ -269,7 +273,8 @@ func fileKind(rel, base string) string {
 		return "script"
 	case depFiles[base] || strings.HasPrefix(base, "requirements") && strings.HasSuffix(base, ".txt") || strings.HasSuffix(base, ".csproj"):
 		return "language"
-	case docsName.MatchString(base) && depth <= 2:
+	// A README deeper down is a package's; guides count two levels down.
+	case docsName.MatchString(base) && (depth <= 1 || depth <= 2 && !strings.HasPrefix(strings.ToLower(base), "readme")):
 		return "docs"
 	case codeExt[path.Ext(base)] && !testPath.MatchString(rel):
 		return "code"
@@ -356,6 +361,12 @@ func (s *scanner) textNeeds(text string) {
 			s.needs[n.need] = true
 		}
 	}
+}
+
+// provided is whether the cell gives an app what image runs: a database,
+// a cache or a bucket.
+func provided(image string) bool {
+	return slices.ContainsFunc(imageNeed, func(re *regexp.Regexp) bool { return re.MatchString(image) })
 }
 
 func (s *scanner) imageNeeds(image string) {
@@ -628,7 +639,7 @@ func (s *scanner) classOf(name, scheme string) string {
 		return "login"
 	case s.own[prefix] && cell.SecretName(n):
 		return "secret"
-	case credentialVar.MatchString(n):
+	case credentialVar.MatchString(n), vendorVar.MatchString(n) && cell.SecretName(n):
 		return "credential"
 	case cell.SecretName(n):
 		return "secret"
