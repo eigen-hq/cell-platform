@@ -337,6 +337,10 @@ func TestDetectDeep(t *testing.T) {
 		{map[string]string{"compose.yaml": "services:\n  web:\n    build: .\n  db:\n    image: postgres\n", "Dockerfile": "FROM x\nEXPOSE 80\n"}, "dockerfile", "Dockerfile"},
 		{map[string]string{"compose.yaml": "services:\n  web:\n    image: nginx\n", "Dockerfile": "FROM x\n"}, "compose", "compose.yaml"},
 		{map[string]string{"docker-compose.yml": "services:\n  mysql:\n    image: mysql:9\n  postgres:\n    image: postgres:17\n", "pom.xml": "<project/>"}, "language", "pom.xml"},
+		{map[string]string{"CMakeLists.txt": "project(x)\n"}, "language", "CMakeLists.txt"},
+		{map[string]string{"Api.csproj": "<Project/>", "README.md": "x"}, "language", "Api.csproj"},
+		{map[string]string{"gradlew": "#!/bin/sh\n", "build.gradle": "x"}, "language", "gradlew"},
+		{map[string]string{"README.md": "run it with docker run ghcr.io/x/y"}, "unknown", ""},
 	} {
 		reg, artifact := sourceRegistry(t, "sources/deploy-d", tc.files)
 		d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-d"}, Spec: cellv1.DeploySpec{
@@ -345,7 +349,7 @@ func TestDetectDeep(t *testing.T) {
 		c := fakeClient(k8s.Scheme(), d)
 		r := &DeployReconciler{Client: c, Reader: c, Now: time.Now,
 			Builder: &Builder{BuildKit: "buildkit", Railpack: "railpack", Source: "platform", Registry: reg}}
-		if _, err := r.read(ctx, d); err != nil || d.Status.Detected == nil || d.Status.Detected.Kind != tc.kind || d.Status.Detected.Path != tc.path {
+		if _, err := r.read(ctx, d); err != nil || d.Status.Stage != cellv1.DeployUnderstood || d.Status.Detected == nil || d.Status.Detected.Kind != tc.kind || d.Status.Detected.Path != tc.path {
 			t.Errorf("%v: %v %s %+v", tc.files, err, d.Status.Summary, d.Status.Detected)
 			continue
 		}
@@ -356,5 +360,77 @@ func TestDetectDeep(t *testing.T) {
 				t.Errorf("build %s, want %s", args, want)
 			}
 		}
+	}
+}
+
+// What rules cannot place, and a build that fails, go to the packer
+// (E-316): it reads the source and its scan, a published image for one.
+func TestDeployUnknownAndFailedBuildGoToPacker(t *testing.T) {
+	ctx := context.Background()
+	start := &cellv1.DeployStart{ByID: "uid-ada", By: "ada", Name: "x", Mode: "personal", Owner: "ada"}
+	src := &cellv1.DeploySource{Artifact: "sources/d@" + testDigest}
+	scan := &cellv1.DeployScan{Files: []cellv1.ScanFile{{Path: "README.md", Kind: "docs"}}}
+
+	d := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-u"}, Spec: cellv1.DeploySpec{Input: cellv1.DeployInput{Kind: "git", URL: "https://example.com/o/x.git"}, Start: start},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployUnderstood, Source: src, Detected: &cellv1.DeployDetected{Kind: "unknown", Scan: scan}}}
+	c := fakeClient(k8s.Scheme(), d, modelsSet())
+	r := &DeployReconciler{Client: c, Reader: c, Now: time.Now}
+	if _, err := r.start(ctx, d); err != nil || d.Status.Task != "deploy-u-package" || d.Status.Stage != cellv1.DeployBuild {
+		t.Fatalf("unknown: %v %s %s", err, d.Status.Stage, d.Status.Summary)
+	}
+	var task cellv1.Task
+	if err := c.Get(ctx, client.ObjectKey{Name: d.Status.Task}, &task); err != nil || !strings.Contains(task.Spec.Input, "published image") || !strings.Contains(task.Spec.Input, "README.md") {
+		t.Fatalf("task %v %q", err, task.Spec.Input)
+	}
+
+	b := &cellv1.Deploy{ObjectMeta: metav1.ObjectMeta{Name: "deploy-f"}, Spec: cellv1.DeploySpec{Input: cellv1.DeployInput{Kind: "git", URL: "https://example.com/o/x.git"}, Start: start},
+		Status: cellv1.DeployStatus{Stage: cellv1.DeployBuild, Source: src, Detected: &cellv1.DeployDetected{Kind: "dockerfile", Path: "Dockerfile", Scan: scan}}}
+	c = fakeClient(k8s.Scheme(), b, modelsSet())
+	reg, _ := sourceRegistry(t, "sources/d", map[string]string{"Dockerfile": "FROM x\n"})
+	r = &DeployReconciler{Client: c, Reader: c, Now: time.Now, Builder: &Builder{BuildKit: "buildkit", Railpack: "railpack", Source: "platform", Registry: reg}}
+	if _, err := r.follow(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	failBuild(t, c, "deploy-f-build", "step 3/9: npm ci: exit code 1")
+	if _, err := r.follow(ctx, b); err != nil || b.Status.Task != "deploy-f-package" || b.Status.Stage != cellv1.DeployBuild {
+		t.Fatalf("failed build: %v %s %s", err, b.Status.Stage, b.Status.Summary)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: b.Status.Task}, &task); err != nil || !strings.Contains(task.Spec.Input, "npm ci: exit code 1") {
+		t.Fatalf("task %v %q", err, task.Spec.Input)
+	}
+	// Without a model provider a failed build fails the deploy.
+	b2 := b.DeepCopy()
+	b2.Name, b2.Status.Task, b2.Status.Stage = "deploy-g", "", cellv1.DeployBuild
+	c = fakeClient(k8s.Scheme(), b2)
+	r.Client, r.Reader = c, c
+	if _, err := r.follow(ctx, b2); err != nil {
+		t.Fatal(err)
+	}
+	failBuild(t, c, "deploy-g-build", "boom")
+	if _, err := r.follow(ctx, b2); err != nil || b2.Status.Stage != cellv1.DeployFailed {
+		t.Fatalf("no models: %v %s %s", err, b2.Status.Stage, b2.Status.Summary)
+	}
+}
+
+// failBuild ends a Job as failed, its build container with message.
+func failBuild(t *testing.T, c client.Client, name, message string) {
+	ctx := context.Background()
+	var job batchv1.Job
+	if err := c.Get(ctx, client.ObjectKey{Namespace: buildNamespace, Name: name}, &job); err != nil {
+		t.Fatal(err)
+	}
+	job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobFailed, Status: corev1.ConditionTrue}}
+	if err := c.Status().Update(ctx, &job); err != nil {
+		t.Fatal(err)
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name + "-pod", Namespace: buildNamespace,
+			Labels: map[string]string{"batch.kubernetes.io/controller-uid": string(job.UID)}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "x"}}},
+		Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{Name: "build",
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: message}}}}},
+	}
+	if err := c.Create(ctx, pod); err != nil {
+		t.Fatal(err)
 	}
 }

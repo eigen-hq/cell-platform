@@ -465,7 +465,14 @@ func (s *Server) listDeploys(w http.ResponseWriter, r *http.Request, _ *Caller) 
 	}
 	out := make([]deployView, 0, len(list.Items))
 	for i := range list.Items {
-		out = append(out, viewDeploy(&list.Items[i]))
+		v := viewDeploy(&list.Items[i])
+		// A list stays light: the scan is on the deploy's own page.
+		if v.Detected != nil && v.Detected.Scan != nil {
+			det := *v.Detected
+			det.Scan = nil
+			v.Detected = &det
+		}
+		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	writeJSON(w, http.StatusOK, out)
@@ -925,7 +932,7 @@ func (s *Server) startDeploy(w http.ResponseWriter, r *http.Request, c *Caller) 
 		if d.Spec.Input.Kind == "app" && req.Mode != "company" {
 			return errorf(http.StatusBadRequest, "sharing app %s makes a company app: mode company", d.Spec.Input.App)
 		}
-		if d.Status.Detected != nil && d.Status.Detected.Port == 0 && req.Port == 0 && d.Status.Detected.Kind != "compose" {
+		if d.Status.Detected != nil && d.Status.Detected.Port == 0 && req.Port == 0 && d.Status.Detected.Kind != "compose" && d.Status.Detected.Kind != "unknown" {
 			return errorf(http.StatusBadRequest, "port: the platform found no port the app listens on; give it")
 		}
 		if _, err := s.app(r.Context(), req.Name); err == nil {

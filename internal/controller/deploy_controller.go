@@ -620,7 +620,9 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	if builds(d) {
 		return r.build(ctx, d)
 	}
-	if !compose(d) {
+	// The packer takes a Compose file, and a source rules could not place.
+	unknown := d.Status.Detected != nil && d.Status.Detected.Kind == "unknown"
+	if !compose(d) && !unknown {
 		if d.Status.Manifest == nil {
 			return r.fail(d, "Nothing to install.")
 		}
@@ -640,16 +642,19 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		return r.fail(d, "The agent packages a Compose file, and this cell has no model provider: an admin sets one in Models, then deploy again.")
+		return r.fail(d, "The agent packages this source, and this cell has no model provider: an admin sets one in Models, then deploy again.")
 	}
-	text, err := r.detectedText(ctx, d)
-	if err != nil {
-		r.to(d, d.Status.Stage, "Reading the Compose file again: "+err.Error())
-		return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
-	}
-	found := "the Compose file below"
-	if d.Status.Source != nil {
-		found = "the Compose file " + d.Status.Detected.Path + " below; images it builds need the platform's builder, so prefer published images"
+	text, found := "", "the source of the scan below: rules found no "+manifestFile+", Compose file, Dockerfile or app the builder knows. Find how the app runs from its files, a published image its README or registry names for example, or answer why it cannot run"
+	if compose(d) {
+		var err error
+		if text, err = r.detectedText(ctx, d); err != nil {
+			r.to(d, d.Status.Stage, "Reading the Compose file again: "+err.Error())
+			return ctrl.Result{RequeueAfter: 20 * time.Second}, nil
+		}
+		found = "the Compose file below"
+		if d.Status.Source != nil {
+			found = "the Compose file " + d.Status.Detected.Path + " below; images it builds need the platform's builder, so prefer published images"
+		}
 	}
 	brief, err := packerBrief(d, found)
 	if err != nil {
@@ -661,7 +666,7 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	if err := r.openPacker(ctx, d, brief, text); err != nil {
 		return ctrl.Result{}, err
 	}
-	r.to(d, cellv1.DeployBuild, "The packer turns the Compose file into an app.")
+	r.to(d, cellv1.DeployBuild, "The packer turns the source into an app.")
 	return ctrl.Result{RequeueAfter: packerWait}, nil
 }
 
@@ -739,7 +744,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	st.Settle(&spec)
 	// The port the start names goes into the first manifest: the found
 	// one, or for a Compose file the packer's first.
-	if st.Port != 0 && (rev == 0 || rev == 1 && (compose(d) || builds(d))) {
+	if st.Port != 0 && (rev == 0 || rev == 1 && d.Status.Task != "") {
 		spec.Access.Port = st.Port
 	}
 	if spec.Access.Port == 0 && st.AppUID != "" {

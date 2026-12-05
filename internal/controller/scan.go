@@ -32,13 +32,17 @@ import (
 const (
 	// maxScanFile is the largest file the scan reads; a larger one is
 	// listed, not read.
-	maxScanFile = 256 << 10
-	// maxScanRead is what the scan reads in all.
-	maxScanRead = 32 << 20
-	// The index stays small enough for the packer's brief and the status.
-	maxScanFiles     = 60
-	maxScanServices  = 20
-	maxScanVariables = 150
+	maxScanFile = maxDetectText
+	// maxScanRead is what the scan reads in all: a bound on a hostile or
+	// giant repository, not on what an app has.
+	maxScanRead = 64 << 20
+	// maxScanIndex bounds the index as JSON (about 30k tokens): it lives in
+	// the deploy's status and the packer's brief. The counts only stop a
+	// list from growing past what that holds anyway.
+	maxScanIndex     = 128 << 10
+	maxScanFiles     = 1000
+	maxScanServices  = 200
+	maxScanVariables = 2000
 	maxScanFrom      = 3
 )
 
@@ -69,17 +73,28 @@ var (
 	scriptName = regexp.MustCompile(`^((docker-)?entrypoint[\w.-]*|start|run|boot|init|launch)\.sh$`)
 	blueprints = map[string]bool{"render.yaml": true, "fly.toml": true, "railway.json": true, "railway.toml": true, "captain-definition": true}
 	codeExt    = map[string]bool{".js": true, ".mjs": true, ".cjs": true, ".ts": true, ".mts": true, ".tsx": true, ".jsx": true, ".svelte": true,
-		".vue": true, ".py": true, ".go": true, ".rb": true, ".php": true, ".java": true, ".kt": true, ".rs": true, ".ex": true, ".exs": true, ".cs": true}
+		".vue": true, ".astro": true, ".py": true, ".go": true, ".rb": true, ".php": true, ".java": true, ".kt": true, ".scala": true, ".rs": true,
+		".ex": true, ".exs": true, ".cs": true, ".fs": true, ".swift": true, ".c": true, ".h": true, ".cc": true, ".cpp": true, ".cxx": true,
+		".hpp": true, ".hh": true, ".zig": true, ".dart": true, ".lua": true, ".pl": true, ".gleam": true}
 	// depFiles list an app's dependencies.
 	depFiles = map[string]bool{"package.json": true, "requirements.txt": true, "pyproject.toml": true, "Pipfile": true, "go.mod": true, "Gemfile": true,
-		"composer.json": true, "Cargo.toml": true, "mix.exs": true, "pom.xml": true, "build.gradle": true, "build.gradle.kts": true, "schema.prisma": true}
+		"composer.json": true, "Cargo.toml": true, "mix.exs": true, "pom.xml": true, "build.gradle": true, "build.gradle.kts": true, "schema.prisma": true,
+		"setup.py": true, "setup.cfg": true, "deno.json": true, "deno.jsonc": true, "go.work": true, "CMakeLists.txt": true, "meson.build": true,
+		"conanfile.txt": true, "conanfile.py": true, "vcpkg.json": true, "build.zig.zon": true, "gleam.toml": true, "pubspec.yaml": true, "Package.swift": true}
 
 	// codeEnvRef is a variable code reads: process.env.X, import.meta.env.X,
 	// os.Getenv("X"), os.environ["X"], ENV["X"], getenv('X'), env('X'),
 	// System.getenv("X"), env::var("X"), System.get_env("X").
-	codeEnvRef = regexp.MustCompile(`(?:process\.env\.|import\.meta\.env\.|process\.env\[\s*["'` + "`" + `]|\bgetenv\(\s*["']|Getenv\(\s*"|LookupEnv\(\s*"|environ(?:\.get)?[\[(]\s*["']|\bENV(?:\.fetch\(|\[)\s*["']|\$_(?:ENV|SERVER)\[\s*["']|\benv(?:\.\w+)?\(\s*["']|env::var\(\s*"|get_env\(\s*"|fetch_env!?\(\s*"|Deno\.env\.get\(\s*["'])([A-Z][A-Z0-9_]{1,63})\b`)
-	varName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
-	urlScheme  = regexp.MustCompile(`^([a-z][a-z0-9+.-]*)://`)
+	codeEnvRef = regexp.MustCompile(`(?:process\.env\.|import\.meta\.env\.|Bun\.env\.|process\.env\[\s*["'` + "`" + `]|getenv\(\s*["']|Getenv\(\s*"|LookupEnv\(\s*"|environ(?:\.get)?[\[(]\s*["']|\bENV(?:\.fetch\(|\[)\s*["']|\$_(?:ENV|SERVER)\[\s*["']|\benv(?:\.\w+)?\(\s*["']|\bconfig\(\s*["']|env::var(?:_os)?\(\s*"|\b(?:option_)?env!\(\s*"|get_env\(\s*"|fetch_env!?\(\s*"|Deno\.env\.get\(\s*["']|GetEnvironmentVariable\(\s*"|sys\.env(?:\.get)?\(\s*"|Environment\.get\(\s*"|Platform\.environment\[\s*["']|os\.getenv\(\s*["'])([A-Z][A-Z0-9_]{1,63})\b`)
+	// envDestructure is const { A, B: b } = process.env.
+	envDestructure = regexp.MustCompile(`\{([\w\s,:]+)\}\s*=\s*(?:process\.env|import\.meta\.env|Bun\.env|Deno\.env\.toObject\(\))`)
+	// envTag is a Go struct tag (env:"X", envconfig:"X") or a Rust clap
+	// attribute (env = "X"); placeholder in Java, Kotlin and Scala is
+	// Spring's @Value("${X}").
+	envTag    = regexp.MustCompile(`\benv(?:config)?\s*[:=]\s*"([A-Z][A-Z0-9_]{1,63})"`)
+	codeMore  = map[string]*regexp.Regexp{".go": envTag, ".rs": envTag, ".java": placeholder, ".kt": placeholder, ".scala": placeholder}
+	varName   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+	urlScheme = regexp.MustCompile(`^([a-z][a-z0-9+.-]*)://`)
 	// envLine is KEY=value in an env file.
 	envLine = regexp.MustCompile(`^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$`)
 	// placeholder is ${X} or ${X:default} in a settings file; shellRef is
@@ -124,14 +139,14 @@ var (
 		need string
 		deps []string
 	}{
-		{"postgres", []string{"pg", "postgres", "pg-promise", "psycopg", "psycopg2", "psycopg2-binary", "asyncpg", "lib/pq", "jackc/pgx", "jackc/pgx/v5", "postgrex", "tokio-postgres", "npgsql", "Npgsql", "org.postgresql", "postgresql", "r2dbc-postgresql"}},
-		{"mysql", []string{"mysql", "mysql2", "pymysql", "mysqlclient", "go-sql-driver/mysql", "myxql", "mysql-connector-j", "mysql-connector-java", "MySqlConnector"}},
+		{"postgres", []string{"pg", "postgres", "libpq", "pqxx", "libpqxx", "PostgreSQL", "deadpool-postgres", "postgresql-client", "postgrex", "pg_query", "pg-promise", "psycopg", "psycopg2", "psycopg2-binary", "asyncpg", "lib/pq", "jackc/pgx", "jackc/pgx/v5", "postgrex", "tokio-postgres", "npgsql", "Npgsql", "org.postgresql", "postgresql", "r2dbc-postgresql"}},
+		{"mysql", []string{"mysql", "mysql2", "libmysqlclient", "aiomysql", "mysql_async", "pymysql", "mysqlclient", "go-sql-driver/mysql", "myxql", "mysql-connector-j", "mysql-connector-java", "MySqlConnector"}},
 		{"mariadb", []string{"mariadb", "mariadb-java-client"}},
-		{"mongodb", []string{"mongodb", "mongoose", "pymongo", "motor", "go.mongodb.org/mongo-driver", "mongoid", "spring-boot-starter-data-mongodb", "mongodb-driver-sync", "MongoDB.Driver"}},
-		{"redis", []string{"redis", "ioredis", "bullmq", "bull", "redis/go-redis", "go-redis", "redix", "predis", "django-redis", "spring-boot-starter-data-redis", "jedis", "lettuce-core", "StackExchange.Redis"}},
-		{"s3", []string{"@aws-sdk/client-s3", "aws-sdk", "boto3", "minio", "minio/minio-go", "aws-sdk-s3", "aws-sdk-go-v2/service/s3", "aws-java-sdk-s3", "AWSSDK.S3"}},
-		{"mail", []string{"nodemailer", "lettre", "gomail", "django-anymail", "phpmailer/phpmailer", "spring-boot-starter-mail", "MailKit"}},
-		{"oidc", []string{"openid-client", "next-auth", "@auth/core", "passport-openidconnect", "authlib", "mozilla-django-oidc", "coreos/go-oidc", "go-oidc", "omniauth_openid_connect", "spring-boot-starter-oauth2-client", "Microsoft.AspNetCore.Authentication.OpenIdConnect"}},
+		{"mongodb", []string{"mongodb", "mongoose", "mongocxx", "mongo-cxx-driver", "mongo-c-driver", "pymongo", "motor", "go.mongodb.org/mongo-driver", "mongoid", "spring-boot-starter-data-mongodb", "mongodb-driver-sync", "MongoDB.Driver"}},
+		{"redis", []string{"redis", "ioredis", "hiredis", "redis-plus-plus", "deadpool-redis", "aioredis", "fred", "rq", "celery[redis]", "bullmq", "bull", "redis/go-redis", "go-redis", "redix", "predis", "django-redis", "spring-boot-starter-data-redis", "jedis", "lettuce-core", "StackExchange.Redis"}},
+		{"s3", []string{"@aws-sdk/client-s3", "aws-sdk", "boto3", "aioboto3", "s3fs", "rust-s3", "object_store", "minio", "minio/minio-go", "aws-sdk-s3", "aws-sdk-go-v2/service/s3", "aws-java-sdk-s3", "AWSSDK.S3"}},
+		{"mail", []string{"nodemailer", "lettre", "flask-mail", "fastapi-mail", "aiosmtplib", "swoosh", "bamboo", "gomail", "django-anymail", "phpmailer/phpmailer", "spring-boot-starter-mail", "MailKit"}},
+		{"oidc", []string{"openid-client", "next-auth", "openidconnect", "better-auth", "lucia", "social-auth-app-django", "django-allauth", "flask-oidc", "@auth/core", "passport-openidconnect", "authlib", "mozilla-django-oidc", "coreos/go-oidc", "go-oidc", "omniauth_openid_connect", "spring-boot-starter-oauth2-client", "Microsoft.AspNetCore.Authentication.OpenIdConnect"}},
 	}
 	// textNeeds are needs a settings file or Terraform names.
 	textNeeds = []struct {
@@ -169,7 +184,7 @@ func compileDeps() []*regexp.Regexp {
 		for j, d := range n.deps {
 			names[j] = regexp.QuoteMeta(d)
 		}
-		out[i] = regexp.MustCompile(`(?m)(^|[\s"'/:>])(` + strings.Join(names, "|") + `)($|[\s"'=<>~^@\[,;!/:.])`)
+		out[i] = regexp.MustCompile(`(?m)(^|[\s"'/:>(])(` + strings.Join(names, "|") + `)($|[\s"'=<>~^@\[,;!/:.])`)
 	}
 	return out
 }
@@ -215,6 +230,16 @@ func scanSource(walk func(func(string, *tar.Header, io.Reader) error) error, dir
 		}
 		if kind == "code" {
 			s.refs(rel, text, 2, codeEnvRef)
+			if re := codeMore[path.Ext(base)]; re != nil {
+				s.refs(rel, text, 2, re)
+			}
+			for _, m := range envDestructure.FindAllStringSubmatch(text, -1) {
+				for item := range strings.SplitSeq(m[1], ",") {
+					if n, _, _ := strings.Cut(strings.TrimSpace(item), ":"); n != "" && !platformVars.MatchString(n) {
+						s.variable(strings.TrimSpace(n), rel, "", 2, false)
+					}
+				}
+			}
 			return nil
 		}
 		if kind = s.describe(rel, base, kind, text); kind != "" {
@@ -702,5 +727,23 @@ func (s *scanner) index() *cellv1.DeployScan {
 		out.Needs = append(out.Needs, n)
 	}
 	sort.Strings(out.Needs)
-	return &out
+	// Within the budget: the code's variables go first, then the deepest
+	// files; the packer reads on with listDeployFiles.
+	for {
+		raw, _ := json.Marshal(out)
+		if len(raw) <= maxScanIndex {
+			return &out
+		}
+		out.Partial = true
+		switch {
+		case len(out.Variables) > 50:
+			out.Variables = out.Variables[:len(out.Variables)*3/4]
+		case len(out.Files) > 50:
+			out.Files = out.Files[:len(out.Files)*3/4]
+		case len(out.Services) > 20:
+			out.Services = out.Services[:len(out.Services)*3/4]
+		default:
+			out.Variables, out.Files, out.Services = out.Variables[:len(out.Variables)/2], out.Files[:len(out.Files)/2], out.Services[:len(out.Services)/2]
+		}
+	}
 }

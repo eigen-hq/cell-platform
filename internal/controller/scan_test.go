@@ -3,6 +3,7 @@ package controller
 import (
 	"archive/tar"
 	"encoding/json"
+	"fmt"
 	"io"
 	"reflect"
 	"slices"
@@ -154,6 +155,13 @@ func TestScanStacks(t *testing.T) {
 		"ansible/roles/app/defaults/main.yml": "app_port: 8080\n",
 		"docker/entrypoint.sh":                "#!/bin/sh\nexec app --listen \"$LISTEN_ADDR\" --data ${DATA_PATH:-/data} --home $HOME\n",
 		"Makefile":                            "build:\n\tgo build\n",
+		"native/CMakeLists.txt":               "find_package(PostgreSQL REQUIRED)\n",
+		"native/main.cpp":                     "auto a = std::getenv(\"CPP_VAR\"); auto b = secure_getenv(\"CPP_SECURE\");",
+		"dotnet/Program.cs":                   "var v = Environment.GetEnvironmentVariable(\"DOTNET_VAR\");",
+		"svc/config.go":                       "type C struct { A string `env:\"GO_TAG_VAR\"` }",
+		"cli/main.rs":                         "#[arg(long, env = \"RUST_CLAP\")] x: String, const V: &str = env!(\"RUST_BUILD\");",
+		"web/env.ts":                          "const { JS_A, JS_B: b } = process.env; Bun.env.BUN_VAR",
+		"py/settings.py":                      "SECRET = config(\"PY_DECOUPLE\")",
 		"whoogle.template.env":                "SENTRY_BASE_URL=https://x\nSENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nAWS_SECRET_KEY=\n",
 		"lib/pkg/README.md":                   "a package",
 		"nginx.conf":                          "server {}\n",
@@ -192,7 +200,8 @@ func TestScanStacks(t *testing.T) {
 	for _, v := range scan.Variables {
 		names[v.Name] = true
 	}
-	for _, n := range []string{"JDBC_URL", "MAIL_HOST", "FEATURE_FLAGS", "DEPLOY_TOKEN", "LISTEN_ADDR", "DATA_PATH", "RAILS_DB_URL"} {
+	for _, n := range []string{"JDBC_URL", "MAIL_HOST", "FEATURE_FLAGS", "DEPLOY_TOKEN", "LISTEN_ADDR", "DATA_PATH", "RAILS_DB_URL",
+		"CPP_VAR", "CPP_SECURE", "DOTNET_VAR", "GO_TAG_VAR", "RUST_CLAP", "RUST_BUILD", "JS_A", "JS_B", "BUN_VAR", "PY_DECOUPLE"} {
 		if !names[n] {
 			t.Errorf("%s is not in the scan", n)
 		}
@@ -202,5 +211,26 @@ func TestScanStacks(t *testing.T) {
 	}
 	if want := []string{"mail", "mongodb", "mysql", "postgres", "redis", "s3"}; !reflect.DeepEqual(scan.Needs, want) {
 		t.Errorf("needs %v, want %v", scan.Needs, want)
+	}
+}
+
+// The index keeps within its budget whatever a repository names: the
+// code's variables go first, and it says it stopped (E-316).
+func TestScanBudget(t *testing.T) {
+	files := map[string]string{".env.example": "PORT=8080\n"}
+	var code strings.Builder
+	for i := range 5000 {
+		fmt.Fprintf(&code, "process.env.SOME_LONG_VARIABLE_NAME_OF_THE_APP_%05d\n", i)
+	}
+	for i := range 40 {
+		files[fmt.Sprintf("src/m%02d/index.js", i)] = code.String()
+	}
+	scan, err := scanSource(walkOf(files), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(scan)
+	if len(raw) > maxScanIndex || !scan.Partial || scan.Variables[0].Name != "PORT" || len(scan.Variables) < 500 {
+		t.Errorf("index of %d bytes, partial %v, %d variables, first %s", len(raw), scan.Partial, len(scan.Variables), scan.Variables[0].Name)
 	}
 }

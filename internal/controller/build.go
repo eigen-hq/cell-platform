@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -58,7 +59,7 @@ const (
 	maxDetectText = 1 << 20
 	// maxPackerInput is the most a packer task quotes: its brief and the
 	// file it works on.
-	maxPackerInput = 64 << 10
+	maxPackerInput = 256 << 10
 	// maxPackerText is the largest Compose file of a fetched source: the
 	// packer reads it only in its task, with room left for the brief.
 	maxPackerText = maxPackerInput - 4<<10
@@ -67,9 +68,11 @@ const (
 // The files detection looks for in the app's folder, by priority.
 var (
 	composeFiles = []string{"compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"}
-	// languageFiles mark an app Railpack builds.
-	languageFiles = []string{"package.json", "requirements.txt", "pyproject.toml", "go.mod", "Gemfile", "composer.json",
-		"pom.xml", "build.gradle", "Cargo.toml", "mix.exs", "deno.json", "index.html"}
+	// languageFiles mark an app Railpack builds, as its providers detect
+	// them (Railpack's docs, v0.45); a .csproj too.
+	languageFiles = []string{"package.json", "package.json5", "requirements.txt", "pyproject.toml", "Pipfile", "go.mod", "go.work",
+		"Gemfile", "composer.json", "index.php", "pom.xml", "gradlew", "Cargo.toml", "mix.exs", "deno.json", "deno.jsonc", "gleam.toml",
+		"CMakeLists.txt", "meson.build", "build.zig", "main.go", "main.py", "app.py", "server.py", "Staticfile", "index.html"}
 	expose = regexp.MustCompile(`(?im)^\s*EXPOSE\s+(\d+)`)
 	from   = regexp.MustCompile(`(?im)^\s*FROM\s`)
 )
@@ -100,6 +103,11 @@ func detectBuild(files map[string]string) (kind, file string) {
 	}
 	for _, f := range languageFiles {
 		if has(files, f) {
+			return "language", f
+		}
+	}
+	for _, f := range slices.Sorted(maps.Keys(files)) {
+		if strings.HasSuffix(f, ".csproj") {
 			return "language", f
 		}
 	}
@@ -505,7 +513,8 @@ func (r *DeployReconciler) fetch(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 		det.Port = builtPort
 		summary = fmt.Sprintf("An app with %s and no Dockerfile: the platform builds it with Railpack once you start it, listening on PORT %d.", file, builtPort)
 	default:
-		return r.fail(d, "Found no "+manifestFile+", Compose file, Dockerfile or app the builder knows in "+where+" or below it.")
+		// What rules cannot place the packer reads once it starts (E-316).
+		summary = "Found no " + manifestFile + ", Compose file, Dockerfile or app the builder knows in " + where + " or below it: the agent reads the source once you start it."
 	}
 	if spec != nil {
 		raw, err := json.Marshal(spec)
@@ -551,7 +560,22 @@ func (r *DeployReconciler) build(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	done, msg, err := r.runJob(ctx, d, r.Builder.buildJob(d))
 	switch {
 	case err != nil && done:
-		return r.fail(d, "The build failed: "+lastLines(msg, 12))
+		// The packer looks for a published image of the app (E-316).
+		if ok, err := r.agentRuns(ctx); err != nil || !ok {
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			return r.fail(d, "The build failed: "+lastLines(msg, 12))
+		}
+		brief, err := packerBrief(d, fmt.Sprintf("its source, which the platform could not build from %s:\n\n%s\n\nFind a published image of the app (its README, its registry) and write the manifest with it, or answer why it cannot run", d.Status.Detected.Path, lastLines(msg, 12)))
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.openPacker(ctx, d, brief, ""); err != nil {
+			return ctrl.Result{}, err
+		}
+		r.to(d, cellv1.DeployBuild, "The build failed: the packer looks for a published image of the app.")
+		return ctrl.Result{RequeueAfter: packerWait}, nil
 	case err != nil:
 		return ctrl.Result{}, err
 	case !done:
@@ -655,7 +679,7 @@ func (r *DeployReconciler) builtImage(ctx context.Context, d *cellv1.Deploy, spe
 	}
 	_, dg, _ := strings.Cut(d.Status.Image, "@")
 	if dg == "" {
-		return "", fmt.Errorf("deploy %s holds no built image", d.Name)
+		return "Manifest " + fmt.Sprint(d.Spec.Revision) + " runs the app's built image, and the build made none.", nil
 	}
 	spec.Version = cmp.Or(spec.Version, builtVersion(d, dg))
 	img.Tag, spec.Digests = tag, map[string]cellv1.Digest{spec.Version: cellv1.Digest(dg)}
