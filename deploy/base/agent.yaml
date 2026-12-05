@@ -25,4 +25,5 @@ spec:
   kinds: [package]
   apps: ["*"]
   tools: [listCatalog, getCatalogEntry, installApp, getApp, createNote, updateNote, deleteNote,
-    getDeploy, listDeployFiles, setDeployManifest, getChange, listPods, appLogs, appEvents]
+    getDeploy, listDeployFiles, setDeployManifest, getChange, listPods, appLogs, appEvents,
+    webSearch, readWebPage]

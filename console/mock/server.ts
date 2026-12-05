@@ -677,6 +677,14 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return c.security;
     case "GET login-policy":
       return c.loginPolicy;
+    case "GET web-access":
+      return c.webAccess;
+    case "PUT web-access": {
+      const { enabled } = body as S["WebAccess"];
+      if (typeof enabled !== "boolean") throw new Refused(400, "enabled is required");
+      c.webAccess = { enabled };
+      return c.webAccess;
+    }
     case "GET actions":
       return { actions: c.actions };
     case "GET actions/:name/impact":

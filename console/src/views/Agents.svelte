@@ -51,6 +51,7 @@
   import Tag from "../lib/ui/Tag.svelte";
   import Tile from "../lib/ui/Tile.svelte";
 import ModelRoom from "../lib/ui/ModelRoom.svelte";
+import WebAccess from "./WebAccess.svelte";
   import AgentDrawer from "./AgentDrawer.svelte";
   import AnswerBlocks from "./AnswerBlocks.svelte";
   import Composer from "./Composer.svelte";
@@ -892,6 +893,8 @@ import ModelRoom from "../lib/ui/ModelRoom.svelte";
         {/each}
       </ul>
     </section>
+
+    {#if roster}<WebAccess />{/if}
 
     {#if edited}
       <AgentDrawer
