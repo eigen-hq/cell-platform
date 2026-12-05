@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"sort"
@@ -227,3 +228,83 @@ func (c *Client) RevokePasswords(ctx context.Context, names ...string) map[strin
 
 // revokeAtOnce is how many mailboxes RevokePasswords revokes at a time.
 const revokeAtOnce = 4
+
+// adminList is the mailing list postmaster@ with the alias abuse@ (E-273):
+// what other mail servers send about the cell goes to the admins.
+const adminList, adminAlias = "postmaster", "abuse"
+
+type mailingList struct {
+	ID         string          `json:"id"`
+	Name       string          `json:"name"`
+	DomainID   string          `json:"domainId"`
+	Recipients map[string]bool `json:"recipients"`
+}
+
+// adminMail is the list on the cell's domain, nil without one.
+func (c *Client) adminMail(ctx context.Context, domain string) (*mailingList, error) {
+	var ls []mailingList
+	if err := c.list(ctx, "MailingList", map[string]any{"properties": []string{"name", "domainId", "recipients"}}, &ls); err != nil {
+		return nil, err
+	}
+	for _, l := range ls {
+		if l.Name == adminList && l.DomainID == domain {
+			return &l, nil
+		}
+	}
+	return nil, nil
+}
+
+// AdminMail is who gets the mail to postmaster@ and abuse@, sorted; none
+// while the list is not there.
+func (c *Client) AdminMail(ctx context.Context) ([]string, error) {
+	domain, err := c.domainID(ctx)
+	if err != nil || domain == "" {
+		return []string{}, err
+	}
+	l, err := c.adminMail(ctx, domain)
+	out := []string{}
+	if l != nil {
+		for a, on := range l.Recipients {
+			if on {
+				out = append(out, a)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, err
+}
+
+// SetAdminMail sends the mail to postmaster@ and abuse@ to these
+// addresses, changing the list only where it differs. With none it removes
+// the list: the server then refuses mail to both instead of keeping it
+// for nobody.
+func (c *Client) SetAdminMail(ctx context.Context, to []string) error {
+	domain, err := c.domainID(ctx)
+	if err != nil {
+		return err
+	}
+	if domain == "" {
+		return ErrNotReady
+	}
+	l, err := c.adminMail(ctx, domain)
+	if err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, a := range to {
+		want[a] = true
+	}
+	switch {
+	case l == nil && len(want) == 0:
+		return nil
+	case l == nil:
+		_, err = c.create(ctx, "MailingList", map[string]any{"name": adminList, "domainId": domain,
+			"description": "The cell's admins", "recipients": want,
+			"aliases": map[string]any{"0": map[string]any{"name": adminAlias, "domainId": domain, "enable": true}}})
+	case len(want) == 0:
+		_, err = c.set(ctx, "MailingList", map[string]any{"destroy": []string{l.ID}})
+	case !maps.Equal(l.Recipients, want):
+		_, err = c.set(ctx, "MailingList", map[string]any{"update": map[string]any{l.ID: map[string]any{"recipients": want}}})
+	}
+	return err
+}

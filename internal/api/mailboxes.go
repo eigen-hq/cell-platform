@@ -36,6 +36,10 @@ type Mailboxes interface {
 	RemovePassword(ctx context.Context, name, id string) error
 	// RevokePasswords returns the names it could not revoke, with their errors.
 	RevokePasswords(ctx context.Context, names ...string) map[string]error
+	// AdminMail and SetAdminMail read and set who gets the mail to
+	// postmaster@ and abuse@ (E-273).
+	AdminMail(ctx context.Context) ([]string, error)
+	SetAdminMail(ctx context.Context, to []string) error
 }
 
 // Ports mail clients use; deploy/base/mail.yaml opens them.
@@ -62,6 +66,8 @@ type mailboxesView struct {
 	IMAPPort  int           `json:"imapPort"`
 	SMTPPort  int           `json:"smtpPort"`
 	Mailboxes []mailboxView `json:"mailboxes"`
+	// AdminMail is who gets the mail to postmaster@ and abuse@ (E-273).
+	AdminMail []string `json:"adminMail"`
 }
 
 type mailboxView struct {
@@ -162,7 +168,11 @@ func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller
 	if err != nil {
 		return err
 	}
-	out := mailboxesView{Domain: o.domain, Host: "mail." + o.domain, IMAPPort: imapPort, SMTPPort: smtpPort, Mailboxes: []mailboxView{}}
+	admins, err := mb.AdminMail(r.Context())
+	if err != nil {
+		return mailboxError(err)
+	}
+	out := mailboxesView{Domain: o.domain, Host: "mail." + o.domain, IMAPPort: imapPort, SMTPPort: smtpPort, Mailboxes: []mailboxView{}, AdminMail: admins}
 	for _, m := range list {
 		v := mailboxView{Mailbox: m, Person: "removed"}
 		if u, ok := owner(users, owners, m); ok {
@@ -172,6 +182,69 @@ func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller
 	}
 	writeJSON(w, http.StatusOK, out)
 	return nil
+}
+
+// adminMailTo is who gets the mail to postmaster@ and abuse@ (E-273):
+// every active admin, at the mailbox made for them on the own server, else
+// at their mail address unless that is on the cell's domain, where only
+// mailboxes take mail.
+func adminMailTo(users []keycloak.User, owners map[string]string, boxes []stalwart.Mailbox, domain string) []string {
+	to := []string{}
+	for _, u := range users {
+		if !u.Active || u.Machine || !slices.Contains(u.Groups, cell.AdminGroup) {
+			continue
+		}
+		i := slices.IndexFunc(boxes, func(m stalwart.Mailbox) bool { return m.Name == u.Username })
+		switch {
+		case i >= 0 && owners[u.Username] == ownerRecord(boxes[i], u.UID) && u.UID != "":
+			to = append(to, boxes[i].Address)
+		case u.Email != "" && !strings.HasSuffix(strings.ToLower(u.Email), "@"+strings.ToLower(domain)):
+			to = append(to, u.Email)
+		}
+	}
+	slices.Sort(to)
+	return slices.Compact(to)
+}
+
+// syncAdminMail sets who gets postmaster@ and abuse@; a cell without its
+// own mail server has neither.
+func (s *Server) syncAdminMail(ctx context.Context) error {
+	if s.Mailboxes == nil {
+		return nil
+	}
+	o, err := s.ownMail(ctx)
+	if err != nil || o == nil {
+		return err
+	}
+	boxes, err := s.Mailboxes.List(ctx)
+	if err != nil {
+		return err
+	}
+	users, err := s.Identity.ListUsers(ctx)
+	if err != nil {
+		return err
+	}
+	owners, err := s.mailboxOwners(ctx)
+	if err != nil {
+		return err
+	}
+	return s.Mailboxes.SetAdminMail(ctx, adminMailTo(users, owners, boxes, o.domain))
+}
+
+// KeepAdminMail keeps postmaster@ and abuse@ on the admins: a new admin,
+// mailbox or address counts within a minute. ponytail: a poll, not a hook in
+// every handler that changes admins, mailboxes or addresses.
+func (s *Server) KeepAdminMail(ctx context.Context, every time.Duration) {
+	for {
+		if err := s.syncAdminMail(ctx); err != nil && ctx.Err() == nil {
+			s.log().Info("postmaster and abuse not set", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(every):
+		}
+	}
 }
 
 func (s *Server) createMailbox(w http.ResponseWriter, r *http.Request, _ *Caller) error {

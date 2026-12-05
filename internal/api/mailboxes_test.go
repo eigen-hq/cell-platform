@@ -24,6 +24,7 @@ import (
 
 type fakeMailboxes struct {
 	boxes     map[string]*stalwart.Mailbox
+	adminMail []string
 	n         int
 	revokeErr error
 	// failFor: RevokePasswords fails for this name only.
@@ -88,6 +89,15 @@ func (f *fakeMailboxes) RemovePassword(_ context.Context, name, id string) error
 		}
 	}
 	return stalwart.ErrNotFound
+}
+
+func (f *fakeMailboxes) AdminMail(context.Context) ([]string, error) {
+	return append([]string{}, f.adminMail...), nil
+}
+
+func (f *fakeMailboxes) SetAdminMail(_ context.Context, to []string) error {
+	f.adminMail = to
+	return nil
 }
 
 func (f *fakeMailboxes) RevokePasswords(ctx context.Context, names ...string) map[string]error {
@@ -1021,5 +1031,50 @@ func recordOwner(t *testing.T, h *harness, m stalwart.Mailbox, uid string) {
 	cm.Data[m.Name] = ownerRecord(m, uid)
 	if err := h.server.Kube.Update(context.Background(), cm); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAdminMail(t *testing.T) {
+	h := newHarness(t)
+	mail := &fakeMailboxes{boxes: map[string]*stalwart.Mailbox{}}
+	h.server.Mailboxes = mail
+	f := h.server.Identity.(*fakeIdentity)
+	admin := []string{cell.AdminGroup}
+	f.mu.Lock()
+	for _, u := range []keycloak.User{
+		{Username: "alice", UID: "u-alice", Active: true, Groups: admin, Email: "alice@outside.test"},
+		{Username: "bob", UID: "u-bob", Active: true, Groups: admin, Email: "bob@outside.test"},
+		// An address on the cell's domain takes mail only as a mailbox.
+		{Username: "carol", UID: "u-carol", Active: true, Groups: admin, Email: "carol@Example.org"},
+		{Username: "dave", UID: "u-dave", Groups: admin, Email: "dave@outside.test"},
+		{Username: "erin", UID: "u-erin", Active: true, Email: "erin@outside.test"},
+	} {
+		f.users[u.Username] = u
+	}
+	f.mu.Unlock()
+	// Without the own mail server there is nothing to set.
+	if err := h.server.syncAdminMail(context.Background()); err != nil || mail.adminMail != nil {
+		t.Fatalf("no own mail server: %v %v", err, mail.adminMail)
+	}
+	cm := &corev1.ConfigMap{}
+	cm.Namespace, cm.Name = "cell-system", cell.OwnMail
+	cm.Data = map[string]string{"domain": "example.org", "address": "192.0.2.1", "selector": "mail", "dkim": "KEY"}
+	if err := h.server.Kube.Create(context.Background(), cm); err != nil {
+		t.Fatal(err)
+	}
+	for _, u := range []string{"alice", "erin"} {
+		if code, body := h.do("POST", "/v0/users/"+u+"/mailbox", "admin", nil); code != 201 {
+			t.Fatalf("mailbox for %s: %d %v", u, code, body)
+		}
+	}
+	if err := h.server.syncAdminMail(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"alice@example.org", "bob@outside.test"}
+	if !slices.Equal(mail.adminMail, want) {
+		t.Errorf("admin mail: %v, want %v", mail.adminMail, want)
+	}
+	if code, body := h.do("GET", "/v0/mailboxes", "admin", nil); code != 200 || fmt.Sprint(field(body, "adminMail")) != "[alice@example.org bob@outside.test]" {
+		t.Errorf("list: %d %v", code, field(body, "adminMail"))
 	}
 }
