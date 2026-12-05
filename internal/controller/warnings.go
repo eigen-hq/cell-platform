@@ -16,11 +16,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 
 	cellv1 "github.com/eigen-hq/eigen-platform/api/v1alpha1"
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/health"
+	"github.com/eigen-hq/eigen-platform/internal/notify"
 )
 
 // WarnedAnnotation marks a task whose warning went out, with the time, and
@@ -190,17 +192,6 @@ func warnedFor(cr *cellv1.ChangeRequest) string {
 // looks into it. It returns what the mark records: when it went out, or
 // that nobody has an address; "" when the cell has no mail server.
 func (r *WarningReconciler) mail(ctx context.Context, app, cause, who string, now time.Time) (string, error) {
-	m, err := cellMail(ctx, r.Reader)
-	if err != nil || m == nil {
-		return "", err
-	}
-	to, err := r.Recipients(ctx)
-	if err != nil {
-		return "", err
-	}
-	if len(to) == 0 {
-		return "nobody: no admin has a mail address", nil
-	}
 	cfg, err := cell.LoadConfig(ctx, r.Reader)
 	if err != nil {
 		return "", err
@@ -220,8 +211,56 @@ func (r *WarningReconciler) mail(ctx context.Context, app, cause, who string, no
 	}
 	// Sent before it is marked: a mark that fails sends it again, a mail
 	// that fails is tried again.
-	if err := sender(r.Send)(ctx, *m, to, subject, body); err != nil {
+	warned, err := tell(ctx, r.Reader, r.Send, r.Recipients, subject, body, now)
+	if err != nil {
 		return "", fmt.Errorf("warning about %s: %w", app, err)
+	}
+	return warned, nil
+}
+
+// nobody is the mark of a warning that reached nobody.
+const nobody = "nobody: no admin has a mail address"
+
+// tell warns the admins: by mail when the cell has a mail server and an
+// admin an address, and on each of the cell's channels (E-267). It returns
+// what the mark records: when it went out, or that it reached nobody; ""
+// when the cell has neither a mail server nor a channel. A channel that
+// fails once the warning went out elsewhere is only logged: trying again
+// would repeat it everywhere else.
+func tell(ctx context.Context, rd client.Reader, send sendFunc, recipients func(context.Context) ([]string, error),
+	subject, body string, now time.Time) (string, error) {
+	m, err := cellMail(ctx, rd)
+	if err != nil {
+		return "", err
+	}
+	channels, err := notify.Read(ctx, rd)
+	if err != nil {
+		return "", err
+	}
+	if m == nil && len(channels) == 0 {
+		return "", nil
+	}
+	mailed := false
+	if m != nil {
+		to, err := recipients(ctx)
+		if err != nil {
+			return "", err
+		}
+		if len(to) > 0 {
+			if err := sender(send)(ctx, *m, to, subject, body); err != nil {
+				return "", err
+			}
+			mailed = true
+		}
+	}
+	sent, err := notify.All(ctx, channels, subject, body)
+	switch {
+	case err != nil && !mailed && sent == 0:
+		return "", err
+	case err != nil:
+		logf.FromContext(ctx).Error(err, "warning not sent to every channel", "subject", subject)
+	case !mailed && sent == 0:
+		return nobody, nil
 	}
 	return now.UTC().Format(time.RFC3339), nil
 }

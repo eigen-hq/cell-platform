@@ -187,14 +187,6 @@ func (h *HealthChecker) machines(ctx context.Context, st health.Status, now time
 // the mail: without a mail server or an admin's address the report waits
 // on the machine until there is one.
 func (h *HealthChecker) mailWatchdog(ctx context.Context, machine, report string) (bool, error) {
-	m, err := cellMail(ctx, h.Reader)
-	if err != nil || m == nil {
-		return false, err
-	}
-	to, err := h.Recipients(ctx)
-	if err != nil || len(to) == 0 {
-		return false, err
-	}
 	cfg, err := cell.LoadConfig(ctx, h.Reader)
 	if err != nil {
 		return false, err
@@ -221,10 +213,11 @@ func (h *HealthChecker) mailWatchdog(ctx context.Context, machine, report string
 		body = fmt.Sprintf("The watchdog of the machine %s in the cell %s reported: %s\n\n", machine, cfg.Domain, report)
 	}
 	body += fmt.Sprintf("Open the console: https://%s/\n", cfg.Host("console"))
-	if err := sender(h.Send)(ctx, *m, to, subject, body); err != nil {
-		return false, fmt.Errorf("mailing what the watchdog of %s did: %w", machine, err)
+	warned, err := tell(ctx, h.Reader, h.Send, h.Recipients, subject, body, time.Now())
+	if err != nil {
+		return false, fmt.Errorf("telling what the watchdog of %s did: %w", machine, err)
 	}
-	return true, nil
+	return warned != "" && warned != nobody, nil
 }
 
 // askAgent hands an incident to the ops agent: one diagnose task about the
@@ -405,22 +398,12 @@ func headline(r health.Result) string {
 // records: when it went out, or that nobody has an address; "" when the
 // cell has no mail server, so it is tried again.
 func (h *HealthChecker) mailWarning(ctx context.Context, r health.Result, cfg cell.Config, now time.Time) (string, error) {
-	m, err := cellMail(ctx, h.Reader)
-	if err != nil || m == nil {
-		return "", err
-	}
-	to, err := h.Recipients(ctx)
-	if err != nil {
-		return "", err
-	}
-	if len(to) == 0 {
-		return "nobody: no admin has a mail address", nil
-	}
 	what := headline(r)
 	subject := fmt.Sprintf("%s (%s)", what, cfg.Domain)
 	body := fmt.Sprintf("%s in the cell %s.\n\n%s\n\nOpen the console: https://%s/\n", what, cfg.Domain, r.Detail, cfg.Host("console"))
-	if err := sender(h.Send)(ctx, *m, to, subject, body); err != nil {
+	warned, err := tell(ctx, h.Reader, h.Send, h.Recipients, subject, body, now)
+	if err != nil {
 		return "", fmt.Errorf("warning of %s: %w", r.ID, err)
 	}
-	return now.UTC().Format(time.RFC3339), nil
+	return warned, nil
 }

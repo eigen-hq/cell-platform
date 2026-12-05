@@ -278,8 +278,8 @@ spec:
     - name: api
       expression: "request.userInfo.username == 'system:serviceaccount:cell-system:cell-api'"
   validations:
-    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail', 'cell-mail-revoke', 'cell-remote-agents', 'cell-mcp-servers'] && object.type == 'Opaque'"
-      message: "in cell-system the platform API only creates the request for a new backup target, the model provider, the mail server, the mail passwords to revoke and the tokens of remote agents and MCP servers"
+    - expression: "object.metadata.name in ['backup-target-request', 'cell-agent-llm', 'cell-mail', 'cell-mail-revoke', 'cell-remote-agents', 'cell-mcp-servers', 'cell-channels'] && object.type == 'Opaque'"
+      message: "in cell-system the platform API only creates the request for a new backup target, the model provider, the mail server, the mail passwords to revoke, the tokens of remote agents and MCP servers and the warning channels"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding
@@ -567,7 +567,8 @@ spec:
                 port: {name: http}
 ---
 # The tokens of remote agents (E-146) and outside MCP servers (E-163): the
-# API alone reads them, to call each with its own.
+# API alone reads them, to call each with its own. The warning channels
+# (E-267): the API writes them, the operator reads them too.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -576,7 +577,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: [cell-remote-agents, cell-mcp-servers]
+    resourceNames: [cell-remote-agents, cell-mcp-servers, cell-channels]
     verbs: [get, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

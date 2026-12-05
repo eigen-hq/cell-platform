@@ -16,6 +16,7 @@ import (
 
 	"github.com/eigen-hq/eigen-platform/internal/cell"
 	"github.com/eigen-hq/eigen-platform/internal/keycloak"
+	"github.com/eigen-hq/eigen-platform/internal/notify"
 	"github.com/eigen-hq/eigen-platform/internal/store"
 )
 
@@ -170,30 +171,41 @@ func (s *Server) warnSecurity(ctx context.Context) error {
 	if len(due) == 0 {
 		return importErr
 	}
+	// Mail when a mail server is set, and every channel (E-267).
+	var m *cell.Mail
 	var secret corev1.Secret
 	err = s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.MailSettings}, &secret)
-	if apierrors.IsNotFound(err) {
-		return importErr // no mail server: tried again until the hour is over
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
 	}
+	if err == nil {
+		mail, err := cell.ReadMail(secret.Data)
+		if err != nil {
+			return err
+		}
+		m = &mail
+	}
+	channels, err := notify.Read(ctx, s.Kube)
 	if err != nil {
 		return err
 	}
-	m, err := cell.ReadMail(secret.Data)
-	if err != nil {
-		return err
+	if m == nil && len(channels) == 0 {
+		return importErr // nowhere to tell: tried again until the hour is over
 	}
 	cfg, err := cell.LoadConfig(ctx, s.Kube)
 	if err != nil {
 		return err
 	}
-	users, err := s.Identity.ListUsers(ctx)
-	if err != nil {
-		return err
-	}
 	var to []string
-	for _, u := range users {
-		if u.Active && u.Email != "" && slices.Contains(u.Groups, GroupAdmins) {
-			to = append(to, u.Email)
+	if m != nil {
+		users, err := s.Identity.ListUsers(ctx)
+		if err != nil {
+			return err
+		}
+		for _, u := range users {
+			if u.Active && u.Email != "" && slices.Contains(u.Groups, GroupAdmins) {
+				to = append(to, u.Email)
+			}
 		}
 	}
 	send := s.Send
@@ -205,24 +217,42 @@ func (s *Server) warnSecurity(ctx context.Context) error {
 	var errs []error
 	for _, a := range due {
 		what := securityEvent(a)
-		detail := "nobody: no admin has a mail address"
+		subject := fmt.Sprintf("Security: %s (%s)", what, cfg.Domain)
+		body := fmt.Sprintf("%s in the cell %s.\n\nWho: %s (%s)\nWhen: %s\nWhat: %s on %s",
+			what, cfg.Domain, a.Actor, a.ActorKind, a.StartedAt.UTC().Format(time.RFC3339), a.Action, strings.Join(a.Targets, ", "))
+		if a.Detail != "" {
+			body += "\nDetail: " + a.Detail
+		}
+		if a.Task != "" {
+			body += "\nTask: " + a.Task
+		}
+		body += fmt.Sprintf("\n\nIf you did not expect this, check the audit log: https://%s/audit\n", cfg.Host("console"))
+		// Told before it is recorded (E-82): a record that fails tells
+		// again, a mail that fails is tried again.
+		var went []string
 		if len(to) > 0 {
-			body := fmt.Sprintf("%s in the cell %s.\n\nWho: %s (%s)\nWhen: %s\nWhat: %s on %s",
-				what, cfg.Domain, a.Actor, a.ActorKind, a.StartedAt.UTC().Format(time.RFC3339), a.Action, strings.Join(a.Targets, ", "))
-			if a.Detail != "" {
-				body += "\nDetail: " + a.Detail
-			}
-			if a.Task != "" {
-				body += "\nTask: " + a.Task
-			}
-			body += fmt.Sprintf("\n\nIf you did not expect this, check the audit log: https://%s/audit\n", cfg.Host("console"))
-			// Mailed before it is recorded (E-82): a record that fails mails
-			// again, a mail that fails is tried again.
-			if err := send(ctx, m, to, fmt.Sprintf("Security: %s (%s)", what, cfg.Domain), body); err != nil {
+			if err := send(ctx, *m, to, subject, body); err != nil {
 				errs = append(errs, fmt.Errorf("action %d: %w", a.ID, err))
 				continue
 			}
-			detail = fmt.Sprintf("mailed %d admins: %s", len(to), what)
+			went = append(went, fmt.Sprintf("mailed %d admins", len(to)))
+		}
+		sent, chErr := notify.All(ctx, channels, subject, body)
+		if sent > 0 {
+			went = append(went, fmt.Sprintf("sent to %d channels", sent))
+		}
+		detail := "nobody: no admin has a mail address"
+		switch {
+		case len(went) == 0 && chErr != nil:
+			// Nothing went out: tried again, the channels that failed too.
+			errs = append(errs, fmt.Errorf("action %d: %w", a.ID, chErr))
+			continue
+		case len(went) > 0:
+			detail = strings.Join(went, ", ") + ": " + what
+		}
+		if chErr != nil {
+			// Once it went out, a channel that failed is said, not tried again.
+			detail += "; " + chErr.Error()
 		}
 		at := now
 		if _, err := s.Actions.RecordAction(ctx, store.Action{Key: warnKey(a.ID), ActorKind: store.ByOperator, Actor: operator,

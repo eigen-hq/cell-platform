@@ -32,6 +32,7 @@ export type Cell = {
   // What each machine offers pods, what they ask for, and the copies of each cell model there, in bytes (E-281).
   machineRoom: { name: string; memory: number; requested: number; open: boolean; models: Record<string, number> }[];
   modelKeys: S["ModelKey"][];
+  channels: S["Channel"][];
   ssoClients: S["SSOClient"][];
   modelsUsage: S["ModelsUsage"];
   modelsBudget: S["ModelsBudgetView"];
@@ -888,6 +889,11 @@ export function cell(now: number, domain: string): Cell {
     ssoClients: [
       { name: "crm", title: "CRM", clientId: "cell-sso-crm", issuer: `https://auth.${domain}/realms/cell`, redirectUris: ["https://acme.crm.example.com/oidc/callback"], groups: ["engineering"], everyone: false },
       { name: "chat", title: "Team chat", clientId: "cell-sso-chat", issuer: `https://auth.${domain}/realms/cell`, redirectUris: ["https://acme.chat.example.com/auth/oidc/callback"], groups: [], everyone: true },
+    ],
+    channels: [
+      { name: "on-call", service: "pagerduty" },
+      { name: "ops-chat", service: "slack" },
+      { name: "phones", service: "ntfy" },
     ],
     modelKeys: [
       { name: "ci", created: at(9 * DAY), by: "anna", stopped: true },

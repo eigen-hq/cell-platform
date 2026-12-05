@@ -207,6 +207,9 @@ type Server struct {
 	Log     *slog.Logger
 	// Send is cell.Mail.Send for the budget warning; tests replace it.
 	Send func(ctx context.Context, m cell.Mail, to []string, subject, body string) error
+	// SendChannel sends to a warning channel (E-267); nil means
+	// notify.Send.
+	SendChannel func(ctx context.Context, url, title, body string) error
 	// AppTools is the MCP gateway's listener for the API (E-143); empty
 	// means the one in the cell.
 	AppTools string
@@ -312,6 +315,10 @@ func (s *Server) routes() []route {
 		{"GET", "/v0/login-policy", RoleAdmin, s.getLoginPolicy},
 		{"PUT", "/v0/login-policy", RoleAdmin, s.setLoginPolicy},
 		{"GET", "/v0/mail", RoleAdmin, s.getMail},
+		{"GET", "/v0/channels", RoleAdmin, s.listChannels},
+		{"PUT", "/v0/channels/{name}", RoleAdmin, s.setChannel},
+		{"DELETE", "/v0/channels/{name}", RoleAdmin, s.removeChannel},
+		{"POST", "/v0/channels/{name}/test", RoleAdmin, s.testChannel},
 		{"GET", "/v0/mail/revoking", RoleAdmin, s.getRevoking},
 		{"PUT", "/v0/mail", RoleAdmin, s.setMail},
 		{"GET", "/v0/models", RoleAgent, s.getModels},

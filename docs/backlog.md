@@ -126,7 +126,7 @@ What is wanted and tried out happens in the office UI; the platform builds, oper
 | Action record: every action in the cell (changes, restores, restarts, rollbacks, machines joining or leaving, cell settings), by people, agents or the operator, with actor, start and end, targets, what it affected, outcome and task; in the platform database | built (E-118): every changing API call, refusals of known callers, the operator's runs and machines joining or leaving; not yet verified on a cell | Platform database |
 | Map: wiring, traffic, outbound connections, agents | open | Metrics |
 | Findings with an agent action (e.g. unused or duplicate apps) | open | Usage numbers |
-| Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82), the default warnings (E-260), security warnings (E-261) and backup health (E-262); other events and channels open | System mail |
+| Warnings and notifications to IT | built: a mail to the admins when an app needs attention (E-82), the default warnings (E-260), security warnings (E-261) and backup health (E-262), also to chat, push and incident services (E-267); other events open | System mail |
 | Capacity: when the cell needs to grow | open | Metrics |
 | Memory and CPU limits per app: set in the manifest, changed as a change with approval, shown next to the use | set in the manifest (`resources`, E-112), built; shown next to the use open | Metrics |
 

@@ -102,7 +102,6 @@ func (s *Server) creds(ctx context.Context, secretName string) (map[string]remot
 // setCred saves the credential of name in a Secret of the API, or removes
 // it for nil. Each call changes only its own key.
 func (s *Server) setCred(ctx context.Context, secretName, name string, c *remoteCred) error {
-	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: secretName}}
 	var v []byte
 	if c != nil {
 		var err error
@@ -110,16 +109,22 @@ func (s *Server) setCred(ctx context.Context, secretName, name string, c *remote
 			return err
 		}
 	}
-	patch, err := json.Marshal(map[string]any{"data": map[string]any{name: v}})
+	return s.setSecretKey(ctx, secretName, name, v)
+}
+
+// setSecretKey sets one key of a Secret of the API, or removes it for nil.
+func (s *Server) setSecretKey(ctx context.Context, secretName, key string, v []byte) error {
+	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: cell.SystemNamespace, Name: secretName}}
+	patch, err := json.Marshal(map[string]any{"data": map[string]any{key: v}})
 	if err != nil {
 		return err
 	}
 	err = s.Kube.Patch(ctx, secret, client.RawPatch(types.MergePatchType, patch))
 	if apierrors.IsNotFound(err) {
-		if c == nil {
+		if v == nil {
 			return nil
 		}
-		secret.Type, secret.Data = corev1.SecretTypeOpaque, map[string][]byte{name: v}
+		secret.Type, secret.Data = corev1.SecretTypeOpaque, map[string][]byte{key: v}
 		err = s.Kube.Create(ctx, secret)
 		if apierrors.IsAlreadyExists(err) {
 			err = s.Kube.Patch(ctx, secret, client.RawPatch(types.MergePatchType, patch))
