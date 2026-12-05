@@ -136,8 +136,8 @@ spec:
                 items:
                   description: |-
                     Check is what a change must show beyond the health check, for a span
-                    from when the app is healthy with it: its memory or processor stays
-                    below a limit, or no container restarts. A check that fails while the
+                    from when the app is healthy with it: its memory, processor or response
+                    time stays below a limit, or no container restarts. A check that fails while the
                     change still holds the app fails the change (an update rolls back); one
                     that fails later opens a diagnose task.
                   properties:
@@ -153,15 +153,19 @@ spec:
                     kind:
                       description: |-
                         Kind: memoryBelow (bytes of all the app's containers together),
-                        cpuBelow (millicores of all its containers together) or noRestarts.
+                        cpuBelow (millicores of all its containers together),
+                        responseTimeBelow (milliseconds of the probes through the app's public
+                        address, E-312) or noRestarts.
                       enum:
                       - memoryBelow
                       - cpuBelow
+                      - responseTimeBelow
                       - noRestarts
                       type: string
                     max:
-                      description: 'Max is the limit the app stays below: bytes or
-                        millicores.'
+                      description: |-
+                        Max is the limit the app stays below: bytes, millicores or
+                        milliseconds.
                       format: int64
                       minimum: 1
                       type: integer
@@ -170,8 +174,12 @@ spec:
                   - kind
                   type: object
                   x-kubernetes-validations:
-                  - message: memoryBelow and cpuBelow take max, noRestarts takes none
+                  - message: memoryBelow, cpuBelow and responseTimeBelow take max,
+                      noRestarts takes none
                     rule: 'self.kind == ''noRestarts'' ? !has(self.max) : has(self.max)'
+                  - message: 'responseTimeBelow takes a max below 10000 ms: a probe
+                      gives up after 10 s'
+                    rule: self.kind != 'responseTimeBelow' || self.max < 10000
                 maxItems: 8
                 type: array
               deleteData:
@@ -320,7 +328,7 @@ spec:
                     observed:
                       description: |-
                         Observed is the highest value of the check's span: bytes,
-                        millicores or restarts.
+                        millicores, milliseconds or restarts.
                       format: int64
                       type: integer
                     state:

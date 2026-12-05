@@ -1124,6 +1124,7 @@ func TestChangeActionValidation(t *testing.T) {
 		"check-too-short":        {Action: "restart", Checks: []cellv1.Check{{Kind: "noRestarts", For: 59}}},
 		"check-partial-minute":   {Action: "restart", Checks: []cellv1.Check{{Kind: "cpuBelow", Max: 500, For: 119}}},
 		"check-unknown":          {Action: "restart", Checks: []cellv1.Check{{Kind: "diskBelow", Max: 1, For: 60}}},
+		"response-past-timeout":  {Action: "restart", Checks: []cellv1.Check{{Kind: "responseTimeBelow", Max: 10000, For: 60}}},
 	} {
 		spec.App, spec.Requester = "x", cellv1.Requester{Kind: "Human", Name: "alice"}
 		err := k8s.Create(ctx, &cellv1.ChangeRequest{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec})

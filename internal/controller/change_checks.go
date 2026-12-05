@@ -49,8 +49,14 @@ const (
 const (
 	checkMemory   = "memoryBelow"
 	checkCPU      = "cpuBelow"
+	checkResponse = "responseTimeBelow"
 	checkRestarts = "noRestarts"
 )
+
+// probeFailedMs is the reading of a minute in which a public probe failed:
+// the probe's timeout (deploy/base/metrics.yaml), so a route that broke
+// fails a response-time check instead of leaving it unmeasured.
+const probeFailedMs = 10000
 
 // Check states.
 const (
@@ -83,6 +89,8 @@ func describe(c cellv1.Check) string {
 		return "memory below " + checkValue(c.Kind, c.Max) + " for " + span
 	case checkCPU:
 		return "processor below " + checkValue(c.Kind, c.Max) + " for " + span
+	case checkResponse:
+		return "response time below " + checkValue(c.Kind, c.Max) + " for " + span
 	}
 	return "no restarts for " + span
 }
@@ -93,6 +101,8 @@ func checkValue(kind string, v int64) string {
 		return resource.NewQuantity(v, resource.BinarySI).String()
 	case checkCPU:
 		return resource.NewMilliQuantity(v, resource.DecimalSI).String()
+	case checkResponse:
+		return strconv.FormatInt(v, 10) + "ms"
 	}
 	return strconv.FormatInt(v, 10)
 }
@@ -119,6 +129,16 @@ func minute(kind, app string) string {
 // also a sample from before the check started.
 func sampled(kind, app string) string {
 	return `sum(last_over_time(` + minute(kind, app) + `))`
+}
+
+// response is the response time of app's public probes in the minute
+// before the time it is asked at, in milliseconds: the mean of the
+// minute's probes, or probeFailedMs when one of them failed (E-312).
+// covered has a value for a minute with a probe in it.
+func response(app string) (reading, covered string) {
+	sel := cell.ProbeSelector(app, cell.ProbePublic)
+	reading = fmt.Sprintf(`(max(min_over_time(probe_success%s[1m]) == 0) * 0 + %d) or (avg(avg_over_time(probe_duration_seconds%s[1m])) * 1000)`, sel, probeFailedMs, sel)
+	return reading, `max(last_over_time(probe_success` + sel + `[1m]))`
 }
 
 // firstCPU is the processor of app's containers in the minute before the
@@ -247,6 +267,10 @@ func (r *ChangeReconciler) measure(ctx context.Context, c cellv1.Check, app stri
 	case checkMemory:
 		v, n, err := r.peak(ctx, sampled(checkMemory, app), sampled(checkMemory, app), at, span)
 		return v, n, "", err
+	case checkResponse:
+		reading, covered := response(app)
+		v, n, err := r.peak(ctx, reading, covered, at, span)
+		return v, n, "", err
 	}
 	v, who, err := r.restarts(ctx, app, at, span)
 	if err != nil || v == nil {
@@ -297,6 +321,8 @@ func (r *ChangeReconciler) evaluate(ctx context.Context, cr *cellv1.ChangeReques
 	switch {
 	case v != nil && *v >= limit && c.Kind == checkRestarts:
 		res = decide(checkFailed, fmt.Sprintf("%d container restarts, the most in %s", *v, who))
+	case v != nil && *v >= probeFailedMs && c.Kind == checkResponse:
+		res = decide(checkFailed, "a probe of the public address failed")
 	case v != nil && *v >= limit:
 		res = decide(checkFailed, fmt.Sprintf("reached %s, limit %s", checkValue(c.Kind, *v), checkValue(c.Kind, c.Max)))
 	case err == nil && v != nil && over && n >= want && c.Kind == checkRestarts:

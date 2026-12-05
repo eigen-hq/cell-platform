@@ -528,18 +528,22 @@ func patchWithin(raw json.RawMessage, allowed map[string]any) bool {
 }
 
 // Check is what a change must show beyond the health check, for a span
-// from when the app is healthy with it: its memory or processor stays
-// below a limit, or no container restarts. A check that fails while the
+// from when the app is healthy with it: its memory, processor or response
+// time stays below a limit, or no container restarts. A check that fails while the
 // change still holds the app fails the change (an update rolls back); one
 // that fails later opens a diagnose task.
 //
-// +kubebuilder:validation:XValidation:rule="self.kind == 'noRestarts' ? !has(self.max) : has(self.max)",message="memoryBelow and cpuBelow take max, noRestarts takes none"
+// +kubebuilder:validation:XValidation:rule="self.kind == 'noRestarts' ? !has(self.max) : has(self.max)",message="memoryBelow, cpuBelow and responseTimeBelow take max, noRestarts takes none"
+// +kubebuilder:validation:XValidation:rule="self.kind != 'responseTimeBelow' || self.max < 10000",message="responseTimeBelow takes a max below 10000 ms: a probe gives up after 10 s"
 type Check struct {
 	// Kind: memoryBelow (bytes of all the app's containers together),
-	// cpuBelow (millicores of all its containers together) or noRestarts.
-	// +kubebuilder:validation:Enum=memoryBelow;cpuBelow;noRestarts
+	// cpuBelow (millicores of all its containers together),
+	// responseTimeBelow (milliseconds of the probes through the app's public
+	// address, E-312) or noRestarts.
+	// +kubebuilder:validation:Enum=memoryBelow;cpuBelow;responseTimeBelow;noRestarts
 	Kind string `json:"kind"`
-	// Max is the limit the app stays below: bytes or millicores.
+	// Max is the limit the app stays below: bytes, millicores or
+	// milliseconds.
 	// +kubebuilder:validation:Minimum=1
 	Max int64 `json:"max,omitempty"`
 	// For is how long the check runs, in seconds of whole minutes: the
@@ -557,7 +561,7 @@ type CheckResult struct {
 	// +kubebuilder:validation:Enum=Passed;Failed;Inconclusive;Ended
 	State string `json:"state,omitempty"`
 	// Observed is the highest value of the check's span: bytes,
-	// millicores or restarts.
+	// millicores, milliseconds or restarts.
 	Observed *int64 `json:"observed,omitempty"`
 	// Before is the highest value of as long a span before the change
 	// (at most a day), for comparison.
