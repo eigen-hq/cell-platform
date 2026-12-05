@@ -111,6 +111,47 @@ spec:
                 EOF
                 # Forgejo registers the secret once its database is ready.
                 until /runner/forgejo-runner daemon --config /data/config.yaml; do sleep 15; done
+          # Jobs reach Forgejo's web port, DNS, the cell's ingress and public
+          # addresses on 80 and 443: not its database, nor the rest of the
+          # cell.
+          - apiVersion: networking.k8s.io/v1
+            kind: NetworkPolicy
+            metadata:
+              name: "{{ .app.name }}-runner"
+            spec:
+              podSelector:
+                matchLabels:
+                  app.kubernetes.io/component: runner
+              policyTypes: [Egress]
+              egress:
+                - to:
+                    - podSelector: {}
+                  ports:
+                    - port: 3000
+                - to:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: kube-system
+                      podSelector:
+                        matchLabels:
+                          k8s-app: kube-dns
+                  ports:
+                    - {port: 53, protocol: UDP}
+                    - {port: 53, protocol: TCP}
+                - to:
+                    - namespaceSelector:
+                        matchLabels:
+                          kubernetes.io/metadata.name: kube-system
+                      podSelector:
+                        matchLabels:
+                          app.kubernetes.io/name: traefik
+                - to:
+                    - ipBlock:
+                        cidr: 0.0.0.0/0
+                        except: [0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16]
+                  ports:
+                    - port: 443
+                    - port: 80
           - apiVersion: apps/v1
             kind: Deployment
             metadata:
@@ -148,7 +189,7 @@ spec:
                               key: password
                         - {name: NODE_EXTRA_CA_CERTS, value: /etc/ssl/certs/cell-ca.crt}
                       volumeMounts:
-                        - {name: runner, mountPath: /runner}
+                        - {name: runner, mountPath: /runner, readOnly: true}
                         - {name: start, mountPath: /start}
                         - {name: data, mountPath: /data}
                         - {name: cell-ca, mountPath: /etc/ssl/certs/cell-ca.crt, subPath: ca.crt, readOnly: true}
