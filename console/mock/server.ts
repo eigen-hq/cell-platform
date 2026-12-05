@@ -413,6 +413,22 @@ export function answer(c: Cell, method: string, path: string, query: URLSearchPa
       return settle(c, { ...c.models, providers: c.models.providers.filter((x) => x.name !== d) });
     case "GET models/cell":
       return c.cellModels;
+    case "GET models/room": {
+      const units: Record<string, number> = { Ki: 2 ** 10, Mi: 2 ** 20, Gi: 2 ** 30, Ti: 2 ** 40, K: 1e3, M: 1e6, G: 1e9 };
+      const q = query.get("memory");
+      const m = q && /^(\d+(?:\.\d+)?)([KMGT]i?)?$/.exec(q);
+      if (q && !m) throw new Refused(400, "memory: the memory a copy needs, such as 8Gi");
+      const need = m ? Number(m[1]) * (units[m[2] ?? ""] ?? 1) : 0;
+      const own = query.get("model") ?? "";
+      let all = 0;
+      const machines = c.machineRoom.map((r) => {
+        const free = Math.max(r.memory - r.requested + (r.models[own] ?? 0), 0);
+        const copies = need ? (r.open ? Math.floor(free / need) : 0) : undefined;
+        all += copies ?? 0;
+        return { name: r.name, memory: r.memory, requested: r.requested, free, open: r.open, copies };
+      });
+      return { machines, copies: need ? all : undefined };
+    }
     case "PUT models/cell/:name": {
       const { file, memory, replicas = 1, storage } = body as { file: string; memory: string; replicas?: number; storage?: string };
       const was = c.cellModels.find((m) => m.name === d);

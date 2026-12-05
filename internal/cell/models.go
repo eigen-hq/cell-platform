@@ -333,3 +333,27 @@ func (v ModelsView) Settings() Models {
 	}
 	return m
 }
+
+// ModelsRoom is the ConfigMap in the system namespace where the operator
+// tells what memory each machine has for new copies of a model (E-281),
+// under ModelsRoomKey.
+const (
+	ModelsRoom    = "cell-models-room"
+	ModelsRoomKey = "room.json"
+)
+
+// MachineRoom is the memory a machine offers pods and the memory the pods
+// on it ask for: the scheduler places a copy where the difference holds
+// it.
+type MachineRoom struct {
+	Name string `json:"name"`
+	// Memory is what the machine offers pods, in bytes.
+	Memory int64 `json:"memory"`
+	// Requested is what the pods on it ask for, in bytes.
+	Requested int64 `json:"requested"`
+	// Open: ready and taking new pods.
+	Open bool `json:"open"`
+	// Models are the bytes the copies of each model the cell runs ask for
+	// there, by the name clients ask for (cell- and its name).
+	Models map[string]int64 `json:"models,omitempty"`
+}

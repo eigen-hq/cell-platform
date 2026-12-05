@@ -1,7 +1,11 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,6 +34,9 @@ type localModelView struct {
 	// Apps and Agents ask for it now.
 	Apps   []string `json:"apps"`
 	Agents []string `json:"agents"`
+	// Room tells, while a copy waits, that no machine has the memory it
+	// needs (E-281).
+	Room string `json:"room,omitempty"`
 }
 
 func (s *Server) listLocalModels(w http.ResponseWriter, r *http.Request, _ *Caller) error {
@@ -42,9 +49,16 @@ func (s *Server) listLocalModels(w http.ResponseWriter, r *http.Request, _ *Call
 			return err
 		}
 	}
+	machines, err := s.modelRoom(ctx)
+	if err != nil {
+		return err
+	}
 	out := []localModelView{}
 	for i := range models.Items {
 		v := viewLocalModel(&models.Items[i])
+		if v.Waiting != "" {
+			v.Room = roomFor(machines, models.Items[i].Spec.Resources.Requests.Memory().Value())
+		}
 		for _, a := range apps.Items {
 			if a.Spec.Needs.Models == v.Model {
 				v.Apps = append(v.Apps, a.Name)
@@ -147,4 +161,105 @@ func (s *Server) removeLocalModel(w http.ResponseWriter, r *http.Request, _ *Cal
 	affects(r.Context(), "model/"+name)
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// What memory each machine has for copies of a model (E-281): the operator
+// tells it every 30 seconds; nothing is refused for it.
+
+type roomView struct {
+	Machines []machineRoomView `json:"machines"`
+	// Copies of the memory asked for that fit now, on all open machines.
+	Copies *int64 `json:"copies,omitempty"`
+}
+
+type machineRoomView struct {
+	Name string `json:"name"`
+	// Memory is what the machine offers pods, Requested what its pods ask
+	// for, in bytes.
+	Memory    int64 `json:"memory"`
+	Requested int64 `json:"requested"`
+	// Free is what a new copy may take there: with model, its own copies
+	// count as free, as a change replaces them.
+	Free int64 `json:"free"`
+	// Open: ready and taking new pods.
+	Open   bool   `json:"open"`
+	Copies *int64 `json:"copies,omitempty"`
+}
+
+func (s *Server) getModelRoom(w http.ResponseWriter, r *http.Request, _ *Caller) error {
+	q := r.URL.Query()
+	var need int64
+	if v := q.Get("memory"); v != "" {
+		mem, err := resource.ParseQuantity(v)
+		if err != nil || mem.Sign() <= 0 {
+			return errorf(http.StatusBadRequest, "memory: the memory a copy needs, such as 8Gi")
+		}
+		need = mem.Value()
+	}
+	machines, err := s.modelRoom(r.Context())
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, room(machines, need, q.Get("model")))
+	return nil
+}
+
+// modelRoom reads what the operator told; none before it told.
+func (s *Server) modelRoom(ctx context.Context) ([]cell.MachineRoom, error) {
+	var cm corev1.ConfigMap
+	if err := s.Kube.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.ModelsRoom}, &cm); err != nil {
+		return nil, client.IgnoreNotFound(err)
+	}
+	var out []cell.MachineRoom
+	if err := json.Unmarshal([]byte(cm.Data[cell.ModelsRoomKey]), &out); err != nil {
+		return nil, fmt.Errorf("%s: %w", cell.ModelsRoom, err)
+	}
+	return out, nil
+}
+
+// room is each machine's memory for a copy, and with need how many copies
+// of it fit there and in all.
+func room(machines []cell.MachineRoom, need int64, model string) roomView {
+	v := roomView{Machines: []machineRoomView{}}
+	var all int64
+	for _, m := range machines {
+		mv := machineRoomView{Name: m.Name, Memory: m.Memory, Requested: m.Requested, Open: m.Open,
+			Free: max(m.Memory-m.Requested+m.Models[model], 0)}
+		if need > 0 {
+			n := int64(0)
+			if m.Open {
+				n = mv.Free / need
+			}
+			mv.Copies = &n
+			all += n
+		}
+		v.Machines = append(v.Machines, mv)
+	}
+	if need > 0 {
+		v.Copies = &all
+	}
+	return v
+}
+
+// roomFor says why a copy that needs need waits, when it is memory: no
+// open machine has that much free. "" when one has, or nothing was told.
+func roomFor(machines []cell.MachineRoom, need int64) string {
+	best, at := int64(-1), ""
+	for _, m := range machines {
+		if free := m.Memory - m.Requested; m.Open && free > best {
+			best, at = free, m.Name
+		}
+	}
+	switch {
+	case len(machines) == 0 || need <= 0 || best >= need:
+		return ""
+	case best < 0:
+		return "a copy needs " + gib(need) + "; no machine takes new copies now"
+	}
+	return fmt.Sprintf("a copy needs %s; the most a machine has free is %s (%s)", gib(need), gib(max(best, 0)), at)
+}
+
+// gib writes bytes in GiB, to a tenth.
+func gib(n int64) string {
+	return strconv.FormatFloat(float64(n)/(1<<30), 'f', 1, 64) + " GiB"
 }

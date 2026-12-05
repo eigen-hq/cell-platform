@@ -1019,6 +1019,27 @@ paths:
         "403": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /v0/models/room:
+    get:
+      operationId: getModelRoom
+      x-agent: true
+      description: |
+        What memory each machine has for copies of a model the cell runs
+        (E-281), as the operator read it at most 30 seconds ago: what the
+        machine offers pods, what its pods ask for, and what is free. With
+        memory, how many copies of that size fit now, there and in all;
+        with model (cell- and its name), its own copies count as free, as a
+        change replaces them. Nothing is refused for it: a copy no machine
+        can take waits. No machines before the operator told.
+      parameters:
+        - {name: memory, in: query, schema: {type: string}, description: "The memory a copy needs, such as 8Gi."}
+        - {name: model, in: query, schema: {type: string}, description: "A model the cell runs, cell- and its name, to change."}
+      responses:
+        default: {$ref: "#/components/responses/Error"}
+        "200": {description: The room., content: {application/json: {schema: {$ref: "#/components/schemas/ModelRoom"}}}}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "403": {$ref: "#/components/responses/Error"}
   /v0/models/cell:
     get:
       operationId: listCellModels
@@ -4102,6 +4123,26 @@ components:
         waiting: {type: string, description: "Why a copy does not run, such as no machine having the memory it asks for."}
         apps: {type: array, items: {type: string}, description: The apps whose needs.models names it.}
         agents: {type: array, items: {type: string}, description: The agents that run on it.}
+        room: {type: string, description: "While a copy waits for memory: what a copy needs and the most a machine has free (E-281)."}
+    ModelRoom:
+      type: object
+      additionalProperties: false
+      required: [machines]
+      properties:
+        machines:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, memory, requested, free, open]
+            properties:
+              name: {type: string}
+              memory: {type: integer, format: int64, description: "What the machine offers pods, in bytes."}
+              requested: {type: integer, format: int64, description: "What the pods on it ask for, in bytes."}
+              free: {type: integer, format: int64, description: "What a new copy may take there, in bytes; with model, that model's own copies count as free, as a change replaces them."}
+              open: {type: boolean, description: Ready and taking new pods.}
+              copies: {type: integer, format: int64, description: "With memory: the copies of that size that fit there now."}
+        copies: {type: integer, format: int64, description: "With memory: the copies of that size that fit now on all open machines."}
     ModelKey:
       type: object
       additionalProperties: false
