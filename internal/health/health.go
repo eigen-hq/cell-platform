@@ -526,6 +526,20 @@ func checkBackups(ctx context.Context, rd client.Reader, now time.Time) []Result
 	if apierrors.IsNotFound(err) || err == nil && !cell.DescribeBackupTarget(s.Data).Configured {
 		return nil
 	}
+	// While a target is checked and switched, the apps' first backups on
+	// it are still to come (they start before the check ends): what is
+	// open stays, nothing opens.
+	var cm corev1.ConfigMap
+	if err == nil {
+		err = client.IgnoreNotFound(rd.Get(ctx, client.ObjectKey{Namespace: cell.SystemNamespace, Name: cell.BackupTargetStatus}, &cm))
+	}
+	var st cell.BackupTarget
+	if raw := cm.Data[cell.BackupTargetStatusKey]; err == nil && raw != "" {
+		err = json.Unmarshal([]byte(raw), &st)
+	}
+	if err == nil && st.Check != nil && st.Check.State == cell.CheckRunning {
+		return []Result{{ID: "backups", Layer: Platform, Component: "backups", Severity: OK, Detail: "the backup target changes", Keep: []string{"backup/"}}}
+	}
 	if err == nil {
 		err = errors.Join(rd.List(ctx, &apps), rd.List(ctx, &backups))
 	}
