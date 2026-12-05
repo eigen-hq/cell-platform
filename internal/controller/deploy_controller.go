@@ -649,6 +649,13 @@ func (r *DeployReconciler) start(ctx context.Context, d *cellv1.Deploy) (ctrl.Re
 	if src := d.Status.Source; src != nil {
 		brief += fmt.Sprintf("It is %s in source %s: images it builds there need the platform's builder, so prefer published images. Read the files it mounts or names with listDeployFiles.\n\n", d.Status.Detected.Path, src.Artifact)
 	}
+	if set := d.Spec.Start.Setup; set != nil {
+		chosen, err := json.Marshal(set)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		brief += "The person chose this setup when they started it (E-255). The platform applies it to the manifest you write: a block switched on gets its need and its variable unless your manifest sets that variable, a block switched off loses both, and the ports, names, storage, settings and secrets are added or removed. Wire everything else the app reads as usual: " + cell.WithholdText(string(chosen)) + "\n\n"
+	}
 	// The packer's model reads no secret's value in the file (E-103): it
 	// declares one as a credential the person enters.
 	text = cell.WithholdText(text)
@@ -695,6 +702,12 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 	var spec cellv1.AppSpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return r.fail(d, "The manifest does not read: "+err.Error())
+	}
+	// The person's setup goes into the found manifest and the packer's,
+	// not into one a person wrote by hand, and before the personal profile
+	// (E-255).
+	if by := d.Spec.ManifestBy; rev == 0 || by == nil || by.Kind != "Human" {
+		st.Setup.Apply(&spec)
 	}
 	st.Settle(&spec)
 	// The port the start names goes into the first manifest: the found
@@ -743,7 +756,7 @@ func (r *DeployReconciler) record(ctx context.Context, d *cellv1.Deploy, rev int
 			Approval:  cellv1.Approval{Required: true},
 		},
 	}
-	if d.Spec.Input.Kind == "catalog" {
+	if d.Spec.Input.Kind == "catalog" && st.Setup == nil {
 		cr.Spec.Risk = "low"
 	}
 	if by := d.Spec.ManifestBy; rev > 0 && by != nil && by.Kind == "Human" {

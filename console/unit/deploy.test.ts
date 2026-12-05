@@ -1,7 +1,7 @@
 // Unit checks of plain helpers, run by node (npm run check).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { again, fileKind, given, linkKind, madeBy, missing, startable, takesCredentials, uploadProblem, type Deploy } from "../src/lib/deploy.ts";
+import { again, draftOf, draftProblems, fileKind, given, linkKind, madeBy, missing, parseEnv, receipt, setupFrom, startable, takesCredentials, uploadProblem, type Deploy, type Setup } from "../src/lib/deploy.ts";
 
 const deploy = (more: Partial<Deploy>): Deploy => ({
   name: "d",
@@ -73,4 +73,55 @@ test("the box takes archives up to 100 MB and tells a manifest from a Compose fi
   assert.equal(fileKind("  kind: App\n  spec:\n    services:\n      db: {}\n"), "manifest");
   assert.equal(fileKind("# app\n{version: '3', services: {web: {image: nginx}}}\n"), "compose");
   assert.equal(fileKind("{kind: App, spec: {services: {db: {}}}}"), "manifest");
+});
+
+test("the setup sends only what the person changed against what was found (E-255)", () => {
+  const found: Setup = { database: { use: true }, cache: { use: false }, turn: { use: false }, models: { use: false }, login: "proxy", ports: [{ port: 7882, protocol: "UDP", description: "media" }], storage: [{ path: "/data", size: "5Gi" }], settings: [{ name: "TZ", value: "UTC" }] };
+  const d = draftOf(found);
+  assert.equal(setupFrom(found, d, false), undefined, "untouched: nothing to send");
+  assert.equal(d.storage[0]!.size, "5");
+  d.blocks.database.use = false;
+  d.blocks.turn.use = true;
+  d.blocks.turn.keyEnv = "CALL_TURN_SECRET";
+  d.login = "oidc";
+  d.ports = [];
+  d.settings.push({ name: "LOG", value: "debug" });
+  d.secrets.push({ name: "SMTP_PASSWORD", description: "" });
+  assert.deepEqual(setupFrom(found, d, false), {
+    database: { use: false },
+    turn: { use: true, keyEnv: "CALL_TURN_SECRET" },
+    login: "oidc",
+    ports: [{ port: 7882, protocol: "UDP", remove: true }],
+    settings: [{ name: "LOG", value: "debug" }],
+    secrets: [{ name: "SMTP_PASSWORD" }],
+  });
+  // Just for me: no ports, names, models or sign-in of its own.
+  d.blocks.models.use = true;
+  const own = setupFrom(found, d, true)!;
+  assert.equal(own.models, undefined);
+  assert.equal(own.login, undefined);
+  assert.equal(own.ports, undefined);
+  // Without a found manifest a block left off is not chosen.
+  const fresh = draftOf();
+  fresh.blocks.cache.use = true;
+  assert.deepEqual(setupFrom(undefined, fresh, false), { cache: { use: true } });
+  const lines = receipt(found, d, false).map((l) => `${l.mark}${l.text}`);
+  assert.ok(lines.includes("-Database") && lines.includes("+Calls") && lines.includes("-Port 7882/UDP") && lines.includes("/data"), lines.join("; "));
+});
+
+test("a draft with a bad name or a twice listed entry cannot go", () => {
+  const d = draftOf();
+  assert.deepEqual(draftProblems(d, false), []);
+  d.settings = [{ name: "1X", value: "" }];
+  d.ports = [{ port: "70000", protocol: "TCP", description: "" }];
+  assert.equal(draftProblems(d, false).length, 2);
+  assert.equal(draftProblems(d, true).length, 1, "a personal app sends no ports");
+});
+
+test("a pasted .env file becomes settings", () => {
+  assert.deepEqual(parseEnv('# comment\nexport TZ="UTC"\n\nLOG_LEVEL = debug\nnot a line\nURL=https://a.b/?x=1\n'), [
+    { name: "TZ", value: "UTC" },
+    { name: "LOG_LEVEL", value: "debug" },
+    { name: "URL", value: "https://a.b/?x=1" },
+  ]);
 });

@@ -454,8 +454,10 @@ paths:
       description: |
         Starts an understood deploy with the app's name and who it is for:
         personal (just the caller, decided by policy, E-189) or company
-        (an admin approves the install). 409 once started, cancelled,
-        failed, still being read, or when the name is taken.
+        (an admin approves the install), and the setup the person chose
+        (E-255): building blocks, sign-in, ports, addresses, storage,
+        settings and secrets to enter. 409 once started, cancelled, failed,
+        still being read, or when the name is taken.
       requestBody:
         required: true
         content: {application/json: {schema: {$ref: "#/components/schemas/DeployStartRequest"}}}
@@ -2821,6 +2823,7 @@ components:
         name: {type: string, maxLength: 40, description: "The app's name, also its subdomain."}
         mode: {type: string, enum: [personal, company]}
         port: {type: integer, format: int32, minimum: 0, maximum: 65535, description: "The port the app listens on, when the platform found none or the wrong one."}
+        setup: {$ref: "#/components/schemas/DeploySetup"}
     DeployManifestRequest:
       type: object
       additionalProperties: false
@@ -2841,6 +2844,89 @@ components:
         port: {type: integer, format: int32}
         follows: {type: string, description: "The deploy this one runs again (E-195)."}
         appUID: {type: string, description: "The app a deploy run again updates; empty: it installs the app again."}
+        setup: {$ref: "#/components/schemas/DeploySetup"}
+    DeploySetup:
+      type: object
+      additionalProperties: false
+      description: |
+        What the person chooses for the app at the start, in plain terms
+        (E-255): building blocks the cell runs for it, how people sign in
+        and reach it, its storage, settings and secrets to enter. The
+        platform applies it to the found manifest and the packer's. A block
+        left out keeps what the manifest has; a list entry adds to the
+        manifest's or replaces its entry of the same key (port and protocol,
+        subdomain, path, name), and one with remove takes it away.
+      properties:
+        database: {$ref: "#/components/schemas/SetupBlock"}
+        cache: {$ref: "#/components/schemas/SetupBlock"}
+        turn: {$ref: "#/components/schemas/SetupBlock"}
+        models: {$ref: "#/components/schemas/SetupBlock"}
+        login: {type: string, enum: [proxy, oidc, none], description: "proxy: the cell's login in front; oidc: the app signs people in with the cell's accounts; none: open."}
+        ports:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            additionalProperties: false
+            required: [port]
+            properties:
+              port: {type: integer, format: int32, minimum: 1, maximum: 65535}
+              protocol: {type: string, enum: [TCP, UDP]}
+              description: {type: string, maxLength: 200}
+              remove: {type: boolean}
+        hosts:
+          type: array
+          maxItems: 4
+          items:
+            type: object
+            additionalProperties: false
+            required: [subdomain]
+            properties:
+              subdomain: {type: string, maxLength: 63}
+              kind: {type: string, enum: [http, tcp]}
+              port: {type: integer, format: int32, minimum: 0, maximum: 65535}
+              remove: {type: boolean}
+        storage:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            additionalProperties: false
+            required: [path]
+            properties:
+              path: {type: string, maxLength: 200}
+              size: {type: string, description: "Like 1Gi; default 1Gi."}
+              remove: {type: boolean}
+        settings:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name: {type: string, maxLength: 63}
+              value: {type: string, maxLength: 4096}
+              remove: {type: boolean}
+        secrets:
+          type: array
+          maxItems: 16
+          items:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name: {type: string, maxLength: 63}
+              description: {type: string, maxLength: 200}
+              remove: {type: boolean}
+    SetupBlock:
+      type: object
+      additionalProperties: false
+      required: [use]
+      properties:
+        use: {type: boolean}
+        env: {type: string, maxLength: 63, description: "The variable the app reads it from: DATABASE_URL, REDIS_URL, TURN_ICE_SERVERS or OPENAI_BASE_URL by default."}
+        keyEnv: {type: string, maxLength: 63, description: "turn and models: the variable for the secret or key (TURN_SECRET, OPENAI_API_KEY by default)."}
     DeployFiles:
       type: object
       additionalProperties: false
@@ -2927,6 +3013,7 @@ components:
         job: {type: string, description: "The fetch or build Job that runs or ran last."}
         image: {type: string, description: "The built or resolved image, pinned by digest."}
         manifest: {type: object, nullable: true, additionalProperties: true, description: The App spec that is installed.}
+        found: {$ref: "#/components/schemas/DeploySetup"}
         task: {type: string, description: "The packer's task, when the rules could not finish it."}
         change: {type: string, description: The latest change the deploy recorded.}
         app: {type: string}
