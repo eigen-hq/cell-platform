@@ -42,6 +42,9 @@ type ChangeReconciler struct {
 	// Metrics is the metrics store the checks ask (cell.MetricsURL if
 	// empty).
 	Metrics string
+	// Logs is the log store the logLineGone checks ask (cell.LogsURL if
+	// empty, E-316).
+	Logs string
 	// Buckets reaches the object storage (Garage if nil).
 	Buckets Buckets
 	// passes holds each change's last pass over the store.

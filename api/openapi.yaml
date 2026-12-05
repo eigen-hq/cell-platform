@@ -2980,9 +2980,10 @@ components:
       properties:
         kind:
           type: string
-          enum: [memoryBelow, cpuBelow, responseTimeBelow, noRestarts]
-          description: "memoryBelow: the app's containers together stay below max bytes; cpuBelow: below max millicores; responseTimeBelow: the probes through the app's public address, as people reach it, answer in less than max milliseconds on average in every minute, and none fails (E-312); noRestarts: no container restarts."
+          enum: [memoryBelow, cpuBelow, responseTimeBelow, noRestarts, logLineGone]
+          description: "memoryBelow: the app's containers together stay below max bytes; cpuBelow: below max millicores; responseTimeBelow: the probes through the app's public address, as people reach it, answer in less than max milliseconds on average in every minute, and none fails (E-312); noRestarts: no container restarts; logLineGone: no log line of the app holds text, and lines of the app reach the log store, so a silent app leaves it inconclusive (E-316)."
         max: {type: integer, format: int64, minimum: 1, description: "The limit, in bytes, millicores or milliseconds (below 10000: a probe gives up after 10 s); memoryBelow, cpuBelow and responseTimeBelow only."}
+        text: {type: string, minLength: 1, maxLength: 200, description: "logLineGone only: the phrase as the app writes it in its log, such as an error message; matched as a phrase of whole words, case as written."}
         for: {type: integer, format: int64, minimum: 60, maximum: 604800, multipleOf: 60, description: "How long the check runs, in seconds of whole minutes, from when the app is healthy with the change and settled."}
     DeployRequest:
       type: object
@@ -3276,11 +3277,12 @@ components:
             additionalProperties: false
             required: [kind, for, observed, before, at]
             properties:
-              kind: {type: string, enum: [memoryBelow, cpuBelow, responseTimeBelow, noRestarts]}
+              kind: {type: string, enum: [memoryBelow, cpuBelow, responseTimeBelow, noRestarts, logLineGone]}
               max: {type: integer, format: int64}
+              text: {type: string}
               for: {type: integer, format: int64}
               state: {type: string, enum: [Passed, Failed, Inconclusive, Ended], description: "Absent while the check runs. Inconclusive: the metrics store did not answer enough; Ended: a later change of the app, or its removal, came first."}
-              observed: {type: integer, format: int64, nullable: true, description: "Highest value of the check's span: bytes, millicores, milliseconds or restarts."}
+              observed: {type: integer, format: int64, nullable: true, description: "Highest value of the check's span: bytes, millicores, milliseconds or restarts; for logLineGone the lines that held the text."}
               before: {type: integer, format: int64, nullable: true, description: "Highest value of as long a span before the change (at most a day)."}
               message: {type: string}
               at: {type: string, format: date-time, nullable: true}

@@ -15,30 +15,38 @@
     memoryBelow: { label: "Memory below", unit: "MB", to: (v) => Math.round(v * 1048576), from: (v) => Math.round((v / 1048576) * 10) / 10, start: 512 },
     cpuBelow: { label: "Processor below", unit: "cores", to: (v) => Math.round(v * 1000), from: (v) => v / 1000, start: 0.5 },
     noRestarts: { label: "No restarts", unit: "", to: () => 0, from: () => 0, start: 0 },
+    logLineGone: { label: "Log line gone", unit: "", to: () => 0, from: () => 0, start: 0 },
   };
+  // Kinds without a limit: noRestarts has none, logLineGone a text instead.
+  const limited = (k: Kind) => k !== "noRestarts" && k !== "logLineGone";
   const WEEK = 10080;
 
-  type Row = { kind: Kind; value: number | null; minutes: number | null };
+  type Row = { kind: Kind; value: number | null; text: string; minutes: number | null };
   // svelte-ignore state_referenced_locally
-  let rows = $state<Row[]>(checks.map((k) => ({ kind: k.kind, value: k.kind === "noRestarts" ? null : kinds[k.kind].from(k.max ?? 0), minutes: k.for / 60 })));
+  let rows = $state<Row[]>(checks.map((k) => ({ kind: k.kind, value: limited(k.kind) ? kinds[k.kind].from(k.max ?? 0) : null, text: k.text ?? "", minutes: k.for / 60 })));
 
   const fine = (r: Row) => {
     const k = kinds[r.kind];
     const minutes = r.minutes ?? 0;
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > WEEK) return false;
     if (r.kind === "noRestarts") return true;
+    if (r.kind === "logLineGone") return r.text.trim().length > 0 && r.text.trim().length <= 200;
     const max = k.to(r.value ?? 0);
     return Number.isFinite(max) && max >= 1 && (k.top === undefined || max <= k.top);
   };
   $effect(() => {
     onchange(
-      rows.map((r) => (r.kind === "noRestarts" ? { kind: r.kind, for: (r.minutes ?? 0) * 60 } : { kind: r.kind, max: kinds[r.kind].to(r.value ?? 0), for: (r.minutes ?? 0) * 60 })),
+      rows.map((r) => {
+        const span = { kind: r.kind, for: (r.minutes ?? 0) * 60 };
+        if (r.kind === "logLineGone") return { ...span, text: r.text.trim() };
+        return limited(r.kind) ? { ...span, max: kinds[r.kind].to(r.value ?? 0) } : span;
+      }),
       rows.every(fine),
     );
   });
   function kindOf(r: Row, kind: Kind) {
     r.kind = kind;
-    r.value = kind === "noRestarts" ? null : kinds[kind].start;
+    r.value = limited(kind) ? kinds[kind].start : null;
   }
 </script>
 
@@ -49,7 +57,9 @@
       <select aria-label="Check {i + 1}" value={r.kind} onchange={(e) => kindOf(r, e.currentTarget.value as Kind)}>
         {#each Object.entries(kinds) as [k, v] (k)}<option value={k}>{v.label}</option>{/each}
       </select>
-      {#if r.kind !== "noRestarts"}
+      {#if r.kind === "logLineGone"}
+        <input class="text" type="text" maxlength="200" bind:value={r.text} placeholder="Words of the line, as the app writes them" aria-label="Text of the log line of check {i + 1}" />
+      {:else if limited(r.kind)}
         <label class="num"><input type="number" min="0" step="any" max={kinds[r.kind].top} bind:value={r.value} aria-label="Limit of check {i + 1} in {kinds[r.kind].unit}" /><span>{kinds[r.kind].unit}</span></label>
       {/if}
       <label class="num">for <input type="number" min="1" max={WEEK} step="1" bind:value={r.minutes} aria-label="Minutes of check {i + 1}" /><span>min</span></label>
@@ -57,10 +67,10 @@
     </div>
   {/each}
   {#if rows.length < 8}
-    <button class="add" onclick={() => rows.push({ kind: "noRestarts", value: null, minutes: 15 })}><Icon name="plus" size={13} stroke={2} />Add a check</button>
+    <button class="add" onclick={() => rows.push({ kind: "noRestarts", value: null, text: "", minutes: 15 })}><Icon name="plus" size={13} stroke={2} />Add a check</button>
   {/if}
   {#if rows.some((r) => !fine(r))}
-    <p class="hint" role="alert">Each check needs a limit above zero (a response time below 10 s) and 1 minute to 1 week.</p>
+    <p class="hint" role="alert">Each check needs a limit above zero (a response time below 10 s) or the words of its log line, and 1 minute to 1 week.</p>
   {/if}
 </div>
 
@@ -92,6 +102,9 @@
   input {
     width: 84px;
     font-family: var(--font-mono);
+  }
+  input.text {
+    width: min(320px, 60vw);
   }
   .bad input:invalid,
   .bad input {

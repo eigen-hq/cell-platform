@@ -533,15 +533,23 @@ func patchWithin(raw json.RawMessage, allowed map[string]any) bool {
 // change still holds the app fails the change (an update rolls back); one
 // that fails later opens a diagnose task.
 //
-// +kubebuilder:validation:XValidation:rule="self.kind == 'noRestarts' ? !has(self.max) : has(self.max)",message="memoryBelow, cpuBelow and responseTimeBelow take max, noRestarts takes none"
+// +kubebuilder:validation:XValidation:rule="self.kind in ['noRestarts', 'logLineGone'] ? !has(self.max) : has(self.max)",message="memoryBelow, cpuBelow and responseTimeBelow take max, noRestarts and logLineGone take none"
+// +kubebuilder:validation:XValidation:rule="(self.kind == 'logLineGone') == has(self.text)",message="logLineGone takes the text of the line, the other kinds take none"
 // +kubebuilder:validation:XValidation:rule="self.kind != 'responseTimeBelow' || self.max < 10000",message="responseTimeBelow takes a max below 10000 ms: a probe gives up after 10 s"
 type Check struct {
 	// Kind: memoryBelow (bytes of all the app's containers together),
 	// cpuBelow (millicores of all its containers together),
 	// responseTimeBelow (milliseconds of the probes through the app's public
-	// address, E-312) or noRestarts.
-	// +kubebuilder:validation:Enum=memoryBelow;cpuBelow;responseTimeBelow;noRestarts
+	// address, E-312), noRestarts, or logLineGone (no log line of the app
+	// holds Text, E-316).
+	// +kubebuilder:validation:Enum=memoryBelow;cpuBelow;responseTimeBelow;noRestarts;logLineGone
 	Kind string `json:"kind"`
+	// Text is the phrase a logLineGone check looks for in the app's log
+	// lines, as written there.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=200
+	// +optional
+	Text string `json:"text,omitempty"`
 	// Max is the limit the app stays below: bytes, millicores or
 	// milliseconds.
 	// +kubebuilder:validation:Minimum=1
@@ -561,7 +569,8 @@ type CheckResult struct {
 	// +kubebuilder:validation:Enum=Passed;Failed;Inconclusive;Ended
 	State string `json:"state,omitempty"`
 	// Observed is the highest value of the check's span: bytes,
-	// millicores, milliseconds or restarts.
+	// millicores, milliseconds or restarts; for logLineGone the lines that
+	// held the text.
 	Observed *int64 `json:"observed,omitempty"`
 	// Before is the highest value of as long a span before the change
 	// (at most a day), for comparison.

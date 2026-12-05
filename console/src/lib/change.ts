@@ -69,6 +69,8 @@ export function figure(kind: Check["kind"], v: number): string {
       return v >= 10000 ? "a failed probe" : v >= 1000 ? `${+(v / 1000).toFixed(2)} s` : `${v} ms`;
     case "noRestarts":
       return v === 1 ? "1 restart" : `${v} restarts`;
+    case "logLineGone":
+      return v === 1 ? "1 line" : `${v} lines`;
   }
 }
 
@@ -83,6 +85,8 @@ export function checkLine(k: Check): string {
       return `Response time below ${figure(k.kind, k.max ?? 0)} for ${span(k.for)}`;
     case "noRestarts":
       return `No restarts for ${span(k.for)}`;
+    case "logLineGone":
+      return `No log line with "${k.text ?? ""}" for ${span(k.for)}`;
   }
 }
 
@@ -90,7 +94,7 @@ export function checkLine(k: Check): string {
 export function reading(k: Check): string {
   if (k.observed == null) return "";
   const was = k.before == null ? "" : `, ${figure(k.kind, k.before)} before`;
-  return `${k.kind === "noRestarts" ? "" : "Peak "}${figure(k.kind, k.observed)}${was}`;
+  return `${k.kind === "noRestarts" || k.kind === "logLineGone" ? "" : "Peak "}${figure(k.kind, k.observed)}${was}`;
 }
 
 /** Where a check stands. Without a verdict it runs, or never got to. */

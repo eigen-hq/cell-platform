@@ -50,7 +50,7 @@ source "$here/versions.env"
 export BRIDGE_IMAGE=${BRIDGE_IMAGE:-}
 case $CELL_DOMAIN in *.localhost | localhost) [ -n "$BRIDGE_IMAGE" ] || die "BRIDGE_IMAGE must be set for *.localhost cells" ;; esac
 export CELL_JOIN_SERVER=${CELL_JOIN_SERVER:-}
-export CELL_DOMAIN KEYCLOAK_VERSION OAUTH2_PROXY_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION BARMAN_PLUGIN_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION STALWART_VERSION MAIL_IMAGE VICTORIAMETRICS_VERSION BLACKBOX_VERSION VALKEY_VERSION GARAGE_VERSION MARIADB_VERSION MYSQL_VERSION SPEECH_VERSION TTS_VERSION ZOT_VERSION BUILDKIT_VERSION RAILPACK_VERSION LLAMA_CPP_VERSION
+export CELL_DOMAIN KEYCLOAK_VERSION OAUTH2_PROXY_VERSION LONGHORN_VERSION OPERATOR_IMAGE RESTIC_VERSION BARMAN_PLUGIN_VERSION RCLONE_VERSION AGENTGATEWAY_VERSION POSTGRES_VERSION STALWART_VERSION MAIL_IMAGE VICTORIAMETRICS_VERSION VICTORIALOGS_VERSION BLACKBOX_VERSION VALKEY_VERSION GARAGE_VERSION MARIADB_VERSION MYSQL_VERSION SPEECH_VERSION TTS_VERSION ZOT_VERSION BUILDKIT_VERSION RAILPACK_VERSION LLAMA_CPP_VERSION
 export CELL_TLS=${CELL_TLS:-selfsigned}
 export CELL_ACME_EMAIL=${CELL_ACME_EMAIL:-}
 export CELL_ACME_SERVER=${CELL_ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
@@ -414,6 +414,12 @@ kubectl -n cell-system rollout status deployment/cell-metrics --timeout=5m >/dev
 kubectl -n cell-system rollout status ds/cell-metrics-collector --timeout=5m >/dev/null
 kubectl -n cell-system rollout status deployment/cell-probes --timeout=5m >/dev/null
 kubectl -n cell-system rollout status deployment/cell-probes-inside --timeout=5m >/dev/null
+
+# The apps' logs, for the checks on a change (E-316).
+step "Logs (VictoriaLogs $VICTORIALOGS_VERSION)"
+apply logs.yaml
+kubectl -n cell-system rollout status deployment/cell-logs --timeout=5m >/dev/null
+kubectl -n cell-system rollout status ds/cell-logs-collector --timeout=5m >/dev/null
 
 step "Platform database"
 retry apply cell-db.yaml

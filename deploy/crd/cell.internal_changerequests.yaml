@@ -155,12 +155,14 @@ spec:
                         Kind: memoryBelow (bytes of all the app's containers together),
                         cpuBelow (millicores of all its containers together),
                         responseTimeBelow (milliseconds of the probes through the app's public
-                        address, E-312) or noRestarts.
+                        address, E-312), noRestarts, or logLineGone (no log line of the app
+                        holds Text, E-316).
                       enum:
                       - memoryBelow
                       - cpuBelow
                       - responseTimeBelow
                       - noRestarts
+                      - logLineGone
                       type: string
                     max:
                       description: |-
@@ -169,14 +171,25 @@ spec:
                       format: int64
                       minimum: 1
                       type: integer
+                    text:
+                      description: |-
+                        Text is the phrase a logLineGone check looks for in the app's log
+                        lines, as written there.
+                      maxLength: 200
+                      minLength: 1
+                      type: string
                   required:
                   - for
                   - kind
                   type: object
                   x-kubernetes-validations:
                   - message: memoryBelow, cpuBelow and responseTimeBelow take max,
-                      noRestarts takes none
-                    rule: 'self.kind == ''noRestarts'' ? !has(self.max) : has(self.max)'
+                      noRestarts and logLineGone take none
+                    rule: 'self.kind in [''noRestarts'', ''logLineGone''] ? !has(self.max)
+                      : has(self.max)'
+                  - message: logLineGone takes the text of the line, the other kinds
+                      take none
+                    rule: (self.kind == 'logLineGone') == has(self.text)
                   - message: 'responseTimeBelow takes a max below 10000 ms: a probe
                       gives up after 10 s'
                     rule: self.kind != 'responseTimeBelow' || self.max < 10000
@@ -328,7 +341,8 @@ spec:
                     observed:
                       description: |-
                         Observed is the highest value of the check's span: bytes,
-                        millicores, milliseconds or restarts.
+                        millicores, milliseconds or restarts; for logLineGone the lines that
+                        held the text.
                       format: int64
                       type: integer
                     state:

@@ -70,6 +70,7 @@ A cell is a k3s cluster with everything a customer needs, on one or more machine
 | Databases | One Postgres database per app, continuous backup | CloudNativePG (assumption) |
 | Volumes | Files of the apps, snapshots before changes | Longhorn (assumption, checked on a real VM) |
 | Metrics | Processor and memory of every machine and container, 30 days | VictoriaMetrics: a collector per machine sends to one store (E-87) |
+| Logs | The apps' container logs, 7 days, for the checks on a change | VictoriaLogs: a collector per machine (vlagent) sends to one store (E-316) |
 | Object storage | S3 for apps that need it | Open, only on demand |
 | Backup | Daily backup outside the cell, restore | Volume backups and database archive into an S3 bucket |
 | Platform API | The only door for UI, CLI and agents | Own development, thin layer over the resources |

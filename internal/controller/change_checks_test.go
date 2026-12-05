@@ -705,3 +705,65 @@ func TestChangeCheckResponseTime(t *testing.T) {
 		t.Fatalf("failed probe: %q %+v", got.Status.Message, got.Status.Checks)
 	}
 }
+
+// fakeLogs answers counts of log lines: matched for a query with a phrase,
+// all for one without (E-316).
+type fakeLogs struct {
+	mu           sync.Mutex
+	matched, all int64
+	asked        []string
+}
+
+func (f *fakeLogs) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	q := r.URL.Query().Get("query")
+	f.asked = append(f.asked, q)
+	n := f.all
+	if strings.Count(q, `"`) > 2 {
+		n = f.matched
+	}
+	_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"__name__":"lines"},"value":[1796473800,"%d"]}]}}`, n)
+}
+
+// A logLineGone check fails as soon as the line shows, passes once its span
+// had lines of the app and none with the text, and stays inconclusive when
+// no line of the app arrived (E-316).
+func TestChangeCheckLogLine(t *testing.T) {
+	start := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	rig := func(matched, all int64) (*checkRig, *fakeLogs) {
+		cr, app := checkedUpdate(t, start, cellv1.Check{Kind: "logLineGone", Text: `cache "full"`, For: 300})
+		g := newCheckRig(t, cr, app)
+		logs := &fakeLogs{matched: matched, all: all}
+		srv := httptest.NewServer(logs)
+		t.Cleanup(srv.Close)
+		g.r.Logs = srv.URL
+		g.at(start)
+		return g, logs
+	}
+
+	g, logs := rig(0, 40)
+	got := g.at(start.Add(checkSettle + 5*time.Minute + checkGrace))
+	res := got.Status.Checks[0]
+	if got.Status.Phase != cellv1.RunSucceeded || res.State != "Passed" || res.Observed == nil || *res.Observed != 0 || res.Message != `none of 40 log lines held "cache \"full\""` {
+		t.Fatalf("passing: %s %+v", got.Status.Phase, res)
+	}
+	if q := logs.asked[0]; q != `kubernetes.pod_namespace:="app-probe" "cache \"full\"" | stats count() lines` {
+		t.Errorf("query %s", q)
+	}
+
+	g, _ = rig(3, 40)
+	got = g.at(start.Add(checkSettle + time.Minute))
+	if got.Status.Checks[0].State != "Failed" || got.Status.Message != `check no log line with "cache \"full\"" for 5m0s failed: 3 log lines with "cache \"full\"", rolling back` {
+		t.Fatalf("failing: %q %+v", got.Status.Message, got.Status.Checks)
+	}
+
+	g, _ = rig(0, 0)
+	if got := g.at(start.Add(checkSettle + 5*time.Minute + checkGrace)); got.Status.Phase != cellv1.RunRunning {
+		t.Fatalf("passed without a line of the app: %s %+v", got.Status.Phase, got.Status.Checks)
+	}
+	got = g.at(start.Add(checkSettle + 5*time.Minute + checkGiveUp))
+	if res := got.Status.Checks[0]; res.State != "Inconclusive" || res.Message != "no log line of the app reached the log store in the span" {
+		t.Fatalf("silent app: %+v", res)
+	}
+}
