@@ -8,10 +8,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -69,17 +71,31 @@ var registryClient = &http.Client{Transport: &http.Transport{
 }}
 
 func (r *Registry) do(ctx context.Context, method, u string, body io.Reader, header http.Header) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
-	if err != nil {
-		return nil, err
-	}
-	maps.Copy(req.Header, header)
-	req.SetBasicAuth("builder", r.Password)
 	c := r.Client
 	if c == nil {
 		c = registryClient
 	}
-	return c.Do(req)
+	// A cell update restarts the registry, which then refuses connections
+	// for some seconds: a request without a body that never reached it goes
+	// again, for about a minute.
+	for wait := time.Second; ; wait *= 2 {
+		req, err := http.NewRequestWithContext(ctx, method, u, body)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(req.Header, header)
+		req.SetBasicAuth("builder", r.Password)
+		res, err := c.Do(req)
+		var op *net.OpError
+		if err == nil || body != nil || wait > 32*time.Second || !errors.As(err, &op) || op.Op != "dial" {
+			return res, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(wait):
+		}
+	}
 }
 
 func (r *Registry) url(repo, path string) string {
