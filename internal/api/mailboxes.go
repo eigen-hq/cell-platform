@@ -36,10 +36,10 @@ type Mailboxes interface {
 	RemovePassword(ctx context.Context, name, id string) error
 	// RevokePasswords returns the names it could not revoke, with their errors.
 	RevokePasswords(ctx context.Context, names ...string) map[string]error
-	// AdminMail and SetAdminMail read and set who gets the mail to
-	// postmaster@ and abuse@ (E-273).
-	AdminMail(ctx context.Context) ([]string, error)
-	SetAdminMail(ctx context.Context, to []string) error
+	// AdminMail and SetAdminMail read and set who gets the mail to the
+	// list stalwart.Postmaster or stalwart.Abuse (E-273).
+	AdminMail(ctx context.Context, list string) ([]string, error)
+	SetAdminMail(ctx context.Context, list string, to []string) error
 }
 
 // Ports mail clients use; deploy/base/mail.yaml opens them.
@@ -68,7 +68,12 @@ type mailboxesView struct {
 	SMTPPort  int           `json:"smtpPort"`
 	Mailboxes []mailboxView `json:"mailboxes"`
 	// AdminMail is who gets the mail to postmaster@ and abuse@ (E-273).
-	AdminMail []string `json:"adminMail"`
+	AdminMail adminMail `json:"adminMail"`
+}
+
+type adminMail struct {
+	Postmaster []string `json:"postmaster"`
+	Abuse      []string `json:"abuse"`
 }
 
 type mailboxView struct {
@@ -169,8 +174,11 @@ func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller
 	if err != nil {
 		return err
 	}
-	admins, err := mb.AdminMail(r.Context())
-	if err != nil {
+	var admins adminMail
+	if admins.Postmaster, err = mb.AdminMail(r.Context(), stalwart.Postmaster); err != nil {
+		return mailboxError(err)
+	}
+	if admins.Abuse, err = mb.AdminMail(r.Context(), stalwart.Abuse); err != nil {
 		return mailboxError(err)
 	}
 	out := mailboxesView{Domain: o.domain, Host: "mail." + o.domain, IMAPPort: imapPort, SMTPPort: smtpPort, Mailboxes: []mailboxView{}, AdminMail: admins}
@@ -186,11 +194,13 @@ func (s *Server) listMailboxes(w http.ResponseWriter, r *http.Request, _ *Caller
 }
 
 // adminMailTo is who gets the mail to postmaster@ and abuse@ (E-273):
-// every active admin, at the mailbox made for them on the own server, else
-// at their mail address unless that is on the cell's domain, where only
-// mailboxes take mail.
-func adminMailTo(users []keycloak.User, owners map[string]string, boxes []stalwart.Mailbox, domain string) []string {
-	to := []string{}
+// every active admin at the mailbox made for them on the own server.
+// abuse@ also reaches an admin without one at their mail address, unless
+// that is on the cell's domain, where only mailboxes take mail. postmaster@
+// stays on the cell: certificate authorities mail it to check who owns the
+// domain, so an outside inbox someone else takes over must not get it.
+func adminMailTo(users []keycloak.User, owners map[string]string, boxes []stalwart.Mailbox, domain string) adminMail {
+	to := adminMail{Postmaster: []string{}, Abuse: []string{}}
 	for _, u := range users {
 		if !u.Active || u.Machine || !slices.Contains(u.Groups, cell.AdminGroup) {
 			continue
@@ -198,13 +208,16 @@ func adminMailTo(users []keycloak.User, owners map[string]string, boxes []stalwa
 		i := slices.IndexFunc(boxes, func(m stalwart.Mailbox) bool { return m.Name == u.Username })
 		switch {
 		case i >= 0 && owners[u.Username] == ownerRecord(boxes[i], u.UID) && u.UID != "":
-			to = append(to, boxes[i].Address)
+			to.Postmaster = append(to.Postmaster, boxes[i].Address)
+			to.Abuse = append(to.Abuse, boxes[i].Address)
 		case u.Email != "" && !strings.HasSuffix(strings.ToLower(u.Email), "@"+strings.ToLower(domain)):
-			to = append(to, u.Email)
+			to.Abuse = append(to.Abuse, u.Email)
 		}
 	}
-	slices.Sort(to)
-	return slices.Compact(to)
+	slices.Sort(to.Postmaster)
+	slices.Sort(to.Abuse)
+	to.Postmaster, to.Abuse = slices.Compact(to.Postmaster), slices.Compact(to.Abuse)
+	return to
 }
 
 // syncAdminMail sets who gets postmaster@ and abuse@; a cell without its
@@ -229,7 +242,12 @@ func (s *Server) syncAdminMail(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.Mailboxes.SetAdminMail(ctx, adminMailTo(users, owners, boxes, o.domain))
+	to := adminMailTo(users, owners, boxes, o.domain)
+	// postmaster first: it may still hold abuse@ as an alias (E-273).
+	if err := s.Mailboxes.SetAdminMail(ctx, stalwart.Postmaster, to.Postmaster); err != nil {
+		return err
+	}
+	return s.Mailboxes.SetAdminMail(ctx, stalwart.Abuse, to.Abuse)
 }
 
 // KeepAdminMail keeps postmaster@ and abuse@ on the admins: a new admin,

@@ -1386,11 +1386,13 @@
     {#if boxes}
       <div class="panel">
         <p class="line"><Tile icon="mail" tone={boxes.mailboxes.length ? "ok" : "neutral"} size={28} /><span>Mail apps sign in at <Tag mono>{boxes.host}</Tag> with the address and a mail password made here: IMAP on port {boxes.imapPort}, SMTP on port {boxes.smtpPort}, both with TLS.</span></p>
-        {#if boxes.adminMail.length}
-          <p class="line"><Tile icon="users" tone="ok" size={28} /><span>Mail to postmaster@{boxes.domain} and abuse@{boxes.domain}, where other mail servers report problems, goes to the admins: {#each boxes.adminMail as a (a)}<Tag mono>{a}</Tag> {/each}</span></p>
-        {:else}
-          <p class="line"><Tile icon="users" tone="warn" size={28} /><span>Mail to postmaster@{boxes.domain} and abuse@{boxes.domain}, where other mail servers report problems, reaches nobody and is refused. Give an admin a mailbox here, or a mail address outside {boxes.domain}.</span></p>
-        {/if}
+        {#each [{ at: "postmaster", to: boxes.adminMail.postmaster, why: "where other mail servers report problems; it stays on the cell, since certificate authorities send domain checks there", fix: "Give an admin a mailbox here." }, { at: "abuse", to: boxes.adminMail.abuse, why: "where others report spam and attacks", fix: `Give an admin a mailbox here, or a mail address outside ${boxes.domain}.` }] as l (l.at)}
+          {#if l.to.length}
+            <p class="line"><Tile icon="users" tone="ok" size={28} /><span>Mail to {l.at}@{boxes.domain}, {l.why}, goes to the admins: {#each l.to as a (a)}<Tag mono>{a}</Tag> {/each}</span></p>
+          {:else}
+            <p class="line"><Tile icon="users" tone="warn" size={28} /><span>Mail to {l.at}@{boxes.domain}, {l.why}, reaches nobody and is refused. {l.fix}</span></p>
+          {/if}
+        {/each}
       </div>
       <ul class="list">
         {#each boxes.mailboxes as m (m.name)}

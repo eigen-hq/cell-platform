@@ -27,21 +27,39 @@ func TestLiveAdminMail(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, to := range [][]string{{"b@outside.test", "a@live.test"}, {"a@live.test"}, {}, {}} {
-		if err := c.SetAdminMail(ctx, to); err != nil {
-			t.Fatal(to, err)
-		}
-		got, err := c.AdminMail(ctx)
-		slices.Sort(to)
-		if err != nil || !slices.Equal(got, to) {
-			t.Fatalf("set %v, got %v %v", to, got, err)
-		}
-	}
 	d, err := c.domainID(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l, err := c.adminMail(ctx, d); l != nil || err != nil {
-		t.Fatalf("the list stays without recipients: %v %v", l, err)
+	// postmaster@ once carried abuse@ as an alias: the abuse list takes
+	// the address once postmaster lets go of it.
+	if _, err := c.create(ctx, "MailingList", map[string]any{"name": Postmaster, "domainId": d, "recipients": map[string]bool{"a@live.test": true},
+		"aliases": map[string]any{"0": map[string]any{"name": Abuse, "domainId": d, "enable": true}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		name string
+		to   []string
+	}{
+		{Postmaster, []string{"a@live.test"}},
+		{Abuse, []string{"b@outside.test", "a@live.test"}},
+		{Abuse, []string{"a@live.test"}},
+		{Postmaster, []string{}},
+		{Abuse, []string{}},
+		{Abuse, []string{}},
+	} {
+		if err := c.SetAdminMail(ctx, step.name, step.to); err != nil {
+			t.Fatal(step, err)
+		}
+		got, err := c.AdminMail(ctx, step.name)
+		slices.Sort(step.to)
+		if err != nil || !slices.Equal(got, step.to) {
+			t.Fatalf("set %v, got %v %v", step, got, err)
+		}
+	}
+	for _, name := range []string{Postmaster, Abuse} {
+		if l, err := c.mailingList(ctx, d, name); l != nil || err != nil {
+			t.Fatalf("%s stays without recipients: %v %v", name, l, err)
+		}
 	}
 }

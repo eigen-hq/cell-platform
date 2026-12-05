@@ -24,7 +24,7 @@ import (
 
 type fakeMailboxes struct {
 	boxes     map[string]*stalwart.Mailbox
-	adminMail []string
+	adminMail map[string][]string
 	// removeErr: the server does not answer Remove.
 	removeErr error
 	n         int
@@ -96,12 +96,15 @@ func (f *fakeMailboxes) RemovePassword(_ context.Context, name, id string) error
 	return stalwart.ErrNotFound
 }
 
-func (f *fakeMailboxes) AdminMail(context.Context) ([]string, error) {
-	return append([]string{}, f.adminMail...), nil
+func (f *fakeMailboxes) AdminMail(_ context.Context, list string) ([]string, error) {
+	return append([]string{}, f.adminMail[list]...), nil
 }
 
-func (f *fakeMailboxes) SetAdminMail(_ context.Context, to []string) error {
-	f.adminMail = to
+func (f *fakeMailboxes) SetAdminMail(_ context.Context, list string, to []string) error {
+	if f.adminMail == nil {
+		f.adminMail = map[string][]string{}
+	}
+	f.adminMail[list] = to
 	return nil
 }
 
@@ -1075,11 +1078,11 @@ func TestAdminMail(t *testing.T) {
 	if err := h.server.syncAdminMail(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"alice@example.org", "bob@outside.test"}
-	if !slices.Equal(mail.adminMail, want) {
-		t.Errorf("admin mail: %v, want %v", mail.adminMail, want)
+	// postmaster@ stays on the cell: certificate authorities mail it.
+	if p, a := mail.adminMail[stalwart.Postmaster], mail.adminMail[stalwart.Abuse]; !slices.Equal(p, []string{"alice@example.org"}) || !slices.Equal(a, []string{"alice@example.org", "bob@outside.test"}) {
+		t.Errorf("postmaster %v, abuse %v", p, a)
 	}
-	if code, body := h.do("GET", "/v0/mailboxes", "admin", nil); code != 200 || fmt.Sprint(field(body, "adminMail")) != "[alice@example.org bob@outside.test]" {
+	if code, body := h.do("GET", "/v0/mailboxes", "admin", nil); code != 200 || fmt.Sprint(field(body, "adminMail")) != "map[abuse:[alice@example.org bob@outside.test] postmaster:[alice@example.org]]" {
 		t.Errorf("list: %d %v", code, field(body, "adminMail"))
 	}
 }

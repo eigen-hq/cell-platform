@@ -829,7 +829,7 @@ export function cell(now: number, domain: string): Cell {
         { name: "mira", address: `mira@${domain}`, description: "Mira Schulz", created: at(2 * DAY), used: 0, person: "active", passwords: [] },
         { name: "tom", address: `tom@${domain}`, description: "Tom Brandt", created: at(90 * DAY), used: 1.7 * GB, person: "locked", passwords: [] },
       ],
-      adminMail: [`anna@${domain}`, "jonas@example.com"],
+      adminMail: { postmaster: [`anna@${domain}`], abuse: [`anna@${domain}`, "jonas@example.com"] },
     },
     models: {
       configured: true,
