@@ -24,17 +24,17 @@ import (
 // stopped and the database keeps running.
 func TestMySQLApp(t *testing.T) {
 	ctx := context.Background()
-	ns := "app-tally"
+	ns := "app-till"
 	app := &cellv1.App{
-		ObjectMeta: metav1.ObjectMeta{Name: "tally"},
+		ObjectMeta: metav1.ObjectMeta{Name: "till"},
 		Spec: cellv1.AppSpec{
-			Version: "1", Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "example/tally",
+			Version: "1", Source: cellv1.Source{Image: &cellv1.ImageSource{Repository: "example/till",
 				Env: []corev1.EnvVar{{Name: "DB_HOST", Value: "{{ .database.host }}:{{ .database.port }}"}, {Name: "DB_USER", Value: "{{ .database.user }}"}}}},
 			Needs: cellv1.Needs{
 				Database: &cellv1.Database{Engine: "mariadb", Size: resource.MustParse("2Gi")},
 				Volumes:  []cellv1.Volume{{Name: "files", Size: resource.MustParse("1Gi"), MountPath: "/files"}},
 			},
-			Access: cellv1.Access{Subdomain: "tally", Port: 80, Auth: cellv1.Auth{Mode: "none"}},
+			Access: cellv1.Access{Subdomain: "till", Port: 80, Auth: cellv1.Auth{Mode: "none"}},
 			Backup: cellv1.BackupPolicy{Schedule: "none"},
 		},
 	}
@@ -45,14 +45,14 @@ func TestMySQLApp(t *testing.T) {
 	db := kubelet(t, ns, mysqlName)
 	c := db.Spec.Template.Spec.Containers[0]
 	if c.Image != "mariadb:test" || !slices.ContainsFunc(c.Env, func(e corev1.EnvVar) bool { return e.Name == "MARIADB_ROOT_PASSWORD" }) ||
-		!slices.Contains(c.Env, corev1.EnvVar{Name: "MARIADB_DATABASE", Value: "tally"}) {
+		!slices.Contains(c.Env, corev1.EnvVar{Name: "MARIADB_DATABASE", Value: "till"}) {
 		t.Errorf("database container %s %v", c.Image, c.Env)
 	}
 	if _, ok := db.Spec.Template.Labels[cellv1.LabelApp]; ok {
 		t.Errorf("database pods carry the app label: the app's Service would select them")
 	}
 	var pvc corev1.PersistentVolumeClaim
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: mysqlName}, &pvc); err != nil || pvc.Labels[labelDatabase] != "tally" ||
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: mysqlName}, &pvc); err != nil || pvc.Labels[labelDatabase] != "till" ||
 		pvc.Annotations[annEngine] != "mariadb" || pvc.Spec.Resources.Requests.Storage().String() != "2Gi" {
 		t.Fatalf("database volume %v %v: %v", pvc.Labels, pvc.Annotations, err)
 	}
@@ -60,7 +60,7 @@ func TestMySQLApp(t *testing.T) {
 		t.Errorf("data directory %+v: the volume's root may hold lost+found", m)
 	}
 	var cred, root corev1.Secret
-	if err := k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: mysqlName}, &cred); err != nil || string(cred.Data["username"]) != "tally" ||
+	if err := k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: mysqlName}, &cred); err != nil || string(cred.Data["username"]) != "till" ||
 		len(cred.Data["password"]) == 0 || len(cred.Data["rootPassword"]) != 0 {
 		t.Fatalf("credentials %v: %v", cred.Data, err)
 	}
@@ -70,23 +70,23 @@ func TestMySQLApp(t *testing.T) {
 	if _, err := get(ctx, gvkCluster, ns, dbCluster); !apierrors.IsNotFound(err) {
 		t.Errorf("a MariaDB app got a Postgres: %v", err)
 	}
-	d := kubelet(t, ns, "tally")
+	d := kubelet(t, ns, "till")
 	env := d.Spec.Template.Spec.Containers[0].Env
-	if !slices.Contains(env, corev1.EnvVar{Name: "DB_HOST", Value: "cell-mysql.app-tally.svc.cluster.local:3306"}) || !slices.Contains(env, corev1.EnvVar{Name: "DB_USER", Value: "tally"}) {
+	if !slices.Contains(env, corev1.EnvVar{Name: "DB_HOST", Value: "cell-mysql.app-till.svc.cluster.local:3306"}) || !slices.Contains(env, corev1.EnvVar{Name: "DB_USER", Value: "till"}) {
 		t.Errorf("app env %v", env)
 	}
-	healthy.Store("tally", true)
-	issued(t, "tally", "tally.cell.localhost")
-	phase(t, "tally", cellv1.PhaseReady)
+	healthy.Store("till", true)
+	issued(t, "till", "till.cell.localhost")
+	phase(t, "till", cellv1.PhaseReady)
 
 	// Backup: the dump first, then restic with the volumes, not the
 	// database's volume.
-	if err := k8s.Create(ctx, &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "tally-b1"}, Spec: cellv1.BackupSpec{App: "tally"}}); err != nil {
+	if err := k8s.Create(ctx, &cellv1.Backup{ObjectMeta: metav1.ObjectMeta{Name: "till-b1"}, Spec: cellv1.BackupSpec{App: "till"}}); err != nil {
 		t.Fatal(err)
 	}
 	var job batchv1.Job
 	eventually(t, func() error {
-		return k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: jobName("backup", "tally-b1")}, &job)
+		return k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: jobName("backup", "till-b1")}, &job)
 	})
 	init := job.Spec.Template.Spec.InitContainers
 	if len(init) != 1 || init[0].Image != "mariadb:test" || !slices.Contains(init[0].Env, corev1.EnvVar{Name: "DUMPER", Value: "mariadb-dump"}) {
@@ -96,11 +96,11 @@ func TestMySQLApp(t *testing.T) {
 	if !slices.Contains(restic.Env, corev1.EnvVar{Name: "CLAIMS", Value: "files"}) || !slices.Contains(restic.Env, corev1.EnvVar{Name: "DUMP", Value: "mariadb"}) {
 		t.Errorf("restic env %v", restic.Env)
 	}
-	raw, _ := json.Marshal([]map[string]any{{"id": "snap-t", "tags": []string{"backup=tally-b1", "claims=recorded", "claim=files", "dump=mariadb"}}})
-	completeJob(t, ns, jobName("backup", "tally-b1"), string(raw))
+	raw, _ := json.Marshal([]map[string]any{{"id": "snap-t", "tags": []string{"backup=till-b1", "claims=recorded", "claim=files", "dump=mariadb"}}})
+	completeJob(t, ns, jobName("backup", "till-b1"), string(raw))
 	var b cellv1.Backup
 	eventually(t, func() error {
-		if err := k8s.Get(ctx, client.ObjectKey{Name: "tally-b1"}, &b); err != nil {
+		if err := k8s.Get(ctx, client.ObjectKey{Name: "till-b1"}, &b); err != nil {
 			return err
 		}
 		if b.Status.Phase != cellv1.RunCompleted {
@@ -113,14 +113,14 @@ func TestMySQLApp(t *testing.T) {
 	}
 
 	// Restore: the app stops, the database runs on and gets the dump.
-	if err := k8s.Create(ctx, &cellv1.Restore{ObjectMeta: metav1.ObjectMeta{Name: "tally-r1"}, Spec: cellv1.RestoreSpec{App: "tally", Backup: "tally-b1"}}); err != nil {
+	if err := k8s.Create(ctx, &cellv1.Restore{ObjectMeta: metav1.ObjectMeta{Name: "till-r1"}, Spec: cellv1.RestoreSpec{App: "till", Backup: "till-b1"}}); err != nil {
 		t.Fatal(err)
 	}
-	snapshotFound(t, ns, "tally-r1")
+	snapshotFound(t, ns, "till-r1")
 	eventually(t, func() error {
-		return k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: jobName("restore", "tally-r1")}, &job)
+		return k8s.Get(ctx, client.ObjectKey{Namespace: ns, Name: jobName("restore", "till-r1")}, &job)
 	})
-	if n := replicasOf(t, ns, "tally"); n != 0 {
+	if n := replicasOf(t, ns, "till"); n != 0 {
 		t.Errorf("app replicas %d during the restore", n)
 	}
 	if n := replicasOf(t, ns, mysqlName); n != 1 {
@@ -131,10 +131,10 @@ func TestMySQLApp(t *testing.T) {
 		spec.Containers[0].Name != "database" || !strings.Contains(spec.Containers[0].Command[2], `< "$STAGE/dump.sql"`) {
 		t.Fatalf("restore job init %+v, containers %+v", spec.InitContainers, spec.Containers)
 	}
-	completeJob(t, ns, jobName("restore", "tally-r1"), "")
-	restorePhase(t, "tally-r1", cellv1.RunCompleted)
+	completeJob(t, ns, jobName("restore", "till-r1"), "")
+	restorePhase(t, "till-r1", cellv1.RunCompleted)
 	eventually(t, func() error {
-		if n := replicasOf(t, ns, "tally"); n != 1 {
+		if n := replicasOf(t, ns, "till"); n != 1 {
 			return fmt.Errorf("app replicas %d after the restore", n)
 		}
 		return nil
@@ -142,14 +142,14 @@ func TestMySQLApp(t *testing.T) {
 
 	// A backup without the dump (from before the database) is refused
 	// before the app stops.
-	if err := k8s.Create(ctx, &cellv1.Restore{ObjectMeta: metav1.ObjectMeta{Name: "tally-r2"}, Spec: cellv1.RestoreSpec{App: "tally", Backup: "latest"}}); err != nil {
+	if err := k8s.Create(ctx, &cellv1.Restore{ObjectMeta: metav1.ObjectMeta{Name: "till-r2"}, Spec: cellv1.RestoreSpec{App: "till", Backup: "latest"}}); err != nil {
 		t.Fatal(err)
 	}
-	completeJob(t, ns, jobName("lookup", "tally-r2"), `[{"id":"snap-old","tags":["backup=old","claims=recorded","claim=files"]}]`)
-	if r2 := restorePhase(t, "tally-r2", cellv1.RunFailed); !strings.Contains(r2.Status.Message, "no dump of a mariadb database") {
+	completeJob(t, ns, jobName("lookup", "till-r2"), `[{"id":"snap-old","tags":["backup=old","claims=recorded","claim=files"]}]`)
+	if r2 := restorePhase(t, "till-r2", cellv1.RunFailed); !strings.Contains(r2.Status.Message, "no dump of a mariadb database") {
 		t.Errorf("restore without the dump: %s", r2.Status.Message)
 	}
-	if n := replicasOf(t, ns, "tally"); n != 1 {
+	if n := replicasOf(t, ns, "till"); n != 1 {
 		t.Errorf("app replicas %d: the refused restore stopped the app", n)
 	}
 }
