@@ -51,8 +51,10 @@ func TestSend(t *testing.T) {
 	sent, err := All(context.Background(), map[string]string{
 		"ok":   base + "/ok?skiptlsverify=yes&template=json",
 		"fail": base + "/fail/secret-token?skiptlsverify=yes&template=json",
+		"down": "generic+https://127.0.0.1:1/secret-token?template=json",
 	}, "Disk fills", "m1 passes 75 % in 40 hours")
-	if sent != 1 || err == nil || !strings.Contains(err.Error(), "channel fail") || strings.Contains(err.Error(), "secret-token") {
+	if sent != 1 || err == nil || !strings.Contains(err.Error(), "channel fail") || !strings.Contains(err.Error(), "channel down") ||
+		strings.Contains(err.Error(), "secret-token") {
 		t.Fatalf("%d %v", sent, err)
 	}
 	if got["title"] != "Disk fills" || got["message"] != "m1 passes 75 % in 40 hours" {
